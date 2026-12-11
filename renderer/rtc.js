@@ -242,9 +242,10 @@ const rtc = {
   },
 
   // source: { id, name } from the picker. height: null for source resolution.
-  async startShare(source, { height, fps, motion }) {
+  // sound: system audio. On Windows it is the whole speaker mix, friends' voices included (they hear an echo).
+  async startShare(source, { height, fps, motion, sound = true }) {
     await window.pingFloyd.pickSource(source);
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: sound });
     const [video] = stream.getVideoTracks();
     const size = height ? { width: { max: Math.round((height * 16) / 9) }, height: { max: height } } : {};
     await video.applyConstraints({ ...size, frameRate: { ideal: fps, max: fps } }).catch((e) => console.warn('constraints', e));

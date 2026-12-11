@@ -14,6 +14,21 @@ const state = {
 const send = (msg) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(msg));
 const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? 'someone';
 
+// ---------- zoom: the select, or Ctrl/Cmd + = - 0 like Discord ----------
+const ZOOMS = [0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+const setZoom = (z) => { window.pingFloyd.setZoom(z); localStorage.zoom = z; $('zoom').value = z; };
+$('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, z)));
+$('zoom').onchange = (e) => setZoom(Number(e.target.value));
+setZoom(ZOOMS.includes(Number(localStorage.zoom)) ? Number(localStorage.zoom) : 1);
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const i = ZOOMS.indexOf(Number(localStorage.zoom));
+  const next = { '=': i + 1, '+': i + 1, '-': i - 1, 0: ZOOMS.indexOf(1) }[e.key];
+  if (next === undefined) return;
+  e.preventDefault(); // also stops the built-in View-menu zoom from stepping a second time
+  setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, next))]);
+});
+
 // ---------- connect ----------
 $('name').value = localStorage.name ?? '';
 $('address').value = localStorage.address ?? '';
@@ -251,7 +266,7 @@ function changeInputs(edit) {
 const toDb = (gain) => (gain <= 0.001 ? -60 : 20 * Math.log10(gain));
 const fromDb = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
 const dbText = (db) => (db <= -60 ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`);
-const shortLabel = (label) => label.replace(/^Default - /, '').replace(/\s*\((Built-in|Virtual|Bluetooth|Aggregate)\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, '');
+const shortLabel = (label) => label.replace(/^(Default|Communications) - /, '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '').replace(/\s*\((Built-in|Virtual|Bluetooth|Aggregate)\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, '');
 
 let meters = []; // [{ el, analyser }] while the mixer is open
 let streamTaps = []; // analysers we made on whole streams, disconnected on re-render
@@ -330,7 +345,11 @@ function renderMixer() {
 
   const add = el('button', { className: 'strip add', ariaLabel: 'Add an input to the mix' }, el('span', { textContent: '+' }), 'Add input');
   add.onclick = () => changeInputs(() => {
-    const unused = mics.find((d) => d.deviceId !== 'default' && !rtc.inputs.some((x) => x.id === d.deviceId));
+    // Windows lists one mic as "default", "communications" and its own name: skip hardware already in the mix
+    const groupOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.groupId;
+    const used = new Set(rtc.inputs.map((x) => groupOf(x.id)).filter(Boolean));
+    const unused = mics.find((d) => !['default', 'communications'].includes(d.deviceId)
+      && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId));
     rtc.inputs.push({ id: unused?.deviceId ?? '', gain: 1, muted: false });
   });
   $('strips').replaceChildren(...strips, add);
@@ -465,6 +484,7 @@ $('share-start').onclick = async () => {
       height: Number($('res').value) || null,
       fps: Number($('fps').value),
       motion: $('optimize').value === 'motion',
+      sound: $('share-sound').checked,
     });
     addTile('local-share', stream, 'Your screen', state.me, true);
     $('share-btn').textContent = 'Stop sharing';

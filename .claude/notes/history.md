@@ -43,3 +43,12 @@ All of these come from two app copies on one Mac, driven over CDP, unless noted.
 - Keep test audio muted. An unmuted test copy played a loud tone through their speakers.
 - They wanted a mixer for multiple inputs (mic + guitar interface + DAW via virtual cable) that looks good. Done as a console-style dialog.
 - The name went Huddle → (Lag Zeppelin) → **Ping Floyd**. They like funny puns.
+
+## Windows bring-up (Windows 11 x64)
+- Fresh PC: no Node. Installed Node LTS via winget. `npm install`, `npm test`, `npm run e2e` and `npm run dist` (NSIS exe) all worked unchanged. Voice connects in ~0.9 s. Screen share is 1920×1080 at ~20 fps on a mostly still desktop: Windows screen capture only sends frames when something on the screen changes.
+- **Mixer "Add input" picked the same mic again.** Windows lists `default`, `communications` and the real device for one mic, all with one `groupId`. The old code only skipped `default`, so it added `communications`, the default mic, a second time (+6 dB). Fix: skip by `groupId`. e2e covers it with a Windows-style device list.
+- **Share sound echo (found by reading, not by ear).** Windows loopback captures the whole speaker mix, including friends' voices played by Ping Floyd, so they'd hear themselves. Electron offers no exclude-own-process option. Fix: an `Include computer sound` checkbox, off by default.
+- **Firewall:** each test run that listened on all interfaces made Windows add Allow rules (Private + Public) for `node.exe`, `electron.exe` and `Ping Floyd.exe`. The unit tests now bind `127.0.0.1`.
+- **Hidden menu:** Win/Linux hide the menu bar, but Electron's default menu shortcuts still fired (Ctrl+R reloaded the page and dropped the call). The menu is now removed off mac. Copy/paste still works (checked with CDP key events).
+- A force-killed test copy (`proc.kill()` = TerminateProcess) doesn't flush localStorage. Close the window normally when testing persistence.
+- Added zoom (select + Ctrl/Cmd `=` `-` `0`), an app icon (`build/icon.png`) and `author` in package.json.

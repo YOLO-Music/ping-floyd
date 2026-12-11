@@ -83,6 +83,21 @@ if (require.main !== module) return;
     await sleep(400);
     check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
 
+    const dpr = await A(`return devicePixelRatio`);
+    await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
+    await sleep(300);
+    const zoomed = (await A(`return devicePixelRatio`)) / dpr;
+    check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
+    await A(`setZoom(1)`);
+
+    // Windows lists one mic as default, communications and its own name (same groupId): "Add input" must skip all three
+    const picked = await A(`$('mixer').showModal(); await fillDevices();
+      state.devices = [['default', 'hw1'], ['communications', 'hw1'], ['mic-a', 'hw1'], ['mic-b', 'hw2']]
+        .map(([deviceId, groupId]) => ({ kind: 'audioinput', deviceId, groupId, label: deviceId }));
+      renderMixer(); document.querySelector('.strip.add').click();
+      const id = rtc.inputs[1]?.id; rtc.inputs.splice(1); saveInputs(); $('mixer').close(); return id;`);
+    check('add input skips a mic already in the mix', picked === 'mic-b', picked);
+
     A(`$('voice-channel').click()`);
     B(`$('voice-channel').click()`); // both at once: the case that used to hang
     const t0 = Date.now();

@@ -14,15 +14,15 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 ## Architecture (read these files first)
 | File | Role |
 |---|---|
-| `main.js` | Electron main. Screen-share handler (`setDisplayMediaRequestHandler`: the picked source plus `audio: 'loopback'` on Win/mac; Linux is video only). IPC `list-sources`, `pick-source`, `start-host`. Asks for mic access on mac. |
-| `preload.js` | Exposes `window.pingFloyd.{listSources, pickSource, startHost}`. Nothing else. |
-| `host.js` | `ws` relay on port **7777**, run inside the hosting user's app. Password check, roster, WebRTC signaling relay, chat history (`chat.json` in userData). Media never goes through it. |
+| `main.js` | Electron main. Screen-share handler (`setDisplayMediaRequestHandler`: the picked source plus `audio: 'loopback'` on Win/mac; Linux is video only). IPC `list-sources`, `pick-source`, `start-host`. Asks for mic access on mac. Removes the app menu on Win/Linux (its hidden shortcuts, e.g. Ctrl+R reload, dropped calls); mac keeps it for Cmd+C/V. |
+| `preload.js` | Exposes `window.pingFloyd.{listSources, pickSource, startHost, setZoom}`. Nothing else. |
+| `host.js` | `ws` relay on port **7777**, run inside the hosting user's app. Password check, roster, WebRTC signaling relay, chat history (`chat.json` in userData). Media never goes through it. Optional `host` bind address: tests pass `127.0.0.1` so Windows Firewall doesn't prompt or add rules. |
 | `renderer/rtc.js` | WebRTC mesh: one `RTCPeerConnection` per voice member. Mic/mixer, screen share, bitrate tuning, latency estimate, watchdog. |
 | `renderer/sdp.js` | `mungeOpus`: stereo=1, 510 kbps, FEC, `a=ptime:10` on **every** Opus line of the remote SDP. |
 | `renderer/app.js` | UI: connect screen, chat, members, voice controls, the mixer dialog (console strips with meters), share picker, remote media tiles. |
 | `renderer/index.html`, `style.css` | Plain HTML/CSS. No framework or bundler. Discord-like dark theme; the mixer is styled as a hardware console with "console tape" device pickers. |
 | `host.test.js` | `npm test`: relay/password/history, oversized-message, password-change, broken-history-file and SDP munge tests. |
-| `scripts/e2e.js` | `npm run e2e`: launches 2 **muted** app copies with fake devices and drives them over CDP. Checks join, chat, voice connect time, audio energy, stereo fmtp, latency readout, screen share, leave. |
+| `scripts/e2e.js` | `npm run e2e`: launches 2 **muted** app copies with fake devices and drives them over CDP. Checks join, chat, zoom, mixer "Add input" device choice, voice connect time, audio energy, stereo fmtp, latency readout, screen share, leave. |
 | `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call.js`). |
 
 ## Key rules (each was learned the hard way; see history.md)
@@ -35,6 +35,9 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - **Test copies must run with `--mute-audio`.** An unmuted test copy once blasted a test tone through the owner's speakers. `scripts/e2e.js` already does this. Keep it that way for anything you launch.
 - Render untrusted text (chat, names) with `textContent`, never `innerHTML`.
 - **The relay must never crash on bad input.** It listens on every network the host is on, not only Tailscale. Every socket has an `error` listener (an oversized message used to kill the host), and hosting needs a non-empty password.
+- **Windows lists one mic three times**: `default`, `communications` and its own name, all with the same `groupId`. "Add input" skips hardware already in the mix by `groupId`.
+- **Share sound is opt-in** (`Include computer sound`, off by default). Windows loopback is the whole speaker mix, friends' voices included, so they hear an echo. Electron only offers `loopback`/`loopbackWithMute`, with no way to exclude our own process.
+- **Zoom** is `webFrame.setZoomFactor` from the renderer (select + Ctrl/Cmd `=` `-` `0`), saved in localStorage. The keydown handler calls `preventDefault` so the mac menu's zoom doesn't step twice.
 - `chat.json` is written to a `.tmp` file and renamed into place. An unreadable file is kept as `chat.json.bad`, never overwritten.
 
 ## Commands
@@ -48,11 +51,11 @@ npm run dist       # installers into dist/: mac dmg (arm64 + x64), win exe (x64)
 Artifacts are named `PingFloyd-<version>-<os>-<arch>.<ext>`. Builds are unsigned, so Gatekeeper and SmartScreen warn; the README explains how to get past that.
 
 ## On Windows (if you're continuing there)
-- Install Node 22+ and git, then `npm install`. Electron downloads its binary on first `npm start`. npm 11 may list blocked install scripts: `electron-winstaller` is intentionally denied (we build NSIS, not Squirrel).
-- `npm run dist` on Windows builds the `.exe` natively. Building it from the Mac also worked, but it was never run on Windows.
-- Expect a Windows Firewall prompt the first time someone clicks **Host** (port 7777). Allow private networks.
-- Shared app/system audio uses WASAPI loopback (`audio: 'loopback'`). This is expected to work on Windows but has **not been verified**.
-- `npm run e2e` should work as is. On Windows the Electron binary path comes from `require('electron')`.
+- Install Node 22+ (`winget install OpenJS.NodeJS.LTS`) and git, then `npm install`. Electron downloads its binary on first `npm start`. npm 11 may list blocked install scripts: `electron-winstaller` is intentionally denied (we build NSIS, not Squirrel).
+- `npm run dist` on Windows builds the `.exe` natively (verified; uses `build/icon.png`).
+- Expect a Windows Firewall prompt the first time someone clicks **Host** (port 7777). `npm run e2e` triggers one for the dev `electron.exe` too (it hosts through the UI).
+- Shared app/system audio uses WASAPI loopback (`audio: 'loopback'`): the track is created and its RTP arrives (verified); sound content not checked by ear. Loopback tracks are labelled "Fake audio" by Electron even without fake-device flags.
+- `npm run e2e` passes on Windows 11 as is.
 - The Linux docker test needs Docker Desktop. The `.sh` scripts need Git Bash or WSL.
 
 ## Status (as of 2026-12-11)
@@ -67,16 +70,21 @@ Verified on macOS (Apple Silicon), by measurement:
 - Input mixer: summing, faders, per-input mute, stereo, removal; output device routing (VB-Cable).
 - First launch of the packaged app.
 
+Verified on Windows 11 (x64), by measurement:
+- `npm test` and `npm run e2e` pass: voice connects in ~0.9 s, stereo 510 kbps, screen share 1920×1080.
+- The packaged app (`dist/win-unpacked`) hosts a dev copy: chat, voice both ways, share, share without sound.
+- Zoom shortcuts step once each and persist across a restart; Ctrl+R no longer reloads; copy/paste works without the menu.
+
 Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta):
 - The AppImage installs and runs.
 - A Mac ↔ Linux call: chat both ways, voice both ways.
 - Linux → Mac screen share (1920×1080), Mac → Linux screen share.
 
 **Not verified yet:**
-- The app actually running on Windows.
+- A Windows ↔ Linux/Mac call (this PC had no Docker or WSL).
+- Windows shared sound by ear, including the expected echo of friends' voices.
 - A call over real Tailscale between two homes.
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
-- Windows loopback audio.
 - Linux on a real Wayland desktop (the PipeWire portal picker).
 
 ## Backlog / ideas discussed (not started)

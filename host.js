@@ -15,7 +15,8 @@ const requirePassword = (p) => {
   return String(p);
 };
 
-function startHost({ port = 7777, password, dataFile }) {
+// host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
+function startHost({ port = 7777, host, password, dataFile }) {
   password = requirePassword(password);
   let history = Object.fromEntries(CHANNELS.map((c) => [c, []]));
   try {
@@ -37,7 +38,7 @@ function startHost({ port = 7777, password, dataFile }) {
     }
   };
 
-  const wss = new WebSocketServer({ port, maxPayload: 256 * 1024 });
+  const wss = new WebSocketServer({ host, port, maxPayload: 256 * 1024 });
   const members = new Map(); // id -> { ws, name, voice }
   let nextId = 1;
 

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session, systemPreferences } = require('electron');
 const path = require('path');
 const os = require('os');
 const { startHost } = require('./host');
@@ -19,6 +19,8 @@ function createWindow() {
 
 app.whenReady().then(() => {
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
+  // Win/Linux hide the menu bar but its shortcuts still fire (Ctrl+R reload drops the call). Mac keeps it for Cmd+C/V.
+  else Menu.setApplicationMenu(null);
 
   // getDisplayMedia() in the page lands here; grant the source the user picked in our own picker.
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {

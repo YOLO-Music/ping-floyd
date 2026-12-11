@@ -32,7 +32,7 @@ function client() {
 }
 
 test('join, password, signaling relay, chat history', async () => {
-  let host = startHost({ port: PORT, password: 'pw', dataFile });
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
 
   const bad = client();
@@ -60,7 +60,7 @@ test('join, password, signaling relay, chat history', async () => {
   await host.close();
 
   // history survives a host restart
-  host = startHost({ port: PORT, password: 'pw', dataFile });
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
   const c = client();
   await c.join('carol', 'pw');
@@ -72,7 +72,7 @@ test('join, password, signaling relay, chat history', async () => {
 });
 
 test('an oversized message before login is dropped without taking the host down', async () => {
-  const host = startHost({ port: PORT, password: 'pw', dataFile });
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
   const bad = client();
   await new Promise((res) => bad.ws.once('open', res));
@@ -87,8 +87,8 @@ test('an oversized message before login is dropped without taking the host down'
 });
 
 test('hosting needs a password, and a new one replaces the old', async () => {
-  assert.throws(() => startHost({ port: PORT, password: '', dataFile }), /room password/);
-  const host = startHost({ port: PORT, password: 'old', dataFile });
+  assert.throws(() => startHost({ host: '127.0.0.1', port: PORT, password: '', dataFile }), /room password/);
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'old', dataFile });
   await host.ready;
   assert.throws(() => host.setPassword(''), /room password/);
   host.setPassword('new');
@@ -105,7 +105,7 @@ test('hosting needs a password, and a new one replaces the old', async () => {
 test('an unreadable history file is kept aside, not overwritten', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   fs.writeFileSync(file, '{"general":[{"text":"half-writ'); // what a crash mid-write used to leave
-  const host = startHost({ port: PORT, password: 'pw', dataFile: file });
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: file });
   await host.ready;
   assert.equal(fs.readFileSync(`${file}.bad`, 'utf8'), '{"general":[{"text":"half-writ');
   const c = client();

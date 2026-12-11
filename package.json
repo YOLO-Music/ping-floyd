@@ -2,6 +2,7 @@
   "name": "ping-floyd",
   "version": "0.1.0",
   "description": "Small peer-to-peer voice, screen share and text chat",
+  "author": "awgibson",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
