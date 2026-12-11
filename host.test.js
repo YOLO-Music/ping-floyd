@@ -13,6 +13,7 @@ const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'))
 // Opens a client and returns { ws, next(type) } where next resolves with the next message of that type.
 function client() {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
+  ws.on('error', () => {}); // the host may cut us off on purpose
   const inbox = [];
   const waiters = [];
   ws.on('message', (raw) => {
@@ -66,6 +67,54 @@ test('join, password, signaling relay, chat history', async () => {
   const wc = await c.next('welcome');
   assert.deepEqual(wc.history.general.map((m) => m.text), ['hello']);
   assert.deepEqual(wc.history.random, []);
+  c.ws.close();
+  await host.close();
+});
+
+test('an oversized message before login is dropped without taking the host down', async () => {
+  const host = startHost({ port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const bad = client();
+  await new Promise((res) => bad.ws.once('open', res));
+  const closed = new Promise((res) => bad.ws.once('close', res));
+  bad.ws.send('x'.repeat(300 * 1024)); // over maxPayload: used to throw an unhandled 'error' and crash the host
+  await closed;
+  const ok = client();
+  await ok.join('alice', 'pw');
+  assert.equal((await ok.next('welcome')).t, 'welcome');
+  ok.ws.close();
+  await host.close();
+});
+
+test('hosting needs a password, and a new one replaces the old', async () => {
+  assert.throws(() => startHost({ port: PORT, password: '', dataFile }), /room password/);
+  const host = startHost({ port: PORT, password: 'old', dataFile });
+  await host.ready;
+  assert.throws(() => host.setPassword(''), /room password/);
+  host.setPassword('new');
+  const stale = client();
+  await stale.join('a', 'old');
+  assert.equal((await stale.next('error')).msg, 'Wrong password');
+  const fresh = client();
+  await fresh.join('b', 'new');
+  assert.equal((await fresh.next('welcome')).t, 'welcome');
+  fresh.ws.close();
+  await host.close();
+});
+
+test('an unreadable history file is kept aside, not overwritten', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  fs.writeFileSync(file, '{"general":[{"text":"half-writ'); // what a crash mid-write used to leave
+  const host = startHost({ port: PORT, password: 'pw', dataFile: file });
+  await host.ready;
+  assert.equal(fs.readFileSync(`${file}.bad`, 'utf8'), '{"general":[{"text":"half-writ');
+  const c = client();
+  await c.join('a', 'pw');
+  assert.deepEqual((await c.next('welcome')).history.general, []);
+  c.send({ t: 'chat', channel: 'general', text: 'after' });
+  await c.next('chat');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).general[0].text, 'after');
+  assert.ok(!fs.existsSync(`${file}.tmp`)); // saves go through a temp file and a rename
   c.ws.close();
   await host.close();
 });

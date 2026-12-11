@@ -46,10 +46,14 @@ const rtc = {
   },
 
   // One input: send the device as-is (no added delay). Two or more: sum them in Web Audio into one stereo track.
+  // the one Web Audio engine for the whole app: mixer, meters and speaking lights
+  audio() {
+    return (this.actx ??= new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }));
+  },
+
   async getMic() {
     if (this.inputs.length === 1) return { stream: await this.openInput(this.inputs[0]), parts: [] };
-    this.actx ??= new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
-    await this.actx.resume();
+    await this.audio().resume();
     const dest = this.actx.createMediaStreamDestination();
     dest.channelCount = 2; // mono inputs land in the center, stereo inputs stay stereo
     const parts = [];

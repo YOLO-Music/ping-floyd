@@ -9,6 +9,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - **No servers or hosting yet.** One friend clicks "Host" in the app, and the others join over **Tailscale**.
 - A simple install for friends: one installer per OS.
 - Prefer the `gh` CLI for GitHub work. Repo: https://github.com/awgibson/ping-floyd (private).
+- **`main` is protected: never push to it.** Make a branch, push it, and open a pull request with `gh pr create`. The owner merges.
 
 ## Architecture (read these files first)
 | File | Role |
@@ -20,9 +21,9 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 | `renderer/sdp.js` | `mungeOpus`: stereo=1, 510 kbps, FEC, `a=ptime:10` on **every** Opus line of the remote SDP. |
 | `renderer/app.js` | UI: connect screen, chat, members, voice controls, the mixer dialog (console strips with meters), share picker, remote media tiles. |
 | `renderer/index.html`, `style.css` | Plain HTML/CSS. No framework or bundler. Discord-like dark theme; the mixer is styled as a hardware console with "console tape" device pickers. |
-| `host.test.js` | `npm test`: relay/password/history test and SDP munge test. |
+| `host.test.js` | `npm test`: relay/password/history, oversized-message, password-change, broken-history-file and SDP munge tests. |
 | `scripts/e2e.js` | `npm run e2e`: launches 2 **muted** app copies with fake devices and drives them over CDP. Checks join, chat, voice connect time, audio energy, stereo fmtp, latency readout, screen share, leave. |
-| `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call-test.js`). |
+| `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call.js`). |
 
 ## Key rules (each was learned the hard way; see history.md)
 - **Only the lower member id starts a call** (`syncPeers` creates peers only for `id > myId`). The other side creates its end when the offer arrives (`handleSignal`). When both sides started at once, the yielding side sometimes never gathered ICE candidates on a fresh launch, and the call hung. Don't "simplify" this back.
@@ -33,6 +34,8 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - **macOS needs** `NSMicrophoneUsageDescription`, `NSAudioCaptureUsageDescription` (without it, shared system audio is silently a dead track) and `NSLocalNetworkUsageDescription` in Info.plist (set in `package.json` → `build.mac.extendInfo`).
 - **Test copies must run with `--mute-audio`.** An unmuted test copy once blasted a test tone through the owner's speakers. `scripts/e2e.js` already does this. Keep it that way for anything you launch.
 - Render untrusted text (chat, names) with `textContent`, never `innerHTML`.
+- **The relay must never crash on bad input.** It listens on every network the host is on, not only Tailscale. Every socket has an `error` listener (an oversized message used to kill the host), and hosting needs a non-empty password.
+- `chat.json` is written to a `.tmp` file and renamed into place. An unreadable file is kept as `chat.json.bad`, never overwritten.
 
 ## Commands
 ```sh

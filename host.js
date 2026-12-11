@@ -9,15 +9,32 @@ const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const requirePassword = (p) => {
+  // the relay listens on every network the host is on, not only Tailscale, so a blank password is an open room
+  if (!p) throw new Error('Set a room password to host.');
+  return String(p);
+};
 
-function startHost({ port = 7777, password = '', dataFile }) {
+function startHost({ port = 7777, password, dataFile }) {
+  password = requirePassword(password);
   let history = Object.fromEntries(CHANNELS.map((c) => [c, []]));
   try {
     history = { ...history, ...JSON.parse(fs.readFileSync(dataFile, 'utf8')) };
-  } catch {} // no history yet
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      // unreadable (e.g. a crash mid-write): keep it aside instead of overwriting it with the next message
+      console.error('chat history unreadable, kept as', `${dataFile}.bad`, e);
+      try { fs.renameSync(dataFile, `${dataFile}.bad`); } catch {}
+    }
+  }
   const save = () => {
     // shortcut: rewrites the whole file per message, fine for a few friends; move to sqlite if it gets busy
-    try { fs.writeFileSync(dataFile, JSON.stringify(history)); } catch (e) { console.error('chat save failed', e); }
+    try {
+      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify(history));
+      fs.renameSync(`${dataFile}.tmp`, dataFile); // all-or-nothing, so a crash never leaves a half-written file
+    } catch (e) {
+      console.error('chat save failed', e);
+    }
   };
 
   const wss = new WebSocketServer({ port, maxPayload: 256 * 1024 });
@@ -31,6 +48,7 @@ function startHost({ port = 7777, password = '', dataFile }) {
 
   wss.on('connection', (ws) => {
     let id = null;
+    ws.on('error', () => ws.terminate()); // e.g. a message over maxPayload; unhandled, it would crash the host
     ws.on('message', (raw) => {
       let msg;
       try { msg = JSON.parse(raw); } catch { return; }
@@ -70,9 +88,10 @@ function startHost({ port = 7777, password = '', dataFile }) {
   });
 
   return {
+    setPassword: (p) => { password = requirePassword(p); }, // affects new joins; people already in stay
     ready: new Promise((res, rej) => { wss.once('listening', res); wss.once('error', rej); }),
     close: () => new Promise((res) => { members.forEach((m) => m.ws.terminate()); wss.close(res); }),
   };
 }
 
-module.exports = { startHost, CHANNELS };
+module.exports = { startHost };

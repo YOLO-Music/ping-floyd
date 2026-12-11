@@ -39,15 +39,18 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('start-host', async (_e, password) => {
-    if (!host) {
-      host = startHost({ port: PORT, password: String(password ?? ''), dataFile: path.join(app.getPath('userData'), 'chat.json') });
-      try { await host.ready; } catch (e) { host = null; throw new Error(`Could not host on port ${PORT}: ${e.message}`); }
+    if (host) {
+      host.setPassword(password); // hosting again with a new password: use it instead of silently keeping the old one
+    } else {
+      const next = startHost({ port: PORT, password, dataFile: path.join(app.getPath('userData'), 'chat.json') });
+      try { await next.ready; } catch (e) { throw new Error(`Could not host on port ${PORT}: ${e.message}`); }
+      host = next;
     }
     // Tailscale addresses are 100.64.0.0/10; list them first so the host knows what to give friends.
     const ips = Object.values(os.networkInterfaces()).flat()
       .filter((i) => i.family === 'IPv4' && !i.internal).map((i) => i.address)
       .sort((a, b) => isTailscale(b) - isTailscale(a));
-    return { port: PORT, ips };
+    return { ips };
   });
 
   createWindow();
