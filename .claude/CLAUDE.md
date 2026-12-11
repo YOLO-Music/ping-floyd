@@ -95,7 +95,7 @@ Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta
 - Linux on a real Wayland desktop (the PipeWire portal picker).
 
 ## Backlog / ideas discussed (not started)
-- GitHub Actions: build and run `npm run e2e` on windows-latest / ubuntu-latest, and publish installers. The owner was offered this; the repo exists now.
+- Releases: `.github/workflows/release.yml` builds all installers on a `v*` tag and attaches them to a GitHub Release (private repo: friends need collaborator access). Not done: running `npm run e2e` in CI.
 - Code signing (removes OS warnings). TURN server and standalone `host.js` on a VPS to drop the Tailscale requirement. LiveKit SFU past ~4 viewers (mesh upload scales per viewer).
 - Jamming: WebRTC voice can't get under ~25 ms one-way (jitter buffer, packetization). For playing in time, the recommendation is SonoBus/JackTrip/Jamulus alongside the app. A friend suggested delaying everyone to the longest path. That's possible via `RTCRtpReceiver.jitterBufferTarget`, but it only aligns remote players with each other and doesn't remove lag; NINJAM-style one-bar delay is the musical version.
 - Per-user volume, push-to-talk, reconnect after host restart, Linux shared audio.
