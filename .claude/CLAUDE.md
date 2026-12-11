@@ -9,7 +9,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - **No servers or hosting yet.** One friend clicks "Host" in the app, and the others join over **Tailscale**.
 - A simple install for friends: one installer per OS.
 - Prefer the `gh` CLI for GitHub work. Repo: https://github.com/awgibson/ping-floyd (private).
-- **`main` is protected: never push to it.** Make a branch, push it, and open a pull request with `gh pr create`. The owner merges.
+- Commit and push straight to `main` for now (the owner's choice while the repo is private). Branch protection needs GitHub Pro on a private repo; the owner may turn it on later, and then changes go through pull requests.
 
 ## Architecture (read these files first)
 | File | Role |
