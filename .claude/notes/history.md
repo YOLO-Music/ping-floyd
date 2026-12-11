@@ -58,3 +58,10 @@ All of these come from two app copies on one Mac, driven over CDP, unless noted.
 - During testing no app was playing (per-app capture of every windowed app gave 0 chunks; the system mix had constant signal from the audio engine, likely SteelSeries Sonar). An inaudible test WAV (20 Hz at −84 dBFS via `Media.SoundPlayer` in a hidden PowerShell) produced nothing capturable, probably because it never played.
 - **Sync:** the app is captured before your speakers, so its ~30 ms path (10 ms capture + 20 ms worklet buffer) mostly cancels against speaker + input latency. Live inputs get the leftover. `outputLatency` reads 0 until audio has played, so `baseLatency + 10 ms` stands in.
 - Audit fixes: Listen no longer restored (speaker feedback at launch), rebuilds queued, password lockout, PowerShell result cached between rebuilds (a rebuild with an app strip measured 7–12 ms; PowerShell itself was not timed), share sound excludes Ping Floyd on Windows (on by default now).
+
+## 2026-12-11: room server on Cloudflare (drops the Tailscale requirement)
+- Owner wanted something less annoying than Tailscale. Chose a Cloudflare Worker + Durable Objects on their domain (ping.shittydev.com) over a quick tunnel (testing-only, new URL each time, still needs TURN) and port forwarding (CGNAT).
+- TURN pricing (Cloudflare pages + the owner's dashboard, Dec 2026): 1,000 GB/month free shared by TURN/SFU, then $0.05/GB egress; STUN free. Built without TURN; add the secrets only if a pair of friends can't connect.
+- Owner asked about making friends type the server URL to stop abuse: declined. The URL leaks anyway (traffic, DNS, cert logs). Protection is the free plan (cap, no bill), the room password + lockout, and TURN logins only after a correct password.
+- Owner keeps the GitHub repo private.
+- Measured live: voice ~1 s; reconnect ~0.2 s after the server answered closes (was ~10 s: Chromium waited for the close frame). A deploy did not drop hibernated sockets.

@@ -1,0 +1,14 @@
+# Deploy: cd server && npx wrangler deploy. TURN (optional): npx wrangler secret put TURN_KEY_ID, then TURN_KEY_API_TOKEN.
+name = "ping-floyd"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "ping.shittydev.com", custom_domain = true }]
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

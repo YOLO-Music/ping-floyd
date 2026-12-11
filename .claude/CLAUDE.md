@@ -6,7 +6,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - High-quality voice, with an optional stereo/music mode. Low latency matters: they play guitar.
 - Share a screen or a single app, with resolution/framerate options and the app's sound.
 - Basic text channels.
-- **No servers or hosting yet.** One friend clicks "Host" in the app, and the others join over **Tailscale**.
+- **Rooms on a small room server** (`server/`, Cloudflare Workers, the owner's account, at `ping.shittydev.com`), so friends need nothing but the app. Hosting inside the app over Tailscale/LAN still works (type an IP instead of a room name). Keep the server on Cloudflare's free plan: a flood then means downtime, never a bill.
 - A simple install for friends: one installer per OS.
 - Prefer the `gh` CLI for GitHub work. Repo: https://github.com/awgibson/ping-floyd (private).
 - Commit and push straight to `main` for now (the owner's choice while the repo is private). Branch protection needs GitHub Pro on a private repo; the owner may turn it on later, and then changes go through pull requests.
@@ -22,6 +22,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 | `renderer/sdp.js` | `mungeOpus`: stereo=1, 510 kbps, FEC, `a=ptime:10` on **every** Opus line of the remote SDP. |
 | `renderer/app.js` | UI: connect screen, chat, members, voice controls, the mixer dialog (console strips with meters), share picker, remote media tiles. |
 | `renderer/index.html`, `style.css` | Plain HTML/CSS. No framework or bundler. Discord-like dark theme; the mixer is styled as a hardware console with "console tape" device pickers. |
+| `server/worker.js` | Room server: a Worker routes `/room/<name>` to one Durable Object per room. Same messages as `host.js`. Members live in WebSocket attachments (hibernation: sleeps between messages, `ping` auto-answered with `pong`). Chat and password-lockout in the room's SQLite. First join sets the room password (hash). Sends Cloudflare TURN logins in `welcome.iceServers` when the `TURN_KEY_ID`/`TURN_KEY_API_TOKEN` secrets exist (none yet). Tests: `cd server && npm test` (local workerd). Deploy: `npx wrangler deploy`. |
 | `host.test.js` | `npm test`: relay/password/history, oversized-message, password-change, broken-history-file and SDP munge tests. |
 | `scripts/e2e.js` | `npm run e2e`: launches 2 **muted** app copies with fake devices and drives them over CDP. Checks join, chat, zoom, mixer "Add input" device choice, voice connect time, audio energy, stereo fmtp, latency readout, screen share, leave. |
 | `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call.js`). |
@@ -43,6 +44,9 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - **Mix rebuilds are queued** (`restartMic` chains `rebuildMic`): an older rebuild finishing last would put a stale mix on air.
 - **Password guessing:** 5 wrong passwords from one address lock it out for a minute (`host.js`). The relay stays on every network on purpose: LAN friends and the Docker test join by LAN IP.
 - **Zoom** is `webFrame.setZoomFactor` from the renderer (select + Ctrl/Cmd `=` `-` `0`), saved in localStorage. The keydown handler calls `preventDefault` so the mac menu's zoom doesn't step twice.
+- **Room vs address** (`urlFor` in app.js): text with a dot or colon is a host address (`ws://ip:7777`); otherwise it's a room at `wss://ping.shittydev.com/room/<lowercased name>`; a full `ws://` URL is used as is (tests).
+- **Reconnect:** a dropped connection saves `{address, password, voice}` in `sessionStorage`, reloads, rejoins (and rejoins voice); failures retry after 1, 2, 4 … 60 s. A rejection (`error`) or a manual Join/Host stops retrying. The app pings every 30 s.
+- **The room server must answer a close** (`webSocketClose` calls `ws.close`); without it the app waited ~10 s before reconnecting.
 - `chat.json` is written to a `.tmp` file and renamed into place. An unreadable file is kept as `chat.json.bad`, never overwritten.
 
 ## Commands
@@ -85,7 +89,11 @@ Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta
 - A Mac ↔ Linux call: chat both ways, voice both ways.
 - Linux → Mac screen share (1920×1080), Mac → Linux screen share.
 
+Verified against the live room server (2026-12-11), two muted Windows copies: join by room name, chat, voice in ~1 s, a dropped connection rejoins room and voice in ~0.2 s. A deploy (even with a changed var) did not disconnect anyone over 60 s, and chat history survived it.
+
 **Not verified yet:**
+- TURN (no key created yet), and rooms across two real home networks.
+- A room server restart that actually drops sockets (deploys didn't); the app path is the same as the tested client-side drop.
 - A Windows ↔ Linux/Mac call (this PC had no Docker or WSL).
 - Windows shared sound by ear, including the expected echo of friends' voices.
 - Mixer **Add app** with real sound: listing apps and starting a capture (Apple Music) work, also in the packaged app; system capture minus a process delivers steady 10 ms chunks. No app was playing during testing, so a single app's sound arriving was not seen.
@@ -96,7 +104,7 @@ Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta
 
 ## Backlog / ideas discussed (not started)
 - Releases: `.github/workflows/release.yml` builds all installers on a `v*` tag and attaches them to a GitHub Release (private repo: friends need collaborator access). Not done: running `npm run e2e` in CI.
-- Code signing (removes OS warnings). TURN server and standalone `host.js` on a VPS to drop the Tailscale requirement. LiveKit SFU past ~4 viewers (mesh upload scales per viewer).
+- Code signing (removes OS warnings). Optional Cloudflare rate-limiting rule on ping.shittydev.com (dashboard; wrangler's login can't). LiveKit SFU past ~4 viewers (mesh upload scales per viewer).
 - Jamming: WebRTC voice can't get under ~25 ms one-way (jitter buffer, packetization). For playing in time, the recommendation is SonoBus/JackTrip/Jamulus alongside the app. A friend suggested delaying everyone to the longest path. That's possible via `RTCRtpReceiver.jitterBufferTarget`, but it only aligns remote players with each other and doesn't remove lag; NINJAM-style one-bar delay is the musical version.
-- Per-user volume, push-to-talk, reconnect after host restart, Linux shared audio.
+- Per-user volume, push-to-talk, Linux shared audio.
 - Name: "Ping Floyd" parodies a band name. Fine privately; rename before any public release.

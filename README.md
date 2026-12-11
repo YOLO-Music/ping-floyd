@@ -1,6 +1,6 @@
 # Ping Floyd
 
-A small Discord-style app for a few friends: voice chat, screen sharing and text chat. Voice and video go straight between your computers. Whoever clicks **Host** runs the text chat and connection setup inside their own copy of the app, so there are no servers to rent or run.
+A small Discord-style app for a few friends: voice chat, screen sharing and text chat. Voice and video go straight between your computers. Everyone types the same **room name** and password, and a small room server (on Cloudflare) handles the text chat and connection setup. Nothing else to install.
 
 Runs on Windows, macOS and Linux.
 
@@ -8,22 +8,15 @@ Runs on Windows, macOS and Linux.
 
 | App | Who needs it | Why |
 |---|---|---|
-| **[Tailscale](https://tailscale.com/download)** (free) | Everyone | Connects your computers to each other privately, without opening router ports. |
 | **Ping Floyd** | Everyone | This app. One installer per operating system (see below). |
+| [Tailscale](https://tailscale.com/download) (free) | Only to host on your own computer | Not needed for rooms. See [Host on your own computer](#host-on-your-own-computer-no-internet-server). |
 | Headphones | Recommended | Needed for *Stereo / music mode* (it turns echo cancellation off). |
 | [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (Windows/Mac) or [BlackHole](https://existential.audio/blackhole/) (Mac) | Optional | Sends your DAW's output into the call, or records friends in your DAW. Not needed for apps like Apple Music or Chrome on Windows 11: the mixer's **Add app** does that. |
 | [SonoBus](https://sonobus.net) | Optional | For playing music *in time* together. See [Can we jam?](#can-we-jam-play-guitar-together) |
 
 ## Install
 
-### 1. Set up Tailscale (everyone)
-
-1. Install Tailscale from https://tailscale.com/download and sign in.
-2. Get everyone into **the same tailnet** (Tailscale's name for your private network). The person hosting invites the others from the Tailscale admin console (*Users → Invite users*). Alternatively, everyone can sign in to one shared account.
-   Everyone needs to be in it, not only the host: voice goes directly between every pair of people in the call.
-3. Check it works: everyone's computer shows up in the Tailscale app, and each has an IP address starting with `100.`.
-
-### 2. Install Ping Floyd
+### 1. Install Ping Floyd
 
 Download the installer for your system from the **[latest release](https://github.com/awgibson/ping-floyd/releases/latest)** (under *Assets*). The repository is private, so you need a GitHub account that the owner has added (*Settings → Collaborators → Add people*). If you can't get access, ask whoever runs your group to send you the file. To build the installers yourself, see [Developing](#developing).
 
@@ -31,23 +24,25 @@ Download the installer for your system from the **[latest release](https://githu
 - **Mac:** open `PingFloyd-0.1.0-mac-arm64.dmg` (Apple Silicon: M1 and later) or `PingFloyd-0.1.0-mac-x64.dmg` (Intel), then drag Ping Floyd to Applications. The app isn't signed, so macOS blocks the first launch. To open it, go to *System Settings → Privacy & Security → Open Anyway*, or run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal.
 - **Linux:** `chmod +x PingFloyd-0.1.0-linux-x86_64.AppImage && ./PingFloyd-0.1.0-linux-x86_64.AppImage`. If it complains about FUSE on Ubuntu 22.04 or later, install `libfuse2` (`libfuse2t64` on 24.04).
 
-### 3. First launch: allow access
+### 2. First launch: allow access
 
-- **Windows:** the first time you host, Windows asks whether Ping Floyd may use the network. Click **Allow**, or friends can't connect to you.
+- **Windows:** only if you host on your own computer, Windows asks whether Ping Floyd may use the network. Click **Allow**, or friends can't connect to you.
 - **Mac:** allow **Microphone** and **Local Network** when asked. When you first share your screen, allow **Screen & System Audio Recording** in System Settings and reopen the app.
 - **Linux:** on Wayland desktops, screen sharing may open your desktop's own picker first.
 
 ## Use it
 
-### Start a room (one person: the host)
+### Join a room
 
-1. Open Ping Floyd, type your name and a **room password** (required), then click **Host a server on this computer**.
-2. The sidebar shows **Friends join with** and an address. If you're on Tailscale it starts with `100.`. Click **Copy** and send it to your friends along with the password.
-3. Keep the app open: the room closes when the host quits. Chat history is saved on the host's computer.
+Open Ping Floyd, type your name, the **room password** and the **room name**, then click **Join**. Everyone who types the same room name and password is in the same room.
 
-### Join a room (everyone else)
+- **New room:** the first person to join a new room name sets its password. Pick a name strangers won't guess (like `floyd-garage-7731`), join it first, then send the name and password to your friends.
+- Room names use letters, numbers and dashes. Chat history is kept on the room server.
+- If the connection drops, the app reconnects by itself, and rejoins voice if you were in it.
 
-Open Ping Floyd, type your name, the room password and the host's address (`100.x.y.z`), then click **Join**.
+### Host on your own computer (no internet server)
+
+For a LAN party, or if the room server is down: one person types a name and a password and clicks **Host a server on this computer**. The sidebar shows **Friends join with** and an address; friends type that address instead of a room name. Over the internet, everyone needs [Tailscale](https://tailscale.com/download) in the same tailnet (the address starts with `100.`). Keep the host's app open: the room closes when the host quits.
 
 ### In the room
 
@@ -71,11 +66,12 @@ Click **Mixer** in the voice panel. Each strip has a fader and a meter. Click th
 
 ## Troubleshooting
 
-- **"Could not reach …":** check that the host's app is open, both of you are connected in Tailscale, and the address is right. A host on Windows must have clicked **Allow** on the firewall prompt. If they didn't, open *Windows Security → Firewall & network protection → Allow an app through firewall* and tick Ping Floyd.
-- **Voice doesn't connect:** Ping Floyd rebuilds a stuck connection automatically after 10 seconds. If it never connects, check that everyone is in the same tailnet.
-- **High delay:** run `tailscale ping <friend's 100.x IP>`. `via <ip>` means a direct connection (good). `via DERP` means Tailscale is relaying your traffic, which adds delay. Forwarding UDP port 41641 on one router usually fixes that.
+- **"Could not reach the room server":** check your internet connection. Office, school and some VPN networks may block it.
+- **"Could not reach <address>"** (hosting on your own computer): check that the host's app is open, both of you are connected in Tailscale, and the address is right. A host on Windows must have clicked **Allow** on the firewall prompt. If they didn't, open *Windows Security → Firewall & network protection → Allow an app through firewall* and tick Ping Floyd.
+- **Voice doesn't connect, chat works:** Ping Floyd rebuilds a stuck connection automatically after 10 seconds. If it never connects, both of your networks block direct connections (some mobile hotspots, offices and providers do). The room server can relay calls through Cloudflare TURN once its owner turns that on (see `server/wrangler.toml`). When hosting on your own computer, check that everyone is in the same tailnet.
+- **High delay (hosting with Tailscale):** run `tailscale ping <friend's 100.x IP>`. `via <ip>` means a direct connection (good). `via DERP` means Tailscale is relaying your traffic, which adds delay. Forwarding UDP port 41641 on one router usually fixes that.
 - **Friends hear an echo of themselves:** someone isn't wearing headphones in Stereo mode, or a Mac user is sharing with **Include computer sound** on.
-- **"Too many wrong passwords":** after 5 wrong tries, the host ignores that computer for a minute. Check the password and wait.
+- **"Too many wrong passwords":** after 5 wrong tries, the room ignores that computer for a minute. Check the password and wait.
 - **"♪ Add app" says the app isn't open:** start the app first, then pick it again on the strip's label.
 - **No screens listed when sharing (Mac):** allow Screen Recording for Ping Floyd in *System Settings → Privacy & Security*, then reopen the app.
 
@@ -95,6 +91,8 @@ npm run e2e      # two muted copies make a full call: chat, zoom, mixer, voice, 
 npm run dist     # installers for this system into dist/
 ```
 
+The room server is in `server/` (a Cloudflare Worker with one Durable Object per room, speaking the same messages as `host.js`). `cd server && npm install`, then `npm test` (runs it locally), `npx wrangler deploy` (to ping.shittydev.com, needs `wrangler login` on the owner's Cloudflare account). Turn on TURN with `npx wrangler secret put TURN_KEY_ID` and `TURN_KEY_API_TOKEN` (a key from *Realtime → TURN Server*). The server's address is `SERVER` in `renderer/app.js`. Typing a full `ws://` address in the Room box connects there directly, for testing.
+
 - `npm run dist` builds the installers for the system you run it on. macOS can also build the Windows and Linux ones.
 - **Releasing:** bump `version` in `package.json`, commit, then `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions (`.github/workflows/release.yml`) builds the Windows, Mac and Linux installers and attaches them to a release. Running the workflow by hand from the Actions tab only builds them.
 - To test the Linux build in Docker and call it from this machine: run `scripts/linux-docker/start.sh` and then `node scripts/linux-docker/call.js` (needs Docker; on Windows run the `.sh` from Git Bash or WSL).
@@ -104,5 +102,5 @@ npm run dist     # installers for this system into dist/
 ## Limits
 
 - **Group size:** everyone sends their own copy of their audio and video to each other person, so upload use grows with each viewer. Fine for 2–4 people.
-- **Needs Tailscale:** to drop it, `host.js` would run on a small server, plus a TURN relay (coturn).
+- **Rooms need the room server** at ping.shittydev.com (Cloudflare's free plan). If it's down, host on your own computer.
 - **Not code-signed:** installers show security warnings until they are signed.

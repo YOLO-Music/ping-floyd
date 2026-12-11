@@ -1,0 +1,17 @@
+{
+  "name": "ping-floyd-server",
+  "private": true,
+  "description": "Room server for Ping Floyd on Cloudflare Workers (separate from the app, so wrangler stays out of the installers)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test room.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "workerd": true
+  }
+}

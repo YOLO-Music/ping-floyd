@@ -30,18 +30,22 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- connect ----------
+const SERVER = 'wss://ping.shittydev.com'; // the room server (server/), on Cloudflare
 $('name').value = localStorage.name ?? '';
 $('address').value = localStorage.address ?? '';
 
 $('connect-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('address').value.trim();
-  if (!address) return showConnectError('Enter the host\'s address, or host a server yourself.');
+  if (!address) return showConnectError('Enter a room name or the host\'s address, or host a server yourself.');
+  if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return showConnectError('Room names use letters, numbers and dashes (up to 40).');
+  stopRetry();
   connect(address);
 };
 
 $('host-btn').onclick = async () => {
   if (!$('name').reportValidity()) return;
+  stopRetry();
   try {
     const { ips } = await window.pingFloyd.startHost($('password').value);
     $('host-ip').textContent = ips[0] ?? 'no network found';
@@ -54,25 +58,51 @@ $('host-btn').onclick = async () => {
 $('copy-ip').onclick = () => navigator.clipboard.writeText($('host-ip').textContent);
 
 function showConnectError(msg) { $('connect-error').textContent = msg; }
+const stopRetry = () => { clearTimeout(state.retryTimer); delete sessionStorage.retry; };
+
+// A name is a room on the room server; a dot or colon means a friend hosting (Tailscale or LAN); ws:// is used as is.
+const isRoom = (address) => !/[.:]/.test(address);
+function urlFor(address) {
+  if (/^wss?:\/\//.test(address)) return address;
+  if (isRoom(address)) return `${SERVER}/room/${address.toLowerCase()}`;
+  return address.includes(':') ? `ws://${address}` : `ws://${address}:${PORT}`;
+}
 
 function connect(address) {
   localStorage.name = $('name').value.trim();
   if (address !== '127.0.0.1') localStorage.address = address;
   showConnectError('Connecting…');
-  const url = address.includes(':') ? `ws://${address}` : `ws://${address}:${PORT}`;
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(urlFor(address));
   state.ws = ws;
+  const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () => send({ t: 'join', name: $('name').value.trim(), password: $('password').value });
-  ws.onmessage = (e) => handle(JSON.parse(e.data));
+  ws.onmessage = (e) => e.data !== 'pong' && handle(JSON.parse(e.data));
   ws.onclose = () => {
-    if (state.joined) { alert('Disconnected from the host.'); location.reload(); }
-    else if ($('connect-error').textContent === 'Connecting…') showConnectError(`Could not reach ${address}. Is the host's app open and Tailscale on?`);
+    clearInterval(ping);
+    if (state.joined) {
+      // Start clean: reload, then join again (and rejoin voice) from sessionStorage, which lasts until the app closes.
+      sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.inVoice, n: 0 });
+      return location.reload();
+    }
+    const retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    if (retry) {
+      const wait = Math.min(60, 2 ** retry.n); // 1, 2, 4 … 60 s, so a server that's down isn't hammered
+      sessionStorage.retry = JSON.stringify({ ...retry, n: retry.n + 1 });
+      showConnectError(`Lost the connection. Trying again in ${wait} s…`);
+      state.retryTimer = setTimeout(() => connect(address), wait * 1000);
+    } else if ($('connect-error').textContent === 'Connecting…') {
+      showConnectError(isRoom(address) ? 'Could not reach the room server. Check your internet connection.'
+        : `Could not reach ${address}. Is the host's app open and Tailscale on?`);
+    }
   };
 }
 
+const resume = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+if (resume) { $('password').value = resume.password; connect(resume.address); }
+
 function handle(msg) {
   switch (msg.t) {
-    case 'error': return showConnectError(msg.msg);
+    case 'error': stopRetry(); return showConnectError(msg.msg);
     case 'welcome':
       state.joined = true;
       state.me = msg.id;
@@ -85,6 +115,9 @@ function handle(msg) {
       renderChannels();
       renderMessages();
       $('chat-input').focus();
+      if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
+      if (JSON.parse(sessionStorage.retry ?? '{}').voice) setTimeout(() => $('voice-channel').click()); // after the roster
+      stopRetry();
       return;
     case 'members':
       state.members = msg.members;

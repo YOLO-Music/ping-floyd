@@ -2,10 +2,11 @@
 // shortcut: mesh upload scales per viewer, switch to a LiveKit SFU past ~4 viewers.
 /* global mungeOpus */
 
-const ICE = [{ urls: 'stun:stun.l.google.com:19302' }]; // Tailscale IPs connect directly; STUN is a fallback
-
 const rtc = {
   myId: null,
+  // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
+  // Cloudflare STUN + TURN when it has TURN set up, for networks that block direct paths.
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
   sendSignal: () => {},        // (to, data) set by app.js
   onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
   onRemoteStreamEnded: () => {}, // (peerId, stream)
@@ -182,7 +183,7 @@ const rtc = {
   },
 
   createPeer(id) {
-    const pc = new RTCPeerConnection({ iceServers: ICE });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     // "Perfect negotiation": both sides may offer; the polite one yields on collision.
     const peer = { id, pc, polite: this.myId > id, makingOffer: false, ignoreOffer: false, micSender: null, shareSenders: [] };
     this.peers.set(id, peer);
