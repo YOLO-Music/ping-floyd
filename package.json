@@ -1,0 +1,73 @@
+{
+  "name": "ping-floyd",
+  "version": "0.1.0",
+  "description": "Small peer-to-peer voice, screen share and text chat",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist": "electron-builder",
+    "e2e": "node scripts/e2e.js"
+  },
+  "build": {
+    "appId": "app.pingfloyd.desktop",
+    "productName": "Ping Floyd",
+    "files": [
+      "main.js",
+      "preload.js",
+      "host.js",
+      "renderer/**"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Ping Floyd uses your microphone for voice chat.",
+        "NSAudioCaptureUsageDescription": "Ping Floyd captures system audio when you share your screen.",
+        "NSLocalNetworkUsageDescription": "Ping Floyd connects directly to your friends for voice and screen sharing."
+      }
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Network"
+    },
+    "artifactName": "PingFloyd-${version}-${os}-${arch}.${ext}"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "allowScripts": {
+    "electron-winstaller": false
+  }
+}

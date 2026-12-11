@@ -1,0 +1,120 @@
+// End-to-end check: starts two muted copies of the app with fake mic/camera, drives them over the
+// Chrome DevTools protocol, and checks host/join, chat, voice (stereo Opus), latency readout and screen share.
+// Usage: npm run e2e        (works on macOS, Windows, Linux; needs screen-capture permission for the share step)
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const WebSocket = require('ws');
+const electron = require('electron'); // path to the Electron binary
+
+const ROOT = path.join(__dirname, '..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const check = (name, ok, detail = '') => {
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+};
+
+function launch(port, extraArgs = []) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-'));
+  return spawn(electron, [ROOT, `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
+    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio', ...extraArgs], { stdio: 'ignore' });
+}
+
+async function page(port, tries = 60) {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const [t] = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      if (t?.webSocketDebuggerUrl) {
+        // rewrite the host so this also works through a forwarded port (e.g. a Docker container)
+        const ws = new WebSocket(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`));
+        await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+        let n = 0;
+        const pending = new Map();
+        ws.on('message', (raw) => { const m = JSON.parse(raw); pending.get(m.id)?.(m); });
+        return async (expr) => {
+          const id = ++n;
+          ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true } }));
+          const m = await new Promise((r) => pending.set(id, r));
+          if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description);
+          return m.result?.result?.value;
+        };
+      }
+    } catch {} // not up yet
+    await sleep(500);
+  }
+  throw new Error(`app on port ${port} did not start`);
+}
+
+// replaces the (silent) fake mic with a tone so the receiver can measure real audio
+const TONE = `const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination();
+  o.connect(d); o.start(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
+const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => {
+  if (r.type === 'inbound-rtp' && r.kind === '${kind}') out.push({ mid: r.mid, bytes: r.bytesReceived, energy: r.totalAudioEnergy, w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond });
+}); return out;`;
+const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
+
+module.exports = { launch, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
+if (require.main !== module) return;
+
+(async () => {
+  const procs = [launch(9401), launch(9402)];
+  try {
+    const A = await page(9401);
+    const B = await page(9402);
+    await sleep(1000);
+
+    await A(`$('name').value = 'alice'; $('password').value = 'pw'; $('host-btn').click();`);
+    await sleep(800);
+    await B(`$('name').value = 'bob'; $('password').value = 'pw'; $('address').value = '127.0.0.1'; $('connect-form').requestSubmit();`);
+    await sleep(800);
+    check('join with password', (await B(`return state.members.map((m) => m.name).join()`)) === 'alice,bob');
+
+    await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
+    await sleep(400);
+    check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
+
+    A(`$('voice-channel').click()`);
+    B(`$('voice-channel').click()`); // both at once: the case that used to hang
+    const t0 = Date.now();
+    while ((await A(STATE)) !== 'connected' && Date.now() - t0 < 15000) await sleep(100);
+    const ms = Date.now() - t0;
+    check('voice connects fast', ms < 3000, `${ms} ms`);
+
+    await A(`$('stereo').click();`);
+    await sleep(1000);
+    await A(TONE);
+    await sleep(2500);
+    const [audio] = await B(INBOUND('audio'));
+    check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
+    const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
+    check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
+    await sleep(2500);
+    check('latency readout shown', /\d+ ms/.test(await B(`return $('voice-members').textContent`)));
+
+    try {
+      const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
+      if (!src) throw new Error('no screen sources (screen-capture permission?)');
+      await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
+      await sleep(5000);
+      const [video] = await B(INBOUND('video'));
+      check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
+      await A(`rtc.stopShare()`);
+      await sleep(2500);
+      check('share tile removed after stop', (await B(`return document.querySelectorAll('.tile').length`)) === 0);
+    } catch (e) {
+      check('screen share', false, e.message);
+    }
+
+    await B(`$('leave-btn').click()`);
+    await sleep(800);
+    check('leave closes the call', (await A(`return rtc.peers.size`)) === 0);
+  } catch (e) {
+    check('run', false, e.message);
+  } finally {
+    procs.forEach((p) => p.kill());
+  }
+  console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
+  process.exit(failed ? 1 : 0);
+})();

@@ -1,0 +1,78 @@
+// Host relay: runs inside the hosting user's app. Passes WebRTC signaling between
+// peers and keeps the text chat. Voice/video never touch it (they go peer to peer).
+const fs = require('fs');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const CHANNELS = ['general', 'random'];
+const KEEP = 1000; // messages stored per channel
+const SEND = 200; // messages sent on join
+
+const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+
+function startHost({ port = 7777, password = '', dataFile }) {
+  let history = Object.fromEntries(CHANNELS.map((c) => [c, []]));
+  try {
+    history = { ...history, ...JSON.parse(fs.readFileSync(dataFile, 'utf8')) };
+  } catch {} // no history yet
+  const save = () => {
+    // shortcut: rewrites the whole file per message, fine for a few friends; move to sqlite if it gets busy
+    try { fs.writeFileSync(dataFile, JSON.stringify(history)); } catch (e) { console.error('chat save failed', e); }
+  };
+
+  const wss = new WebSocketServer({ port, maxPayload: 256 * 1024 });
+  const members = new Map(); // id -> { ws, name, voice }
+  let nextId = 1;
+
+  const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
+  const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
+  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice }));
+  const pushRoster = () => broadcast({ t: 'members', members: roster() });
+
+  wss.on('connection', (ws) => {
+    let id = null;
+    ws.on('message', (raw) => {
+      let msg;
+      try { msg = JSON.parse(raw); } catch { return; }
+      if (!msg || typeof msg !== 'object') return;
+
+      if (id === null) {
+        if (msg.t !== 'join') return;
+        if (!crypto.timingSafeEqual(hash(msg.password ?? ''), hash(password))) {
+          send(ws, { t: 'error', msg: 'Wrong password' });
+          return ws.close();
+        }
+        id = nextId++;
+        members.set(id, { ws, name: String(msg.name || 'anon').slice(0, 32), voice: false });
+        send(ws, {
+          t: 'welcome', id, channels: CHANNELS,
+          history: Object.fromEntries(CHANNELS.map((c) => [c, history[c].slice(-SEND)])),
+        });
+        return pushRoster();
+      }
+
+      const me = members.get(id);
+      if (msg.t === 'chat' && CHANNELS.includes(msg.channel) && typeof msg.text === 'string' && msg.text.trim()) {
+        const entry = { channel: msg.channel, from: id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now() };
+        history[msg.channel] = [...history[msg.channel], entry].slice(-KEEP);
+        save();
+        broadcast({ t: 'chat', msg: entry });
+      } else if (msg.t === 'voice') {
+        me.voice = !!msg.joined;
+        pushRoster();
+      } else if (msg.t === 'signal' && members.has(msg.to)) {
+        send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
+      }
+    });
+    ws.on('close', () => {
+      if (id !== null && members.delete(id)) pushRoster();
+    });
+  });
+
+  return {
+    ready: new Promise((res, rej) => { wss.once('listening', res); wss.once('error', rej); }),
+    close: () => new Promise((res) => { members.forEach((m) => m.ws.terminate()); wss.close(res); }),
+  };
+}
+
+module.exports = { startHost, CHANNELS };

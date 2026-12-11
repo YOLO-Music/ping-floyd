@@ -1,0 +1,491 @@
+/* global rtc */
+const $ = (id) => document.getElementById(id);
+const PORT = 7777;
+
+const state = {
+  ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
+  members: [], inVoice: false, muted: false, deafened: false,
+  speaking: new Set(),
+  latency: new Map(), // peerId -> one-way ms
+  media: new Map(), // streamId -> { el, peerId, stopLevel }
+  stopMicLevel: null,
+};
+
+const send = (msg) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(msg));
+const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? 'someone';
+
+// ---------- connect ----------
+$('name').value = localStorage.name ?? '';
+$('address').value = localStorage.address ?? '';
+
+$('connect-form').onsubmit = (e) => {
+  e.preventDefault();
+  const address = $('address').value.trim();
+  if (!address) return showConnectError('Enter the host\'s address, or host a server yourself.');
+  connect(address);
+};
+
+$('host-btn').onclick = async () => {
+  if (!$('name').reportValidity()) return;
+  try {
+    const { ips } = await window.pingFloyd.startHost($('password').value);
+    $('host-ip').textContent = ips[0] ?? 'no network found';
+    $('host-info').hidden = false;
+    connect('127.0.0.1');
+  } catch (e) {
+    showConnectError(e.message);
+  }
+};
+$('copy-ip').onclick = () => navigator.clipboard.writeText($('host-ip').textContent);
+
+function showConnectError(msg) { $('connect-error').textContent = msg; }
+
+function connect(address) {
+  localStorage.name = $('name').value.trim();
+  if (address !== '127.0.0.1') localStorage.address = address;
+  showConnectError('Connecting…');
+  const url = address.includes(':') ? `ws://${address}` : `ws://${address}:${PORT}`;
+  const ws = new WebSocket(url);
+  state.ws = ws;
+  ws.onopen = () => send({ t: 'join', name: $('name').value.trim(), password: $('password').value });
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+  ws.onclose = () => {
+    if (state.joined) { alert('Disconnected from the host.'); location.reload(); }
+    else if ($('connect-error').textContent === 'Connecting…') showConnectError(`Could not reach ${address}. Is the host's app open and Tailscale on?`);
+  };
+}
+
+function handle(msg) {
+  switch (msg.t) {
+    case 'error': return showConnectError(msg.msg);
+    case 'welcome':
+      state.joined = true;
+      state.me = msg.id;
+      rtc.myId = msg.id;
+      state.channels = msg.channels;
+      state.history = msg.history;
+      $('connect').hidden = true;
+      $('app').hidden = false;
+      $('me-name').textContent = $('name').value.trim();
+      renderChannels();
+      renderMessages();
+      $('chat-input').focus();
+      return;
+    case 'members':
+      state.members = msg.members;
+      renderMembers();
+      renderVoice();
+      if (state.inVoice) rtc.syncPeers(msg.members.filter((m) => m.voice).map((m) => m.id));
+      return;
+    case 'chat':
+      state.history[msg.msg.channel].push(msg.msg);
+      if (msg.msg.channel === state.channel) appendMessage(msg.msg);
+      return;
+    case 'signal':
+      return rtc.handleSignal(msg.from, msg.data);
+  }
+}
+
+rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
+
+// ---------- text chat ----------
+function renderChannels() {
+  $('channels').replaceChildren(...state.channels.map((c) => {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className = 'channel';
+    b.textContent = `# ${c}`;
+    b.setAttribute('aria-current', c === state.channel);
+    b.onclick = () => { state.channel = c; renderChannels(); renderMessages(); };
+    li.append(b);
+    return li;
+  }));
+  $('channel-title').textContent = `# ${state.channel}`;
+  $('chat-input').placeholder = `Message #${state.channel}`;
+}
+
+function renderMessages() {
+  $('messages').replaceChildren();
+  state.history[state.channel].forEach(appendMessage);
+}
+
+function appendMessage(m) {
+  const box = $('messages');
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const li = document.createElement('li');
+  const who = document.createElement('strong');
+  who.textContent = m.name;
+  const time = document.createElement('time');
+  time.textContent = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const text = document.createElement('p');
+  text.textContent = m.text; // never innerHTML: text comes from other people
+  li.append(who, time, text);
+  box.append(li);
+  if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+}
+
+$('chat-form').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('chat-input').value;
+  if (!text.trim()) return;
+  send({ t: 'chat', channel: state.channel, text });
+  $('chat-input').value = '';
+};
+
+// ---------- members ----------
+function renderMembers() {
+  $('members').replaceChildren(...state.members.map((m) => {
+    const li = document.createElement('li');
+    li.textContent = m.name + (m.id === state.me ? ' (you)' : '') + (m.voice ? ' 🔊' : '');
+    return li;
+  }));
+}
+
+function renderVoice() {
+  $('voice-members').replaceChildren(...state.members.filter((m) => m.voice).map((m) => {
+    const li = document.createElement('li');
+    li.textContent = m.name;
+    const ms = state.latency.get(m.id);
+    if (ms != null) {
+      const tag = document.createElement('span');
+      tag.className = 'latency';
+      tag.textContent = `${ms} ms`;
+      tag.title = 'Estimated one-way delay from them to you (network + buffer)';
+      li.append(tag);
+    }
+    li.classList.toggle('speaking', state.speaking.has(m.id));
+    return li;
+  }));
+}
+
+// ---------- voice ----------
+let actx;
+function watchLevel(stream, id) {
+  actx ??= new AudioContext();
+  const analyser = actx.createAnalyser();
+  analyser.fftSize = 512;
+  const src = actx.createMediaStreamSource(stream);
+  src.connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize);
+  const timer = setInterval(() => {
+    analyser.getByteTimeDomainData(buf);
+    let peak = 0;
+    for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+    const on = peak > 8; // about -24 dBFS
+    if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); renderVoice(); }
+  }, 100);
+  return () => { clearInterval(timer); src.disconnect(); state.speaking.delete(id); renderVoice(); };
+}
+
+$('voice-channel').onclick = async () => {
+  if (state.inVoice) return;
+  try {
+    const mic = await rtc.startMic();
+    state.stopMicLevel = watchLevel(mic, state.me);
+  } catch (e) {
+    return alert(`Could not use your microphone: ${e.message}`);
+  }
+  state.inVoice = true;
+  $('voice-bar').hidden = false;
+  send({ t: 'voice', joined: true });
+};
+
+$('leave-btn').onclick = () => {
+  rtc.leave();
+  state.stopMicLevel?.();
+  state.inVoice = false;
+  $('voice-bar').hidden = true;
+  send({ t: 'voice', joined: false });
+};
+
+function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }
+function applyMicState() {
+  rtc.setMicOn(!state.muted && !state.deafened);
+  setPressed($('mute-btn'), state.muted || state.deafened);
+  setPressed($('deafen-btn'), state.deafened);
+  setPressed($('master-mute'), state.muted || state.deafened);
+  state.media.forEach(({ el }) => { if (!el.dataset.local) el.muted = state.deafened; });
+}
+$('mute-btn').onclick = () => { state.muted = !state.muted; applyMicState(); };
+$('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); };
+
+async function swapMic(change) {
+  try {
+    const mic = await change();
+    if (mic) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); }
+  } catch (err) {
+    alert(`Could not switch microphone: ${err.message}`);
+  }
+}
+$('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
+
+// ---------- mixer ----------
+// Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input
+// sends a DAW mix; as the output it lets a DAW record friends.
+try {
+  const saved = JSON.parse(localStorage.inputs ?? 'null');
+  if (Array.isArray(saved) && saved.length) {
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted }));
+  }
+} catch {} // bad saved value: keep the default input
+const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
+state.outputId = localStorage.outputId ?? '';
+state.devices = [];
+
+async function fillDevices() {
+  state.devices = await navigator.mediaDevices.enumerateDevices();
+  $('output-device').replaceChildren(...state.devices.filter((d) => d.kind === 'audiooutput')
+    .map((d) => new Option(d.label || 'Unnamed device', d.deviceId, false, d.deviceId === state.outputId)));
+  renderMixer();
+}
+navigator.mediaDevices.ondevicechange = fillDevices;
+const routeOutput = (el) => state.outputId && el.setSinkId(state.outputId).catch((e) => console.warn('setSinkId', e));
+
+function changeInputs(edit) {
+  edit();
+  if (rtc.inputs.length === 1) Object.assign(rtc.inputs[0], { gain: 1, muted: false }); // a lone input is sent as-is
+  saveInputs();
+  renderMixer();
+  swapMic(() => rtc.restartMic()).then(renderMixer);
+}
+
+const toDb = (gain) => (gain <= 0.001 ? -60 : 20 * Math.log10(gain));
+const fromDb = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
+const dbText = (db) => (db <= -60 ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`);
+const shortLabel = (label) => label.replace(/^Default - /, '').replace(/\s*\((Built-in|Virtual|Bluetooth|Aggregate)\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, '');
+
+let meters = []; // [{ el, analyser }] while the mixer is open
+let streamTaps = []; // analysers we made on whole streams, disconnected on re-render
+
+function tap(stream) {
+  actx ??= new AudioContext();
+  const analyser = new AnalyserNode(actx, { fftSize: 512 });
+  const src = actx.createMediaStreamSource(stream);
+  src.connect(analyser);
+  streamTaps.push(src);
+  return analyser;
+}
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function renderMixer() {
+  if (!$('mixer').open) return;
+  streamTaps.forEach((s) => s.disconnect());
+  streamTaps = [];
+  meters = [];
+  const mics = state.devices.filter((d) => d.kind === 'audioinput');
+  const mixing = rtc.inputs.length > 1;
+
+  const strips = rtc.inputs.map((input, i) => {
+    const n = i + 1;
+    const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
+    const analyser = mixing ? rtc.mixParts[i]?.meter : rtc.mic && tap(rtc.mic);
+    if (analyser) meters.push({ el: meter, analyser });
+
+    const body = el('div', { className: 'strip-body' }, meter);
+    let readout = null;
+    if (mixing) {
+      const db = toDb(input.gain);
+      readout = el('output', { className: 'db', value: dbText(db) });
+      const fader = el('input', { type: 'range', className: 'fader', min: -60, max: 6, step: 0.5, value: db, ariaLabel: `Input ${n} level` });
+      fader.oninput = () => {
+        rtc.setGain(i, fromDb(+fader.value));
+        readout.value = dbText(+fader.value);
+        saveInputs();
+      };
+      fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
+      body.append(el('div', { className: 'fader-slot' }, fader));
+    } else {
+      body.append(el('p', { className: 'direct', textContent: 'Sent direct, no mixing delay. Add an input to mix.' }));
+    }
+
+    const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` });
+    if (mixing) {
+      const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: 'Remove input' });
+      rm.onclick = () => changeInputs(() => rtc.inputs.splice(i, 1));
+      strip.append(rm);
+    }
+    strip.append(body);
+    if (readout) strip.append(readout);
+    if (mixing) {
+      const mute = el('button', { className: 'lamp mute', textContent: 'Mute' });
+      mute.setAttribute('aria-pressed', input.muted);
+      mute.onclick = () => {
+        rtc.setInputMuted(i, !input.muted);
+        mute.setAttribute('aria-pressed', input.muted);
+        saveInputs();
+      };
+      strip.append(mute);
+    }
+    // the console tape doubles as the device picker
+    const tape = el('select', { className: 'tape', ariaLabel: `Input ${n} device`, title: 'Choose the device for this input' });
+    tape.append(...mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === input.id)));
+    tape.onchange = () => changeInputs(() => { input.id = tape.value; });
+    strip.append(tape);
+    return strip;
+  });
+
+  const add = el('button', { className: 'strip add', ariaLabel: 'Add an input to the mix' }, el('span', { textContent: '+' }), 'Add input');
+  add.onclick = () => changeInputs(() => {
+    const unused = mics.find((d) => d.deviceId !== 'default' && !rtc.inputs.some((x) => x.id === d.deviceId));
+    rtc.inputs.push({ id: unused?.deviceId ?? '', gain: 1, muted: false });
+  });
+  $('strips').replaceChildren(...strips, add);
+
+  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
+  $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
+  $('stereo').checked = rtc.stereo;
+}
+
+const meterBuf = new Float32Array(512);
+function drawMeters() {
+  if (!$('mixer').open) return;
+  for (const m of meters) {
+    m.analyser.getFloatTimeDomainData(meterBuf);
+    let peak = 0;
+    for (const v of meterBuf) peak = Math.max(peak, Math.abs(v));
+    const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
+    m.shown = Math.max(level, (m.shown ?? 0) - 0.025); // fast attack, slow fall, like a real meter
+    m.el.style.setProperty('--level', m.shown.toFixed(3));
+  }
+  requestAnimationFrame(drawMeters);
+}
+
+$('mixer-btn').onclick = async () => {
+  $('mixer').showModal();
+  await fillDevices(); // renders the mixer
+  requestAnimationFrame(drawMeters);
+};
+$('mixer-close').onclick = () => $('mixer').close();
+$('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; };
+$('master-mute').onclick = () => { state.muted = !state.muted; applyMicState(); };
+
+$('output-device').onchange = (e) => {
+  state.outputId = localStorage.outputId = e.target.value;
+  state.media.forEach(({ el }) => routeOutput(el));
+};
+
+// ---------- remote media ----------
+rtc.onRemoteStream = (peerId, stream) => {
+  const existing = state.media.get(stream.id);
+  const hasVideo = stream.getVideoTracks().length > 0;
+  if (existing && (existing.el.tagName === 'VIDEO' || !hasVideo)) return;
+  if (existing) removeMedia(stream.id); // an audio-only stream gained video: show it as a tile
+
+  if (hasVideo) {
+    addTile(stream.id, stream, `${nameOf(peerId)}'s screen`, peerId);
+  } else {
+    const el = document.createElement('audio');
+    el.autoplay = true;
+    el.srcObject = stream;
+    el.muted = state.deafened;
+    routeOutput(el);
+    $('audio-sink').append(el);
+    state.media.set(stream.id, { el, peerId, stopLevel: watchLevel(stream, peerId) });
+  }
+};
+rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
+rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
+
+function addTile(key, stream, label, peerId, local = false) {
+  const tile = document.createElement('figure');
+  tile.className = 'tile';
+  const video = document.createElement('video');
+  video.autoplay = true;
+  video.playsInline = true;
+  video.srcObject = stream;
+  video.muted = local || state.deafened; // never play our own shared audio back to us
+  if (!local) routeOutput(video);
+  if (local) video.dataset.local = '1';
+  video.title = 'Click for full screen';
+  video.onclick = () => video.requestFullscreen();
+  const cap = document.createElement('figcaption');
+  cap.textContent = label;
+  tile.append(video, cap);
+  $('stage').append(tile);
+  $('stage').hidden = false;
+  state.media.set(key, { el: video, tile, peerId });
+}
+
+function removeMedia(key) {
+  const m = state.media.get(key);
+  if (!m) return;
+  m.stopLevel?.();
+  m.el.srcObject = null;
+  (m.tile ?? m.el).remove();
+  state.media.delete(key);
+  $('stage').hidden = !$('stage').children.length;
+}
+
+// ---------- screen share ----------
+let selectedSource = null;
+
+$('share-btn').onclick = async () => {
+  if (rtc.share) return rtc.stopShare();
+  selectedSource = null;
+  $('share-start').disabled = true;
+  $('share-error').textContent = '';
+  $('sources').replaceChildren();
+  $('share-dialog').showModal();
+  try {
+    const sources = await window.pingFloyd.listSources();
+    if (!sources.length) {
+      $('share-error').textContent = 'No screens or windows to share. If a system picker opened, choose a screen there. On macOS, allow Screen Recording for Ping Floyd in System Settings.';
+    }
+    $('sources').replaceChildren(...sources.map((s) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'source';
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', 'false');
+      const img = document.createElement('img');
+      img.src = s.thumb;
+      img.alt = '';
+      const span = document.createElement('span');
+      span.textContent = s.name;
+      b.append(img, span);
+      b.onclick = () => {
+        selectedSource = { id: s.id, name: s.name };
+        $('sources').querySelectorAll('.source').forEach((x) => x.setAttribute('aria-selected', x === b));
+        $('share-start').disabled = false;
+      };
+      return b;
+    }));
+  } catch (e) {
+    $('share-error').textContent = `Could not list screens: ${e.message}. On macOS, allow Screen Recording in System Settings.`;
+  }
+};
+
+$('share-start').onclick = async () => {
+  try {
+    const stream = await rtc.startShare(selectedSource, {
+      height: Number($('res').value) || null,
+      fps: Number($('fps').value),
+      motion: $('optimize').value === 'motion',
+    });
+    addTile('local-share', stream, 'Your screen', state.me, true);
+    $('share-btn').textContent = 'Stop sharing';
+    $('share-dialog').close();
+  } catch (e) {
+    $('share-error').textContent = `Could not start sharing: ${e.message}`;
+  }
+};
+
+rtc.onShareEnded = () => {
+  removeMedia('local-share');
+  $('share-btn').textContent = 'Share screen';
+};
+
+setInterval(async () => {
+  if (!state.inVoice) return state.latency.clear();
+  for (const [id, peer] of rtc.peers) {
+    const ms = await rtc.latency(peer).catch(() => null);
+    if (ms != null) state.latency.set(id, ms);
+  }
+  for (const id of state.latency.keys()) if (!rtc.peers.has(id)) state.latency.delete(id);
+  renderVoice();
+}, 2000);

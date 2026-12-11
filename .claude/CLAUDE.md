@@ -1,0 +1,84 @@
+# Ping Floyd: project context for Claude
+
+A small Discord-style desktop app for a handful of friends (musicians). It has peer-to-peer voice, screen/app share, an input mixer and text chat. It runs on Mac, Windows and Linux from one Electron codebase. It started on a Mac; the owner may continue on a Windows PC, so this file is the handoff. The detailed history of what was measured and why is in `.claude/notes/history.md`. Read it before changing networking or audio code.
+
+## What the owner wants
+- High-quality voice, with an optional stereo/music mode. Low latency matters: they play guitar.
+- Share a screen or a single app, with resolution/framerate options and the app's sound.
+- Basic text channels.
+- **No servers or hosting yet.** One friend clicks "Host" in the app, and the others join over **Tailscale**.
+- A simple install for friends: one installer per OS.
+- Prefer the `gh` CLI for GitHub work. Repo: https://github.com/awgibson/ping-floyd (private).
+
+## Architecture (read these files first)
+| File | Role |
+|---|---|
+| `main.js` | Electron main. Screen-share handler (`setDisplayMediaRequestHandler`: the picked source plus `audio: 'loopback'` on Win/mac; Linux is video only). IPC `list-sources`, `pick-source`, `start-host`. Asks for mic access on mac. |
+| `preload.js` | Exposes `window.pingFloyd.{listSources, pickSource, startHost}`. Nothing else. |
+| `host.js` | `ws` relay on port **7777**, run inside the hosting user's app. Password check, roster, WebRTC signaling relay, chat history (`chat.json` in userData). Media never goes through it. |
+| `renderer/rtc.js` | WebRTC mesh: one `RTCPeerConnection` per voice member. Mic/mixer, screen share, bitrate tuning, latency estimate, watchdog. |
+| `renderer/sdp.js` | `mungeOpus`: stereo=1, 510 kbps, FEC, `a=ptime:10` on **every** Opus line of the remote SDP. |
+| `renderer/app.js` | UI: connect screen, chat, members, voice controls, the mixer dialog (console strips with meters), share picker, remote media tiles. |
+| `renderer/index.html`, `style.css` | Plain HTML/CSS. No framework or bundler. Discord-like dark theme; the mixer is styled as a hardware console with "console tape" device pickers. |
+| `host.test.js` | `npm test`: relay/password/history test and SDP munge test. |
+| `scripts/e2e.js` | `npm run e2e`: launches 2 **muted** app copies with fake devices and drives them over CDP. Checks join, chat, voice connect time, audio energy, stereo fmtp, latency readout, screen share, leave. |
+| `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call-test.js`). |
+
+## Key rules (each was learned the hard way; see history.md)
+- **Only the lower member id starts a call** (`syncPeers` creates peers only for `id > myId`). The other side creates its end when the offer arrives (`handleSignal`). When both sides started at once, the yielding side sometimes never gathered ICE candidates on a fresh launch, and the call hung. Don't "simplify" this back.
+- **Watchdog:** if a call isn't `connected` in 10 s, the starter calls `resetPeer` (sends `{reset}`, rebuilds); the other side just closes and waits. `restartIce()` can't revive an end with zero candidates.
+- **SDP munge must touch every Opus `a=fmtp` line.** Mic and share audio are BUNDLEd, and mismatched params fail negotiation with "BUNDLE codec collision".
+- **Screen share uses `degradationPreference: 'maintain-resolution'`.** Other modes started at ~417×269 and climbed back very slowly. Keep VP8 (the default). Preferring H.264 made VideoToolbox stall for ~7 s and then fall back to software.
+- **Mixer:** one input is sent **direct** (no Web Audio, no added delay). Two or more are summed in Web Audio (`GainNode` per input, then `MediaStreamDestination`, stereo) with a post-fader `AnalyserNode` per strip for the meters.
+- **macOS needs** `NSMicrophoneUsageDescription`, `NSAudioCaptureUsageDescription` (without it, shared system audio is silently a dead track) and `NSLocalNetworkUsageDescription` in Info.plist (set in `package.json` → `build.mac.extendInfo`).
+- **Test copies must run with `--mute-audio`.** An unmuted test copy once blasted a test tone through the owner's speakers. `scripts/e2e.js` already does this. Keep it that way for anything you launch.
+- Render untrusted text (chat, names) with `textContent`, never `innerHTML`.
+
+## Commands
+```sh
+npm install
+npm start          # run the app (start twice to test both sides on one machine)
+npm test           # unit tests
+npm run e2e        # two muted copies, full call check (screen share needs screen-capture permission)
+npm run dist       # installers into dist/: mac dmg (arm64 + x64), win exe (x64), linux AppImage (x86_64)
+```
+Artifacts are named `PingFloyd-<version>-<os>-<arch>.<ext>`. Builds are unsigned, so Gatekeeper and SmartScreen warn; the README explains how to get past that.
+
+## On Windows (if you're continuing there)
+- Install Node 22+ and git, then `npm install`. Electron downloads its binary on first `npm start`. npm 11 may list blocked install scripts: `electron-winstaller` is intentionally denied (we build NSIS, not Squirrel).
+- `npm run dist` on Windows builds the `.exe` natively. Building it from the Mac also worked, but it was never run on Windows.
+- Expect a Windows Firewall prompt the first time someone clicks **Host** (port 7777). Allow private networks.
+- Shared app/system audio uses WASAPI loopback (`audio: 'loopback'`). This is expected to work on Windows but has **not been verified**.
+- `npm run e2e` should work as is. On Windows the Electron binary path comes from `require('electron')`.
+- The Linux docker test needs Docker Desktop. The `.sh` scripts need Git Bash or WSL.
+
+## Status (as of 2026-12-11)
+Verified on macOS (Apple Silicon), by measurement:
+- Chat, password, and history surviving a host restart.
+- Voice connects in ~0.2–0.5 s, including both joining at once on a fresh launch.
+- Stereo Opus at 510 kbps with 10 ms packets (~100 pkt/s).
+- Real built-in mic audio arrives at the other side.
+- Latency readout: ~31 ms floor on one machine.
+- Shared system audio arrives (packaged app).
+- Screen share at 1670×1078, ~58 fps.
+- Input mixer: summing, faders, per-input mute, stereo, removal; output device routing (VB-Cable).
+- First launch of the packaged app.
+
+Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta):
+- The AppImage installs and runs.
+- A Mac ↔ Linux call: chat both ways, voice both ways.
+- Linux → Mac screen share (1920×1080), Mac → Linux screen share.
+
+**Not verified yet:**
+- The app actually running on Windows.
+- A call over real Tailscale between two homes.
+- The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
+- Windows loopback audio.
+- Linux on a real Wayland desktop (the PipeWire portal picker).
+
+## Backlog / ideas discussed (not started)
+- GitHub Actions: build and run `npm run e2e` on windows-latest / ubuntu-latest, and publish installers. The owner was offered this; the repo exists now.
+- Code signing (removes OS warnings). TURN server and standalone `host.js` on a VPS to drop the Tailscale requirement. LiveKit SFU past ~4 viewers (mesh upload scales per viewer).
+- Jamming: WebRTC voice can't get under ~25 ms one-way (jitter buffer, packetization). For playing in time, the recommendation is SonoBus/JackTrip/Jamulus alongside the app. A friend suggested delaying everyone to the longest path. That's possible via `RTCRtpReceiver.jitterBufferTarget`, but it only aligns remote players with each other and doesn't remove lag; NINJAM-style one-bar delay is the musical version.
+- Per-user volume, push-to-talk, reconnect after host restart, Linux shared audio.
+- Name: "Ping Floyd" parodies a band name. Fine privately; rename before any public release.

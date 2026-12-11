@@ -1,0 +1,94 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const WebSocket = require('ws');
+const { startHost } = require('./host');
+const { mungeOpus } = require('./renderer/sdp');
+
+const PORT = 17777;
+const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+
+// Opens a client and returns { ws, next(type) } where next resolves with the next message of that type.
+function client() {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
+  const inbox = [];
+  const waiters = [];
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(raw);
+    const i = waiters.findIndex((w) => w.t === msg.t);
+    if (i >= 0) waiters.splice(i, 1)[0].res(msg); else inbox.push(msg);
+  });
+  const next = (t) => {
+    const i = inbox.findIndex((m) => m.t === t);
+    if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
+    return new Promise((res) => waiters.push({ t, res }));
+  };
+  const opened = new Promise((res) => ws.once('open', res));
+  const join = async (name, password) => { await opened; ws.send(JSON.stringify({ t: 'join', name, password })); };
+  return { ws, next, join, send: (m) => ws.send(JSON.stringify(m)) };
+}
+
+test('join, password, signaling relay, chat history', async () => {
+  let host = startHost({ port: PORT, password: 'pw', dataFile });
+  await host.ready;
+
+  const bad = client();
+  await bad.join('mallory', 'nope');
+  assert.equal((await bad.next('error')).msg, 'Wrong password');
+
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.notEqual(wa.id, wb.id);
+
+  // signal goes only to its target, tagged with the sender
+  a.send({ t: 'signal', to: wb.id, data: { description: 'offer' } });
+  const sig = await b.next('signal');
+  assert.deepEqual(sig, { t: 'signal', from: wa.id, data: { description: 'offer' } });
+
+  a.send({ t: 'chat', channel: 'general', text: 'hello' });
+  a.send({ t: 'chat', channel: 'nope', text: 'dropped' });
+  assert.equal((await b.next('chat')).msg.text, 'hello');
+
+  a.ws.close(); b.ws.close();
+  await host.close();
+
+  // history survives a host restart
+  host = startHost({ port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual(wc.history.general.map((m) => m.text), ['hello']);
+  assert.deepEqual(wc.history.random, []);
+  c.ws.close();
+  await host.close();
+});
+
+test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently', () => {
+  const sdp = [
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111 63',
+    'a=rtpmap:111 opus/48000/2',
+    'a=fmtp:111 minptime=10;useinbandfec=1',
+    'a=rtpmap:63 red/48000/2',
+    'a=fmtp:63 111/111',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+    'a=rtpmap:111 opus/48000/2',
+    'a=fmtp:111 minptime=10;useinbandfec=1',
+    'a=ptime:20',
+    '',
+  ].join('\r\n');
+  const once = mungeOpus(sdp);
+  assert.match(once, /a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/);
+  // both audio sections (mic + shared audio) get identical params, or bundled negotiation fails
+  assert.equal(once.match(/stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/g).length, 2);
+  assert.equal(once.match(/a=ptime/g).length, 2);
+  assert.match(once, /a=fmtp:63 111\/111\r\n/);
+  assert.equal(mungeOpus(once), once);
+  assert.equal(mungeOpus('v=0\r\n'), 'v=0\r\n');
+});

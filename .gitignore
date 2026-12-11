@@ -1,0 +1,3 @@
+node_modules/
+dist/
+scripts/linux-docker/app.AppImage

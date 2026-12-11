@@ -1,0 +1,45 @@
+# History: decisions, measurements, bugs found
+
+This is a chronological log of how the app got to where it is. Each entry says what was measured and why the code is the way it is. Dates are 2026-12-11 unless noted.
+
+## Stack choice
+- **Electron**, not Tauri. Tauri uses the system webview, and WKWebView/WebKitGTK have weak `getDisplayMedia` and screen-capture support. Electron's built-in Chromium WebRTC gives Opus, VP8/VP9/H264 and desktop capture on all three OSes.
+- **"Electron = high latency because of layers"** (raised by a friend). Audio never passes through JS. WebRTC's native audio engine talks to CoreAudio/WASAPI directly. The latency comes from WebRTC's design for talking (adaptive jitter buffer, packetization), not from Electron.
+- **Peer to peer over Tailscale** was the owner's choice. There's no hosting, port forwarding or TURN. Tailscale IPs are directly reachable, and a Google STUN server is included as a harmless fallback.
+
+## Measurements
+All of these come from two app copies on one Mac, driven over CDP, unless noted.
+- **Voice connect time:** ~0.2–0.6 s.
+- **Latency readout floor:** 31 ms (network ~0 plus jitter buffer ~20 ms plus a 10 ms packet). Over the internet, add half the ping.
+- **10 ms Opus packets:** the sender went from ~50 to ~100 packets/s after adding `a=ptime:10` to the remote SDP.
+- **Stereo:** the outbound Opus fmtp shows `stereo=1;sprop-stereo=1;maxaveragebitrate=510000`. Stereo-mode mic `getSettings()` gives channelCount 2, 48 kHz, all processing off.
+- **Fake mic:** Chromium's fake mic is nearly silent (peak 0.004). Tests inject a 440 Hz oscillator via `replaceTrack` to measure real audio flow.
+
+### Screen share
+- First version: software VP8 at `maintain-framerate` showed **417×269** at 55 fps. The limiter was "bandwidth": the low starting bandwidth estimate picked a small resolution, and scaling back up was very slow.
+- Preferring H.264: VideoToolbox (the Mac's hardware encoder) produced **no frames for ~7 s**, then fell back to OpenH264 at 1251×807. Reverted.
+- `balanced`: same as `maintain-framerate`, 417×269. **`maintain-resolution`: 1670×1078 at ~45–58 fps.** Adopted.
+
+## Bugs found by testing, and fixes
+1. **BUNDLE codec collision.** The munge only edited the first Opus fmtp. Once shared audio added a second audio m-line, `setRemoteDescription` failed and the call never connected. Fix: a global regex, so every Opus line gets identical params. A unit test covers two audio sections.
+2. **Input device switch ignored.** `deviceId: {ideal}` lost to the `channelCount` preference. Fix: `{exact}` plus a fallback to the default device on `OverconstrainedError` (unplugged device).
+3. **First call after launch hung (about half the time).** Symptom: the polite side's peer connection stayed in `gathering` with **0 local candidates** forever; `restartIce()` didn't help; new connections in the same process gathered fine. First blamed on the macOS Local Network permission (the prompt shows on first launch), but it reproduced in dev builds too. The trigger was both sides creating offers at once (perfect-negotiation glare) on a fresh process: the rolled-back side never gathered. Fix: **only the lower id starts a call**, plus a 10 s watchdog that rebuilds both ends from the starter side. Result: 4 of 4 fresh launches connected in ~0.5 s; 6 of 6 simultaneous rejoins in 0.2–0.4 s; a forced reset reconnects in 0.1 s.
+4. **Shared system audio was a dead track in dev.** That's expected: the dev Electron binary lacks `NSAudioCaptureUsageDescription`. The packaged app has it, and shared audio arrived with rising energy when a system sound played.
+5. **Mixer dialog horizontal scrollbar.** The hidden stereo checkbox inherited the global `input { width: 100% }` and wasn't anchored. Fix: `.lamp { position: relative }` plus an inset input.
+6. **Empty share-source list crashed `startShare`.** Seen in the x86_64 Linux container. Fix: the share dialog now explains instead.
+
+## Linux test notes (scripts/linux-docker)
+- Docker ran through Colima on the Mac (`brew install colima docker`; `colima start --vm-type vz --vz-rosetta`). Stop it with `colima stop`.
+- **x86_64 AppImage under Rosetta:** binfmt doesn't match the AppImage magic in ELF bytes 8–10. `run.sh` blanks them in the container copy. The app runs, but X11 screen capture fails ("Failed to initialize pixel buffer": shared memory under emulation), so the share-source list is empty. That's an emulation artifact.
+- **arm64 AppImage natively:** screen capture works (only "Entire screen", since there's no window manager to list windows). The arm64 AppImage launcher needs `libz.so` (`zlib1g-dev`).
+- **Cross-platform call, Mac host ↔ Linux:**
+  - chat both ways
+  - voice both ways, energy ~3, connected in 0.2 s
+  - latency readout ~49 ms through the VM network
+  - Linux → Mac share at 1920×1080
+  - Mac → Linux share at 1280×720
+
+## Owner feedback to remember
+- Keep test audio muted. An unmuted test copy played a loud tone through their speakers.
+- They wanted a mixer for multiple inputs (mic + guitar interface + DAW via virtual cable) that looks good. Done as a console-style dialog.
+- The name went Huddle → (Lag Zeppelin) → **Ping Floyd**. They like funny puns.
