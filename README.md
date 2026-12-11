@@ -13,7 +13,7 @@ Small peer-to-peer voice, screen share and text chat for a few friends. Voice an
 
 ## Hosting
 
-Click **Host a server on this computer** with a password filled in. The sidebar shows the IP to give friends. Your app has to stay open while people are connected. Chat history is saved on your computer.
+Fill in a room password (required) and click **Host a server on this computer**. The sidebar shows the IP to give friends. Your app has to stay open while people are connected. Chat history is saved on your computer.
 
 ## Using it
 
@@ -44,7 +44,7 @@ npm run e2e      # two muted copies make a full call: chat, voice, stereo, scree
 npm run dist     # builds Mac dmgs, Windows exe and Linux AppImage into dist/
 ```
 
-To test the Linux build in Docker and call it from this machine: run `scripts/linux-docker/start.sh` and then `node scripts/linux-docker/call-test.js`.
+To test the Linux build in Docker and call it from this machine: run `scripts/linux-docker/start.sh` and then `node scripts/linux-docker/call.js`.
 
 Context for continuing with Claude Code, on any machine, is in `.claude/CLAUDE.md` and `.claude/notes/history.md`.
 

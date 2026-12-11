@@ -18,8 +18,16 @@ const check = (name, ok, detail = '') => {
 
 function launch(port, extraArgs = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-'));
-  return spawn(electron, [ROOT, `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
+  const proc = spawn(electron, [ROOT, `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio', ...extraArgs], { stdio: 'ignore' });
+  proc.dir = dir;
+  return proc;
+}
+
+// Quit a launched copy and delete its temporary profile (wait for exit: Windows won't delete files in use).
+async function stop(proc) {
+  if (proc.exitCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); });
+  fs.rmSync(proc.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 async function page(port, tries = 60) {
@@ -55,7 +63,7 @@ const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (
 }); return out;`;
 const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
 
-module.exports = { launch, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
+module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
 if (require.main !== module) return;
 
 (async () => {
@@ -113,7 +121,7 @@ if (require.main !== module) return;
   } catch (e) {
     check('run', false, e.message);
   } finally {
-    procs.forEach((p) => p.kill());
+    await Promise.all(procs.map(stop));
   }
   console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
   process.exit(failed ? 1 : 0);

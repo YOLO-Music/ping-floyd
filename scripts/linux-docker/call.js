@@ -1,7 +1,7 @@
 // A real call between this machine and the Linux container (scripts/linux-docker/start.sh first).
 // This machine hosts; the Linux app joins over the network, like a friend would.
 const os = require('os');
-const { launch, page, check, sleep, TONE, INBOUND, STATE, failures } = require('../e2e');
+const { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures } = require('../e2e');
 
 const lanIp = Object.values(os.networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address;
 const VIDEO = INBOUND('video');
@@ -47,7 +47,7 @@ const VIDEO = INBOUND('video');
   } catch (e) {
     check('run', false, e.message);
   } finally {
-    local.kill();
+    await stop(local);
   }
   process.exit(failures() ? 1 : 0);
 })();

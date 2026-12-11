@@ -33,7 +33,7 @@ $('host-btn').onclick = async () => {
     $('host-info').hidden = false;
     connect('127.0.0.1');
   } catch (e) {
-    showConnectError(e.message);
+    showConnectError(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
   }
 };
 $('copy-ip').onclick = () => navigator.clipboard.writeText($('host-ip').textContent);
@@ -159,9 +159,8 @@ function renderVoice() {
 }
 
 // ---------- voice ----------
-let actx;
 function watchLevel(stream, id) {
-  actx ??= new AudioContext();
+  const actx = rtc.audio();
   const analyser = actx.createAnalyser();
   analyser.fftSize = 512;
   const src = actx.createMediaStreamSource(stream);
@@ -258,7 +257,7 @@ let meters = []; // [{ el, analyser }] while the mixer is open
 let streamTaps = []; // analysers we made on whole streams, disconnected on re-render
 
 function tap(stream) {
-  actx ??= new AudioContext();
+  const actx = rtc.audio();
   const analyser = new AnalyserNode(actx, { fftSize: 512 });
   const src = actx.createMediaStreamSource(stream);
   src.connect(analyser);
