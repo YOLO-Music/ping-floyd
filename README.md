@@ -20,9 +20,9 @@ Runs on Windows, macOS and Linux.
 
 Download the installer for your system from the **[latest release](https://github.com/awgibson/ping-floyd/releases/latest)** (under *Assets*). The repository is private, so you need a GitHub account that the owner has added (*Settings → Collaborators → Add people*). If you can't get access, ask whoever runs your group to send you the file. To build the installers yourself, see [Developing](#developing).
 
-- **Windows:** run `PingFloyd-0.1.0-win-x64.exe`. The app isn't signed, so SmartScreen warns you: click *More info → Run anyway*. It installs for your user only and starts right away.
-- **Mac:** open `PingFloyd-0.1.0-mac-arm64.dmg` (Apple Silicon: M1 and later) or `PingFloyd-0.1.0-mac-x64.dmg` (Intel), then drag Ping Floyd to Applications. The app isn't signed, so macOS blocks the first launch. To open it, go to *System Settings → Privacy & Security → Open Anyway*, or run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal.
-- **Linux:** `chmod +x PingFloyd-0.1.0-linux-x86_64.AppImage && ./PingFloyd-0.1.0-linux-x86_64.AppImage`. If it complains about FUSE on Ubuntu 22.04 or later, install `libfuse2` (`libfuse2t64` on 24.04).
+- **Windows:** run `PingFloyd-0.2.0-win-x64.exe`. The app isn't signed, so SmartScreen warns you: click *More info → Run anyway*. It installs for your user only and starts right away.
+- **Mac:** open `PingFloyd-0.2.0-mac-arm64.dmg` (Apple Silicon: M1 and later) or `PingFloyd-0.2.0-mac-x64.dmg` (Intel), then drag Ping Floyd to Applications. The app isn't signed, so macOS blocks the first launch. To open it, go to *System Settings → Privacy & Security → Open Anyway*, or run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal.
+- **Linux:** `chmod +x PingFloyd-0.2.0-linux-x86_64.AppImage && ./PingFloyd-0.2.0-linux-x86_64.AppImage`. If it complains about FUSE on Ubuntu 22.04 or later, install `libfuse2` (`libfuse2t64` on 24.04).
 
 ### 2. First launch: allow access
 
