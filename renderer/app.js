@@ -48,7 +48,7 @@ $('host-btn').onclick = async () => {
     $('host-info').hidden = false;
     connect('127.0.0.1');
   } catch (e) {
-    showConnectError(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+    showConnectError(e.message);
   }
 };
 $('copy-ip').onclick = () => navigator.clipboard.writeText($('host-ip').textContent);
@@ -228,7 +228,7 @@ async function swapMic(change) {
     const mic = await change();
     if (mic) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); }
   } catch (err) {
-    alert(`Could not switch microphone: ${err.message}`);
+    alert(`Could not update your inputs: ${err.message}`);
   }
 }
 $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
@@ -239,14 +239,16 @@ $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).the
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
-    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted }));
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
 state.outputId = localStorage.outputId ?? '';
 state.devices = [];
+state.apps = []; // [{ name, label }] open apps whose sound can be mixed (Windows)
 
 async function fillDevices() {
+  window.pingFloyd.listApps().then((apps) => { state.apps = apps; renderMixer(); }).catch(() => {}); // Windows only; slow-ish, so not awaited
   state.devices = await navigator.mediaDevices.enumerateDevices();
   $('output-device').replaceChildren(...state.devices.filter((d) => d.kind === 'audiooutput')
     .map((d) => new Option(d.label || 'Unnamed device', d.deviceId, false, d.deviceId === state.outputId)));
@@ -286,13 +288,20 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+function lamp(kind, label, title, pressed, toggle) {
+  const b = el('button', { className: `lamp ${kind}`, textContent: label, title });
+  b.setAttribute('aria-pressed', !!pressed);
+  b.onclick = () => { toggle(); saveInputs(); renderMixer(); };
+  return b;
+}
+
 function renderMixer() {
   if (!$('mixer').open) return;
   streamTaps.forEach((s) => s.disconnect());
   streamTaps = [];
   meters = [];
   const mics = state.devices.filter((d) => d.kind === 'audioinput');
-  const mixing = rtc.inputs.length > 1;
+  const mixing = rtc.inputs.length > 1 || rtc.inputs.some((x) => x.app);
 
   const strips = rtc.inputs.map((input, i) => {
     const n = i + 1;
@@ -301,6 +310,8 @@ function renderMixer() {
     if (analyser) meters.push({ el: meter, analyser });
 
     const body = el('div', { className: 'strip-body' }, meter);
+    const error = rtc.mixParts[i]?.error;
+    if (error) body.append(el('p', { className: 'strip-error', textContent: error }));
     let readout = null;
     if (mixing) {
       const db = toDb(input.gain);
@@ -325,20 +336,24 @@ function renderMixer() {
     }
     strip.append(body);
     if (readout) strip.append(readout);
-    if (mixing) {
-      const mute = el('button', { className: 'lamp mute', textContent: 'Mute' });
-      mute.setAttribute('aria-pressed', input.muted);
-      mute.onclick = () => {
-        rtc.setInputMuted(i, !input.muted);
-        mute.setAttribute('aria-pressed', input.muted);
-        saveInputs();
-      };
-      strip.append(mute);
-    }
+    // Listen and Solo change only what you hear yourself; Mute changes what friends hear
+    strip.append(
+      lamp('listen', 'Listen', 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen)),
+      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before fader and mute. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo)),
+      mixing
+        ? lamp('mute', 'Mute', 'Friends stop hearing this input.', input.muted, () => rtc.setInputMuted(i, !input.muted))
+        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, () => { state.muted = !state.muted; applyMicState(); }),
+    );
     // the console tape doubles as the device picker
-    const tape = el('select', { className: 'tape', ariaLabel: `Input ${n} device`, title: 'Choose the device for this input' });
-    tape.append(...mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === input.id)));
-    tape.onchange = () => changeInputs(() => { input.id = tape.value; });
+    const tape = el('select', { className: 'tape', ariaLabel: `Input ${n} ${input.app ? 'app' : 'device'}`, title: `Choose the ${input.app ? 'app' : 'device'} for this input` });
+    if (input.app) {
+      const apps = state.apps.some((a) => a.name === input.app) ? state.apps : [{ name: input.app, label: input.app }, ...state.apps];
+      tape.append(...apps.map((a) => new Option(`♪ ${a.label}`, a.name, false, a.name === input.app)));
+      tape.onchange = () => changeInputs(() => { input.app = tape.value; });
+    } else {
+      tape.append(...mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === input.id)));
+      tape.onchange = () => changeInputs(() => { input.id = tape.value; });
+    }
     strip.append(tape);
     return strip;
   });
@@ -352,7 +367,14 @@ function renderMixer() {
       && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId));
     rtc.inputs.push({ id: unused?.deviceId ?? '', gain: 1, muted: false });
   });
-  $('strips').replaceChildren(...strips, add);
+  const addApp = el('button', { className: 'strip add', ariaLabel: 'Add an app\'s sound to the mix' }, el('span', { textContent: '♪' }), 'Add app');
+  addApp.onclick = async () => {
+    try { state.apps = await window.pingFloyd.listApps(); } catch (e) { return alert(e.message); }
+    const unused = state.apps.find((a) => !rtc.inputs.some((x) => x.app === a.name));
+    if (!unused) return alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
+    changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
+  };
+  $('strips').replaceChildren(...strips, add, addApp);
 
   if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);

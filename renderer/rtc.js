@@ -52,20 +52,31 @@ const rtc = {
   },
 
   async getMic() {
-    if (this.inputs.length === 1) return { stream: await this.openInput(this.inputs[0]), parts: [] };
+    if (this.inputs.length === 1 && !this.inputs[0].app) {
+      // sent direct; the Web Audio tap is only for listening to yourself
+      const stream = await this.openInput(this.inputs[0]);
+      const gain = new GainNode(this.audio());
+      this.actx.createMediaStreamSource(stream).connect(gain);
+      return { stream, parts: [{ gain, pre: gain }] };
+    }
     await this.audio().resume();
     const dest = this.actx.createMediaStreamDestination();
     dest.channelCount = 2; // mono inputs land in the center, stereo inputs stay stereo
+    const hasApp = this.inputs.some((i) => i.app);
     const parts = [];
     try {
       for (const input of this.inputs) {
-        const stream = await this.openInput(input);
         const gain = new GainNode(this.actx, { gain: input.muted ? 0 : input.gain });
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
-        this.actx.createMediaStreamSource(stream).connect(gain);
+        // an app that's closed (or Windows 10) becomes a silent strip showing why, instead of blocking voice
+        const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message }))
+          : { stream: await this.openInput(input) };
+        let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
+        if (hasApp && part.stream) src = src.connect(new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }));
+        src?.connect(gain);
         gain.connect(dest);
         gain.connect(meter);
-        parts.push({ stream, gain, meter });
+        parts.push({ ...part, pre: src, gain, meter });
       }
     } catch (e) {
       this.stopParts(parts);
@@ -74,14 +85,51 @@ const rtc = {
     return { stream: dest.stream, parts };
   },
 
+  // Another app's sound (by process name) as a Web Audio node, fed by the main process. Windows 11 only.
+  // name null: every sound except Ping Floyd's own.
+  async openApp(name) {
+    await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
+    const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
+    const stop = await window.pingFloyd.startAppAudio(`app${++this.appKeys}`, name, (chunk) => node.port.postMessage(chunk));
+    return { node, stop: () => { stop(); node.disconnect(); } };
+  },
+  appKeys: 0,
+
+  // Keeps your playing in time with an app's sound for friends. The app's sound is grabbed before it reaches your
+  // speakers, then waits ~30 ms (10 ms capture period + 20 ms worklet buffer). What you play along to is late by your
+  // speaker latency, and your mic adds its input latency, so live inputs are delayed only by what's left over.
+  // shortcut: estimated from reported latencies, not measured; measure with a headphone-out -> interface-in cable.
+  liveDelay(stream) {
+    const input = stream.getAudioTracks()[0]?.getSettings().latency ?? 0.01;
+    const output = this.actx.outputLatency || this.actx.baseLatency + 0.01; // reads 0 until audio has played
+    return Math.max(0, 0.03 - output - input);
+  },
+
   stopParts(parts) {
-    for (const { stream, gain } of parts) { stream.getTracks().forEach((t) => t.stop()); gain.disconnect(); }
+    for (const { stream, stop, pre, gain } of parts) { stream?.getTracks().forEach((t) => t.stop()); stop?.(); pre?.disconnect(); gain.disconnect(); }
   },
 
   async startMic() {
     ({ stream: this.mic, parts: this.mixParts } = await this.getMic());
     this.applyMicOn();
+    this.applyMonitor();
     return this.mic;
+  },
+
+  setListen(i, on) { this.inputs[i].listen = on; this.applyMonitor(); },
+  setSolo(i, on) { this.inputs[i].solo = on; this.applyMonitor(); },
+  // What you hear yourself on this computer's default output; never sent. Listen = the strip after its fader and
+  // mute. While any strip is soloed you hear only soloed strips, before fader and mute (console PFL), so you can
+  // check an input before bringing it up. Friends' mix is untouched.
+  applyMonitor() {
+    this.monitor ??= new GainNode(this.audio());
+    this.monitor.connect(this.actx.destination);
+    const soloing = this.inputs.some((x) => x.solo);
+    this.mixParts.forEach(({ pre, gain }, i) => {
+      for (const node of [pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
+      const tap = soloing ? (this.inputs[i].solo ? pre : null) : (this.inputs[i].listen ? gain : null);
+      tap?.connect(this.monitor);
+    });
   },
 
   async setStereo(on) { this.stereo = on; return this.restartMic(); },
@@ -94,7 +142,13 @@ const rtc = {
     part?.gain.gain.setTargetAtTime(target, this.actx.currentTime, 0.01); // 10 ms glide, no zipper clicks
   },
 
-  async restartMic() {
+  // One rebuild at a time: an older rebuild finishing last would put a stale mix on air.
+  restartMic() {
+    const run = () => this.rebuildMic();
+    return (this.rebuilding = (this.rebuilding ?? Promise.resolve()).then(run, run));
+  },
+
+  async rebuildMic() {
     if (!this.mic) return null;
     const next = await this.getMic();
     const track = next.stream.getAudioTracks()[0];
@@ -102,6 +156,7 @@ const rtc = {
     this.stopMic();
     ({ stream: this.mic, parts: this.mixParts } = next);
     this.applyMicOn();
+    this.applyMonitor();
     this.peers.forEach((p) => this.tune(p));
     return this.mic;
   },
@@ -242,10 +297,18 @@ const rtc = {
   },
 
   // source: { id, name } from the picker. height: null for source resolution.
-  // sound: system audio. On Windows it is the whole speaker mix, friends' voices included (they hear an echo).
+  // sound: system audio. Windows: everything except Ping Floyd, so friends don't hear themselves. Elsewhere (no
+  // app capture) the browser's loopback, which on mac may include friends' voices.
   async startShare(source, { height, fps, motion, sound = true }) {
     await window.pingFloyd.pickSource(source);
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: sound });
+    const own = sound ? await this.openApp(null).catch(() => null) : null;
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: sound && !own })
+      .catch((e) => { own?.stop(); throw e; });
+    if (own) {
+      const dest = this.actx.createMediaStreamDestination();
+      own.node.connect(dest);
+      stream.addTrack(dest.stream.getAudioTracks()[0]);
+    }
     const [video] = stream.getVideoTracks();
     const size = height ? { width: { max: Math.round((height * 16) / 9) }, height: { max: height } } : {};
     await video.applyConstraints({ ...size, frameRate: { ideal: fps, max: fps } }).catch((e) => console.warn('constraints', e));
@@ -253,7 +316,7 @@ const rtc = {
     const { width = 1920, height: h = 1080 } = video.getSettings();
     // ~0.06 bits per pixel per frame: 720p30 ≈ 1.7 Mbps, 1080p60 ≈ 7.5 Mbps, 1440p60 ≈ 13 Mbps
     const bitrate = Math.min(15e6, Math.max(1e6, Math.round(width * h * fps * 0.06)));
-    this.share = { stream, fps, bitrate };
+    this.share = { stream, fps, bitrate, stopSound: own?.stop };
     video.onended = () => this.stopShare(); // stopped from the OS
     this.peers.forEach((p) => this.addShare(p));
     return stream;
@@ -270,6 +333,7 @@ const rtc = {
       peer.shareSenders = [];
     }
     this.share.stream.getTracks().forEach((t) => t.stop());
+    this.share.stopSound?.();
     this.share = null;
     this.onShareEnded();
   },

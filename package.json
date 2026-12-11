@@ -70,5 +70,8 @@
   },
   "allowScripts": {
     "electron-winstaller": false
+  },
+  "optionalDependencies": {
+    "loopback-capture": "^5.0.0"
   }
 }

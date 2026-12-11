@@ -149,12 +149,15 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .fader:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px #00a8fc, 0 2px 4px rgba(0, 0, 0, .6); }
 .db { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .direct { width: 58px; margin: 0; font-size: 11px; line-height: 1.35; color: var(--muted); align-self: center; }
+.strip-error { width: 58px; margin: 0; font-size: 11px; line-height: 1.35; color: var(--red); align-self: center; }
 
 /* lit console buttons */
 .lamp {
   position: relative; width: 100%; padding: 5px 0; font-size: 12px; font-weight: 600; border-radius: 4px; text-align: center;
   background: #3a3c42; color: var(--muted); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .3); cursor: pointer;
 }
+.lamp.listen[aria-pressed="true"] { background: #00a8fc; color: #00222e; box-shadow: 0 0 12px rgba(0, 168, 252, .45); }
+.lamp.solo[aria-pressed="true"] { background: var(--led-green); color: #06240f; box-shadow: 0 0 12px rgba(62, 207, 110, .4); }
 .lamp.mute[aria-pressed="true"] { background: var(--led-amber); color: #2a1d00; box-shadow: 0 0 12px rgba(242, 179, 61, .45); }
 .lamp input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .lamp:has(input:checked) { background: var(--led-green); color: #06240f; box-shadow: 0 0 12px rgba(62, 207, 110, .4); }

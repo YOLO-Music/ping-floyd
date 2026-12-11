@@ -77,7 +77,7 @@ if (require.main !== module) return;
     await sleep(800);
     await B(`$('name').value = 'bob'; $('password').value = 'pw'; $('address').value = '127.0.0.1'; $('connect-form').requestSubmit();`);
     await sleep(800);
-    check('join with password', (await B(`return state.members.map((m) => m.name).join()`)) === 'alice,bob');
+    check('join with password', (await B(`return state.members.map((m) => m.name).join()`)) === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. port 7777 busy: another copy is hosting
 
     await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
     await sleep(400);
@@ -116,6 +116,19 @@ if (require.main !== module) return;
     await sleep(2500);
     check('latency readout shown', /\d+ ms/.test(await B(`return $('voice-members').textContent`)));
 
+    // Listen / Solo route the strip to your own output. A tone into the strip, since the fake mic only beeps now and then.
+    const heard = `const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); rtc.monitor.connect(a); const b = new Float32Array(2048); let peak = 0;
+      for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r, 50)); a.getFloatTimeDomainData(b); for (const v of b) peak = Math.max(peak, Math.abs(v)); }
+      rtc.monitor.disconnect(a); return peak;`;
+    await A(`window.probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start(); rtc.applyMonitor();`);
+    const off = await A(heard);
+    await A(`rtc.setListen(0, true)`);
+    const on = await A(heard);
+    await A(`rtc.setListen(0, false); rtc.setSolo(0, true)`);
+    const solo = await A(heard);
+    await A(`rtc.setSolo(0, false); probe.stop(); probe.disconnect();`);
+    check('listen / solo monitor yourself, silent when off', off === 0 && on > 0 && solo > 0, `off ${off} listen ${on.toFixed(4)} solo ${solo.toFixed(4)}`);
+
     try {
       const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
       if (!src) throw new Error('no screen sources (screen-capture permission?)');
@@ -123,6 +136,11 @@ if (require.main !== module) return;
       await sleep(5000);
       const [video] = await B(INBOUND('video'));
       check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
+      if (process.platform !== 'linux') { // Linux shares video only
+        const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0'); // mid 0 is the mic
+        const via = (await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`));
+        check('share sound is sent', shareAudio.some((a) => a.bytes > 0), via);
+      }
       await A(`rtc.stopShare()`);
       await sleep(2500);
       check('share tile removed after stop', (await B(`return document.querySelectorAll('.tile').length`)) === 0);

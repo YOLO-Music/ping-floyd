@@ -1,8 +1,21 @@
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
+// invoke, minus Electron's "Error invoking remote method ..." prefix so messages read well in the UI
+const call = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+  .catch((e) => { throw new Error(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); });
+
 contextBridge.exposeInMainWorld('pingFloyd', {
   listSources: () => ipcRenderer.invoke('list-sources'),
   pickSource: (src) => ipcRenderer.invoke('pick-source', src),
-  startHost: (password) => ipcRenderer.invoke('start-host', password),
+  startHost: (password) => call('start-host', password),
   setZoom: (factor) => webFrame.setZoomFactor(factor),
+  listApps: () => call('list-apps'),
+  // onChunk gets 16-bit stereo 48 kHz PCM; resolves to a function that stops the capture
+  startAppAudio: async (key, name, onChunk) => {
+    const listener = (_e, k, chunk) => { if (k === key) onChunk(chunk); };
+    ipcRenderer.on('app-audio', listener);
+    const stop = () => { ipcRenderer.removeListener('app-audio', listener); return ipcRenderer.invoke('stop-app-audio', key); };
+    try { await call('start-app-audio', key, name); } catch (e) { stop(); throw e; }
+    return stop;
+  },
 });

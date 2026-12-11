@@ -11,7 +11,7 @@ Runs on Windows, macOS and Linux.
 | **[Tailscale](https://tailscale.com/download)** (free) | Everyone | Connects your computers to each other privately, without opening router ports. |
 | **Ping Floyd** | Everyone | This app. One installer per operating system (see below). |
 | Headphones | Recommended | Needed for *Stereo / music mode* (it turns echo cancellation off). |
-| [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (Windows/Mac) or [BlackHole](https://existential.audio/blackhole/) (Mac) | Optional | Sends your DAW's output into the call, or records friends in your DAW. |
+| [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (Windows/Mac) or [BlackHole](https://existential.audio/blackhole/) (Mac) | Optional | Sends your DAW's output into the call, or records friends in your DAW. Not needed for apps like Apple Music or Chrome on Windows 11: the mixer's **Add app** does that. |
 | [SonoBus](https://sonobus.net) | Optional | For playing music *in time* together. See [Can we jam?](#can-we-jam-play-guitar-together) |
 
 ## Install
@@ -54,14 +54,18 @@ Open Ping Floyd, type your name, the room password and the host's address (`100.
 - **Text:** pick `# general` or `# random` on the left and type at the bottom.
 - **Voice:** click **🔊 Lounge** to join. The buttons are **Mute**, **Deafen** (mute and stop hearing others) and **Leave**. The number next to each person is the estimated one-way delay from them to you.
 - **Share screen:** click **Share screen** and pick a whole screen or one app window. Then choose the resolution (720p, 1080p, 1440p or source), frame rate (15, 30 or 60) and **Motion** (games, video) or **Text** (code, documents). Click **Go live**. Anyone can click a shared screen to watch it full screen.
-  - **Include computer sound** sends what your computer is playing (Windows and macOS 14.2+; Linux shares video only). It sends *everything* you hear, including friends' voices, so friends may hear themselves echo. Turn it on only for a game or video.
+  - **Include computer sound** (on by default) sends what your computer is playing. On Windows, Ping Floyd's own sound (your friends' voices) is left out, so nobody hears themselves. On macOS 14.2+ it's everything, friends included, so turn it off unless you're sharing a game or video. Linux shares video only.
 - **Zoom / text size:** use the **Zoom** menu next to your name (bottom left), or **Ctrl** `+` / `-` / `0` (**Cmd** on Mac). Your choice is remembered.
 - **Stereo / music mode** (in the Mixer): sends stereo at studio quality (510 kbps) with echo cancellation and noise suppression off. Use headphones, or others will hear themselves.
 
-### Mixer: mic, instrument and DAW together
+### Mixer: mic, instrument, apps and DAW together
 
-Click **Mixer** in the voice panel. Each input strip has a fader, a mute button and a meter. Click the label at the bottom of a strip to choose its device, and **+ Add input** to add another (for example mic + guitar interface). With one input, the device is sent directly with no added delay.
+Click **Mixer** in the voice panel. Each strip has a fader and a meter. Click the label at the bottom of a strip to choose its device. **+ Add input** adds another device (for example mic + guitar interface). With one input, the device is sent directly with no added delay.
 
+- **♪ Add app** (Windows 11) mixes one app's sound, such as Apple Music, Chrome or a game, into what friends hear. Nothing extra to install. Pick the app on the strip's label; the app has to be open. Only that app is sent, so friends never hear themselves back. Your mic and instrument are held back by the few milliseconds the app's sound takes to arrive, so if you play along to a song, friends hear you in time with it.
+- **Listen** lets you hear that strip yourself, at its fader level. It isn't sent to anyone. Use headphones on a mic, or it will feed back. It runs through your computer's audio, so it's about 20–50 ms late: fine for checking your sound, too late to play along to. For playing, use your audio interface's direct monitoring.
+- **Solo** lets you hear only the soloed strips, at full level even if muted or faded down, so you can check an input before bringing it up. Friends keep hearing the normal mix.
+- **Mute** stops friends hearing that strip.
 - **Send your DAW mix:** set your DAW's output to the virtual cable (VB-Cable or BlackHole), add that cable as a mixer input, and turn on **Stereo**.
 - **Record friends in your DAW:** choose the virtual cable under **Play friends through** at the bottom of the mixer, and record that cable in your DAW.
 
@@ -70,7 +74,9 @@ Click **Mixer** in the voice panel. Each input strip has a fader, a mute button 
 - **"Could not reach …":** check that the host's app is open, both of you are connected in Tailscale, and the address is right. A host on Windows must have clicked **Allow** on the firewall prompt. If they didn't, open *Windows Security → Firewall & network protection → Allow an app through firewall* and tick Ping Floyd.
 - **Voice doesn't connect:** Ping Floyd rebuilds a stuck connection automatically after 10 seconds. If it never connects, check that everyone is in the same tailnet.
 - **High delay:** run `tailscale ping <friend's 100.x IP>`. `via <ip>` means a direct connection (good). `via DERP` means Tailscale is relaying your traffic, which adds delay. Forwarding UDP port 41641 on one router usually fixes that.
-- **Friends hear an echo of themselves:** the person sharing has **Include computer sound** on, or isn't wearing headphones in Stereo mode.
+- **Friends hear an echo of themselves:** someone isn't wearing headphones in Stereo mode, or a Mac user is sharing with **Include computer sound** on.
+- **"Too many wrong passwords":** after 5 wrong tries, the host ignores that computer for a minute. Check the password and wait.
+- **"♪ Add app" says the app isn't open:** start the app first, then pick it again on the strip's label.
 - **No screens listed when sharing (Mac):** allow Screen Recording for Ping Floyd in *System Settings → Privacy & Security*, then reopen the app.
 
 ## Can we jam (play guitar together)?

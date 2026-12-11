@@ -47,7 +47,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice }));
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
-  wss.on('connection', (ws) => {
+  // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
+  const fails = new Map(); // ip -> { n, until }
+  wss.on('connection', (ws, req) => {
+    const ip = req.socket.remoteAddress;
     let id = null;
     ws.on('error', () => ws.terminate()); // e.g. a message over maxPayload; unhandled, it would crash the host
     ws.on('message', (raw) => {
@@ -57,10 +60,17 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
       if (id === null) {
         if (msg.t !== 'join') return;
+        const fail = fails.get(ip) ?? { n: 0, until: 0 };
+        if (Date.now() < fail.until) {
+          send(ws, { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
+          return ws.close();
+        }
         if (!crypto.timingSafeEqual(hash(msg.password ?? ''), hash(password))) {
+          fails.set(ip, ++fail.n >= 5 ? { n: 0, until: Date.now() + 60000 } : fail); // 5 tries, then 1 minute out
           send(ws, { t: 'error', msg: 'Wrong password' });
           return ws.close();
         }
+        fails.delete(ip);
         id = nextId++;
         members.set(id, { ws, name: String(msg.name || 'anon').slice(0, 32), voice: false });
         send(ws, {

@@ -102,6 +102,20 @@ test('hosting needs a password, and a new one replaces the old', async () => {
   await host.close();
 });
 
+test('5 wrong passwords lock that address out for a minute, even with the right one', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'right', dataFile });
+  await host.ready;
+  for (let i = 0; i < 5; i++) {
+    const c = client();
+    await c.join('guess', `wrong${i}`);
+    assert.equal((await c.next('error')).msg, 'Wrong password');
+  }
+  const c = client();
+  await c.join('guess', 'right');
+  assert.match((await c.next('error')).msg, /Too many wrong passwords/);
+  await host.close();
+});
+
 test('an unreadable history file is kept aside, not overwritten', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   fs.writeFileSync(file, '{"general":[{"text":"half-writ'); // what a crash mid-write used to leave
@@ -140,4 +154,35 @@ test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently
   assert.match(once, /a=fmtp:63 111\/111\r\n/);
   assert.equal(mungeOpus(once), once);
   assert.equal(mungeOpus('v=0\r\n'), 'v=0\r\n');
+});
+
+test('app-audio worklet waits for 20 ms, plays in order, refills after running dry, and drops backlog', () => {
+  // run the worklet file with stand-ins for the AudioWorklet globals
+  let Proc;
+  const vm = require('vm');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
+    AudioWorkletProcessor: class { constructor() { this.port = {}; } },
+    registerProcessor: (_name, cls) => { Proc = cls; },
+    Int16Array, Float32Array,
+  });
+  const p = new Proc();
+  let next = 0; // frame counter: left = n, right = -n, so order and channels are checkable
+  const send = (frames) => {
+    const pcm = new Int16Array(frames * 2);
+    for (let i = 0; i < frames; i++) { pcm[i * 2] = next % 30000; pcm[i * 2 + 1] = -(next % 30000); next++; }
+    p.port.onmessage({ data: new Uint8Array(pcm.buffer) });
+  };
+  const quantum = () => { const out = [new Float32Array(128), new Float32Array(128)]; p.process([], [out]); return out; };
+
+  send(480); // 10 ms: not enough to start
+  assert.equal(quantum()[0][5], 0);
+  send(480); // 20 ms queued: plays from the first frame
+  const [l, r] = quantum();
+  assert.equal(Math.round(l[5] * 32768), 5);
+  assert.equal(Math.round(r[5] * 32768), -5);
+  for (let i = 0; i < 6; i++) quantum(); // 896 of 960 frames played
+  assert.equal(quantum()[0][0], 0); // only 64 left: ran dry, silent until 20 ms is queued again
+  send(5000); // a stall's backlog (> 100 ms): drop to the newest 20 ms instead of staying late
+  assert.equal(p.queued, 960);
+  assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });

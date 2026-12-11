@@ -15,9 +15,10 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 | File | Role |
 |---|---|
 | `main.js` | Electron main. Screen-share handler (`setDisplayMediaRequestHandler`: the picked source plus `audio: 'loopback'` on Win/mac; Linux is video only). IPC `list-sources`, `pick-source`, `start-host`. Asks for mic access on mac. Removes the app menu on Win/Linux (its hidden shortcuts, e.g. Ctrl+R reload, dropped calls); mac keeps it for Cmd+C/V. |
-| `preload.js` | Exposes `window.pingFloyd.{listSources, pickSource, startHost, setZoom}`. Nothing else. |
+| `preload.js` | Exposes `window.pingFloyd.{listSources, pickSource, startHost, setZoom, listApps, startAppAudio}`. Nothing else. |
 | `host.js` | `ws` relay on port **7777**, run inside the hosting user's app. Password check, roster, WebRTC signaling relay, chat history (`chat.json` in userData). Media never goes through it. Optional `host` bind address: tests pass `127.0.0.1` so Windows Firewall doesn't prompt or add rules. |
 | `renderer/rtc.js` | WebRTC mesh: one `RTCPeerConnection` per voice member. Mic/mixer, screen share, bitrate tuning, latency estimate, watchdog. |
+| `renderer/app-audio.js` | AudioWorklet for the mixer's **Add app**: plays 16-bit stereo 48 kHz PCM chunks (from `loopback-capture` in main, via IPC) with a 20 ms target buffer; drops backlog past 100 ms. Unit-tested in `host.test.js`. |
 | `renderer/sdp.js` | `mungeOpus`: stereo=1, 510 kbps, FEC, `a=ptime:10` on **every** Opus line of the remote SDP. |
 | `renderer/app.js` | UI: connect screen, chat, members, voice controls, the mixer dialog (console strips with meters), share picker, remote media tiles. |
 | `renderer/index.html`, `style.css` | Plain HTML/CSS. No framework or bundler. Discord-like dark theme; the mixer is styled as a hardware console with "console tape" device pickers. |
@@ -36,7 +37,11 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - Render untrusted text (chat, names) with `textContent`, never `innerHTML`.
 - **The relay must never crash on bad input.** It listens on every network the host is on, not only Tailscale. Every socket has an `error` listener (an oversized message used to kill the host), and hosting needs a non-empty password.
 - **Windows lists one mic three times**: `default`, `communications` and its own name, all with the same `groupId`. "Add input" skips hardware already in the mix by `groupId`.
-- **Share sound is opt-in** (`Include computer sound`, off by default). Windows loopback is the whole speaker mix, friends' voices included, so they hear an echo. Electron only offers `loopback`/`loopbackWithMute`, with no way to exclude our own process.
+- **Share sound** (`Include computer sound`, on by default): on Windows it comes from `loopback-capture` as *all sound except Ping Floyd's process tree* (`startShare` → `openApp(null)`), so friends don't hear themselves. Elsewhere it falls back to Electron's `loopback`, which can't exclude our own process (echo on mac).
+- **Add app (Windows 11):** main lists windowed processes (PowerShell `Get-Process`), captures one with `loopback-capture` (optional dependency, process-tree WASAPI loopback, build 20348+) and sends chunks over IPC. Inputs save the process *name*, resolved to a PID at start. A failed app becomes a silent strip showing the error; it must never block joining voice. Live inputs get a `DelayNode` of max(0, 30 ms − output latency − input latency) while an app is in the mix: the app is captured before your speakers, so the paths nearly cancel.
+- **Listen / Solo / Mute:** Listen and Solo only feed `rtc.monitor` (your default output); Mute only affects the friends mix. Solo taps before the fader (PFL) and overrides Listen while any strip is soloed. Neither is restored on launch: Listen on speakers would feed back.
+- **Mix rebuilds are queued** (`restartMic` chains `rebuildMic`): an older rebuild finishing last would put a stale mix on air.
+- **Password guessing:** 5 wrong passwords from one address lock it out for a minute (`host.js`). The relay stays on every network on purpose: LAN friends and the Docker test join by LAN IP.
 - **Zoom** is `webFrame.setZoomFactor` from the renderer (select + Ctrl/Cmd `=` `-` `0`), saved in localStorage. The keydown handler calls `preventDefault` so the mac menu's zoom doesn't step twice.
 - `chat.json` is written to a `.tmp` file and renamed into place. An unreadable file is kept as `chat.json.bad`, never overwritten.
 
@@ -83,6 +88,8 @@ Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta
 **Not verified yet:**
 - A Windows ↔ Linux/Mac call (this PC had no Docker or WSL).
 - Windows shared sound by ear, including the expected echo of friends' voices.
+- Mixer **Add app** with real sound: listing apps and starting a capture (Apple Music) work, also in the packaged app; system capture minus a process delivers steady 10 ms chunks. No app was playing during testing, so a single app's sound arriving was not seen.
+- The live-input sync delay (`liveDelay`) against a real cable measurement.
 - A call over real Tailscale between two homes.
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
 - Linux on a real Wayland desktop (the PipeWire portal picker).

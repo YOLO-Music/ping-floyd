@@ -1,7 +1,13 @@
 const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session, systemPreferences } = require('electron');
 const path = require('path');
 const os = require('os');
+const { execFile } = require('child_process');
 const { startHost } = require('./host');
+
+// Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
+let LoopbackCapture = null;
+try { ({ LoopbackCapture } = require('loopback-capture')); } catch {}
+const captures = new Map(); // key from the renderer -> LoopbackCapture
 
 const PORT = 7777;
 let host = null;
@@ -14,6 +20,7 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   win.setMenuBarVisibility(false);
+  win.webContents.on('did-start-loading', () => [...captures.keys()].forEach(stopCapture)); // page reloads on disconnect
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
@@ -55,8 +62,54 @@ app.whenReady().then(() => {
     return { ips };
   });
 
+  ipcMain.handle('list-apps', () => listApps());
+
+  // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)
+  ipcMain.handle('start-app-audio', async (e, key, name) => {
+    if (!LoopbackCapture || process.platform !== 'win32') throw new Error(appAudioMissing());
+    let app = name && apps.find((a) => a.name === name);
+    if (name && !(app && alive(app.pid))) app = (await listApps()).find((a) => a.name === name);
+    if (name && !app) throw new Error(`${name} isn't open.`);
+    const cap = new LoopbackCapture();
+    const send = (chunk) => !e.sender.isDestroyed() && e.sender.send('app-audio', key, chunk);
+    // both include child processes: Chrome plays sound from a child, and so does Ping Floyd itself
+    try { name ? cap.start(app.pid, send) : cap.startSystemAudio(send, process.pid); } catch (err) {
+      const build = Number(os.release().split('.')[2]);
+      throw new Error(build < 20348 ? 'Capturing one app\'s sound needs Windows 11.' : `Could not capture ${app?.label ?? 'sound'}: ${err.message}`);
+    }
+    captures.set(key, cap);
+  });
+
+  ipcMain.handle('stop-app-audio', (_e, key) => stopCapture(key));
+
   createWindow();
 });
+
+function stopCapture(key) {
+  try { captures.get(key)?.stop(); } catch (e) { console.warn('stop capture', e); }
+  captures.delete(key);
+}
+
+const appAudioMissing = () => (process.platform === 'win32'
+  ? 'App sound isn\'t available in this build (the loopback-capture package is missing).'
+  : 'Picking an app\'s sound works on Windows only for now.');
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+let apps = []; // last listApps result: mix rebuilds reuse it instead of running PowerShell (~1 s) per app
+
+// Apps with an open window: their sound can be picked in the mixer. name = process name (stable across restarts).
+function listApps() {
+  if (process.platform !== 'win32' || !LoopbackCapture) return Promise.reject(new Error(appAudioMissing()));
+  const ps = 'Get-Process | Where-Object MainWindowTitle | Select-Object Id, ProcessName, Description | ConvertTo-Json -Compress';
+  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true }, (err, out) => {
+    if (err) return reject(err);
+    const seen = new Set();
+    apps = [].concat(JSON.parse(out || '[]'))
+      .filter((p) => p.Id !== process.pid && !seen.has(p.ProcessName) && seen.add(p.ProcessName))
+      .map((p) => ({ pid: p.Id, name: p.ProcessName, label: p.Description || p.ProcessName }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    resolve(apps);
+  }));
+}
 
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };
 

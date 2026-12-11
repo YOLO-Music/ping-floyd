@@ -52,3 +52,9 @@ All of these come from two app copies on one Mac, driven over CDP, unless noted.
 - **Hidden menu:** Win/Linux hide the menu bar, but Electron's default menu shortcuts still fired (Ctrl+R reloaded the page and dropped the call). The menu is now removed off mac. Copy/paste still works (checked with CDP key events).
 - A force-killed test copy (`proc.kill()` = TerminateProcess) doesn't flush localStorage. Close the window normally when testing persistence.
 - Added zoom (select + Ctrl/Cmd `=` `-` `0`), an app icon (`build/icon.png`) and `author` in package.json.
+
+## Mixer: apps, Listen/Solo/Mute, audit fixes
+- **Add app** uses `loopback-capture` (MIT, Rust N-API, prebuilt win32-x64/linux-x64; optional dependency so mac installs skip it). electron-builder unpacks its `.node` from the asar automatically; the packaged app lists apps. Capture delivers 480-frame (10 ms) chunks, median gap 10.0 ms, p99 10.6 ms.
+- During testing no app was playing (per-app capture of every windowed app gave 0 chunks; the system mix had constant signal from the audio engine, likely SteelSeries Sonar). An inaudible test WAV (20 Hz at −84 dBFS via `Media.SoundPlayer` in a hidden PowerShell) produced nothing capturable, probably because it never played.
+- **Sync:** the app is captured before your speakers, so its ~30 ms path (10 ms capture + 20 ms worklet buffer) mostly cancels against speaker + input latency. Live inputs get the leftover. `outputLatency` reads 0 until audio has played, so `baseLatency + 10 ms` stands in.
+- Audit fixes: Listen no longer restored (speaker feedback at launch), rebuilds queued, password lockout, PowerShell result cached between rebuilds (a rebuild with an app strip measured 7–12 ms; PowerShell itself was not timed), share sound excludes Ping Floyd on Windows (on by default now).
