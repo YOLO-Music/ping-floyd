@@ -20,9 +20,9 @@ Runs on Windows, macOS and Linux.
 
 Download the installer for your system from the **[latest release](https://github.com/awgibson/ping-floyd/releases/latest)** (under *Assets*). The repository is private, so you need a GitHub account that the owner has added (*Settings → Collaborators → Add people*). If you can't get access, ask whoever runs your group to send you the file. To build the installers yourself, see [Developing](#developing).
 
-- **Windows:** run `PingFloyd-0.2.1-win-x64.exe`. The app isn't signed, so SmartScreen warns you: click *More info → Run anyway*. It installs for your user only and starts right away.
-- **Mac:** open `PingFloyd-0.2.1-mac-arm64.dmg` (Apple Silicon: M1 and later) or `PingFloyd-0.2.1-mac-x64.dmg` (Intel), then drag Ping Floyd to Applications. The app is self-signed but not notarized by Apple, so macOS blocks the first launch ("Apple could not verify…"). To open it, go to *System Settings → Privacy & Security → Open Anyway*, or run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal.
-- **Linux:** `chmod +x PingFloyd-0.2.1-linux-x86_64.AppImage && ./PingFloyd-0.2.1-linux-x86_64.AppImage`. If it complains about FUSE on Ubuntu 22.04 or later, install `libfuse2` (`libfuse2t64` on 24.04).
+- **Windows:** run `PingFloyd-0.2.2-win-x64.exe`. The app isn't signed, so SmartScreen warns you: click *More info → Run anyway*. It installs for your user only and starts right away.
+- **Mac:** open `PingFloyd-0.2.2-mac-arm64.dmg` (Apple Silicon: M1 and later) or `PingFloyd-0.2.2-mac-x64.dmg` (Intel), then drag Ping Floyd to Applications. The app is self-signed but not notarized by Apple, so macOS blocks the first launch ("Apple could not verify…"). To open it, go to *System Settings → Privacy & Security → Open Anyway*, or run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal.
+- **Linux:** `chmod +x PingFloyd-0.2.2-linux-x86_64.AppImage && ./PingFloyd-0.2.2-linux-x86_64.AppImage`. If it complains about FUSE on Ubuntu 22.04 or later, install `libfuse2` (`libfuse2t64` on 24.04).
 
 **Updates:** you only download the installer once. On **Windows and Linux**, Ping Floyd checks for a new version when it starts, downloads it in the background, and installs it the next time you quit. On **Mac**, a notification says when a new version is out; click it to download the new `.dmg` and drag it to Applications again (macOS only allows in-place updates for apps signed with a paid Apple certificate).
 
