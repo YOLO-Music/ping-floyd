@@ -1,17 +1,50 @@
-# Builds the installers on Windows, macOS and Linux runners. A version tag (v0.1.0) attaches them to a GitHub
-# Release; running it by hand from the Actions tab only builds (download them from the run's artifacts).
+# Builds the installers on Windows, macOS and Linux runners and publishes a GitHub Release when:
+# - a push to main sets a package.json version that has no v<version> tag yet (the release creates the tag), or
+# - a v* tag is pushed.
+# Other pushes to main skip the build. Running it by hand from the Actions tab only builds (download the
+# installers from the run's artifacts).
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"; release=true
+          else
+            tag="v$(node -p "require('./package.json').version")"
+            if [ "$GITHUB_EVENT_NAME" = push ] && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              release=true
+            else
+              release=false
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "$tag release=$release"
+
   build:
+    needs: version
+    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -40,17 +73,22 @@ jobs:
             dist/*.AppImage
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: installers
           merge-multiple: true
-      - run: >
-          gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY"
-          --title "Ping Floyd $GITHUB_REF_NAME"
-          --notes "Installers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README."
+      - run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+            exit 0
+          fi
+          gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Ping Floyd $TAG" \
+            --notes "Installers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README."
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}

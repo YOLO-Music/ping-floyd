@@ -103,7 +103,7 @@ Verified against the live room server (2026-12-11), two muted Windows copies: jo
 - Linux on a real Wayland desktop (the PipeWire portal picker).
 
 ## Backlog / ideas discussed (not started)
-- Releases: `.github/workflows/release.yml` builds all installers on a `v*` tag and attaches them to a GitHub Release (private repo: friends need collaborator access). Not done: running `npm run e2e` in CI.
+- Releases: `.github/workflows/release.yml` builds all installers and publishes a GitHub Release when a push to `main` carries a `package.json` version with no `v<version>` tag yet (the release creates the tag), or when a `v*` tag is pushed. Claude's sessions can push to `main` but not push tags, so bumping the version on `main` is how a session releases. Private repo: friends need collaborator access. Not done: running `npm run e2e` in CI.
 - Code signing (removes OS warnings). Optional Cloudflare rate-limiting rule on ping.shittydev.com (dashboard; wrangler's login can't). LiveKit SFU past ~4 viewers (mesh upload scales per viewer).
 - Jamming: WebRTC voice can't get under ~25 ms one-way (jitter buffer, packetization). For playing in time, the recommendation is SonoBus/JackTrip/Jamulus alongside the app. A friend suggested delaying everyone to the longest path. That's possible via `RTCRtpReceiver.jitterBufferTarget`, but it only aligns remote players with each other and doesn't remove lag; NINJAM-style one-bar delay is the musical version.
 - Per-user volume, push-to-talk, Linux shared audio.
