@@ -12,6 +12,12 @@ const rtc = {
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)
   onShareEnded: () => {},      // ()
+  // File sharing callbacks (set by app.js)
+  onFileAnnounce: null,        // (peerId, fileId, { name, size, pieceCount, pieceHashes, rootHash })
+  onFilePiece: null,           // (peerId, fileId, pieceIndex, data)
+  onFileHave: null,            // (peerId, fileId, pieceIndex)
+  onFileRequest: null,         // (peerId, fileId, pieceIndex)
+  onFileBitfield: null,        // (peerId, fileId, bitfield)
   peers: new Map(),
   mic: null,
   stereo: false,
@@ -209,6 +215,14 @@ const rtc = {
       this.onRemoteStream(id, stream);
       stream.onremovetrack = () => { if (!stream.getTracks().length) this.onRemoteStreamEnded(id, stream); };
     };
+
+    // File sharing data channel (unordered, unreliable = lower latency, we handle reliability at app layer)
+    const fileDC = pc.createDataChannel('file', { negotiated: true, id: 2, ordered: false, maxRetransmits: 0 });
+    this.setupFileDC(fileDC, id);
+    pc.ondatachannel = ({ channel }) => {
+      if (channel.label === 'file') this.setupFileDC(channel, id);
+    };
+
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') { clearTimeout(peer.watchdog); this.tune(peer); }
       if (pc.connectionState === 'failed') pc.restartIce();
@@ -230,6 +244,119 @@ const rtc = {
     this.peers.get(id)?.pc.close();
     this.peers.delete(id);
     this.onPeerClosed(id);
+  },
+
+  // ----- File sharing (WebRTC data channels, torrent-lite protocol) -----
+  // Piece size: 256 KB. Protocol: { type: 'bitfield'|'have'|'request'|'piece'|'announce', ... }
+  // Channels: one per peer (negotiated id=2), unordered/unreliable for speed; we ACK at app layer.
+
+  fileState: new Map(), // peerId -> { dc, buffer, bitfield: Uint8Array, files: Map<fileId, { name, size, pieces, hash, seeders }> }
+
+  setupFileDC(dc, peerId) {
+    dc.binaryType = 'arraybuffer';
+    dc.onopen = () => this.sendBitfield(peerId);
+    dc.onmessage = (e) => this.handleFileMessage(peerId, e.data);
+    dc.onerror = (e) => console.warn('file DC error', peerId, e);
+    dc.onclose = () => this.fileState.delete(peerId);
+    const peer = this.peers.get(peerId);
+    if (peer) peer.fileDC = dc;
+    this.fileState.set(peerId, { dc, bitfield: new Uint8Array(0), files: new Map() });
+  },
+
+  // Announce a file we're seeding to all peers
+  announceFile(fileId, { name, size, pieceCount, pieceHashes, rootHash }) {
+    const msg = { type: 'announce', fileId, name, size, pieceCount, pieceHashes, rootHash };
+    for (const [peerId, peer] of this.peers) {
+      if (peer.fileDC?.readyState === 'open') peer.fileDC.send(JSON.stringify(msg));
+    }
+    // Track locally
+    for (const state of this.fileState.values()) {
+      state.files.set(fileId, { name, size, pieceCount, pieceHashes, rootHash, seeders: new Set([this.myId]), have: new Uint8Array(pieceCount).fill(1) });
+    }
+  },
+
+  // Request a piece from a specific peer
+  requestPiece(peerId, fileId, pieceIndex) {
+    const state = this.fileState.get(peerId);
+    if (!state?.dc || state.dc.readyState !== 'open') return false;
+    const file = state.files.get(fileId);
+    if (!file || file.have[pieceIndex]) return false; // already have
+    state.dc.send(JSON.stringify({ type: 'request', fileId, pieceIndex }));
+    return true;
+  },
+
+  // Send a piece to a peer
+  sendPiece(peerId, fileId, pieceIndex, data) {
+    const peer = this.peers.get(peerId);
+    if (!peer?.fileDC || peer.fileDC.readyState !== 'open') return;
+    // Send as binary: 4 bytes fileId len + fileId + 4 bytes pieceIndex + data
+    const fileIdBytes = new TextEncoder().encode(fileId);
+    const buf = new ArrayBuffer(4 + fileIdBytes.length + 4 + data.byteLength);
+    const view = new DataView(buf);
+    view.setUint32(0, fileIdBytes.length, true);
+    new Uint8Array(buf, 4, fileIdBytes.length).set(fileIdBytes);
+    view.setUint32(4 + fileIdBytes.length, pieceIndex, true);
+    new Uint8Array(buf, 4 + fileIdBytes.length + 4, data.byteLength).set(new Uint8Array(data));
+    peer.fileDC.send(buf);
+  },
+
+  handleFileMessage(peerId, data) {
+    const state = this.fileState.get(peerId);
+    if (!state) return;
+
+    if (typeof data === 'string') {
+      // JSON control messages
+      let msg;
+      try { msg = JSON.parse(data); } catch { return; }
+      switch (msg.type) {
+        case 'bitfield':
+          state.bitfield = new Uint8Array(msg.bitfield);
+          this.onFileBitfield?.(peerId, msg.fileId, state.bitfield);
+          break;
+        case 'have':
+          if (state.files.has(msg.fileId)) state.files.get(msg.fileId).have[msg.pieceIndex] = 1;
+          this.onFileHave?.(peerId, msg.fileId, msg.pieceIndex);
+          break;
+        case 'request':
+          this.onFileRequest?.(peerId, msg.fileId, msg.pieceIndex);
+          break;
+        case 'announce':
+          state.files.set(msg.fileId, {
+            name: msg.name, size: msg.size, pieceCount: msg.pieceCount,
+            pieceHashes: msg.pieceHashes, rootHash: msg.rootHash,
+            seeders: new Set([peerId]), have: new Uint8Array(msg.pieceCount).fill(0)
+          });
+          this.onFileAnnounce?.(peerId, msg.fileId, msg);
+          break;
+      }
+      return;
+    }
+
+    // Binary piece data: fileIdLen(4) + fileId + pieceIndex(4) + pieceData
+    const view = new DataView(data);
+    const fileIdLen = view.getUint32(0, true);
+    const fileId = new TextDecoder().decode(new Uint8Array(data, 4, fileIdLen));
+    const pieceIndex = view.getUint32(4 + fileIdLen, true);
+    const pieceData = data.slice(4 + fileIdLen + 4);
+    this.onFilePiece?.(peerId, fileId, pieceIndex, pieceData);
+  },
+
+  sendBitfield(peerId) {
+    // Called when DC opens - we have no files yet, so empty bitfield
+    const state = this.fileState.get(peerId);
+    if (state?.dc?.readyState === 'open') {
+      state.dc.send(JSON.stringify({ type: 'bitfield', fileId: '', bitfield: [] }));
+    }
+  },
+
+  // Called by downloader when a piece is verified
+  markPieceHave(peerId, fileId, pieceIndex) {
+    const state = this.fileState.get(peerId);
+    if (state?.files.has(fileId)) state.files.get(fileId).have[pieceIndex] = 1;
+    const peer = this.peers.get(peerId);
+    if (peer?.fileDC?.readyState === 'open') {
+      peer.fileDC.send(JSON.stringify({ type: 'have', fileId, pieceIndex }));
+    }
   },
 
   async handleSignal(from, { description, candidate, reset }) {
