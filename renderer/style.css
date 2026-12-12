@@ -73,6 +73,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
 .members li { padding: 4px 8px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .members li:hover { background: #3a3c42; }
+.members li.drag-over { background: rgba(88, 101, 242, .2); border-left: 3px solid var(--accent); }
 .member-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .you { color: var(--accent); font-size: 11px; }
 .voice-icon { color: var(--green); }

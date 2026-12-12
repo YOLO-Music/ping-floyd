@@ -282,14 +282,14 @@ const rtc = {
   },
 
   // Announce a file we're seeding to all peers
-  announceFile(fileId, { name, size, pieceCount, pieceHashes, rootHash }) {
-    const msg = { type: 'announce', fileId, name, size, pieceCount, pieceHashes, rootHash };
+  announceFile(fileId, { name, size, pieceCount, pieceHashes, rootHash, channel = 'general' }) {
+    const msg = { type: 'announce', fileId, name, size, pieceCount, pieceHashes, rootHash, channel };
     for (const [peerId, peer] of this.peers) {
       if (peer.fileDC?.readyState === 'open') peer.fileDC.send(JSON.stringify(msg));
     }
     // Track locally
     for (const state of this.fileState.values()) {
-      state.files.set(fileId, { name, size, pieceCount, pieceHashes, rootHash, seeders: new Set([this.myId]), have: new Uint8Array(pieceCount).fill(1) });
+      state.files.set(fileId, { name, size, pieceCount, pieceHashes, rootHash, channel, seeders: new Set([this.myId]), have: new Uint8Array(pieceCount).fill(1) });
     }
   },
 

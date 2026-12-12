@@ -244,6 +244,19 @@ function renderMembers() {
     li.innerHTML = `<span class="member-name">${escapeHtml(m.name)}</span>${m.id === state.me ? ' <span class="you">(you)</span>' : ''}${m.voice ? ' <span class="voice-icon">🔊</span>' : ''}${badge ? ` <span class="role-badge" title="${role}">${badge}</span>` : ''}${silenceBadge ? ` <span class="silence-badge" title="Silenced">${silenceBadge}</span>` : ''}`;
     li.dataset.memberId = m.id;
     li.oncontextmenu = (e) => showMemberMenu(e, m);
+    // Drag & drop for direct file transfer (DCC-style)
+    if (m.id !== state.me) {
+      li.ondragover = (e) => { e.preventDefault(); li.classList.add('drag-over'); };
+      li.ondragleave = () => li.classList.remove('drag-over');
+      li.ondrop = async (e) => {
+        e.preventDefault();
+        li.classList.remove('drag-over');
+        const files = Array.from(e.dataTransfer.files);
+        if (!files.length) return;
+        // Direct transfer: open a dedicated data channel to this peer
+        for (const file of files) await startDirectTransfer(file, m.id);
+      };
+    }
     return li;
   }));
 }
@@ -852,10 +865,10 @@ class FileDownloader {
 
 // ---------- Wire up rtc callbacks ----------
 rtc.onFileAnnounce = (peerId, fileId, meta) => {
-  console.log('File announced:', meta.name, 'from', peerId, meta.pieceCount, 'pieces');
+  console.log('File announced:', meta.name, 'from', peerId, meta.pieceCount, 'pieces in #' + (meta.channel || 'general'));
   // Store file metadata
   if (!state.files.has(fileId)) {
-    state.files.set(fileId, { meta, seeders: new Set([peerId]), downloaders: new Set(), local: false });
+    state.files.set(fileId, { meta, seeders: new Set([peerId]), downloaders: new Set(), local: false, channel: meta.channel || 'general' });
     renderFiles();
   } else {
     state.files.get(fileId).seeders.add(peerId);
@@ -888,7 +901,7 @@ rtc.onFileBitfield = (peerId, fileId, bitfield) => {
 };
 
 // ---------- Start seeding a local file ----------
-async function startSeeding(file) {
+async function startSeeding(file, channel = state.channel) {
   const pieceCount = Math.ceil(file.size / PIECE_SIZE);
   const pieceHashes = [];
   for (let i = 0; i < pieceCount; i++) {
@@ -903,15 +916,51 @@ async function startSeeding(file) {
   const rootHash = await sha256(allHashes);
 
   const fileId = hashToHex(rootHash).slice(0, 16); // short ID
-  const meta = { name: file.name, size: file.size, pieceCount, pieceHashes, rootHash: hashToHex(rootHash) };
+  const meta = { name: file.name, size: file.size, pieceCount, pieceHashes, rootHash: hashToHex(rootHash), channel };
 
   const seeder = new FileSeeder(fileId, file, pieceHashes, rootHash);
   state.seeding.set(fileId, seeder);
-  state.files.set(fileId, { meta, seeders: new Set([state.me]), downloaders: new Set(), local: true });
+  state.files.set(fileId, { meta, seeders: new Set([state.me]), downloaders: new Set(), local: true, channel });
   rtc.announceFile(fileId, meta);
   renderFiles();
-  console.log('Seeding:', file.name, fileId, pieceCount, 'pieces');
+  console.log('Seeding:', file.name, fileId, pieceCount, 'pieces in #' + channel);
   return fileId;
+}
+
+// ---------- Direct transfer (DCC-style): drag file onto member ----------
+async function startDirectTransfer(file, peerId) {
+  const peer = rtc.peers.get(peerId);
+  if (!peer) return alert('Peer not connected');
+  if (!peer.fileDC || peer.fileDC.readyState !== 'open') {
+    return alert('File data channel not ready. Try again in a moment.');
+  }
+
+  const pieceCount = Math.ceil(file.size / PIECE_SIZE);
+  const pieceHashes = [];
+  for (let i = 0; i < pieceCount; i++) {
+    const start = i * PIECE_SIZE;
+    const end = Math.min(start + PIECE_SIZE, file.size);
+    const chunk = await file.slice(start, end).arrayBuffer();
+    pieceHashes.push(await sha256(chunk));
+  }
+  const allHashes = new Uint8Array(pieceCount * 32);
+  pieceHashes.forEach((h, i) => allHashes.set(h, i * 32));
+  const rootHash = await sha256(allHashes);
+  const fileId = hashToHex(rootHash).slice(0, 16);
+  const meta = { name: file.name, size: file.size, pieceCount, pieceHashes, rootHash: hashToHex(rootHash), channel: 'direct' };
+
+  // Announce only to this peer
+  peer.fileDC.send(JSON.stringify({ type: 'announce', fileId, ...meta }));
+
+  // Set up as seeder for this peer only
+  const seeder = new FileSeeder(fileId, file, pieceHashes, rootHash);
+  state.seeding.set(fileId + ':' + peerId, seeder);
+  state.files.set(fileId, { meta, seeders: new Set([state.me]), downloaders: new Set([peerId]), local: true, channel: 'direct' });
+  renderFiles();
+  console.log('Direct transfer started:', file.name, 'to', peerId, pieceCount, 'pieces');
+
+  // Notify the downloader on the other side (they'll request pieces)
+  // We just wait for requests via rtc.onFileRequest
 }
 
 // ---------- Start downloading a file ----------
@@ -959,8 +1008,9 @@ function renderFiles() {
   list.replaceChildren();
 
   for (const [fileId, entry] of state.files) {
-    // Only show files for current channel (for now, all files are global)
-    const { meta, seeders, downloaders, local, handle } = entry;
+    const { meta, seeders, downloaders, local, handle, channel = 'general' } = entry;
+    // Only show files for current channel
+    if (channel !== state.channel) continue;
     const seeding = state.seeding.has(fileId);
     const downloading = state.downloading.has(fileId);
     const haveCount = downloading ? state.downloading.get(fileId).haveCount() : (local ? meta.pieceCount : 0);
