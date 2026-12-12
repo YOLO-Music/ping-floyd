@@ -137,7 +137,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       return r`);
     await shot(B, 'web-6-share-dialog-computer.png');
     await B.run(`$('share-start').click()`); await sleep(3000);
-    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').textContent }`));
+    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').getAttribute('aria-label') }`));
     check('browser on a computer: Share → browser picker → live', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing', JSON.stringify(share));
     let frames = 0;
     for (let i = 0; i < 20 && !frames; i++) { await sleep(500); frames = await A.run(`const v = document.querySelector('#stage video'); return v ? v.getVideoPlaybackQuality().totalVideoFrames : 0`); }
@@ -154,7 +154,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await shot(B, 'web-7-camera-dialog-computer.png');
     check('computer: Camera opens a dialog with a preview and the device list', camB.dialog && camB.preview && camB.options.length >= 1 && !camB.error, JSON.stringify(camB));
     await B.run(`$('camera-start').click()`);
-    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').textContent, dialog: $('camera-dialog').open, own: !!state.media.get('local-camera'), mirror: state.media.get('local-camera')?.tile.classList.contains('mirror'), saved: localStorage.camera }`);
+    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').getAttribute('aria-label'), dialog: $('camera-dialog').open, own: !!state.media.get('local-camera'), mirror: state.media.get('local-camera')?.tile.classList.contains('mirror'), saved: localStorage.camera }`);
     check('computer: Turn on sends the camera, shows your own (mirrored) tile', sentB.on && sentB.label === 'Stop camera' && !sentB.dialog && sentB.own && sentB.mirror, JSON.stringify(sentB));
     const seenOnA = await waitFrames(A, "bob's camera");
     check('the phone sees "bob\'s camera" (labelled camera, not screen)', seenOnA?.frames > 0 && seenOnA.camera, JSON.stringify(seenOnA));
@@ -184,7 +184,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     console.log('info  camera sender', JSON.stringify(camSender));
     check('camera sender is capped (bitrate, at most 30 fps)', camSender.maxBitrate >= 3e5 && camSender.maxBitrate <= 3e6 && camSender.maxFramerate > 0 && camSender.maxFramerate <= 30, JSON.stringify(camSender));
     await B.run(`$('camera-btn').click()`); await sleep(1500);
-    check('Stop camera removes the tile on the phone', !(await tileFrames(A, "bob's camera")) && (await B.run(`return !rtc.camera && $('camera-btn').textContent === 'Camera'`)));
+    check('Stop camera removes the tile on the phone', !(await tileFrames(A, "bob's camera")) && (await B.run(`return !rtc.camera && $('camera-btn').getAttribute('aria-label') === 'Camera'`)));
     await A.run(`$('mixer').close(); $('leave-btn').click()`); await sleep(1500);
     check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, "ann's camera")));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));

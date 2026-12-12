@@ -239,15 +239,14 @@ function voiceRow(m) {
   const controls = document.createElement('div');
   controls.className = 'person';
   const mute = document.createElement('button');
-  mute.textContent = 'Mute';
-  mute.title = `Mute ${m.name} for you only`;
+  mute.className = 'icon-btn';
   const volume = document.createElement('input');
   volume.type = 'range';
   volume.min = 0; volume.max = 100; volume.step = 5;
   volume.setAttribute('aria-label', `${m.name}'s volume, for you only`);
   const show = () => {
     const p = person(m.name);
-    setPressed(mute, p.muted);
+    setToggle(mute, p.muted, ['volume-x', `Unmute ${m.name} (for you only)`], ['volume-2', `Mute ${m.name} for you only`]);
     volume.value = Math.round(p.volume * 100);
     volume.title = `${volume.value}%`;
   };
@@ -329,10 +328,28 @@ $('leave-btn').onclick = () => {
 };
 
 function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }
+// An icon button (sprite in index.html): the label is its tooltip and what screen readers say.
+function setIcon(btn, name, label) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  btn.replaceChildren(svg);
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  return btn;
+}
+// For call controls: the icon and label show what the button does now; aria-pressed shows the state.
+function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
+  setPressed(btn, on);
+  setIcon(btn, on ? onIcon : offIcon, on ? onLabel : offLabel);
+}
 function applyMicState() {
   rtc.setMicOn(!state.muted && !state.deafened);
-  setPressed($('mute-btn'), state.muted || state.deafened);
-  setPressed($('deafen-btn'), state.deafened);
+  setToggle($('mute-btn'), state.muted || state.deafened, ['mic-off', 'Unmute'], ['mic', 'Mute']);
+  setToggle($('deafen-btn'), state.deafened, ['headphone-off', 'Undeafen'], ['headphones', 'Deafen']);
   setPressed($('master-mute'), state.muted || state.deafened);
   state.media.forEach(applyVolume);
 }
@@ -364,11 +381,13 @@ $('mute-btn').onclick = () => { state.muted = !state.muted; applyMicState(); };
 // iPhone: loudspeaker (on, the default) or earpiece. Replays friends' voices through the other path (see onRemoteStream).
 state.speaker = localStorage.speaker !== 'off';
 $('speaker-btn').hidden = !iphone;
-setPressed($('speaker-btn'), state.speaker);
+const showSpeaker = () => setToggle($('speaker-btn'), state.speaker,
+  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)']);
+showSpeaker();
 $('speaker-btn').onclick = () => {
   state.speaker = !state.speaker;
   localStorage.speaker = state.speaker ? 'on' : 'off';
-  setPressed($('speaker-btn'), state.speaker);
+  showSpeaker();
   [...state.media].forEach(([id, m]) => { if (!m.tile) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
 };
 $('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); };
@@ -672,7 +691,7 @@ $('share-start').onclick = async () => {
       sound: $('share-sound').checked,
     });
     addTile('local-share', stream, 'Your screen', state.me, { local: true });
-    $('share-btn').textContent = 'Stop sharing';
+    setToggle($('share-btn'), true, ['screen-share-off', 'Stop sharing'], []);
     $('share-dialog').close();
   } catch (e) {
     $('share-error').textContent = `Could not start sharing: ${e.message}`;
@@ -681,7 +700,7 @@ $('share-start').onclick = async () => {
 
 rtc.onShareEnded = () => {
   removeMedia('local-share');
-  $('share-btn').textContent = 'Share screen';
+  setToggle($('share-btn'), false, [], ['screen-share', 'Share screen']);
 };
 
 // ---------- camera ----------
@@ -760,7 +779,7 @@ $('camera-start').onclick = () => {
   const stream = rtc.startCamera(preview);
   preview = null; // rtc owns it now
   showLocalCamera(stream);
-  $('camera-btn').textContent = 'Stop camera';
+  setToggle($('camera-btn'), true, ['video-off', 'Stop camera'], []);
   $('camera-dialog').close();
 };
 
@@ -768,7 +787,7 @@ function showLocalCamera(stream) {
   removeMedia('local-camera');
   const tile = addTile('local-camera', stream, 'Your camera', state.me, { local: true, camera: true });
   tile.classList.toggle('mirror', !isBack(stream.getVideoTracks()[0]));
-  const flip = el('button', { type: 'button', className: 'flip', textContent: phoneCameras ? 'Flip' : 'Next camera', title: 'Switch camera' });
+  const flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
   flip.hidden = !phoneCameras;
   if (!phoneCameras) navigator.mediaDevices.enumerateDevices().then((ds) => { flip.hidden = ds.filter((d) => d.kind === 'videoinput').length < 2; });
   flip.onclick = () => flipCamera(flip);
@@ -808,7 +827,7 @@ async function flipCamera(btn) {
 
 rtc.onCameraEnded = () => {
   removeMedia('local-camera');
-  $('camera-btn').textContent = 'Camera';
+  setToggle($('camera-btn'), false, [], ['video', 'Camera']);
 };
 
 setInterval(async () => {
