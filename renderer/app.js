@@ -29,6 +29,22 @@ document.addEventListener('keydown', (e) => {
   setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, next))]);
 });
 
+// ---------- updates (main.js checkForUpdates): version, download progress, then a Restart button like Discord's ----------
+// On the connect card and in the sidebar footer: someone who can't connect needs the update most.
+function renderUpdate(u) {
+  document.querySelectorAll('.version').forEach((el) => { el.textContent = `v${u.current}`; });
+  document.querySelectorAll('.update').forEach((el) => {
+    el.hidden = !u.state;
+    if (u.state === 'downloading') return el.replaceChildren(`Downloading update ${u.next}… ${u.percent}%`);
+    const b = document.createElement('button');
+    b.type = 'button'; // the connect card is a form: don't submit it
+    b.textContent = u.state === 'ready' ? `Restart to update to ${u.next}` : `Download Ping Floyd ${u.next}`;
+    b.onclick = () => window.pingFloyd.installUpdate();
+    el.replaceChildren(b);
+  });
+}
+window.pingFloyd.onUpdate(renderUpdate);
+
 // ---------- connect ----------
 const SERVER = 'wss://ping.shittydev.com'; // the room server (server/), on Cloudflare
 $('name').value = localStorage.name ?? '';

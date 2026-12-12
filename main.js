@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, ipcMain, desktopCapturer, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
@@ -83,23 +83,41 @@ app.whenReady().then(() => {
 
   ipcMain.handle('stop-app-audio', (_e, key) => stopCapture(key));
 
+  ipcMain.handle('update-state', () => update);
+  // Restart now (silent install, then relaunch), or on mac open the new dmg. The URL is ours, never the page's.
+  ipcMain.handle('install-update', () => (update.url ? shell.openExternal(update.url)
+    : update.state === 'ready' && autoUpdater.quitAndInstall(true, true)));
+
   createWindow();
-  checkForUpdates().catch((e) => console.warn('update check', e.message));
+  const check = () => checkForUpdates().catch((e) => console.warn('update check', e.message));
+  check();
+  setInterval(check, 6 * 60 * 60 * 1000); // like Discord: an app left open for days still finds updates
 });
 
 // Updates come from the room server (server/worker.js, /update). Windows and Linux download in the background, check
-// the sha512 and install when the app quits.
+// the sha512, and install on quit or from the footer's Restart button.
 // shortcut: macOS won't update an ad-hoc signed app in place, so mac only gets a link to the new dmg; needs an Apple Developer ID.
 const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.url in package.json
 async function checkForUpdates() {
   if (!app.isPackaged) return;
-  if (process.platform !== 'darwin') return autoUpdater.checkForUpdatesAndNotify();
+  if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
   const version = (await (await fetch(`${UPDATES}/latest.yml`)).text()).match(/^version: (\S+)/m)?.[1]; // Windows' file
-  if (!version || version === app.getVersion()) return;
-  const note = new Notification({ title: `Ping Floyd ${version} is out`, body: 'Click to download it.' });
-  note.on('click', () => shell.openExternal(`${UPDATES}/PingFloyd-${version}-mac-${process.arch}.dmg`));
-  note.show();
+  if (version && version !== app.getVersion()) {
+    setUpdate({ state: 'available', next: version, url: `${UPDATES}/PingFloyd-${version}-mac-${process.arch}.dmg` });
+  }
 }
+
+// What the footer shows: this version, and an update on its way ('downloading', then 'ready'), or on mac 'available'.
+// Kept here so a page reload (reconnect) shows it again.
+let update = { current: app.getVersion() };
+function setUpdate(changes) {
+  update = { ...update, ...changes };
+  BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));
+}
+autoUpdater.on('update-available', (info) => setUpdate({ state: 'downloading', next: info.version, percent: 0 }));
+autoUpdater.on('download-progress', (p) => setUpdate({ percent: Math.floor(p.percent) }));
+autoUpdater.on('update-downloaded', (info) => setUpdate({ state: 'ready', next: info.version }));
+autoUpdater.on('error', () => update.state === 'downloading' && setUpdate({ state: undefined })); // retried at the next check
 
 function stopCapture(key) {
   try { captures.get(key)?.stop(); } catch (e) { console.warn('stop capture', e); }
