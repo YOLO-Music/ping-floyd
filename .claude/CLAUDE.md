@@ -22,7 +22,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 | `renderer/sdp.js` | `mungeOpus`: stereo=1, 510 kbps, FEC, `a=ptime:10` on **every** Opus line of the remote SDP. |
 | `renderer/app.js` | UI: connect screen, chat, members, voice controls, the mixer dialog (console strips with meters), share picker, remote media tiles. |
 | `renderer/index.html`, `style.css` | Plain HTML/CSS. No framework or bundler. Discord-like dark theme; the mixer is styled as a hardware console with "console tape" device pickers. |
-| `server/worker.js` | Room server: a Worker routes `/room/<name>` to one Durable Object per room. Same messages as `host.js`. Members live in WebSocket attachments (hibernation: sleeps between messages, `ping` auto-answered with `pong`). Chat and password-lockout in the room's SQLite. First join sets the room password (hash). Sends Cloudflare TURN logins in `welcome.iceServers` when the `TURN_KEY_ID`/`TURN_KEY_API_TOKEN` secrets exist (none yet). Tests: `cd server && npm test` (local workerd). Deploy: `npx wrangler deploy`. |
+| `server/worker.js` | Room server: a Worker routes `/room/<name>` to one Durable Object per room. Same messages as `host.js`. Members live in WebSocket attachments (hibernation: sleeps between messages, `ping` auto-answered with `pong`). Chat and password-lockout in the room's SQLite. First join sets the room password (hash). Serves `/update/<file>` (app updates, `GITHUB_TOKEN` secret, set). Sends Cloudflare TURN logins in `welcome.iceServers` when the `TURN_KEY_ID`/`TURN_KEY_API_TOKEN` secrets exist (none yet). Tests: `cd server && npm test` (local workerd). Deploy: `npx wrangler deploy`. |
 | `host.test.js` | `npm test`: relay/password/history, oversized-message, password-change, broken-history-file and SDP munge tests. |
 | `scripts/e2e.js` | `npm run e2e`: launches 2 **muted** app copies with fake devices and drives them over CDP. Checks join, chat, zoom, mixer "Add input" device choice, voice connect time, audio energy, stereo fmtp, latency readout, screen share, leave. |
 | `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call.js`). |
@@ -102,7 +102,7 @@ Verified against the live room server (2026-12-11), two muted Windows copies: jo
 - A call over real Tailscale between two homes.
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
 - Linux on a real Wayland desktop (the PipeWire portal picker).
-- Self-update: the real room-server feed end to end (needs the `GITHUB_TOKEN` secret and a release with `latest.yml`), installing on quit, the Linux AppImage updater, and the mac notification.
+- Self-update: an app updating from the live feed (needs a release with `latest.yml`; the live `/update/` route itself was checked 2026-12-12: 302 to a signed GitHub link, 404 for other files), installing on quit, the Linux AppImage updater, and the mac notification.
 
 ## Backlog / ideas discussed (not started)
 - Releases: `.github/workflows/release.yml` builds all installers and publishes a GitHub Release when a push to `main` carries a `package.json` version with no `v<version>` tag yet (the release creates the tag), or when a `v*` tag is pushed. Claude's sessions can push to `main` but not push tags, so bumping the version on `main` is how a session releases. Private repo: friends need collaborator access. Not done: running `npm run e2e` in CI.
