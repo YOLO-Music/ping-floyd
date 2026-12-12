@@ -19,6 +19,10 @@
       "host.js",
       "renderer/**"
     ],
+    "publish": {
+      "provider": "generic",
+      "url": "https://ping.shittydev.com/update"
+    },
     "mac": {
       "target": [
         {
@@ -64,6 +68,7 @@
     "artifactName": "PingFloyd-${version}-${os}-${arch}.${ext}"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "ws": "^8.23.2"
   },
   "devDependencies": {

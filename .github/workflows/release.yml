@@ -71,6 +71,7 @@ jobs:
             dist/*.exe
             dist/*.dmg
             dist/*.AppImage
+            dist/latest*.yml
 
   release:
     needs: [version, build]

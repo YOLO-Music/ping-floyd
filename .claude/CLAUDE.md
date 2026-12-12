@@ -14,7 +14,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 ## Architecture (read these files first)
 | File | Role |
 |---|---|
-| `main.js` | Electron main. Screen-share handler (`setDisplayMediaRequestHandler`: the picked source plus `audio: 'loopback'` on Win/mac; Linux is video only). IPC `list-sources`, `pick-source`, `start-host`. Asks for mic access on mac. Removes the app menu on Win/Linux (its hidden shortcuts, e.g. Ctrl+R reload, dropped calls); mac keeps it for Cmd+C/V. |
+| `main.js` | Electron main. Screen-share handler (`setDisplayMediaRequestHandler`: the picked source plus `audio: 'loopback'` on Win/mac; Linux is video only). IPC `list-sources`, `pick-source`, `start-host`. Update check on launch (`checkForUpdates`). Asks for mic access on mac. Removes the app menu on Win/Linux (its hidden shortcuts, e.g. Ctrl+R reload, dropped calls); mac keeps it for Cmd+C/V. |
 | `preload.js` | Exposes `window.pingFloyd.{listSources, pickSource, startHost, setZoom, listApps, startAppAudio}`. Nothing else. |
 | `host.js` | `ws` relay on port **7777**, run inside the hosting user's app. Password check, roster, WebRTC signaling relay, chat history (`chat.json` in userData). Media never goes through it. Optional `host` bind address: tests pass `127.0.0.1` so Windows Firewall doesn't prompt or add rules. |
 | `renderer/rtc.js` | WebRTC mesh: one `RTCPeerConnection` per voice member. Mic/mixer, screen share, bitrate tuning, latency estimate, watchdog. |
@@ -43,6 +43,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - **Listen / Solo / Mute:** Listen and Solo only feed `rtc.monitor` (your default output); Mute only affects the friends mix. Solo taps before the fader (PFL) and overrides Listen while any strip is soloed. Neither is restored on launch: Listen on speakers would feed back.
 - **Mix rebuilds are queued** (`restartMic` chains `rebuildMic`): an older rebuild finishing last would put a stale mix on air.
 - **Password guessing:** 5 wrong passwords from one address lock it out for a minute (`host.js`). The relay stays on every network on purpose: LAN friends and the Docker test join by LAN IP.
+- **Updates:** `electron-updater` with a generic feed at `https://ping.shittydev.com/update` (`build.publish` in package.json, `UPDATES` in main.js). The repo is private, so the room server (`update()` in `server/worker.js`) holds a read-only `GITHUB_TOKEN` secret and redirects `/update/<file>` to that file of the latest release. Never put a token in the app. Windows/Linux download on launch and install on quit. The mac app is ad-hoc signed, which Squirrel.Mac refuses, so mac reads `latest.yml` (Windows') and shows a notification linking to the new dmg. CI uploads `dist/latest*.yml` with the installers. Differential downloads always fall back to a full download (the old blockmap is in an older release). Verified on Windows (2026-12-12): a 0.2.1 build found, downloaded and sha512-verified 0.2.2 from a local feed that redirects like the room server.
 - **Zoom** is `webFrame.setZoomFactor` from the renderer (select + Ctrl/Cmd `=` `-` `0`), saved in localStorage. The keydown handler calls `preventDefault` so the mac menu's zoom doesn't step twice.
 - **Room vs address** (`urlFor` in app.js): text with a dot or colon is a host address (`ws://ip:7777`); otherwise it's a room at `wss://ping.shittydev.com/room/<lowercased name>`; a full `ws://` URL is used as is (tests).
 - **Reconnect:** a dropped connection saves `{address, password, voice}` in `sessionStorage`, reloads, rejoins (and rejoins voice); failures retry after 1, 2, 4 … 60 s. A rejection (`error`) or a manual Join/Host stops retrying. The app pings every 30 s.
@@ -101,6 +102,7 @@ Verified against the live room server (2026-12-11), two muted Windows copies: jo
 - A call over real Tailscale between two homes.
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
 - Linux on a real Wayland desktop (the PipeWire portal picker).
+- Self-update: the real room-server feed end to end (needs the `GITHUB_TOKEN` secret and a release with `latest.yml`), installing on quit, the Linux AppImage updater, and the mac notification.
 
 ## Backlog / ideas discussed (not started)
 - Releases: `.github/workflows/release.yml` builds all installers and publishes a GitHub Release when a push to `main` carries a `package.json` version with no `v<version>` tag yet (the release creates the tag), or when a `v*` tag is pushed. Claude's sessions can push to `main` but not push tags, so bumping the version on `main` is how a session releases. Private repo: friends need collaborator access. Not done: running `npm run e2e` in CI.
