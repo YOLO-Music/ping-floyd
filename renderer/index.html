@@ -49,6 +49,7 @@
             <button id="mute-btn" aria-pressed="false">Mute</button>
             <button id="deafen-btn" aria-pressed="false">Deafen</button>
             <button id="share-btn">Share screen</button>
+            <button id="camera-btn">Camera</button>
             <button id="speaker-btn" aria-pressed="true" title="Loudspeaker, or the earpiece when off" hidden>Speaker</button>
             <button id="leave-btn" class="danger">Leave</button>
           </div>
@@ -146,6 +147,29 @@
       <div class="dialog-buttons">
         <button value="cancel" class="secondary">Cancel</button>
         <button id="share-start" type="button" disabled>Go live</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="camera-dialog" class="card">
+    <form method="dialog">
+      <h2>Turn on your camera</h2>
+      <video id="camera-preview" class="camera-preview" autoplay playsinline muted></video>
+      <div class="share-options">
+        <label>Camera <select id="camera-device"></select></label>
+        <label>Quality
+          <select id="camera-res">
+            <option value="480">480p</option>
+            <option value="720" selected>720p</option>
+            <option value="1080">1080p</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint desktop-only">A phone can be your camera too: on a Mac with an iPhone nearby it shows up here (Continuity Camera), or join the room from the phone's browser.</p>
+      <p id="camera-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button value="cancel" class="secondary">Cancel</button>
+        <button id="camera-start" type="button" disabled>Turn on</button>
       </div>
     </form>
   </dialog>

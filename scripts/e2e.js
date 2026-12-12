@@ -180,6 +180,22 @@ if (require.main !== module) return;
       check('screen share', false, e.message);
     }
 
+    // camera: the dialog (preview, device list) through main's camera-access, then B sees it labelled as a camera
+    const cam = await A(`const r = { access: await window.pingFloyd.cameraAccess() }; $('camera-btn').click();
+      for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((res) => setTimeout(res, 100));
+      r.devices = $('camera-device').options.length; r.error = $('camera-error').textContent; $('camera-start').click(); r.on = !!rtc.camera; return r`);
+    check('camera: allowed, dialog lists devices, goes live', cam.access === true && cam.devices >= 1 && !cam.error && cam.on, JSON.stringify(cam));
+    let camTile = null;
+    for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
+      await sleep(500);
+      camTile = await B(`const f = [...document.querySelectorAll('.tile')].find((t) => t.querySelector('figcaption').textContent === "alice's camera");
+        return f && { frames: f.querySelector('video').getVideoPlaybackQuality().totalVideoFrames, camera: f.classList.contains('camera') }`);
+    }
+    check('camera arrives, labelled "alice\'s camera"', camTile?.frames > 0 && camTile.camera, JSON.stringify(camTile));
+    await A(`$('camera-btn').click()`);
+    await sleep(1500);
+    check('stop camera removes the tile', (await B(`return document.querySelectorAll('.tile').length`)) === 0);
+
     await B(`$('leave-btn').click()`);
     await sleep(800);
     check('leave closes the call', (await A(`return rtc.peers.size`)) === 0);

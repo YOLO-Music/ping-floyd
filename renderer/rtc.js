@@ -12,6 +12,7 @@ const rtc = {
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)
   onShareEnded: () => {},      // ()
+  onCameraEnded: () => {},     // ()
   peers: new Map(),
   mic: null,
   stereo: false,
@@ -20,6 +21,10 @@ const rtc = {
   actx: null,
   micOn: true,
   share: null, // { stream, fps, bitrate }
+  camera: null, // { stream, fps, bitrate }
+  // streamId -> 'camera', from the sender's { label } signal (sent before its tracks are offered, on the same socket).
+  // Unlabelled video is a screen share (also what older versions send).
+  remoteKinds: new Map(),
 
   micConstraints(deviceId) {
     // Stereo/music mode turns off all voice processing (it would collapse audio to mono and eat music).
@@ -185,12 +190,13 @@ const rtc = {
   createPeer(id) {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     // "Perfect negotiation": both sides may offer; the polite one yields on collision.
-    const peer = { id, pc, polite: this.myId > id, makingOffer: false, ignoreOffer: false, micSender: null, shareSenders: [] };
+    const peer = { id, pc, polite: this.myId > id, makingOffer: false, ignoreOffer: false, micSender: null, shareSenders: [], cameraSenders: [] };
     this.peers.set(id, peer);
 
     const micTrack = this.mic.getAudioTracks()[0];
     peer.micSender = pc.addTrack(micTrack, this.mic);
     if (this.share) this.addShare(peer);
+    if (this.camera) this.addCamera(peer);
 
     pc.onnegotiationneeded = async () => {
       try {
@@ -232,8 +238,10 @@ const rtc = {
     this.onPeerClosed(id);
   },
 
-  async handleSignal(from, { description, candidate, reset }) {
+  async handleSignal(from, { description, candidate, reset, label }) {
     if (reset) return this.closePeer(from);
+    // may arrive before we have a peer for them (they start the call): keep it by stream id
+    if (label) return typeof label.stream === 'string' && label.kind === 'camera' && this.remoteKinds.set(label.stream, 'camera');
     let peer = this.peers.get(from);
     if (!peer) {
       if (!this.mic || !description) return; // not in voice
@@ -268,7 +276,11 @@ const rtc = {
       const enc = params.encodings[0];
       if (sender === peer.micSender) enc.maxBitrate = this.stereo ? 510000 : 128000;
       else if (sender.track.kind === 'audio') enc.maxBitrate = 256000; // shared app/system audio
-      else if (this.share) {
+      else if (peer.cameraSenders.includes(sender)) {
+        if (!this.camera) continue;
+        enc.maxBitrate = this.camera.bitrate;
+        enc.maxFramerate = this.camera.fps;
+      } else if (this.share) {
         enc.maxBitrate = this.share.bitrate;
         enc.maxFramerate = this.share.fps;
         // Measured: other modes start at ~417x269 from the low initial bandwidth estimate and climb back very slowly.
@@ -341,8 +353,94 @@ const rtc = {
     this.onShareEnded();
   },
 
+  // ---------- camera (webcam, or a phone's front/back camera) ----------
+  // opts: { deviceId } (computers) or { facing: 'user' | 'environment' } (phones), and height (480/720/1080).
+  cameraConstraints({ deviceId, facing, height = 720 } = {}) {
+    return {
+      video: {
+        deviceId: deviceId ? { exact: deviceId } : undefined,
+        facingMode: !deviceId && facing ? { ideal: facing } : undefined,
+        width: { ideal: Math.round((height * 16) / 9) },
+        height: { ideal: height },
+        frameRate: { ideal: 30, max: 30 },
+      },
+    };
+  },
+
+  async openCamera(opts = {}) {
+    await window.pingFloyd?.cameraAccess(); // macOS asks once (Info.plist NSCameraUsageDescription); a no-op elsewhere
+    try {
+      return await navigator.mediaDevices.getUserMedia(this.cameraConstraints(opts));
+    } catch (e) {
+      if (e.name !== 'OverconstrainedError' || !opts.deviceId) throw e;
+      return navigator.mediaDevices.getUserMedia(this.cameraConstraints({ ...opts, deviceId: '' })); // saved camera unplugged
+    }
+  },
+
+  // Bitrate/fps for the track we send, and its end (unplugged, or the OS took it) stops the camera.
+  cameraTrack(video) {
+    video.contentHint = 'motion';
+    video.onended = () => this.stopCamera();
+    const { width = 1280, height = 720, frameRate = 30 } = video.getSettings();
+    const fps = Math.min(30, Math.round(frameRate) || 30);
+    // ~0.05 bits per pixel per frame: 480p ≈ 0.6 Mbps, 720p ≈ 1.4 Mbps, 1080p ≈ 3 Mbps (it's sent once per viewer)
+    return { fps, bitrate: Math.min(3e6, Math.max(300e3, Math.round(width * height * fps * 0.05))) };
+  },
+
+  // stream: from openCamera (the dialog's preview, so the camera isn't opened twice).
+  startCamera(stream) {
+    this.camera = { stream, ...this.cameraTrack(stream.getVideoTracks()[0]) };
+    this.peers.forEach((p) => this.addCamera(p));
+    return stream;
+  },
+
+  addCamera(peer) {
+    const { stream } = this.camera;
+    this.sendSignal(peer.id, { label: { stream: stream.id, kind: 'camera' } }); // before the offer that carries it
+    peer.cameraSenders = stream.getTracks().map((t) => peer.pc.addTrack(t, stream));
+  },
+
+  // Another camera without renegotiating (replaceTrack). The stream object stays, so friends keep the same tile.
+  // Phones open one camera at a time, so the old one is released first; if the new one fails, `back` is reopened.
+  async switchCamera(opts, back) {
+    if (!this.camera) return null;
+    const { stream } = this.camera;
+    const old = stream.getVideoTracks()[0];
+    old.onended = null;
+    old.stop();
+    let video = null, error = null;
+    try { video = (await this.openCamera(opts)).getVideoTracks()[0]; } catch (e) {
+      error = e;
+      video = back ? (await this.openCamera(back).catch(() => null))?.getVideoTracks()[0] : null;
+    }
+    if (!this.camera) { video?.stop(); return null; } // stopped meanwhile
+    if (!video) { this.stopCamera(); throw error; }
+    stream.removeTrack(old);
+    stream.addTrack(video);
+    Object.assign(this.camera, this.cameraTrack(video));
+    for (const peer of this.peers.values()) {
+      for (const s of peer.cameraSenders) await s.replaceTrack(video);
+      this.tune(peer);
+    }
+    if (error) throw error;
+    return stream;
+  },
+
+  stopCamera() {
+    if (!this.camera) return;
+    for (const peer of this.peers.values()) {
+      peer.cameraSenders.forEach((s) => peer.pc.removeTrack(s));
+      peer.cameraSenders = [];
+    }
+    this.camera.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    this.camera = null;
+    this.onCameraEnded();
+  },
+
   leave() {
     this.stopShare();
+    this.stopCamera();
+    this.remoteKinds.clear();
     [...this.peers.keys()].forEach((id) => this.closePeer(id));
     this.stopMic();
   },

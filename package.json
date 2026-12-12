@@ -38,6 +38,7 @@
       "hardenedRuntime": false,
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Ping Floyd uses your microphone for voice chat.",
+        "NSCameraUsageDescription": "Ping Floyd shows your camera to friends when you turn it on.",
         "NSAudioCaptureUsageDescription": "Ping Floyd captures system audio when you share your screen.",
         "NSLocalNetworkUsageDescription": "Ping Floyd connects directly to your friends for voice and screen sharing."
       }

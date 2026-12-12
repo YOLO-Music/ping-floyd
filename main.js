@@ -67,6 +67,9 @@ app.whenReady().then(() => {
     return { ips };
   });
 
+  // Asked when someone first turns their camera on, not at launch: most people never use it.
+  ipcMain.handle('camera-access', () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('camera'));
+
   ipcMain.handle('list-apps', () => listApps());
 
   // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)

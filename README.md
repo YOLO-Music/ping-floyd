@@ -26,12 +26,12 @@ Download the installer for your system from the **[latest release](https://githu
 
 **Updates:** you only download the installer once. Your version is shown under the Join form and next to your name (bottom left). On **Windows and Linux**, Ping Floyd checks for a new version when it starts (and every 6 hours while open) and downloads it in the background, showing *Downloading update… 42%*. Then a green **Restart to update** button appears: click it to restart into the new version, or just keep going and it installs the next time you quit. On **Mac**, a **Download Ping Floyd x.y.z** button appears instead: it downloads the new `.dmg`, which you drag to Applications again (macOS only allows in-place updates for apps signed with a paid Apple certificate).
 
-**On a phone (or any browser):** open **https://ping.shittydev.com**, join by room name, and on a phone add it to your home screen (iPhone: Safari → Share → *Add to Home Screen*; Android: Chrome menu → *Add to Home screen*). Nothing to install, and it is always the latest version. The tabs at the bottom switch between **Chat**, **Voice** (tap the green *Lounge* button to join) and **People**; during a call, Mute, Deafen and Leave stay at the bottom. Voice, chat, the mixer and watching screen shares work. In a browser on a computer you can also share your screen (the browser asks what to share; tick *Share audio* there for sound). Hosting, *Add app*, zoom, and screen sharing from a phone need the desktop app, and a browser can't join a server on someone's computer. The screen stays on during a call: phone browsers may cut the mic when the phone sleeps. On an iPhone, the green **Speaker** button switches friends between the loudspeaker (on) and the earpiece (off); Android picks by itself (loudspeaker, or your headset or Bluetooth when connected).
+**On a phone (or any browser):** open **https://ping.shittydev.com**, join by room name, and on a phone add it to your home screen (iPhone: Safari → Share → *Add to Home Screen*; Android: Chrome menu → *Add to Home screen*). Nothing to install, and it is always the latest version. The tabs at the bottom switch between **Chat**, **Voice** (tap the green *Lounge* button to join) and **People**; during a call, Mute, Deafen and Leave stay at the bottom. Voice, chat, the mixer, your phone's camera (front or back, with **Flip** to switch) and watching screen shares and cameras work. In a browser on a computer you can also share your screen (the browser asks what to share; tick *Share audio* there for sound). Hosting, *Add app*, zoom, and screen sharing from a phone need the desktop app, and a browser can't join a server on someone's computer. The screen stays on during a call: phone browsers may cut the mic when the phone sleeps. On an iPhone, the green **Speaker** button switches friends between the loudspeaker (on) and the earpiece (off); Android picks by itself (loudspeaker, or your headset or Bluetooth when connected).
 
 ### 2. First launch: allow access
 
 - **Windows:** only if you host on your own computer, Windows asks whether Ping Floyd may use the network. Click **Allow**, or friends can't connect to you.
-- **Mac:** allow **Microphone** and **Local Network** when asked. When you first share your screen, allow **Screen & System Audio Recording** in System Settings and reopen the app.
+- **Mac:** allow **Microphone** and **Local Network** when asked (and **Camera** the first time you turn it on). When you first share your screen, allow **Screen & System Audio Recording** in System Settings and reopen the app.
 - **Linux:** on Wayland desktops, screen sharing may open your desktop's own picker first.
 
 ## Use it
@@ -55,6 +55,7 @@ For a LAN party, or if the room server is down: one person types a name and a pa
 - **Your own mix:** under each person in the call there's a **Mute** button and a volume slider. They only change what *you* hear (nobody else is affected), and they're remembered by name for next time. **Deafen** still silences everyone.
 - **Share screen:** click **Share screen** and pick a whole screen or one app window. Then choose the resolution (720p, 1080p, 1440p or source), frame rate (15, 30 or 60) and **Motion** (games, video) or **Text** (code, documents). Click **Go live**. Anyone can click a shared screen to watch it full screen.
   - **Include computer sound** (on by default) sends what your computer is playing. On Windows, Ping Floyd's own sound (your friends' voices) is left out, so nobody hears themselves. On macOS 14.2+ it's everything, friends included, so turn it off unless you're sharing a game or video. Linux shares video only.
+- **Camera:** click **Camera**, pick the camera and quality (480p, 720p or 1080p) under the preview, then **Turn on**. Click **Stop camera** to turn it off. With more than one camera, **Next camera** on your own tile switches without stopping. On a Mac, a nearby iPhone shows up as a camera (Continuity Camera). Your own picture is mirrored for you only; friends see it the right way round. Each camera is sent once per friend in the call, so on a slow upload pick 480p.
 - **Zoom / text size:** use the **Zoom** menu next to your name (bottom left), or **Ctrl** `+` / `-` / `0` (**Cmd** on Mac). Your choice is remembered.
 - **Stereo / music mode** (in the Mixer): sends stereo at studio quality (510 kbps) with echo cancellation and noise suppression off. Use headphones, or others will hear themselves.
 
@@ -92,7 +93,7 @@ You need [Node.js](https://nodejs.org) 22 or newer and git.
 npm install
 npm start        # run the app (start it twice to test both sides on one machine)
 npm test         # host relay + SDP tests
-npm run e2e      # two muted copies make a full call: chat, zoom, mixer, voice, stereo, screen share
+npm run e2e      # two muted copies make a full call: chat, zoom, mixer, voice, stereo, screen share, camera
 npm run e2e:web  # the web app in two headless Chrome tabs at phone size (needs Chrome and server/ npm install)
 npm run dist     # installers for this system into dist/
 ```

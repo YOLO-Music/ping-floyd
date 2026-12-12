@@ -563,11 +563,12 @@ $('output-device').onchange = (e) => {
 rtc.onRemoteStream = (peerId, stream) => {
   const existing = state.media.get(stream.id);
   const hasVideo = stream.getVideoTracks().length > 0;
-  if (existing && (existing.el.tagName === 'VIDEO' || !hasVideo)) return;
+  if (existing && (existing.el?.tagName === 'VIDEO' || !hasVideo)) return; // (iPhone audio has no element)
   if (existing) removeMedia(stream.id); // an audio-only stream gained video: show it as a tile
 
   if (hasVideo) {
-    addTile(stream.id, stream, `${nameOf(peerId)}'s screen`, peerId);
+    const camera = rtc.remoteKinds.get(stream.id) === 'camera';
+    addTile(stream.id, stream, `${nameOf(peerId)}'s ${camera ? 'camera' : 'screen'}`, peerId, { camera });
   } else if (iphone && state.speaker) {
     // iPhone/iPad: an <audio> element plays from the earpiece during a call (WebKit bug 230902); Web Audio plays
     // from the loudspeaker. So the Speaker button picks the path. Android has no choice: it uses the loudspeaker.
@@ -589,9 +590,9 @@ rtc.onRemoteStream = (peerId, stream) => {
 rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
 rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
 
-function addTile(key, stream, label, peerId, local = false) {
+function addTile(key, stream, label, peerId, { local = false, camera = false } = {}) {
   const tile = document.createElement('figure');
-  tile.className = 'tile';
+  tile.className = camera ? 'tile camera' : 'tile';
   const video = document.createElement('video');
   video.autoplay = true;
   video.playsInline = true;
@@ -607,6 +608,7 @@ function addTile(key, stream, label, peerId, local = false) {
   $('stage').append(tile);
   $('stage').hidden = false;
   state.media.set(key, { el: video, tile, peerId });
+  return tile;
 }
 
 function removeMedia(key) {
@@ -669,7 +671,7 @@ $('share-start').onclick = async () => {
       motion: $('optimize').value === 'motion',
       sound: $('share-sound').checked,
     });
-    addTile('local-share', stream, 'Your screen', state.me, true);
+    addTile('local-share', stream, 'Your screen', state.me, { local: true });
     $('share-btn').textContent = 'Stop sharing';
     $('share-dialog').close();
   } catch (e) {
@@ -680,6 +682,133 @@ $('share-start').onclick = async () => {
 rtc.onShareEnded = () => {
   removeMedia('local-share');
   $('share-btn').textContent = 'Share screen';
+};
+
+// ---------- camera ----------
+// Computers pick a camera by device (a Mac also lists a nearby iPhone: Continuity Camera). Phones pick front or back,
+// since they list several back lenses by name. The dialog's preview stream is the one sent, so the camera opens once.
+const phoneCameras = !desktop && matchMedia('(pointer: coarse)').matches;
+let cameraPrefs = {};
+try { cameraPrefs = JSON.parse(localStorage.camera ?? '{}') ?? {}; } catch {}
+if (![480, 720, 1080].includes(cameraPrefs.height)) cameraPrefs.height = 720;
+$('camera-res').value = cameraPrefs.height;
+let preview = null; // the dialog's camera, until Turn on hands it to rtc
+let previewTurn = 0; // only the newest open wins when the choice changes quickly
+
+const stopPreview = () => { preview?.getTracks().forEach((t) => t.stop()); preview = null; $('camera-preview').srcObject = null; };
+const isBack = (track) => track?.getSettings().facingMode === 'environment';
+function cameraError(e) {
+  if (e.name === 'NotAllowedError') return desktop && /Mac/.test(navigator.platform)
+    ? 'Camera access is off. Allow Ping Floyd in System Settings → Privacy & Security → Camera.'
+    : 'Camera access was blocked. Allow the camera for this site in your browser\'s settings.';
+  if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'No camera found.';
+  if (e.name === 'NotReadableError') return 'The camera is busy in another app, or turned off.';
+  return `Could not open the camera: ${e.message}`;
+}
+function cameraChoice() {
+  const v = $('camera-device').value;
+  const height = Number($('camera-res').value);
+  if (phoneCameras) return { facing: v || cameraPrefs.facing || 'user', height };
+  return { deviceId: v || cameraPrefs.deviceId || '', height };
+}
+
+async function fillCameras() {
+  if (phoneCameras) {
+    const facing = isBack(preview?.getVideoTracks()[0]) ? 'environment' : cameraPrefs.facing ?? 'user';
+    return $('camera-device').replaceChildren(new Option('Front', 'user', false, facing === 'user'), new Option('Back', 'environment', false, facing === 'environment'));
+  }
+  const current = preview?.getVideoTracks()[0]?.getSettings().deviceId;
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  $('camera-device').replaceChildren(...cams.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId, false, d.deviceId === current)));
+}
+
+async function showPreview() {
+  const turn = ++previewTurn;
+  stopPreview(); // phones can't open a second camera while one is open
+  $('camera-start').disabled = true;
+  $('camera-error').textContent = '';
+  try {
+    const stream = await rtc.openCamera(cameraChoice());
+    if (turn !== previewTurn || !$('camera-dialog').open) return stream.getTracks().forEach((t) => t.stop());
+    preview = stream;
+    $('camera-preview').srcObject = stream;
+    $('camera-preview').classList.toggle('back', isBack(stream.getVideoTracks()[0]));
+    $('camera-start').disabled = false;
+    await fillCameras(); // device names show only once the camera is allowed
+  } catch (e) {
+    if (turn === previewTurn) $('camera-error').textContent = cameraError(e);
+  }
+}
+
+$('camera-btn').onclick = async () => {
+  if (rtc.camera) return rtc.stopCamera();
+  $('camera-device').replaceChildren();
+  $('camera-dialog').showModal();
+  await fillCameras();
+  showPreview();
+};
+$('camera-device').onchange = showPreview;
+$('camera-res').onchange = showPreview;
+$('camera-dialog').onclose = () => { previewTurn++; stopPreview(); };
+
+$('camera-start').onclick = () => {
+  if (!preview) return;
+  const track = preview.getVideoTracks()[0];
+  cameraPrefs = phoneCameras ? { facing: isBack(track) ? 'environment' : 'user', height: Number($('camera-res').value) }
+    : { deviceId: track.getSettings().deviceId ?? '', height: Number($('camera-res').value) };
+  localStorage.camera = JSON.stringify(cameraPrefs);
+  const stream = rtc.startCamera(preview);
+  preview = null; // rtc owns it now
+  showLocalCamera(stream);
+  $('camera-btn').textContent = 'Stop camera';
+  $('camera-dialog').close();
+};
+
+function showLocalCamera(stream) {
+  removeMedia('local-camera');
+  const tile = addTile('local-camera', stream, 'Your camera', state.me, { local: true, camera: true });
+  tile.classList.toggle('mirror', !isBack(stream.getVideoTracks()[0]));
+  const flip = el('button', { type: 'button', className: 'flip', textContent: phoneCameras ? 'Flip' : 'Next camera', title: 'Switch camera' });
+  flip.hidden = !phoneCameras;
+  if (!phoneCameras) navigator.mediaDevices.enumerateDevices().then((ds) => { flip.hidden = ds.filter((d) => d.kind === 'videoinput').length < 2; });
+  flip.onclick = () => flipCamera(flip);
+  tile.append(flip);
+}
+
+// Phones: front <-> back. Computers: the next camera in the list.
+async function flipCamera(btn) {
+  const height = cameraPrefs.height;
+  const track = rtc.camera?.stream.getVideoTracks()[0];
+  const now = phoneCameras ? { facing: isBack(track) ? 'environment' : 'user', height } : { deviceId: track?.getSettings().deviceId, height };
+  let next;
+  if (phoneCameras) next = { facing: now.facing === 'user' ? 'environment' : 'user', height };
+  else {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const i = cams.findIndex((d) => d.deviceId === now.deviceId);
+    next = { deviceId: cams[(i + 1) % cams.length]?.deviceId ?? '', height };
+  }
+  btn.disabled = true;
+  try {
+    const stream = await rtc.switchCamera(next, now);
+    if (stream) {
+      cameraPrefs = { ...next };
+      localStorage.camera = JSON.stringify(cameraPrefs);
+    }
+  } catch (e) {
+    alert(cameraError(e));
+  } finally {
+    btn.disabled = false;
+  }
+  const m = state.media.get('local-camera');
+  if (m && rtc.camera) {
+    m.el.srcObject = rtc.camera.stream; // same stream, new track: set again so every browser picks it up
+    m.tile.classList.toggle('mirror', !isBack(rtc.camera.stream.getVideoTracks()[0]));
+  }
+}
+
+rtc.onCameraEnded = () => {
+  removeMedia('local-camera');
+  $('camera-btn').textContent = 'Camera';
 };
 
 setInterval(async () => {

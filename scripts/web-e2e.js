@@ -45,7 +45,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
 
 (async () => {
   const wrangler = spawn('npx', ['wrangler', 'dev', '--port', '8799', '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'))],
-    { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore' });
+    { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
   const procs = [];
   try {
     for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) break; } catch {} await sleep(500); }
@@ -144,7 +144,49 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('the phone sees the shared screen', frames > 0, `${frames} frames`);
     await B.run(`$('share-btn').click()`); await sleep(1000);
     check('stop sharing removes the tile on the phone', await A.run(`return !document.querySelector('#stage video')`));
+    // camera: B (a computer) picks a device in the dialog; A (the phone) picks front/back, then flips
+    const tileFrames = (t, caption) => t.run(`const f = [...document.querySelectorAll('#stage .tile')].find((x) => x.querySelector('figcaption').textContent === ${JSON.stringify(caption)});
+      return f ? { frames: f.querySelector('video').getVideoPlaybackQuality().totalVideoFrames, w: f.querySelector('video').videoWidth, camera: f.classList.contains('camera') } : null`);
+    const waitFrames = async (t, caption) => { let r = null; for (let i = 0; i < 30 && !(r?.frames > 0); i++) { await sleep(500); r = await tileFrames(t, caption); } return r; };
+    const camB = await B.run(`$('camera-btn').click(); for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((r) => setTimeout(r, 100));
+      return { dialog: $('camera-dialog').open, options: [...$('camera-device').options].map((o) => o.text), preview: !!$('camera-preview').srcObject, error: $('camera-error').textContent }`);
+    await sleep(500); // let the preview paint
+    await shot(B, 'web-7-camera-dialog-computer.png');
+    check('computer: Camera opens a dialog with a preview and the device list', camB.dialog && camB.preview && camB.options.length >= 1 && !camB.error, JSON.stringify(camB));
+    await B.run(`$('camera-start').click()`);
+    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').textContent, dialog: $('camera-dialog').open, own: !!state.media.get('local-camera'), mirror: state.media.get('local-camera')?.tile.classList.contains('mirror'), saved: localStorage.camera }`);
+    check('computer: Turn on sends the camera, shows your own (mirrored) tile', sentB.on && sentB.label === 'Stop camera' && !sentB.dialog && sentB.own && sentB.mirror, JSON.stringify(sentB));
+    const seenOnA = await waitFrames(A, "bob's camera");
+    check('the phone sees "bob\'s camera" (labelled camera, not screen)', seenOnA?.frames > 0 && seenOnA.camera, JSON.stringify(seenOnA));
+
+    const camA = await A.run(`$('mixer').close(); $('camera-btn').click(); for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((r) => setTimeout(r, 100));
+      const r = { options: [...$('camera-device').options].map((o) => o.text), error: $('camera-error').textContent }; $('camera-start').click();
+      r.on = !!rtc.camera; r.flip = !state.media.get('local-camera')?.tile.querySelector('.flip').hidden; return r`);
+    check('phone: Camera offers Front / Back and goes live with a Flip button', camA.on && camA.flip && camA.options.join() === 'Front,Back' && !camA.error, JSON.stringify(camA));
+    const seenOnB = await waitFrames(B, "ann's camera");
+    check('the computer sees "ann\'s camera"', seenOnB?.frames > 0, JSON.stringify(seenOnB));
+    const stage = await A.run(`document.querySelector('.tabs [data-tab="chat"]').click(); return { tiles: document.querySelectorAll('#stage .tile').length, overflow: document.documentElement.scrollWidth,
+      cols: getComputedStyle($('stage')).gridTemplateColumns }`);
+    await sleep(1000);
+    await shot(A, 'web-8-cameras-phone.png');
+    check('phone: two camera tiles side by side, nothing wider than the screen', stage.tiles === 2 && stage.overflow <= 390 && stage.cols.split(' ').length === 2, JSON.stringify(stage));
+    const flip = await A.run(`const before = rtc.camera.stream.getVideoTracks()[0]; const id = rtc.camera.stream.id;
+      await flipCamera(state.media.get('local-camera').tile.querySelector('.flip'));
+      const after = rtc.camera?.stream.getVideoTracks()[0];
+      return { newTrack: !!after && after !== before, oldStopped: before.readyState === 'ended', sameStream: rtc.camera?.stream.id === id,
+        senders: [...rtc.peers.values()].every((p) => p.cameraSenders.every((s) => s.track === after)), saved: JSON.parse(localStorage.camera).facing }`);
+    check('phone: Flip swaps the camera without renegotiating (same stream, senders on the new track)', flip.newTrack && flip.oldStopped && flip.sameStream && flip.senders && flip.saved === 'environment', JSON.stringify(flip));
+    const f0 = (await tileFrames(B, "ann's camera"))?.frames ?? 0; await sleep(1500); const f1 = (await tileFrames(B, "ann's camera"))?.frames ?? 0;
+    check('the computer keeps getting frames after the flip, same tile', f1 > f0, `${f0} → ${f1} frames`);
+    const camSender = await B.run(`const p = [...rtc.peers.values()][0]; const s = p.cameraSenders[0]; const e = s.getParameters().encodings[0];
+      let out = null; (await s.getStats()).forEach((r) => { if (r.type === 'outbound-rtp') out = r; });
+      return { maxBitrate: e.maxBitrate, maxFramerate: e.maxFramerate, sent: out ? out.frameWidth + 'x' + out.frameHeight + ' @' + out.framesPerSecond : null }`);
+    console.log('info  camera sender', JSON.stringify(camSender));
+    check('camera sender is capped (bitrate, at most 30 fps)', camSender.maxBitrate >= 3e5 && camSender.maxBitrate <= 3e6 && camSender.maxFramerate > 0 && camSender.maxFramerate <= 30, JSON.stringify(camSender));
+    await B.run(`$('camera-btn').click()`); await sleep(1500);
+    check('Stop camera removes the tile on the phone', !(await tileFrames(A, "bob's camera")) && (await B.run(`return !rtc.camera && $('camera-btn').textContent === 'Camera'`)));
     await A.run(`$('mixer').close(); $('leave-btn').click()`); await sleep(1500);
+    check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, "ann's camera")));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
     const errs = [...A.errors, ...B.errors];
@@ -153,7 +195,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('run', false, e.message);
   } finally {
     procs.forEach((p) => p.kill());
-    spawn('taskkill', ['/pid', String(wrangler.pid), '/t', '/f'], { stdio: 'ignore' });
+    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(wrangler.pid), '/t', '/f'], { stdio: 'ignore' });
+    else try { process.kill(-wrangler.pid); } catch {}
     await sleep(1500);
   }
   console.log(results.every(Boolean) ? 'all checks passed' : `${results.filter((r) => !r).length} check(s) failed`);
