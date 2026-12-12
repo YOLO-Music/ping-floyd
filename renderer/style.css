@@ -41,6 +41,11 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .voice-members li::before { content: ""; position: absolute; left: 18px; top: 8px; width: 10px; height: 10px; border-radius: 50%; background: #4e5058; }
 .voice-members li.speaking { color: var(--text); }
 .voice-members li.speaking::before { background: var(--green); box-shadow: 0 0 0 2px rgba(35,165,89,.4); }
+/* your own mix: Mute and a volume slider under each other person in the call */
+.person { display: flex; align-items: center; gap: 6px; margin: 3px 8px 2px 0; }
+.person button { padding: 2px 8px; font-size: 12px; background: #4e5058; }
+.person button[aria-pressed="true"] { background: var(--red); }
+.person input[type="range"] { flex: 1; min-width: 0; padding: 0; background: none; accent-color: var(--accent); }
 
 .me-panel { margin-top: auto; background: #232428; padding: 8px; }
 .me-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -108,6 +113,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
   :is(#messages, #voice-members, .members) { order: 3; flex: 1; min-height: 0; overflow-y: auto; }
   #voice-members li { padding-top: 8px; padding-bottom: 8px; font-size: 16px; }
   #voice-members li::before { top: 13px; }
+  .person { gap: 12px; margin-top: 6px; } .person button { padding: 8px 14px; font-size: 14px; } .person input[type="range"] { height: 28px; }
   .members { padding: 8px 16px; }
   .members li { padding: 8px 0; font-size: 16px; }
   .chat-form { order: 4; padding: 8px 12px; }
