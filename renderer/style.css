@@ -57,6 +57,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .voice-bar button { padding: 6px; font-size: 13px; background: #4e5058; }
 .voice-bar button[aria-pressed="true"] { background: var(--red); }
 .voice-bar #leave-btn { background: var(--red); }
+.voice-bar #speaker-btn[aria-pressed="true"] { background: var(--green); }
 
 /* main column */
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -87,7 +88,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
   .sidebar { max-height: 55dvh; overflow-y: auto; }
   .server-name, .members { display: none; }
   .sidebar h2 { margin-top: 10px; }
-  .voice-bar .buttons { grid-template-columns: repeat(3, 1fr); } /* Mute, Deafen, Leave in one row (no Share) */
+  .voice-bar .buttons { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); } /* one row: Mute, Deafen, (Speaker,) Leave */
   .stage { grid-template-columns: 1fr; max-height: 35dvh; }
   .chat-form { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 }
