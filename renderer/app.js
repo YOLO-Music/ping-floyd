@@ -76,7 +76,7 @@ function connect(address) {
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () => send({ t: 'join', name: $('name').value.trim(), password: $('password').value });
-  ws.onmessage = (e) => e.data !== 'pong' && handle(JSON.parse(e.data));
+  ws.onmessage = (e) => e.data !== 'pong' && handleMsg(JSON.parse(e.data));
   ws.onclose = () => {
     clearInterval(ping);
     if (state.joined) {
@@ -100,7 +100,7 @@ function connect(address) {
 const resume = sessionStorage.retry && JSON.parse(sessionStorage.retry);
 if (resume) { $('password').value = resume.password; connect(resume.address); }
 
-function handle(msg) {
+function handleMsg(msg) {
   switch (msg.t) {
     case 'error': stopRetry(); return showConnectError(msg.msg);
     case 'welcome':
@@ -563,3 +563,388 @@ setInterval(async () => {
   for (const id of state.latency.keys()) if (!rtc.peers.has(id)) state.latency.delete(id);
   renderVoice();
 }, 2000);
+
+// ============================================================================
+// FILE SHARING (torrent-lite over WebRTC data channels)
+// ============================================================================
+
+const PIECE_SIZE = 256 * 1024; // 256 KB
+
+state.files = new Map(); // fileId -> { meta, seeders, downloaders, localPath, handle }
+state.seeding = new Map(); // fileId -> FileSeeder
+state.downloading = new Map(); // fileId -> FileDownloader
+
+// ---------- SHA-256 helpers ----------
+async function sha256(buffer) {
+  const hash = await crypto.subtle.digest('SHA-256', buffer);
+  return new Uint8Array(hash);
+}
+function hashToHex(bytes) {
+  return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function hexToBytes(hex) {
+  return new Uint8Array(hex.match(/.{2}/g).map(b => parseInt(b, 16)));
+}
+
+// ---------- FileSeeder: we have the file, send pieces on request ----------
+class FileSeeder {
+  constructor(fileId, file, pieceHashes, rootHash) {
+    this.fileId = fileId;
+    this.file = file;
+    this.pieceHashes = pieceHashes; // Uint8Array[] (SHA-256 each)
+    this.rootHash = rootHash;       // SHA-256 of concatenated piece hashes
+    this.pieceCount = pieceHashes.length;
+    this.pending = new Map(); // pieceIndex -> Set<peerId> waiting
+  }
+
+  async handleRequest(peerId, pieceIndex) {
+    if (pieceIndex >= this.pieceCount) return;
+    const start = pieceIndex * PIECE_SIZE;
+    const end = Math.min(start + PIECE_SIZE, this.file.size);
+    const chunk = await this.file.slice(start, end).arrayBuffer();
+    // Verify before sending (defensive)
+    const hash = await sha256(chunk);
+    if (hashToHex(hash) !== hashToHex(this.pieceHashes[pieceIndex])) {
+      console.error('Seeder: piece hash mismatch', pieceIndex);
+      return;
+    }
+    rtc.sendPiece(peerId, this.fileId, pieceIndex, chunk);
+  }
+
+  // Called when a peer sends 'have' - they now have this piece
+  onPeerHave(peerId, pieceIndex) {
+    const waiters = this.pending.get(pieceIndex);
+    if (waiters) waiters.delete(peerId);
+  }
+}
+
+// ---------- FileDownloader: we want the file, request pieces ----------
+class FileDownloader {
+  constructor(fileId, meta, saveHandle) {
+    this.fileId = fileId;
+    this.meta = meta; // { name, size, pieceCount, pieceHashes, rootHash }
+    this.saveHandle = saveHandle; // FileSystemFileHandle for writing
+    this.have = new Uint8Array(meta.pieceCount); // 0/1
+    this.requested = new Uint8Array(meta.pieceCount); // 0/1 (avoid duplicate requests)
+    this.peers = new Map(); // peerId -> { have: Uint8Array, lastRequest: 0 }
+    this.complete = false;
+    this.onProgress = null; // (haveCount, total) callback
+    this.startTime = Date.now();
+  }
+
+  // A peer announced they have this file (or sent bitfield/have)
+  onPeerAnnounce(peerId, haveBitfield) {
+    if (!this.peers.has(peerId)) this.peers.set(peerId, { have: haveBitfield, lastRequest: 0 });
+    else this.peers.get(peerId).have = haveBitfield;
+    this.requestNext();
+  }
+
+  onPeerHave(peerId, pieceIndex) {
+    const p = this.peers.get(peerId);
+    if (p) p.have[pieceIndex] = 1;
+    this.requestNext();
+  }
+
+  async onPieceReceived(pieceIndex, data) {
+    // Verify hash
+    const expectedHash = this.meta.pieceHashes[pieceIndex];
+    const actualHash = await sha256(data);
+    if (hashToHex(actualHash) !== hashToHex(expectedHash)) {
+      console.error('Downloader: piece hash mismatch', pieceIndex, 're-requesting');
+      this.have[pieceIndex] = 0;
+      this.requested[pieceIndex] = 0;
+      this.requestNext();
+      return;
+    }
+    // Write to file
+    await this.writePiece(pieceIndex, data);
+    this.have[pieceIndex] = 1;
+    this.requested[pieceIndex] = 0;
+    rtc.markPieceHave(null, this.fileId, pieceIndex); // broadcast 'have' to all peers
+    if (this.onProgress) this.onProgress(this.haveCount(), this.meta.pieceCount);
+
+    if (this.haveCount() === this.meta.pieceCount) {
+      this.complete = true;
+      console.log(`Downloaded ${this.meta.name} in ${(Date.now() - this.startTime) / 1000}s`);
+      if (this.onComplete) this.onComplete();
+    } else {
+      this.requestNext();
+    }
+  }
+
+  haveCount() {
+    let c = 0;
+    for (const v of this.have) c += v;
+    return c;
+  }
+
+  // Rarest-first piece selection
+  requestNext() {
+    if (this.complete) return;
+
+    // Score each piece: rarity (fewest seeders) + not requested + not have
+    let bestIndex = -1, bestScore = Infinity;
+    for (let i = 0; i < this.meta.pieceCount; i++) {
+      if (this.have[i] || this.requested[i]) continue;
+      let seeders = 0;
+      for (const p of this.peers.values()) if (p.have[i]) seeders++;
+      if (seeders === 0) continue; // no one has it yet
+      // Score: fewer seeders = higher priority; add small random to break ties
+      const score = seeders + Math.random() * 0.1;
+      if (score < bestScore) { bestScore = score; bestIndex = i; }
+    }
+    if (bestIndex === -1) return; // nothing available right now
+
+    // Pick a peer that has it (prefer one with oldest lastRequest)
+    let bestPeer = null, bestPeerTime = Infinity;
+    for (const [peerId, p] of this.peers) {
+      if (p.have[bestIndex] && p.lastRequest < bestPeerTime) {
+        bestPeer = peerId; bestPeerTime = p.lastRequest;
+      }
+    }
+    if (!bestPeer) return;
+
+    this.requested[bestIndex] = 1;
+    this.peers.get(bestPeer).lastRequest = Date.now();
+    rtc.requestPiece(bestPeer, this.fileId, bestIndex);
+  }
+
+  async writePiece(index, data) {
+    if (!this.saveHandle) return; // in-memory only (not implemented)
+    const writable = await this.saveHandle.createWritable({ keepExistingData: true });
+    await writable.seek(index * PIECE_SIZE);
+    await writable.write(data);
+    await writable.close();
+  }
+}
+
+// ---------- Wire up rtc callbacks ----------
+rtc.onFileAnnounce = (peerId, fileId, meta) => {
+  console.log('File announced:', meta.name, 'from', peerId, meta.pieceCount, 'pieces');
+  // Store file metadata
+  if (!state.files.has(fileId)) {
+    state.files.set(fileId, { meta, seeders: new Set([peerId]), downloaders: new Set(), local: false });
+    renderFiles();
+  } else {
+    state.files.get(fileId).seeders.add(peerId);
+  }
+  // If we're downloading this file, notify downloader
+  const dl = state.downloading.get(fileId);
+  if (dl) dl.onPeerAnnounce(peerId, new Uint8Array(meta.pieceCount).fill(1)); // seeder has all
+};
+
+rtc.onFilePiece = async (peerId, fileId, pieceIndex, data) => {
+  const dl = state.downloading.get(fileId);
+  if (dl) await dl.onPieceReceived(pieceIndex, data);
+};
+
+rtc.onFileHave = (peerId, fileId, pieceIndex) => {
+  const dl = state.downloading.get(fileId);
+  if (dl) dl.onPeerHave(peerId, pieceIndex);
+  const seeder = state.seeding.get(fileId);
+  if (seeder) seeder.onPeerHave(peerId, pieceIndex);
+};
+
+rtc.onFileRequest = (peerId, fileId, pieceIndex) => {
+  const seeder = state.seeding.get(fileId);
+  if (seeder) seeder.handleRequest(peerId, pieceIndex);
+};
+
+rtc.onFileBitfield = (peerId, fileId, bitfield) => {
+  const dl = state.downloading.get(fileId);
+  if (dl && bitfield.length) dl.onPeerAnnounce(peerId, bitfield);
+};
+
+// ---------- Start seeding a local file ----------
+async function startSeeding(file) {
+  const pieceCount = Math.ceil(file.size / PIECE_SIZE);
+  const pieceHashes = [];
+  for (let i = 0; i < pieceCount; i++) {
+    const start = i * PIECE_SIZE;
+    const end = Math.min(start + PIECE_SIZE, file.size);
+    const chunk = await file.slice(start, end).arrayBuffer();
+    pieceHashes.push(await sha256(chunk));
+  }
+  // Root hash = hash of all piece hashes concatenated
+  const allHashes = new Uint8Array(pieceCount * 32);
+  pieceHashes.forEach((h, i) => allHashes.set(h, i * 32));
+  const rootHash = await sha256(allHashes);
+
+  const fileId = hashToHex(rootHash).slice(0, 16); // short ID
+  const meta = { name: file.name, size: file.size, pieceCount, pieceHashes, rootHash: hashToHex(rootHash) };
+
+  const seeder = new FileSeeder(fileId, file, pieceHashes, rootHash);
+  state.seeding.set(fileId, seeder);
+  state.files.set(fileId, { meta, seeders: new Set([state.me]), downloaders: new Set(), local: true });
+  rtc.announceFile(fileId, meta);
+  renderFiles();
+  console.log('Seeding:', file.name, fileId, pieceCount, 'pieces');
+  return fileId;
+}
+
+// ---------- Start downloading a file ----------
+async function startDownloading(fileId) {
+  const fileEntry = state.files.get(fileId);
+  if (!fileEntry) return;
+  const { meta } = fileEntry;
+
+  // Ask for a file handle to save to
+  let handle;
+  try {
+    handle = await window.showSaveFilePicker({
+      suggestedName: meta.name,
+      types: [{ description: 'All files', accept: { '*/*': ['.*'] } }],
+    });
+  } catch (e) {
+    if (e.name !== 'AbortError') alert('Save cancelled or failed: ' + e.message);
+    return;
+  }
+
+  const downloader = new FileDownloader(fileId, meta, handle);
+  downloader.onProgress = (have, total) => renderFileProgress(fileId, have, total);
+  downloader.onComplete = () => {
+    state.downloading.delete(fileId);
+    fileEntry.local = true;
+    fileEntry.handle = handle;
+    renderFiles();
+    alert(`Downloaded ${meta.name}`);
+  };
+  state.downloading.set(fileId, downloader);
+  fileEntry.downloaders.add(state.me);
+  renderFiles();
+
+  // Request from all current seeders
+  for (const seederId of fileEntry.seeders) {
+    if (seederId !== state.me) downloader.onPeerAnnounce(seederId, new Uint8Array(meta.pieceCount).fill(1));
+  }
+}
+
+// ---------- UI: Files tab ----------
+function renderFiles() {
+  const channelName = state.channel;
+  $('drop-channel').textContent = channelName;
+  const list = $('files-list');
+  list.replaceChildren();
+
+  for (const [fileId, entry] of state.files) {
+    // Only show files for current channel (for now, all files are global)
+    const { meta, seeders, downloaders, local, handle } = entry;
+    const seeding = state.seeding.has(fileId);
+    const downloading = state.downloading.has(fileId);
+    const haveCount = downloading ? state.downloading.get(fileId).haveCount() : (local ? meta.pieceCount : 0);
+
+    const row = document.createElement('div');
+    row.className = 'file-row' + (downloading ? ' downloading' : '') + (seeding ? ' seeding' : '');
+    row.innerHTML = `
+      <span class="file-name">${escapeHtml(meta.name)}</span>
+      <span class="file-size">${formatBytes(meta.size)}</span>
+      <span class="file-seeders">${seeders.size} seeder${seeders.size !== 1 ? 's' : ''}</span>
+      <span class="file-progress" id="progress-${fileId}">${downloading ? `${haveCount}/${meta.pieceCount}` : (local ? '✓' : '⬇')}</span>
+    `;
+    if (downloading) {
+      const bar = document.createElement('div');
+      bar.className = 'progress-bar';
+      bar.style.setProperty('--progress', `${haveCount / meta.pieceCount * 100}%`);
+      row.append(bar);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'file-actions';
+    if (!local && !downloading) {
+      const btn = document.createElement('button');
+      btn.className = 'link';
+      btn.textContent = 'Download';
+      btn.onclick = () => startDownloading(fileId);
+      actions.append(btn);
+    }
+    if (seeding) {
+      const btn = document.createElement('button');
+      btn.className = 'link danger';
+      btn.textContent = 'Stop seeding';
+      btn.onclick = () => stopSeeding(fileId);
+      actions.append(btn);
+    }
+    if (local && handle) {
+      const btn = document.createElement('button');
+      btn.className = 'link';
+      btn.textContent = 'Open';
+      btn.onclick = () => handle.getFile().then(f => window.open(URL.createObjectURL(f)));
+      actions.append(btn);
+    }
+    row.append(actions);
+    list.append(row);
+  }
+}
+
+function renderFileProgress(fileId, have, total) {
+  const el = $(`progress-${fileId}`);
+  if (el) el.textContent = `${have}/${total}`;
+  const row = $(`progress-${fileId}`)?.closest('.file-row');
+  if (row) {
+    const bar = row.querySelector('.progress-bar');
+    if (bar) bar.style.setProperty('--progress', `${have / total * 100}%`);
+  }
+}
+
+function stopSeeding(fileId) {
+  state.seeding.delete(fileId);
+  const entry = state.files.get(fileId);
+  if (entry) entry.seeders.delete(state.me);
+  renderFiles();
+}
+
+// ---------- Drag & drop ----------
+$('files-dropzone').ondragover = (e) => { e.preventDefault(); e.currentTarget.classList.add('drag-over'); };
+$('files-dropzone').ondragleave = (e) => { e.currentTarget.classList.remove('drag-over'); };
+$('files-dropzone').ondrop = async (e) => {
+  e.preventDefault();
+  e.currentTarget.classList.remove('drag-over');
+  const files = Array.from(e.dataTransfer.files);
+  for (const file of files) await startSeeding(file);
+};
+
+// ---------- Tab switching ----------
+$('tab-chat').onclick = () => switchTab('chat');
+$('tab-files').onclick = () => switchTab('files');
+
+function switchTab(tab) {
+  $('tab-chat').setAttribute('aria-selected', tab === 'chat');
+  $('tab-files').setAttribute('aria-selected', tab === 'files');
+  $('panel-chat').hidden = tab !== 'chat';
+  $('panel-files').hidden = tab !== 'files';
+  if (tab === 'files') renderFiles();
+}
+
+// ---------- Chat command parser (for /files, /seed, etc.) ----------
+function handle(msg) {
+  // Check for /commands in chat messages
+  if (msg.t === 'chat' && msg.msg.text.startsWith('/')) {
+    const parts = msg.msg.text.slice(1).split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const args = parts.slice(1);
+    if (cmd === 'files') return switchTab('files');
+    if (cmd === 'seed' && args[0]) {
+      // /seed <fileId> - not directly usable, but kept for symmetry
+      return;
+    }
+    if (cmd === 'peers') {
+      const lines = ['Peers:'];
+      for (const [id, peer] of rtc.peers) {
+        lines.push(`${id}: ${nameOf(id)} ${peer.fileDC ? '📁' : ''}`);
+      }
+      appendMessage({ name: 'System', text: lines.join('\n'), ts: Date.now(), channel: state.channel, from: 0 });
+      return;
+    }
+  }
+  return handleMsg(msg);
+}
+
+// ---------- Helpers ----------
+function escapeHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  return (bytes / 1024 / 1024 / 1024).toFixed(1) + ' GB';
+}
