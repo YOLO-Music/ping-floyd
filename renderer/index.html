@@ -48,7 +48,7 @@
           <div class="buttons">
             <button id="mute-btn" aria-pressed="false">Mute</button>
             <button id="deafen-btn" aria-pressed="false">Deafen</button>
-            <button id="share-btn" class="desktop-only">Share screen</button>
+            <button id="share-btn">Share screen</button>
             <button id="speaker-btn" aria-pressed="true" title="Loudspeaker, or the earpiece when off" hidden>Speaker</button>
             <button id="leave-btn" class="danger">Leave</button>
           </div>
@@ -115,7 +115,8 @@
   <dialog id="share-dialog" class="card">
     <form method="dialog">
       <h2>Share your screen</h2>
-      <div id="sources" class="sources" role="listbox" aria-label="Screens and windows"></div>
+      <div id="sources" class="sources desktop-only" role="listbox" aria-label="Screens and windows"></div>
+      <p class="hint web-only">Go live opens your browser's own picker: a whole screen, a window or a tab. To send sound, tick <em>Share audio</em> there (Chrome and Edge offer it for a tab, and on Windows for a whole screen).</p>
       <div class="share-options">
         <label>Resolution
           <select id="res">
@@ -140,7 +141,7 @@
         </label>
       </div>
       <label class="share-sound"><input id="share-sound" type="checkbox" checked> Include computer sound</label>
-      <p class="hint">Sends what your computer plays. On Windows, Ping Floyd's own sound (your friends' voices) is left out. On Mac it isn't, so friends may hear themselves.</p>
+      <p class="hint desktop-only">Sends what your computer plays. On Windows, Ping Floyd's own sound (your friends' voices) is left out. On Mac it isn't, so friends may hear themselves.</p>
       <p id="share-error" class="error" role="alert"></p>
       <div class="dialog-buttons">
         <button value="cancel" class="secondary">Cancel</button>

@@ -301,8 +301,10 @@ const rtc = {
   // sound: system audio. Windows: everything except Ping Floyd, so friends don't hear themselves. Elsewhere (no
   // app capture) the browser's loopback, which on mac may include friends' voices.
   async startShare(source, { height, fps, motion, sound = true }) {
-    await window.pingFloyd.pickSource(source);
-    const own = sound ? await this.openApp(null).catch(() => null) : null;
+    // In a browser (web app) there is no picker of ours or app capture: getDisplayMedia shows the browser's picker,
+    // with its own "Share audio" checkbox.
+    await window.pingFloyd?.pickSource(source);
+    const own = sound && window.pingFloyd ? await this.openApp(null).catch(() => null) : null;
     const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: sound && !own })
       .catch((e) => { own?.stop(); throw e; });
     if (own) {
