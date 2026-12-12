@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const PORT = 7777;
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
-// for phones: there, desktop-only parts (hosting, zoom, screen share, app sound, updates) are hidden.
+// for phones: there, desktop-only parts (hosting, zoom, app sound, updates; screen share on phones) are hidden.
 const desktop = !!window.pingFloyd;
 document.body.classList.toggle('web', !desktop);
 const iphone = !desktop && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
@@ -66,6 +66,8 @@ const SERVER = desktop ? 'wss://ping.shittydev.com' : location.origin.replace(/^
 $('name').value = localStorage.name ?? '';
 $('address').value = localStorage.address ?? '';
 if (!desktop) $('address').placeholder = 'your room name';
+// Sharing a screen from a browser works on computers; phone browsers can't (no getDisplayMedia, or touch only).
+$('share-btn').hidden = !desktop && !(navigator.mediaDevices?.getDisplayMedia && matchMedia('(pointer: fine)').matches);
 
 $('connect-form').onsubmit = (e) => {
   e.preventDefault();
@@ -629,6 +631,7 @@ $('share-btn').onclick = async () => {
   $('share-error').textContent = '';
   $('sources').replaceChildren();
   $('share-dialog').showModal();
+  if (!desktop) { $('share-start').disabled = false; return; } // Go live opens the browser's own picker
   try {
     const sources = await window.pingFloyd.listSources();
     if (!sources.length) {

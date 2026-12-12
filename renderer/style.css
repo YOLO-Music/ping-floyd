@@ -83,7 +83,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .members li { padding: 4px 8px; color: var(--muted); }
 
 /* web app (app.js adds .web without the desktop app) and phones */
-.web .desktop-only { display: none; }
+.web .desktop-only, body:not(.web) .web-only { display: none; }
 .tabs { display: none; }
 /* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
    The sidebar, main column and voice panel become "display: contents", so their parts line up in one column

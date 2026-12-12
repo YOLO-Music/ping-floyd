@@ -51,14 +51,16 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) break; } catch {} await sleep(500); }
     for (const port of [9511, 9512]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
-        '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
+        '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
         '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' }));
     }
     const [A, B] = [await tab(9511), await tab(9512)];
     for (const t of [A, B]) {
-      // an iPhone 15-sized screen
-      await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-      await t.cdp('Emulation.setTouchEmulationEnabled', { enabled: true });
+      // A: an iPhone 15-sized screen. B: a browser on a computer (can share a screen).
+      if (t === A) {
+        await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await t.cdp('Emulation.setTouchEmulationEnabled', { enabled: true });
+      } else await t.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       if (t === A) await t.cdp('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
       await t.cdp('Page.navigate', { url: SITE });
     }
@@ -128,6 +130,20 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|')`);
     check('mixer has no Add app in the browser', !addApp.includes('Add app'), addApp);
     await shot(A, 'web-5-mixer.png');
+    // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
+    const share = await B.run(`const r = { button: !$('share-btn').hidden };
+      $('share-btn').click(); r.dialog = $('share-dialog').open;
+      r.thumbnails = getComputedStyle($('sources')).display !== 'none'; r.goLive = !$('share-start').disabled;
+      return r`);
+    await shot(B, 'web-6-share-dialog-computer.png');
+    await B.run(`$('share-start').click()`); await sleep(3000);
+    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').textContent }`));
+    check('browser on a computer: Share → browser picker → live', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing', JSON.stringify(share));
+    let frames = 0;
+    for (let i = 0; i < 20 && !frames; i++) { await sleep(500); frames = await A.run(`const v = document.querySelector('#stage video'); return v ? v.getVideoPlaybackQuality().totalVideoFrames : 0`); }
+    check('the phone sees the shared screen', frames > 0, `${frames} frames`);
+    await B.run(`$('share-btn').click()`); await sleep(1000);
+    check('stop sharing removes the tile on the phone', await A.run(`return !document.querySelector('#stage video')`));
     await A.run(`$('mixer').close(); $('leave-btn').click()`); await sleep(1500);
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
