@@ -224,21 +224,52 @@ function renderMembers() {
   }));
 }
 
+// One row per member in voice, kept between renders (several a second while people talk), so a volume slider
+// isn't rebuilt or moved while someone drags it.
+const voiceRows = new Map();
+function voiceRow(m) {
+  const li = document.createElement('li');
+  const who = document.createElement('span');
+  who.textContent = m.name;
+  const latency = document.createElement('span');
+  latency.className = 'latency';
+  latency.title = 'Estimated one-way delay from them to you (network + buffer)';
+  const controls = document.createElement('div');
+  controls.className = 'person';
+  const mute = document.createElement('button');
+  mute.textContent = 'Mute';
+  mute.title = `Mute ${m.name} for you only`;
+  const volume = document.createElement('input');
+  volume.type = 'range';
+  volume.min = 0; volume.max = 100; volume.step = 5;
+  volume.setAttribute('aria-label', `${m.name}'s volume, for you only`);
+  const show = () => {
+    const p = person(m.name);
+    setPressed(mute, p.muted);
+    volume.value = Math.round(p.volume * 100);
+    volume.title = `${volume.value}%`;
+  };
+  mute.onclick = () => { setPerson(m.name, { muted: !person(m.name).muted }); show(); };
+  volume.oninput = () => { setPerson(m.name, { volume: volume.value / 100 }); show(); };
+  show();
+  controls.append(mute, volume);
+  li.append(who, latency, controls);
+  return { li, latency, controls };
+}
 function renderVoice() {
-  $('voice-members').replaceChildren(...state.members.filter((m) => m.voice).map((m) => {
-    const li = document.createElement('li');
-    li.textContent = m.name;
+  const inVoice = state.members.filter((m) => m.voice);
+  for (const id of voiceRows.keys()) if (!inVoice.some((m) => m.id === id)) voiceRows.delete(id);
+  const rows = inVoice.map((m) => {
+    if (!voiceRows.has(m.id)) voiceRows.set(m.id, voiceRow(m));
+    const row = voiceRows.get(m.id);
     const ms = state.latency.get(m.id);
-    if (ms != null) {
-      const tag = document.createElement('span');
-      tag.className = 'latency';
-      tag.textContent = `${ms} ms`;
-      tag.title = 'Estimated one-way delay from them to you (network + buffer)';
-      li.append(tag);
-    }
-    li.classList.toggle('speaking', state.speaking.has(m.id));
-    return li;
-  }));
+    row.latency.textContent = ms == null ? '' : `${ms} ms`;
+    row.li.classList.toggle('speaking', state.speaking.has(m.id));
+    row.controls.hidden = m.id === state.me || !state.inVoice; // your own mix of others, while you're in the call
+    return row.li;
+  });
+  const list = $('voice-members');
+  if (rows.length !== list.children.length || rows.some((li, i) => list.children[i] !== li)) list.replaceChildren(...rows);
 }
 
 // ---------- voice ----------
@@ -301,10 +332,30 @@ function applyMicState() {
   setPressed($('mute-btn'), state.muted || state.deafened);
   setPressed($('deafen-btn'), state.deafened);
   setPressed($('master-mute'), state.muted || state.deafened);
-  state.media.forEach(({ el, gain }) => {
-    if (gain) gain.gain.value = state.deafened ? 0 : 1;
-    else if (!el.dataset.local) el.muted = state.deafened;
-  });
+  state.media.forEach(applyVolume);
+}
+
+// Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
+let people = {};
+try {
+  const saved = JSON.parse(localStorage.people ?? '{}');
+  for (const [name, p] of Object.entries(saved ?? {})) {
+    people[name] = { volume: Math.min(1, Math.max(0, Number.isFinite(+p?.volume) ? +p.volume : 1)), muted: !!p?.muted };
+  }
+} catch { people = {}; } // bad saved value: everyone at 100%
+const person = (name) => people[name] ?? { volume: 1, muted: false };
+function setPerson(name, change) {
+  people[name] = { ...person(name), ...change };
+  localStorage.people = JSON.stringify(people);
+  state.media.forEach(applyVolume);
+}
+// What you hear of one stream: Deafen and that person's mute win, else their volume.
+function applyVolume(m) {
+  if (m.el?.dataset.local) return; // never play our own shared audio back to us
+  const p = person(nameOf(m.peerId));
+  const v = state.deafened || p.muted ? 0 : p.volume;
+  if (m.gain) m.gain.gain.value = v;
+  else { m.el.volume = v; m.el.muted = v === 0; }
 }
 $('mute-btn').onclick = () => { state.muted = !state.muted; applyMicState(); };
 
@@ -518,7 +569,7 @@ rtc.onRemoteStream = (peerId, stream) => {
   } else if (iphone && state.speaker) {
     // iPhone/iPad: an <audio> element plays from the earpiece during a call (WebKit bug 230902); Web Audio plays
     // from the loudspeaker. So the Speaker button picks the path. Android has no choice: it uses the loudspeaker.
-    const gain = new GainNode(rtc.audio(), { gain: state.deafened ? 0 : 1 });
+    const gain = new GainNode(rtc.audio());
     const src = rtc.actx.createMediaStreamSource(stream);
     src.connect(gain).connect(rtc.actx.destination);
     const stop = () => { src.disconnect(); gain.disconnect(); };
@@ -527,11 +578,11 @@ rtc.onRemoteStream = (peerId, stream) => {
     const el = document.createElement('audio');
     el.autoplay = true;
     el.srcObject = stream;
-    el.muted = state.deafened;
     routeOutput(el);
     $('audio-sink').append(el);
     state.media.set(stream.id, { el, stream, peerId, stopLevel: watchLevel(stream, peerId) });
   }
+  applyVolume(state.media.get(stream.id));
 };
 rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
 rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
@@ -543,7 +594,7 @@ function addTile(key, stream, label, peerId, local = false) {
   video.autoplay = true;
   video.playsInline = true;
   video.srcObject = stream;
-  video.muted = local || state.deafened; // never play our own shared audio back to us
+  video.muted = local; // never play our own shared audio back to us; others: applyVolume
   if (!local) routeOutput(video);
   if (local) video.dataset.local = '1';
   video.title = 'Click for full screen';

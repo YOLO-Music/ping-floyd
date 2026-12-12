@@ -52,6 +52,7 @@ For a LAN party, or if the room server is down: one person types a name and a pa
 
 - **Text:** pick `# general` or `# random` on the left and type at the bottom.
 - **Voice:** click **🔊 Lounge** to join. The buttons are **Mute**, **Deafen** (mute and stop hearing others) and **Leave**. The number next to each person is the estimated one-way delay from them to you.
+- **Your own mix:** under each person in the call there's a **Mute** button and a volume slider. They only change what *you* hear (nobody else is affected), and they're remembered by name for next time. **Deafen** still silences everyone.
 - **Share screen:** click **Share screen** and pick a whole screen or one app window. Then choose the resolution (720p, 1080p, 1440p or source), frame rate (15, 30 or 60) and **Motion** (games, video) or **Text** (code, documents). Click **Go live**. Anyone can click a shared screen to watch it full screen.
   - **Include computer sound** (on by default) sends what your computer is playing. On Windows, Ping Floyd's own sound (your friends' voices) is left out, so nobody hears themselves. On macOS 14.2+ it's everything, friends included, so turn it off unless you're sharing a game or video. Linux shares video only.
 - **Zoom / text size:** use the **Zoom** menu next to your name (bottom left), or **Ctrl** `+` / `-` / `0` (**Cmd** on Mac). Your choice is remembered.

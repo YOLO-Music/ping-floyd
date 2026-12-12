@@ -128,6 +128,21 @@ if (require.main !== module) return;
     await sleep(2500);
     const [audio] = await B(INBOUND('audio'));
     check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
+
+    // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
+    const mix = await B(`const row = [...$('voice-members').children].find((li) => li.firstChild.textContent === 'alice');
+      const own = [...$('voice-members').children].find((li) => li.firstChild.textContent === 'bob');
+      const slider = row.querySelector('input[type=range]'); const mute = row.querySelector('.person button');
+      const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice').el;
+      const r = { ownHidden: own.querySelector('.person').hidden, shown: !row.querySelector('.person').hidden };
+      slider.value = 50; slider.dispatchEvent(new Event('input'));
+      renderVoice(); r.sameSlider = row.querySelector('input[type=range]') === slider && row.isConnected;
+      r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
+      mute.click(); r.muted = el.muted; mute.click(); r.unmuted = !el.muted && el.volume === 0.5;
+      $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === 0.5;
+      slider.value = 100; slider.dispatchEvent(new Event('input')); r.full = el.volume; return r`);
+    check('per-person volume and mute, only for you, saved; Deafen still wins',
+      mix.shown && mix.ownHidden && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
     const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
     check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
     await sleep(2500);
