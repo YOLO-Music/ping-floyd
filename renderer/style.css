@@ -76,6 +76,22 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
 .members li { padding: 4px 8px; color: var(--muted); }
 
+/* web app (app.js adds .web without the desktop app) and phones */
+.web .desktop-only { display: none; }
+@media (max-width: 700px) {
+  body, .connect, .app { height: 100dvh; } /* the visible height, between the phone's browser bars */
+  input, select { font-size: 16px; } /* smaller text makes iPhones zoom in on focus */
+  #connect-form { width: calc(100vw - 24px); padding: 24px 20px; }
+  /* one column: channels and voice controls on top, chat below; the voice list shows who's in a call */
+  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .sidebar { max-height: 55dvh; overflow-y: auto; }
+  .server-name, .members { display: none; }
+  .sidebar h2 { margin-top: 10px; }
+  .voice-bar .buttons { grid-template-columns: repeat(3, 1fr); } /* Mute, Deafen, Leave in one row (no Share) */
+  .stage { grid-template-columns: 1fr; max-height: 35dvh; }
+  .chat-form { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+}
+
 /* share dialog */
 dialog::backdrop { background: rgba(0,0,0,.7); }
 #share-dialog { width: min(900px, 90vw); }

@@ -5,6 +5,10 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; connect-src ws: wss:; img-src 'self' data:; media-src 'self' blob: mediastream:">
   <title>Ping Floyd</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1e1f22">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,8 +20,8 @@
       <label>Room password <input id="password" type="password"></label>
       <label>Room <input id="address" placeholder="your room name, or a host's IP address"></label>
       <button type="submit">Join</button>
-      <div class="or">or</div>
-      <button id="host-btn" type="button" class="secondary">Host a server on this computer</button>
+      <div class="or desktop-only">or</div>
+      <button id="host-btn" type="button" class="secondary desktop-only">Host a server on this computer</button>
       <p id="connect-error" class="error" role="alert"></p>
       <div class="update" role="status" hidden></div>
       <p class="version"></p>
@@ -44,7 +48,7 @@
           <div class="buttons">
             <button id="mute-btn" aria-pressed="false">Mute</button>
             <button id="deafen-btn" aria-pressed="false">Deafen</button>
-            <button id="share-btn">Share screen</button>
+            <button id="share-btn" class="desktop-only">Share screen</button>
             <button id="leave-btn" class="danger">Leave</button>
           </div>
           <button id="mixer-btn" class="mixer-btn">Mixer</button>
@@ -53,7 +57,7 @@
         <div class="me-row">
           <span id="me-name" class="me-name"></span>
           <span class="version"></span>
-          <label class="zoom">Zoom <select id="zoom"></select></label>
+          <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
         </div>
       </div>
     </nav>
