@@ -90,6 +90,13 @@ if (require.main !== module) return;
     check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
     await A(`setZoom(1)`);
 
+    // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).
+    await A(`setTimeout(() => { location.href = 'https://example.com/'; }, 0); window.open('https://example.com/?popup');`);
+    await sleep(1500);
+    const where = await A(`return location.protocol`);
+    const pages = (await (await fetch('http://127.0.0.1:9401/json')).json()).filter((t) => t.type === 'page').length;
+    check('app window can\'t leave the app or open popups', where === 'file:' && pages === 1, `${where} ${pages} page(s)`);
+
     const { version } = require('../package.json');
     const shown = await A(`return [...document.querySelectorAll('.version')].map((e) => e.textContent)`);
     check('version shown on the connect card and in the footer', shown.length === 2 && shown.every((v) => v === `v${version}`), shown.join());

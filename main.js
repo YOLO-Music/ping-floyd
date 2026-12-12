@@ -22,6 +22,10 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.webContents.on('did-start-loading', () => [...captures.keys()].forEach(stopCapture)); // page reloads on disconnect
+  // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) e.preventDefault(); });
+  win.webContents.on('will-redirect', (e, url) => { if (!url.startsWith('file:')) e.preventDefault(); });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
