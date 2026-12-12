@@ -6,6 +6,14 @@ const PORT = 7777;
 const desktop = !!window.pingFloyd;
 document.body.classList.toggle('web', !desktop);
 const iphone = !desktop && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+// Phones: the tab bar shows one section at a time (style.css, by body[data-tab]); hidden on wider screens.
+document.body.dataset.tab = 'chat';
+document.querySelectorAll('.tabs button').forEach((b) => {
+  b.onclick = () => {
+    document.body.dataset.tab = b.dataset.tab;
+    document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-current', x === b));
+  };
+});
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
 document.addEventListener('pointerdown', () => rtc.actx?.resume());
 
@@ -261,6 +269,7 @@ $('voice-channel').onclick = async () => {
     return alert(`Could not use your microphone: ${e.message}`);
   }
   state.inVoice = true;
+  document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true });
   keepAwake();
@@ -279,6 +288,7 @@ $('leave-btn').onclick = () => {
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
+  document.body.classList.remove('in-voice');
   wakeLock?.release();
   wakeLock = null;
   $('voice-bar').hidden = true;
