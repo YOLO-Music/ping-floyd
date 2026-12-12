@@ -1,6 +1,6 @@
 {
   "name": "ping-floyd",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "main": "main.js",
@@ -29,6 +29,8 @@
           ]
         }
       ],
+      "identity": "-",
+      "hardenedRuntime": false,
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Ping Floyd uses your microphone for voice chat.",
         "NSAudioCaptureUsageDescription": "Ping Floyd captures system audio when you share your screen.",

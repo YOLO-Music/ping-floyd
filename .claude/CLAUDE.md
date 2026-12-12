@@ -57,7 +57,7 @@ npm test           # unit tests
 npm run e2e        # two muted copies, full call check (screen share needs screen-capture permission)
 npm run dist       # installers into dist/: mac dmg (arm64 + x64), win exe (x64), linux AppImage (x86_64)
 ```
-Artifacts are named `PingFloyd-<version>-<os>-<arch>.<ext>`. Builds are unsigned, so Gatekeeper and SmartScreen warn; the README explains how to get past that.
+Artifacts are named `PingFloyd-<version>-<os>-<arch>.<ext>`. Builds have no certificate, so Gatekeeper and SmartScreen warn; the README explains how to get past that. The mac app is **ad-hoc signed** (`build.mac.identity: "-"`, `hardenedRuntime: false`): fully unsigned builds (0.2.0) had a broken Electron signature after electron-builder edited Info.plist, so Apple Silicon Macs called them "damaged" and *Open Anyway* didn't work. CI runs `codesign --verify --deep --strict` on the mac apps.
 
 ## On Windows (if you're continuing there)
 - Install Node 22+ (`winget install OpenJS.NodeJS.LTS`) and git, then `npm install`. Electron downloads its binary on first `npm start`. npm 11 may list blocked install scripts: `electron-winstaller` is intentionally denied (we build NSIS, not Squirrel).
