@@ -11,6 +11,8 @@ const state = {
   stopMicLevel: null,
   roles: {}, // memberId -> role
   channelAdmins: {}, // memberId -> [channels]
+  silences: {}, // channel -> { memberId -> until }
+  channelTopics: {}, // channel -> topic text
 };
 
 const send = (msg) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(msg));
@@ -113,6 +115,8 @@ function handleMsg(msg) {
       state.history = msg.history;
       state.roles = msg.roles || {};
       state.channelAdmins = msg.channelAdmins || {};
+      state.silences = {}; // silences not sent in welcome; learned from chat events
+      state.channelTopics = {}; // topics learned from chat events
       $('connect').hidden = true;
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
@@ -137,6 +141,34 @@ function handleMsg(msg) {
     case 'chat':
       state.history[msg.msg.channel].push(msg.msg);
       if (msg.msg.channel === state.channel) appendMessage(msg.msg);
+      // Parse system messages for silences, topics
+      if (msg.msg.from === 0 && msg.msg.name === 'System') {
+        const text = msg.msg.text;
+        // 🔇 silenced for X min
+        const silenced = text.match(/^🔇 (.+?) silenced in #(\w+) for (\d+) min/);
+        if (silenced) {
+          const [, targetName, channel, mins] = silenced;
+          if (!state.silences[channel]) state.silences[channel] = {};
+          const target = state.members.find(m => m.name === targetName);
+          if (target) state.silences[channel][target.id] = Date.now() + parseInt(mins) * 60 * 1000;
+          renderMembers();
+        }
+        // 🔊 unsilenced
+        const unsilenced = text.match(/^🔊 (.+?) unsilenced in #(\w+)/);
+        if (unsilenced) {
+          const [, targetName, channel] = unsilenced;
+          const target = state.members.find(m => m.name === targetName);
+          if (target && state.silences[channel]) delete state.silences[channel][target.id];
+          renderMembers();
+        }
+        // 📌 Topic set
+        const topicMatch = text.match(/^📌 Topic set by .+?: (.+)$/);
+        if (topicMatch) {
+          // Topic is in the channel the message was sent to
+          state.channelTopics[msg.msg.channel] = topicMatch[1];
+          renderChannels();
+        }
+      }
       return;
     case 'signal':
       return rtc.handleSignal(msg.from, msg.data);
@@ -157,7 +189,8 @@ function renderChannels() {
     li.append(b);
     return li;
   }));
-  $('channel-title').textContent = `# ${state.channel}`;
+  const topic = state.channelTopics[state.channel];
+  $('channel-title').innerHTML = `# ${state.channel}${topic ? ` <span class="channel-topic" title="${escapeHtml(topic)}">${escapeHtml(topic)}</span>` : ''}`;
   $('chat-input').placeholder = `Message #${state.channel}`;
 }
 
@@ -205,7 +238,10 @@ function renderMembers() {
     const isAdmin = role === 'owner' || role === 'admin';
     const isGroupAdmin = state.channelAdmins[m.id]?.includes(state.channel) || false;
     const badge = isAdmin ? (role === 'owner' ? '👑' : '⭐') : (isGroupAdmin ? '🛡️' : '');
-    li.innerHTML = `<span class="member-name">${escapeHtml(m.name)}</span>${m.id === state.me ? ' <span class="you">(you)</span>' : ''}${m.voice ? ' <span class="voice-icon">🔊</span>' : ''}${badge ? ` <span class="role-badge" title="${role}">${badge}</span>` : ''}`;
+    // Silence indicator for current channel
+    const silenced = state.silences[state.channel]?.[m.id];
+    const silenceBadge = silenced && Date.now() < silenced ? ' 🔇' : '';
+    li.innerHTML = `<span class="member-name">${escapeHtml(m.name)}</span>${m.id === state.me ? ' <span class="you">(you)</span>' : ''}${m.voice ? ' <span class="voice-icon">🔊</span>' : ''}${badge ? ` <span class="role-badge" title="${role}">${badge}</span>` : ''}${silenceBadge ? ` <span class="silence-badge" title="Silenced">${silenceBadge}</span>` : ''}`;
     li.dataset.memberId = m.id;
     li.oncontextmenu = (e) => showMemberMenu(e, m);
     return li;
