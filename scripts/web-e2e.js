@@ -82,6 +82,10 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
 
+    const join = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click(); const b = $('voice-channel');
+      return { shown: getComputedStyle(b).display !== 'none', text: getComputedStyle(b, '::after').content, bg: getComputedStyle(b).backgroundColor }`);
+    await shot(A, 'web-2a-voice-tab-before-joining.png');
+    check('Voice tab before joining: a green Lounge button says "tap to join"', join.shown && /tap to join/.test(join.text), JSON.stringify(join));
     await A.run(`$('voice-channel').click()`); await B.run(`$('voice-channel').click()`);
     const t0 = Date.now(); let st = '';
     while (Date.now() - t0 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
@@ -106,11 +110,24 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('other phones: no Speaker button, <audio> as before', await B.run(`return $('speaker-btn').hidden && $('audio-sink').children.length >= 1`));
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
-    await shot(A, 'web-2-in-voice-phone.png');
+    // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
+    const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
+      const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return getComputedStyle(e).display !== 'none' && r.height > 0 && r.bottom <= innerHeight + 1; };
+      return Object.fromEntries(['.tabs', '#channels', '#messages', '#chat-form', '#voice-channel', '#voice-members', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)]));`;
+    const chat = await A.run(TAB('chat'));
+    await shot(A, 'web-2-chat-tab.png');
+    check('Chat tab: channels, messages, message box and call controls; no voice list', chat['.tabs'] && chat['#channels'] && chat['#messages'] && chat['#chat-form'] && chat['#voice-bar'] && !chat['#voice-members'] && !chat['.members'], JSON.stringify(chat));
+    const voice = await A.run(TAB('voice'));
+    await shot(A, 'web-3-voice-tab.png');
+    check('Voice tab: Lounge, who is in voice, controls and Mixer; no chat', voice['#voice-channel'] && voice['#voice-members'] && voice['#voice-bar'] && voice['#mixer-btn'] && !voice['#messages'] && !voice['#chat-form'], JSON.stringify(voice));
+    const people = await A.run(TAB('people'));
+    await shot(A, 'web-4-people-tab.png');
+    check('People tab: the member list', people['.members'] && !people['#messages'] && !people['#voice-members'], JSON.stringify(people));
+    await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|')`);
     check('mixer has no Add app in the browser', !addApp.includes('Add app'), addApp);
-    await shot(A, 'web-3-mixer-phone.png');
+    await shot(A, 'web-5-mixer.png');
     await A.run(`$('mixer').close(); $('leave-btn').click()`); await sleep(1500);
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));

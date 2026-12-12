@@ -79,18 +79,49 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 
 /* web app (app.js adds .web without the desktop app) and phones */
 .web .desktop-only { display: none; }
-@media (max-width: 700px) {
-  body, .connect, .app { height: 100dvh; } /* the visible height, between the phone's browser bars */
+.tabs { display: none; }
+/* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
+   The sidebar, main column and voice panel become "display: contents", so their parts line up in one column
+   (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js. */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  body, .connect { height: 100dvh; } /* the visible height, between the phone's browser bars */
   input, select { font-size: 16px; } /* smaller text makes iPhones zoom in on focus */
-  #connect-form { width: calc(100vw - 24px); padding: 24px 20px; }
-  /* one column: channels and voice controls on top, chat below; the voice list shows who's in a call */
-  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  .sidebar { max-height: 55dvh; overflow-y: auto; }
-  .server-name, .members { display: none; }
-  .sidebar h2 { margin-top: 10px; }
+  #connect-form { width: min(400px, calc(100vw - 24px)); padding: 24px 20px; }
+
+  .app { display: flex; flex-direction: column; height: 100dvh; }
+  .sidebar, .main, .me-panel { display: contents; }
+  .server-name, .sidebar h2, #channel-title, .update { display: none; }
+  body:not([data-tab="chat"]) :is(#channels, #messages, #chat-form) { display: none; }
+  body:not([data-tab="voice"]) :is(#voice-channel, #voice-members) { display: none; }
+  body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
+  body[data-tab="people"] #stage { display: none; }
+
+  .me-row { order: 1; padding: 12px 16px; background: var(--bg-2); }
+  #channels { order: 1; display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px; border-bottom: 1px solid var(--bg-3); }
+  #channels li { flex: none; }
+  #channels .channel { width: auto; margin: 0; padding: 8px 14px; border-radius: 18px; background: var(--bg-2); }
+  #channels .channel[aria-current="true"] { background: var(--accent); color: #fff; }
+  #voice-channel { order: 1; width: auto; margin: 12px; padding: 14px; text-align: center; font-size: 17px; font-weight: 600; background: var(--bg-2); color: var(--text); }
+  body:not(.in-voice) #voice-channel { background: var(--green); color: #fff; }
+  body:not(.in-voice) #voice-channel::after { content: " · tap to join"; font-weight: 400; }
+  #stage { order: 2; grid-template-columns: 1fr; max-height: 40dvh; }
+  :is(#messages, #voice-members, .members) { order: 3; flex: 1; min-height: 0; overflow-y: auto; }
+  #voice-members li { padding-top: 8px; padding-bottom: 8px; font-size: 16px; }
+  #voice-members li::before { top: 13px; }
+  .members { padding: 8px 16px; }
+  .members li { padding: 8px 0; font-size: 16px; }
+  .chat-form { order: 4; padding: 8px 12px; }
+  /* in a call, the controls stay at the bottom on every tab */
+  #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: #232428; }
   .voice-bar .buttons { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); } /* one row: Mute, Deafen, (Speaker,) Leave */
-  .stage { grid-template-columns: 1fr; max-height: 35dvh; }
-  .chat-form { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .voice-bar button { padding: 10px 6px; font-size: 14px; }
+  body:not([data-tab="voice"]) #mixer-btn { display: none; }
+
+  .tabs { order: 6; display: flex; background: var(--bg-3); padding-bottom: env(safe-area-inset-bottom); }
+  .tabs button { flex: 1; display: grid; justify-items: center; gap: 2px; padding: 8px 0 6px; background: none; color: var(--muted); font-size: 20px; border-radius: 0; }
+  .tabs button span { font-size: 11px; font-weight: 600; }
+  .tabs button[aria-current="true"] { color: var(--text); box-shadow: inset 0 3px var(--accent); }
+  .in-voice .tabs [data-tab="voice"] span { color: var(--green); }
 }
 
 /* share dialog */
