@@ -9,6 +9,8 @@ const state = {
   latency: new Map(), // peerId -> one-way ms
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
+  roles: {}, // memberId -> role
+  channelAdmins: {}, // memberId -> [channels]
 };
 
 const send = (msg) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(msg));
@@ -109,6 +111,8 @@ function handleMsg(msg) {
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.history = msg.history;
+      state.roles = msg.roles || {};
+      state.channelAdmins = msg.channelAdmins || {};
       $('connect').hidden = true;
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
@@ -121,6 +125,11 @@ function handleMsg(msg) {
       return;
     case 'members':
       state.members = msg.members;
+      // Update roles and channelAdmins from roster
+      for (const m of msg.members) {
+        if (m.role) state.roles[m.id] = m.role;
+        if (m.channelAdmins) state.channelAdmins[m.id] = m.channelAdmins;
+      }
       renderMembers();
       renderVoice();
       if (state.inVoice) rtc.syncPeers(msg.members.filter((m) => m.voice).map((m) => m.id));
@@ -176,7 +185,15 @@ $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
-  send({ t: 'chat', channel: state.channel, text });
+  // Check for /command
+  if (text.startsWith('/')) {
+    const parts = text.slice(1).split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const args = parts.slice(1);
+    send({ t: 'cmd', cmd, args });
+  } else {
+    send({ t: 'chat', channel: state.channel, text });
+  }
   $('chat-input').value = '';
 };
 
@@ -184,7 +201,13 @@ $('chat-form').onsubmit = (e) => {
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = document.createElement('li');
-    li.textContent = m.name + (m.id === state.me ? ' (you)' : '') + (m.voice ? ' 🔊' : '');
+    const role = state.roles[m.id] || 'member';
+    const isAdmin = role === 'owner' || role === 'admin';
+    const isGroupAdmin = state.channelAdmins[m.id]?.includes(state.channel) || false;
+    const badge = isAdmin ? (role === 'owner' ? '👑' : '⭐') : (isGroupAdmin ? '🛡️' : '');
+    li.innerHTML = `<span class="member-name">${escapeHtml(m.name)}</span>${m.id === state.me ? ' <span class="you">(you)</span>' : ''}${m.voice ? ' <span class="voice-icon">🔊</span>' : ''}${badge ? ` <span class="role-badge" title="${role}">${badge}</span>` : ''}`;
+    li.dataset.memberId = m.id;
+    li.oncontextmenu = (e) => showMemberMenu(e, m);
     return li;
   }));
 }
@@ -204,6 +227,79 @@ function renderVoice() {
     li.classList.toggle('speaking', state.speaking.has(m.id));
     return li;
   }));
+}
+
+// Right-click member context menu
+let memberMenu = null;
+function showMemberMenu(e, member) {
+  e.preventDefault();
+  if (member.id === state.me) return; // no menu for yourself
+  memberMenu?.remove();
+  const role = state.roles[member.id] || 'member';
+  const isAdmin = role === 'owner' || role === 'admin';
+  const isGroupAdmin = state.channelAdmins[member.id]?.includes(state.channel) || false;
+  const myRole = state.roles[state.me] || 'member';
+  const myIsAdmin = myRole === 'owner' || myRole === 'admin';
+  const myIsGroupAdmin = state.channelAdmins[state.me]?.includes(state.channel) || false;
+
+  memberMenu = document.createElement('div');
+  memberMenu.className = 'member-menu';
+  memberMenu.style.left = `${e.clientX}px`;
+  memberMenu.style.top = `${e.clientY}px`;
+  const items = [
+    { label: 'Message', action: () => { $('chat-input').value = `@${member.name} `; $('chat-input').focus(); } },
+    { label: 'Voice call', action: () => { if (!state.inVoice) $('voice-channel').click(); } },
+    { type: 'sep' },
+  ];
+  if (myIsAdmin) {
+    items.push(
+      { label: 'Kick…', action: () => kickMember(member) },
+      { label: 'Silence…', action: () => silenceMember(member) },
+      { type: 'sep' },
+      { label: 'Promote to Admin', action: () => sendCmd('add', [member.name, 'admin']) },
+      { label: 'Promote to Group Admin…', action: () => promoteGroupAdmin(member) }
+    );
+  } else if (myIsGroupAdmin) {
+    items.push(
+      { label: 'Silence…', action: () => silenceMember(member) },
+      { type: 'sep' },
+      { label: 'Promote to Group Admin…', action: () => promoteGroupAdmin(member) }
+    );
+  }
+  if (myIsAdmin && (isAdmin || isGroupAdmin)) {
+    items.push({ type: 'sep' }, { label: 'Demote', action: () => sendCmd('demote', [member.name]) });
+  }
+  items.push({ type: 'sep' }, { label: 'Copy ID', action: () => navigator.clipboard.writeText(String(member.id)) });
+
+  memberMenu.replaceChildren(...items.map(item => {
+    if (item.type === 'sep') return document.createElement('hr');
+    const btn = document.createElement('button');
+    btn.textContent = item.label;
+    btn.onclick = () => { item.action(); memberMenu?.remove(); };
+    return btn;
+  }));
+  document.body.append(memberMenu);
+  const close = (e) => { if (!memberMenu?.contains(e.target)) { memberMenu?.remove(); document.removeEventListener('click', close); } };
+  setTimeout(() => document.addEventListener('click', close), 0);
+}
+
+function kickMember(member) {
+  const reason = prompt(`Kick ${member.name}? Reason:`);
+  if (reason !== null) sendCmd('kick', [member.name, reason]);
+}
+
+function silenceMember(member) {
+  const mins = prompt(`Silence ${member.name} in #${state.channel} for how many minutes?`, '10');
+  if (mins !== null) sendCmd('silence', [member.name, mins, state.channel]);
+}
+
+function promoteGroupAdmin(member) {
+  const channel = prompt(`Make ${member.name} group admin for which channel?`, state.channel);
+  if (channel) sendCmd('add', [member.name, 'group_admin', channel]);
+}
+
+function sendCmd(cmd, args) {
+  send({ t: 'cmd', cmd, args });
 }
 
 // ---------- voice ----------

@@ -7,6 +7,8 @@ const CHANNELS = ['general', 'random'];
 const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
 const MAX_MESSAGE = 256 * 1024;
+const ROLES = ['owner', 'admin', 'group_admin', 'member'];
+const SILENCE_DEFAULT_MS = 10 * 60 * 1000; // 10 minutes
 
 export default {
   fetch(req, env) {
@@ -24,7 +26,10 @@ export class Room extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS chat (n INTEGER PRIMARY KEY, channel TEXT, msg TEXT);
-      CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER)`);
+      CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER);
+      CREATE TABLE IF NOT EXISTS roles (member_id INTEGER PRIMARY KEY, role TEXT);
+      CREATE TABLE IF NOT EXISTS channel_admins (channel TEXT, member_id INTEGER, PRIMARY KEY (channel, member_id));
+      CREATE TABLE IF NOT EXISTS silences (channel TEXT, member_id INTEGER, until INTEGER, PRIMARY KEY (channel, member_id))`);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
@@ -42,9 +47,44 @@ export class Room extends DurableObject {
     return this.ctx.getWebSockets().filter((ws) => ws !== except)
       .map((ws) => ({ ws, ...ws.deserializeAttachment() })).filter((m) => m.id).sort((a, b) => a.id - b.id); // join order, like host.js
   }
-  pushRoster(except) {
+  async getRole(memberId) {
+    const row = this.sql('SELECT role FROM roles WHERE member_id = ?', memberId)[0];
+    return row?.role ?? 'member';
+  }
+  async getChannelAdmins(channel) {
+    return this.sql('SELECT member_id FROM channel_admins WHERE channel = ?', channel).map((r) => r.member_id);
+  }
+  async isAdmin(memberId) {
+    const role = await this.getRole(memberId);
+    return role === 'owner' || role === 'admin';
+  }
+  async isGroupAdmin(memberId, channel) {
+    if (await this.isAdmin(memberId)) return true;
+    const admins = await this.getChannelAdmins(channel);
+    return admins.includes(memberId);
+  }
+  async canModerate(memberId, channel) {
+    return await this.isAdmin(memberId) || await this.isGroupAdmin(memberId, channel);
+  }
+  async getMemberRoles() {
+    const rows = this.sql('SELECT member_id, role FROM roles');
+    const map = {};
+    for (const r of rows) map[r.member_id] = r.role;
+    return map;
+  }
+  async getChannelAdminMap() {
+    const rows = this.sql('SELECT channel, member_id FROM channel_admins');
+    const map = {};
+    for (const r of rows) { if (!map[r.channel]) map[r.channel] = []; map[r.channel].push(r.member_id); }
+    return map;
+  }
+  async pushRoster(except) {
     const members = this.members(except);
-    const msg = { t: 'members', members: members.map(({ id, name, voice }) => ({ id, name, voice })) };
+    const roles = await this.getMemberRoles();
+    const channelAdmins = await this.getChannelAdminMap();
+    const msg = { t: 'members', members: members.map(({ id, name, voice }) => ({
+      id, name, voice, role: roles[id] || 'member', channelAdmins: channelAdmins[id] || []
+    })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -57,7 +97,15 @@ export class Room extends DurableObject {
     const me = ws.deserializeAttachment();
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
 
+    // Handle /commands
+    if (msg.t === 'cmd') return this.handleCmd(ws, me, msg);
+
     if (msg.t === 'chat' && CHANNELS.includes(msg.channel) && typeof msg.text === 'string' && msg.text.trim()) {
+      // Check if silenced in this channel
+      const silence = this.sql('SELECT until FROM silences WHERE channel = ? AND member_id = ?', msg.channel, me.id)[0];
+      if (silence && Date.now() < silence.until) {
+        return this.send(ws, { t: 'error', msg: `You are silenced in #${msg.channel} for ${Math.ceil((silence.until - Date.now()) / 60000)} more minutes.` });
+      }
       const entry = { channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now() };
       this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?)', msg.channel, JSON.stringify(entry));
       this.sql('DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)',
@@ -72,6 +120,126 @@ export class Room extends DurableObject {
     }
   }
 
+  async handleCmd(ws, me, msg) {
+    const { cmd, args } = msg;
+    const canAdmin = await this.isAdmin(me.id);
+    // For group_admin check, we need a channel - default to 'general' if not specified
+    const channelForGroupAdmin = args.find(a => CHANNELS.includes(a)) || 'general';
+    const canGroupAdmin = await this.isGroupAdmin(me.id, channelForGroupAdmin);
+
+    try {
+      switch (cmd) {
+        case 'kick': {
+          if (!canAdmin) return this.send(ws, { t: 'error', msg: 'Admins only.' });
+          const targetName = args[0]?.replace(/^@/, '');
+          if (!targetName) return this.send(ws, { t: 'error', msg: 'Usage: /kick @name [reason]' });
+          const target = this.members().find((m) => m.name.toLowerCase() === targetName.toLowerCase());
+          if (!target) return this.send(ws, { t: 'error', msg: 'User not found.' });
+          if (target.id === me.id) return this.send(ws, { t: 'error', msg: "Can't kick yourself." });
+          const targetRole = await this.getRole(target.id);
+          if (targetRole === 'owner') return this.send(ws, { t: 'error', msg: "Can't kick the owner." });
+          const reason = args.slice(1).join(' ') || 'No reason given';
+          this.send(target.ws, { t: 'error', msg: `Kicked by ${me.name}: ${reason}` });
+          target.ws.close(1008, 'kicked');
+          this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: {
+            channel: 'general', from: 0, name: 'System', text: `👢 ${target.name} was kicked by ${me.name}: ${reason}`, ts: Date.now()
+          }}));
+          break;
+        }
+        case 'silence': {
+          if (!canAdmin && !canGroupAdmin) return this.send(ws, { t: 'error', msg: 'Admins or group admins only.' });
+          const targetName = args[0]?.replace(/^@/, '');
+          if (!targetName) return this.send(ws, { t: 'error', msg: 'Usage: /silence @name [minutes] [channel]' });
+          const target = this.members().find((m) => m.name.toLowerCase() === targetName.toLowerCase());
+          if (!target) return this.send(ws, { t: 'error', msg: 'User not found.' });
+          if (target.id === me.id) return this.send(ws, { t: 'error', msg: "Can't silence yourself." });
+          const minutes = Math.max(1, parseInt(args[1]) || 10);
+          const channel = args[2] || 'general';
+          if (!CHANNELS.includes(channel)) return this.send(ws, { t: 'error', msg: 'Invalid channel.' });
+          const until = Date.now() + minutes * 60 * 1000;
+          this.sql('INSERT OR REPLACE INTO silences VALUES (?, ?, ?)', channel, target.id, until);
+          this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: {
+            channel: 'general', from: 0, name: 'System', text: `🔇 ${target.name} silenced in #${channel} for ${minutes} min by ${me.name}`, ts: Date.now()
+          }}));
+          break;
+        }
+        case 'unsilence': {
+          if (!canAdmin && !canGroupAdmin) return this.send(ws, { t: 'error', msg: 'Admins or group admins only.' });
+          const targetName = args[0]?.replace(/^@/, '');
+          if (!targetName) return this.send(ws, { t: 'error', msg: 'Usage: /unsilence @name [channel]' });
+          const target = this.members().find((m) => m.name.toLowerCase() === targetName.toLowerCase());
+          if (!target) return this.send(ws, { t: 'error', msg: 'User not found.' });
+          const channel = args[1] || 'general';
+          this.sql('DELETE FROM silences WHERE channel = ? AND member_id = ?', channel, target.id);
+          this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: {
+            channel: 'general', from: 0, name: 'System', text: `🔊 ${target.name} unsilenced in #${channel} by ${me.name}`, ts: Date.now()
+          }}));
+          break;
+        }
+        case 'add': {
+          if (!canAdmin) return this.send(ws, { t: 'error', msg: 'Admins only.' });
+          const targetName = args[0]?.replace(/^@/, '');
+          const role = args[1]?.toLowerCase();
+          if (!targetName || !role) return this.send(ws, { t: 'error', msg: 'Usage: /add @name <admin|group_admin> [channel]' });
+          const target = this.members().find((m) => m.name.toLowerCase() === targetName.toLowerCase());
+          if (!target) return this.send(ws, { t: 'error', msg: 'User not found.' });
+          if (role === 'admin') {
+            await this.ctx.storage.sql.exec('INSERT OR REPLACE INTO roles VALUES (?, ?)', target.id, 'admin');
+            this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: {
+              channel: 'general', from: 0, name: 'System', text: `⭐ ${target.name} is now an admin (by ${me.name})`, ts: Date.now()
+            }}));
+            this.pushRoster(); // role changed
+          } else if (role === 'group_admin') {
+            const channel = args[2] || 'general';
+            if (!CHANNELS.includes(channel)) return this.send(ws, { t: 'error', msg: 'Invalid channel.' });
+            await this.ctx.storage.sql.exec('INSERT OR REPLACE INTO channel_admins VALUES (?, ?)', channel, target.id);
+            this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: {
+              channel: 'general', from: 0, name: 'System', text: `🛡️ ${target.name} is now a group admin for #${channel} (by ${me.name})`, ts: Date.now()
+            }}));
+            this.pushRoster();
+          } else {
+            this.send(ws, { t: 'error', msg: 'Role must be admin or group_admin.' });
+          }
+          break;
+        }
+        case 'demote': {
+          if (!canAdmin) return this.send(ws, { t: 'error', msg: 'Admins only.' });
+          const targetName = args[0]?.replace(/^@/, '');
+          if (!targetName) return this.send(ws, { t: 'error', msg: 'Usage: /demote @name' });
+          const target = this.members().find((m) => m.name.toLowerCase() === targetName.toLowerCase());
+          if (!target) return this.send(ws, { t: 'error', msg: 'User not found.' });
+          if (target.id === me.id) return this.send(ws, { t: 'error', msg: "Can't demote yourself." });
+          const targetRole = await this.getRole(target.id);
+          if (targetRole === 'owner') return this.send(ws, { t: 'error', msg: "Can't demote the owner." });
+          await this.ctx.storage.sql.exec('DELETE FROM roles WHERE member_id = ?', target.id);
+          await this.ctx.storage.sql.exec('DELETE FROM channel_admins WHERE member_id = ?', target.id);
+          this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: {
+            channel: 'general', from: 0, name: 'System', text: `📉 ${target.name} demoted to member by ${me.name}`, ts: Date.now()
+          }}));
+          this.pushRoster();
+          break;
+        }
+        case 'topic': {
+          if (!canAdmin && !canGroupAdmin) return this.send(ws, { t: 'error', msg: 'Admins or group admins only.' });
+          // Topic stored in chat as a system message for simplicity
+          const topic = args.join(' ');
+          if (!topic) return this.send(ws, { t: 'error', msg: 'Usage: /topic <text>' });
+          // For topic, use the channel from args or default to general
+          const channel = args.find(a => CHANNELS.includes(a)) || 'general';
+          const entry = { channel, from: 0, name: 'System', text: `📌 Topic set by ${me.name}: ${topic}`, ts: Date.now() };
+          this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?)', channel, JSON.stringify(entry));
+          this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
+          break;
+        }
+        default:
+          this.send(ws, { t: 'error', msg: `Unknown command: ${cmd}` });
+      }
+    } catch (e) {
+      console.error('cmd error', e);
+      this.send(ws, { t: 'error', msg: 'Command failed: ' + e.message });
+    }
+  }
+
   async join(ws, me, msg) {
     const now = Date.now();
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
@@ -79,8 +247,8 @@ export class Room extends DurableObject {
     const password = String(msg.password ?? '');
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
-    if (!stored) {
-      // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
+    const isFirst = !stored;
+    if (isFirst) {
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
       await this.ctx.storage.put('password', (stored = hash));
     }
@@ -93,11 +261,15 @@ export class Room extends DurableObject {
     const iceServers = await this.ice(); // before taking an id, so no roster reaches this socket ahead of its welcome
     const id = ((await this.ctx.storage.get('nextId')) ?? 1);
     await this.ctx.storage.put('nextId', id + 1);
+    // First person becomes owner
+    if (isFirst) await this.ctx.storage.sql.exec('INSERT INTO roles VALUES (?, ?)', id, 'owner');
     ws.serializeAttachment({ ...me, id, name: String(msg.name || 'anon').slice(0, 32), voice: false });
     const history = Object.fromEntries(CHANNELS.map((c) => [c, this.sql(
       'SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) ORDER BY n', c, SEND,
     ).map((r) => JSON.parse(r.msg))]));
-    this.send(ws, { t: 'welcome', id, channels: CHANNELS, history, iceServers });
+    const roles = await this.getMemberRoles();
+    const channelAdmins = await this.getChannelAdminMap();
+    this.send(ws, { t: 'welcome', id, channels: CHANNELS, history, iceServers, roles, channelAdmins });
     this.pushRoster();
   }
 
