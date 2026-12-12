@@ -122,3 +122,29 @@ test('only /room/<name> is served', async () => {
   assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/Bad_Name`)).status, 404);
   assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/ok`)).status, 426);
 });
+
+test('/update/<file> needs the GITHUB_TOKEN secret, and only serves files of the latest release', async (t) => {
+  const res = await fetch(`http://127.0.0.1:${worker.port}/update/latest.yml`);
+  assert.equal(res.status, 404);
+  assert.match(await res.text(), /not set up/);
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/update/a%2Fb`)).status, 404); // not a file name
+
+  // The real lookup needs a token that can read the repo: GITHUB_TOKEN=$(gh auth token) npm test
+  if (!process.env.GITHUB_TOKEN) return t.diagnostic('GITHUB_TOKEN not set: skipped the GitHub part');
+  const withToken = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { GITHUB_TOKEN: process.env.GITHUB_TOKEN },
+    experimental: { disableExperimentalWarning: true },
+  });
+  try {
+    const latest = await (await fetch('https://api.github.com/repos/awgibson/ping-floyd/releases/latest', {
+      headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } })).json();
+    const file = latest.assets[0].name;
+    const hit = await fetch(`http://127.0.0.1:${withToken.port}/update/${file}`, { redirect: 'manual' });
+    assert.equal(hit.status, 302, file);
+    assert.match(hit.headers.get('Location'), /^https:\/\//);
+    assert.doesNotMatch(hit.headers.get('Location'), new RegExp(process.env.GITHUB_TOKEN)); // the token stays on the server
+    assert.equal((await fetch(`http://127.0.0.1:${withToken.port}/update/nope.yml`)).status, 404);
+  } finally {
+    await withToken.stop();
+  }
+});

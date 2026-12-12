@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Notification, ipcMain, desktopCapturer, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
+const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
@@ -83,7 +84,22 @@ app.whenReady().then(() => {
   ipcMain.handle('stop-app-audio', (_e, key) => stopCapture(key));
 
   createWindow();
+  checkForUpdates().catch((e) => console.warn('update check', e.message));
 });
+
+// Updates come from the room server (server/worker.js, /update). Windows and Linux download in the background, check
+// the sha512 and install when the app quits.
+// shortcut: macOS won't update an ad-hoc signed app in place, so mac only gets a link to the new dmg; needs an Apple Developer ID.
+const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.url in package.json
+async function checkForUpdates() {
+  if (!app.isPackaged) return;
+  if (process.platform !== 'darwin') return autoUpdater.checkForUpdatesAndNotify();
+  const version = (await (await fetch(`${UPDATES}/latest.yml`)).text()).match(/^version: (\S+)/m)?.[1]; // Windows' file
+  if (!version || version === app.getVersion()) return;
+  const note = new Notification({ title: `Ping Floyd ${version} is out`, body: 'Click to download it.' });
+  note.on('click', () => shell.openExternal(`${UPDATES}/PingFloyd-${version}-mac-${process.arch}.dmg`));
+  note.show();
+}
 
 function stopCapture(key) {
   try { captures.get(key)?.stop(); } catch (e) { console.warn('stop capture', e); }
