@@ -232,9 +232,9 @@ let cmdFiltered = [];
 
 function showCmdDropdown(input) {
   const text = input.value;
-  const match = text.match(/^\/(\S*)$/);
+  const match = text.match(/^\/(\S*)?$/);
   if (!match) return hideCmdDropdown();
-  const prefix = match[1].toLowerCase();
+  const prefix = (match[1] || '').toLowerCase();
 
   const myRole = state.roles[state.me] || 'member';
   const myIsAdmin = myRole === 'owner' || myRole === 'admin';
