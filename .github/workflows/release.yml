@@ -1,8 +1,10 @@
 # Builds the installers on Windows, macOS and Linux runners and publishes a GitHub Release when:
+# - you click "Run workflow" (Actions -> Release) on main with patch/minor/major: it commits the new version to main
+#   ("Release x.y.z", by github-actions) and releases that commit, or
 # - a push to main sets a package.json version that has no v<version> tag yet (the release creates the tag), or
 # - a v* tag is pushed.
-# Other pushes to main skip the build. Running it by hand from the Actions tab only builds (download the
-# installers from the run's artifacts).
+# Other pushes to main skip the build. "Run workflow" with "none" only builds (download the installers from the
+# run's artifacts). Installed apps pick up a release by themselves (electron-updater via the room server's /update).
 name: Release
 
 on:
@@ -10,6 +12,12 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'New version: patch (0.2.5 -> 0.2.6), minor (0.3.0) or major (1.0.0). "none" only builds, no release.'
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
 
 permissions:
   contents: write
@@ -24,11 +32,25 @@ jobs:
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       release: ${{ steps.v.outputs.release }}
+      sha: ${{ steps.v.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
       - id: v
+        env:
+          BUMP: ${{ inputs.bump }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          sha="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BUMP" != none ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then echo "::error::Release from main only."; exit 1; fi
+            npm version "$BUMP" --no-git-tag-version
+            version="$(node -p "require('./package.json').version")"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898283+github-actions[bot]@users.noreply.github.com'
+            git commit -am "Release $version"
+            # a push by this workflow's token doesn't start another run, so this run builds and releases it
+            git push origin HEAD:main
+            tag="v$version"; release=true; sha="$(git rev-parse HEAD)"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
             tag="$GITHUB_REF_NAME"; release=true
           else
             tag="v$(node -p "require('./package.json').version")"
@@ -40,7 +62,8 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
-          echo "$tag release=$release"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "$tag release=$release sha=$sha"
 
   build:
     needs: version
@@ -52,6 +75,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }} # the "Release x.y.z" commit when the button bumped the version
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -87,9 +112,10 @@ jobs:
             echo "Release $TAG already exists; skipping."
             exit 0
           fi
-          gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --target "$SHA" \
             --title "Ping Floyd $TAG" \
             --notes "Installers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README."
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
+          SHA: ${{ needs.version.outputs.sha }}
