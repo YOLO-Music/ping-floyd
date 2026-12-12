@@ -6,7 +6,12 @@ const rtc = {
   myId: null,
   // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
   // Cloudflare STUN + TURN when it has TURN set up, for networks that block direct paths.
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
   sendSignal: () => {},        // (to, data) set by app.js
   onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
   onRemoteStreamEnded: () => {}, // (peerId, stream)
@@ -183,7 +188,7 @@ const rtc = {
   },
 
   createPeer(id) {
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers, iceCandidatePoolSize: 10 });
     // "Perfect negotiation": both sides may offer; the polite one yields on collision.
     const peer = { id, pc, polite: this.myId > id, makingOffer: false, ignoreOffer: false, micSender: null, shareSenders: [] };
     this.peers.set(id, peer);
@@ -191,6 +196,17 @@ const rtc = {
     const micTrack = this.mic.getAudioTracks()[0];
     peer.micSender = pc.addTrack(micTrack, this.mic);
     if (this.share) this.addShare(peer);
+
+    // Minimize receive jitter buffer for low-latency music (default ~100-300 ms)
+    pc.getReceivers().forEach(r => { if (r.track?.kind === 'audio') r.jitterBufferTarget = 0.015; });
+    // Disable NACK on audio senders: lost packets = tiny glitch, not retransmit delay
+    pc.getSenders().forEach(s => {
+      if (s.track?.kind === 'audio') {
+        const params = s.getParameters();
+        params.rtcp = { ...params.rtcp, nack: false };
+        s.setParameters(params).catch(() => {});
+      }
+    });
 
     pc.onnegotiationneeded = async () => {
       try {
@@ -204,8 +220,10 @@ const rtc = {
       }
     };
     pc.onicecandidate = ({ candidate }) => candidate && this.sendSignal(id, { candidate });
-    pc.ontrack = ({ streams: [stream] }) => {
+    pc.ontrack = ({ streams: [stream], receiver }) => {
       if (!stream) return;
+      // Minimize jitter buffer on any new audio track (e.g. shared app audio added later)
+      if (receiver?.track?.kind === 'audio') receiver.jitterBufferTarget = 0.015;
       this.onRemoteStream(id, stream);
       stream.onremovetrack = () => { if (!stream.getTracks().length) this.onRemoteStreamEnded(id, stream); };
     };
