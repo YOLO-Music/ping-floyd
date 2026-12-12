@@ -190,3 +190,25 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-foot label { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
 .mixer-foot select { width: auto; flex: 1; max-width: 340px; }
 
+/* ---------- Files tab ---------- */
+.main-tabs { display: flex; border-bottom: 1px solid var(--bg-3); background: var(--bg-2); }
+.main-tab { background: none; border: 0; padding: 10px 16px; color: var(--muted); font-weight: 600; font-size: 13px; }
+.main-tab:hover { color: var(--text); background: var(--bg-3); filter: none; }
+.main-tab[aria-selected="true"] { color: var(--text); border-bottom: 2px solid var(--accent); margin-bottom: -1px; }
+.main-panel { flex: 1; overflow-y: auto; }
+.files-dropzone { border: 2px dashed #4e5058; border-radius: 8px; margin: 16px; padding: 40px 20px; text-align: center; color: var(--muted); transition: border-color .15s, background .15s; }
+.files-dropzone.drag-over { border-color: var(--accent); background: rgba(88, 101, 242, .08); color: var(--accent); }
+.drop-hint { display: block; }
+.files-list { padding: 0 16px 16px; display: grid; gap: 8px; }
+.file-row { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 12px; padding: 10px 12px; background: var(--bg-2); border-radius: 6px; border: 1px solid #2f3136; }
+.file-row.downloading { border-color: var(--accent); }
+.file-row.seeding { border-color: var(--green); }
+.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.file-size { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.file-seeders { color: var(--green); font-size: 13px; white-space: nowrap; }
+.file-progress { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.progress-bar { grid-column: 1 / -1; height: 4px; background: var(--bg-3); border-radius: 2px; overflow: hidden; }
+.progress-bar::before { content: ''; display: block; height: 100%; width: var(--progress, 0%); background: var(--accent); transition: width .2s; }
+.file-actions { display: flex; gap: 8px; }
+.file-actions button { padding: 4px 8px; font-size: 12px; }
+

@@ -57,10 +57,22 @@
     <section class="main">
       <div id="stage" class="stage" hidden></div>
       <header id="channel-title" class="channel-title"></header>
-      <ol id="messages" class="messages" aria-live="polite"></ol>
-      <form id="chat-form" class="chat-form">
-        <input id="chat-input" autocomplete="off" maxlength="4000" aria-label="Message">
-      </form>
+      <div class="main-tabs" role="tablist">
+        <button id="tab-chat" class="main-tab" role="tab" aria-selected="true" aria-controls="panel-chat">Chat</button>
+        <button id="tab-files" class="main-tab" role="tab" aria-selected="false" aria-controls="panel-files">Files</button>
+      </div>
+      <div id="panel-chat" class="main-panel" role="tabpanel">
+        <ol id="messages" class="messages" aria-live="polite"></ol>
+        <form id="chat-form" class="chat-form">
+          <input id="chat-input" autocomplete="off" maxlength="4000" aria-label="Message">
+        </form>
+      </div>
+      <div id="panel-files" class="main-panel" role="tabpanel" hidden>
+        <div id="files-dropzone" class="files-dropzone" aria-label="Drop files to share">
+          <span class="drop-hint">Drop files here to share in #<span id="drop-channel"></span></span>
+        </div>
+        <div id="files-list" class="files-list"></div>
+      </div>
     </section>
 
     <aside class="members" aria-label="Members">
