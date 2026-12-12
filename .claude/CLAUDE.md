@@ -92,6 +92,8 @@ Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta
 - A Mac ↔ Linux call: chat both ways, voice both ways.
 - Linux → Mac screen share (1920×1080), Mac → Linux screen share.
 
+Release button verified (2026-12-12): *Run workflow* with patch committed "Release 0.2.6", built all three systems, released, and the `deploy` job put the web app live; two headless Chrome tabs at phone size then joined, chatted and talked through https://ping.shittydev.com.
+
 Self-update verified on Windows 11 by the owner (2026-12-12), installed app, live room-server feed: 0.2.3 downloaded 0.2.4 at launch and installed it on quit; 0.2.4 showed the download progress and the green Restart button, which installed 0.2.5 and relaunched into it.
 
 Verified against the live room server (2026-12-11), two muted Windows copies: join by room name, chat, voice in ~1 s, a dropped connection rejoins room and voice in ~0.2 s. A deploy (even with a changed var) did not disconnect anyone over 60 s, and chat history survived it.
