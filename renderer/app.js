@@ -180,6 +180,109 @@ $('chat-form').onsubmit = (e) => {
   $('chat-input').value = '';
 };
 
+// ------ Command autocomplete (shows all commands; permission filtering added in roles PR) ------
+const COMMANDS = [
+  { cmd: 'files', desc: 'Switch to Files tab' },
+  { cmd: 'peers', desc: 'List connected peers' },
+  { cmd: 'kick', desc: 'Kick a user (admins only)', usage: '@name [reason]' },
+  { cmd: 'silence', desc: 'Silence a user in channel (admin/group_admin)', usage: '@name [minutes] [channel]' },
+  { cmd: 'unsilence', desc: 'Remove silence (admin/group_admin)', usage: '@name [channel]' },
+  { cmd: 'add', desc: 'Promote user to admin/group_admin (admins only)', usage: '@name <admin|group_admin> [channel]' },
+  { cmd: 'demote', desc: 'Demote user to member (admins only)', usage: '@name' },
+  { cmd: 'topic', desc: 'Set channel topic (admin/group_admin)', usage: '<text>' },
+];
+
+let cmdDropdown = null;
+let cmdSelectedIndex = -1;
+let cmdFiltered = [];
+
+function showCmdDropdown(input) {
+  const text = input.value;
+  const match = text.match(/^\/(\S*)?$/);
+  if (!match) return hideCmdDropdown();
+  const prefix = (match[1] || '').toLowerCase();
+  cmdFiltered = COMMANDS.filter(c => c.cmd.startsWith(prefix));
+  if (!cmdFiltered.length) return hideCmdDropdown();
+
+  hideCmdDropdown();
+  cmdDropdown = document.createElement('div');
+  cmdDropdown.className = 'cmd-dropdown';
+  cmdDropdown.style.cssText = `
+    position: absolute;
+    bottom: 100%; left: 0; right: 0;
+    background: var(--bg-2); border: 1px solid #3a3c42; border-radius: 6px;
+    margin-bottom: 4px; max-height: 200px; overflow-y: auto; z-index: 100;
+  `;
+  cmdFiltered.forEach((c, i) => {
+    const item = document.createElement('div');
+    item.className = 'cmd-item' + (i === 0 ? ' selected' : '');
+    item.style.cssText = 'padding: 8px 12px; cursor: pointer; display: flex; gap: 10px; align-items: center;';
+    item.innerHTML = `<kbd style="font-family: monospace; background: var(--bg-3); padding: 2px 6px; border-radius: 3px; font-size: 12px;">/${c.cmd}</kbd>
+      <span style="flex:1; color: var(--muted); font-size: 13px;">${c.desc}</span>
+      ${c.usage ? `<span style="color: var(--muted); font-size: 12px; font-family: monospace;">${c.usage}</span>` : ''}`;
+    item.onmousedown = () => { selectCmd(i); input.value = `/${c.cmd} `; hideCmdDropdown(); input.focus(); };
+    cmdDropdown.append(item);
+  });
+  cmdSelectedIndex = 0;
+  document.body.append(cmdDropdown);
+  positionDropdown(input);
+}
+
+function positionDropdown(input) {
+  if (!cmdDropdown) return;
+  const rect = input.getBoundingClientRect();
+  cmdDropdown.style.top = `${rect.top - cmdDropdown.offsetHeight - 4}px`;
+  cmdDropdown.style.left = `${rect.left}px`;
+  cmdDropdown.style.width = `${rect.width}px`;
+}
+
+function hideCmdDropdown() {
+  cmdDropdown?.remove();
+  cmdDropdown = null;
+  cmdSelectedIndex = -1;
+}
+
+function selectCmd(index) {
+  if (!cmdDropdown) return;
+  const items = cmdDropdown.querySelectorAll('.cmd-item');
+  items.forEach((el, i) => el.classList.toggle('selected', i === index));
+  cmdSelectedIndex = index;
+}
+
+$('chat-input').addEventListener('input', (e) => {
+  const text = e.target.value;
+  if (text.startsWith('/') && !text.includes(' ')) {
+    showCmdDropdown(e.target);
+  } else {
+    hideCmdDropdown();
+  }
+});
+
+$('chat-input').addEventListener('keydown', (e) => {
+  if (!cmdDropdown) return;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    selectCmd(Math.min(cmdSelectedIndex + 1, cmdFiltered.length - 1));
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    selectCmd(Math.max(cmdSelectedIndex - 1, 0));
+  } else if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    if (cmdSelectedIndex >= 0 && cmdFiltered[cmdSelectedIndex]) {
+      const c = cmdFiltered[cmdSelectedIndex];
+      e.target.value = `/${c.cmd} `;
+      hideCmdDropdown();
+    }
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    hideCmdDropdown();
+  }
+});
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.cmd-dropdown') && e.target !== $('chat-input')) hideCmdDropdown();
+});
+
 // ---------- members ----------
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
