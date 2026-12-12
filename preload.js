@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   startHost: (password) => call('start-host', password),
   setZoom: (factor) => webFrame.setZoomFactor(factor),
   listApps: () => call('list-apps'),
+  // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
+  onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
+  installUpdate: () => ipcRenderer.invoke('install-update'),
   // onChunk gets 16-bit stereo 48 kHz PCM; resolves to a function that stops the capture
   startAppAudio: async (key, name, onChunk) => {
     const listener = (_e, k, chunk) => { if (k === key) onChunk(chunk); };

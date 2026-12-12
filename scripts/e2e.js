@@ -90,6 +90,16 @@ if (require.main !== module) return;
     check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
     await A(`setZoom(1)`);
 
+    const { version } = require('../package.json');
+    const shown = await A(`return [...document.querySelectorAll('.version')].map((e) => e.textContent)`);
+    check('version shown on the connect card and in the footer', shown.length === 2 && shown.every((v) => v === `v${version}`), shown.join());
+    const [ready, joined, hidden] = await A(`renderUpdate({ current: '${version}', state: 'ready', next: '9.9.9' });
+      const t = [...document.querySelectorAll('.update')].map((e) => e.textContent);
+      let submitted = false; $('connect-form').addEventListener('submit', (e) => { submitted = true; e.preventDefault(); e.stopImmediatePropagation(); }, { capture: true, once: true });
+      document.querySelector('.card .update button').click(); // the card is a form: the button must not submit it (join)
+      renderUpdate({ current: '${version}' }); return [t, !submitted, [...document.querySelectorAll('.update')].every((e) => e.hidden)];`);
+    check('a downloaded update shows restart buttons, gone when none', ready.every((t) => t === 'Restart to update to 9.9.9') && joined && hidden, ready.join());
+
     // Windows lists one mic as default, communications and its own name (same groupId): "Add input" must skip all three
     const picked = await A(`$('mixer').showModal(); await fillDevices();
       state.devices = [['default', 'hw1'], ['communications', 'hw1'], ['mic-a', 'hw1'], ['mic-b', 'hw2']]
