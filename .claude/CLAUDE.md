@@ -90,6 +90,8 @@ Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta
 - A Mac ↔ Linux call: chat both ways, voice both ways.
 - Linux → Mac screen share (1920×1080), Mac → Linux screen share.
 
+Self-update verified on Windows 11 by the owner (2026-12-12), installed app, live room-server feed: 0.2.3 downloaded 0.2.4 at launch and installed it on quit; 0.2.4 showed the download progress and the green Restart button, which installed 0.2.5 and relaunched into it.
+
 Verified against the live room server (2026-12-11), two muted Windows copies: join by room name, chat, voice in ~1 s, a dropped connection rejoins room and voice in ~0.2 s. A deploy (even with a changed var) did not disconnect anyone over 60 s, and chat history survived it.
 
 **Not verified yet:**
@@ -102,7 +104,7 @@ Verified against the live room server (2026-12-11), two muted Windows copies: jo
 - A call over real Tailscale between two homes.
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
 - Linux on a real Wayland desktop (the PipeWire portal picker).
-- Self-update: an app updating from the live feed (needs a release with `latest.yml`; the live `/update/` route itself was checked 2026-12-12: 302 to a signed GitHub link, 404 for other files), installing on quit, the Linux AppImage updater, and the mac notification.
+- Self-update on Linux (AppImage) and the mac Download button.
 
 ## Backlog / ideas discussed (not started)
 - Releases: `.github/workflows/release.yml` builds all installers and publishes a GitHub Release when a push to `main` carries a `package.json` version with no `v<version>` tag yet (the release creates the tag), or when a `v*` tag is pushed. Claude's sessions can push to `main` but not push tags, so bumping the version on `main` is how a session releases. Private repo: friends need collaborator access. Not done: running `npm run e2e` in CI.
