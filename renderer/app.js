@@ -5,6 +5,9 @@ const PORT = 7777;
 // for phones: there, desktop-only parts (hosting, zoom, screen share, app sound, updates) are hidden.
 const desktop = !!window.pingFloyd;
 document.body.classList.toggle('web', !desktop);
+const iphone = !desktop && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+// Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
+document.addEventListener('pointerdown', () => rtc.actx?.resume());
 
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
@@ -250,6 +253,7 @@ function watchLevel(stream, id) {
 
 $('voice-channel').onclick = async () => {
   if (state.inVoice) return;
+  rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
   try {
     const mic = await rtc.startMic();
     state.stopMicLevel = watchLevel(mic, state.me);
@@ -287,9 +291,23 @@ function applyMicState() {
   setPressed($('mute-btn'), state.muted || state.deafened);
   setPressed($('deafen-btn'), state.deafened);
   setPressed($('master-mute'), state.muted || state.deafened);
-  state.media.forEach(({ el }) => { if (!el.dataset.local) el.muted = state.deafened; });
+  state.media.forEach(({ el, gain }) => {
+    if (gain) gain.gain.value = state.deafened ? 0 : 1;
+    else if (!el.dataset.local) el.muted = state.deafened;
+  });
 }
 $('mute-btn').onclick = () => { state.muted = !state.muted; applyMicState(); };
+
+// iPhone: loudspeaker (on, the default) or earpiece. Replays friends' voices through the other path (see onRemoteStream).
+state.speaker = localStorage.speaker !== 'off';
+$('speaker-btn').hidden = !iphone;
+setPressed($('speaker-btn'), state.speaker);
+$('speaker-btn').onclick = () => {
+  state.speaker = !state.speaker;
+  localStorage.speaker = state.speaker ? 'on' : 'off';
+  setPressed($('speaker-btn'), state.speaker);
+  [...state.media].forEach(([id, m]) => { if (!m.tile) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
+};
 $('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); };
 
 async function swapMic(change) {
@@ -475,7 +493,7 @@ $('master-mute').onclick = () => { state.muted = !state.muted; applyMicState(); 
 
 $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
-  state.media.forEach(({ el }) => routeOutput(el));
+  state.media.forEach(({ el }) => el && routeOutput(el));
 };
 
 // ---------- remote media ----------
@@ -487,6 +505,14 @@ rtc.onRemoteStream = (peerId, stream) => {
 
   if (hasVideo) {
     addTile(stream.id, stream, `${nameOf(peerId)}'s screen`, peerId);
+  } else if (iphone && state.speaker) {
+    // iPhone/iPad: an <audio> element plays from the earpiece during a call (WebKit bug 230902); Web Audio plays
+    // from the loudspeaker. So the Speaker button picks the path. Android has no choice: it uses the loudspeaker.
+    const gain = new GainNode(rtc.audio(), { gain: state.deafened ? 0 : 1 });
+    const src = rtc.actx.createMediaStreamSource(stream);
+    src.connect(gain).connect(rtc.actx.destination);
+    const stop = () => { src.disconnect(); gain.disconnect(); };
+    state.media.set(stream.id, { gain, stop, stream, peerId, stopLevel: watchLevel(stream, peerId) });
   } else {
     const el = document.createElement('audio');
     el.autoplay = true;
@@ -494,7 +520,7 @@ rtc.onRemoteStream = (peerId, stream) => {
     el.muted = state.deafened;
     routeOutput(el);
     $('audio-sink').append(el);
-    state.media.set(stream.id, { el, peerId, stopLevel: watchLevel(stream, peerId) });
+    state.media.set(stream.id, { el, stream, peerId, stopLevel: watchLevel(stream, peerId) });
   }
 };
 rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
@@ -524,6 +550,8 @@ function removeMedia(key) {
   const m = state.media.get(key);
   if (!m) return;
   m.stopLevel?.();
+  m.stop?.();
+  if (!m.el) return state.media.delete(key);
   m.el.srcObject = null;
   (m.tile ?? m.el).remove();
   state.media.delete(key);
