@@ -1,6 +1,10 @@
 /* global rtc */
 const $ = (id) => document.getElementById(id);
 const PORT = 7777;
+// The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
+// for phones: there, desktop-only parts (hosting, zoom, screen share, app sound, updates) are hidden.
+const desktop = !!window.pingFloyd;
+document.body.classList.toggle('web', !desktop);
 
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
@@ -16,12 +20,12 @@ const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? 'someone'
 
 // ---------- zoom: the select, or Ctrl/Cmd + = - 0 like Discord ----------
 const ZOOMS = [0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
-const setZoom = (z) => { window.pingFloyd.setZoom(z); localStorage.zoom = z; $('zoom').value = z; };
+const setZoom = (z) => { window.pingFloyd?.setZoom(z); localStorage.zoom = z; $('zoom').value = z; };
 $('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, z)));
 $('zoom').onchange = (e) => setZoom(Number(e.target.value));
 setZoom(ZOOMS.includes(Number(localStorage.zoom)) ? Number(localStorage.zoom) : 1);
 document.addEventListener('keydown', (e) => {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || !desktop) return; // a browser zooms by itself
   const i = ZOOMS.indexOf(Number(localStorage.zoom));
   const next = { '=': i + 1, '+': i + 1, '-': i - 1, 0: ZOOMS.indexOf(1) }[e.key];
   if (next === undefined) return;
@@ -43,18 +47,22 @@ function renderUpdate(u) {
     el.replaceChildren(b);
   });
 }
-window.pingFloyd.onUpdate(renderUpdate);
+window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
 
 // ---------- connect ----------
-const SERVER = 'wss://ping.shittydev.com'; // the room server (server/), on Cloudflare
+// The room server (server/), on Cloudflare. The web app uses the server that served it (also wrangler dev).
+const SERVER = desktop ? 'wss://ping.shittydev.com' : location.origin.replace(/^http/, 'ws');
 $('name').value = localStorage.name ?? '';
 $('address').value = localStorage.address ?? '';
+if (!desktop) $('address').placeholder = 'your room name';
 
 $('connect-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('address').value.trim();
   if (!address) return showConnectError('Enter a room name or the host\'s address, or host a server yourself.');
   if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return showConnectError('Room names use letters, numbers and dashes (up to 40).');
+  // an https page may not open ws://, so a friend's hosted server is out of reach here
+  if (!desktop && !isRoom(address)) return showConnectError('In the browser, join by room name. A server on someone\'s computer needs the desktop app.');
   stopRetry();
   connect(address);
 };
@@ -251,12 +259,24 @@ $('voice-channel').onclick = async () => {
   state.inVoice = true;
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true });
+  keepAwake();
 };
+
+// Web app on a phone: keep the screen on during a call, since a phone browser may cut the mic when it sleeps.
+// The lock ends when the page is hidden, so take it again when it comes back.
+let wakeLock = null;
+async function keepAwake() {
+  if (desktop || !state.inVoice || document.visibilityState !== 'visible') return;
+  wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+}
+document.addEventListener('visibilitychange', keepAwake);
 
 $('leave-btn').onclick = () => {
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
+  wakeLock?.release();
+  wakeLock = null;
   $('voice-bar').hidden = true;
   send({ t: 'voice', joined: false });
 };
@@ -297,7 +317,7 @@ state.devices = [];
 state.apps = []; // [{ name, label }] open apps whose sound can be mixed (Windows)
 
 async function fillDevices() {
-  window.pingFloyd.listApps().then((apps) => { state.apps = apps; renderMixer(); }).catch(() => {}); // Windows only; slow-ish, so not awaited
+  window.pingFloyd?.listApps().then((apps) => { state.apps = apps; renderMixer(); }).catch(() => {}); // Windows only; slow-ish, so not awaited
   state.devices = await navigator.mediaDevices.enumerateDevices();
   $('output-device').replaceChildren(...state.devices.filter((d) => d.kind === 'audiooutput')
     .map((d) => new Option(d.label || 'Unnamed device', d.deviceId, false, d.deviceId === state.outputId)));
@@ -423,7 +443,7 @@ function renderMixer() {
     if (!unused) return alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
-  $('strips').replaceChildren(...strips, add, addApp);
+  $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
 
   if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);

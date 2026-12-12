@@ -117,10 +117,15 @@ test('oversized and junk messages are dropped without taking the room down', asy
   d.ws.close();
 });
 
-test('only /room/<name> is served', async () => {
-  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/`)).status, 404);
-  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/Bad_Name`)).status, 404);
-  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/ok`)).status, 426);
+test('the web app is served at /, beside /room/<name>; other paths are 404', async () => {
+  const url = (p) => `http://127.0.0.1:${worker.port}${p}`;
+  const page = await fetch(url('/'));
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /<title>Ping Floyd<\/title>/);
+  assert.equal((await fetch(url('/manifest.webmanifest'))).status, 200);
+  assert.equal((await fetch(url('/nope'))).status, 404);
+  assert.equal((await fetch(url('/room/Bad_Name'))).status, 404);
+  assert.equal((await fetch(url('/room/ok'))).status, 426);
 });
 
 test('/update/<file> needs the GITHUB_TOKEN secret, and only serves files of the latest release', async (t) => {

@@ -6,6 +6,11 @@ compatibility_date = "2026-12-01"
 workers_dev = false
 routes = [{ pattern = "ping.shittydev.com", custom_domain = true }]
 
+# The web app (phones, browsers): the desktop app's own pages, served at https://ping.shittydev.com/. Files are
+# served before the Worker runs, free; /room/* and /update/* match no file, so they still reach the Worker.
+[assets]
+directory = "../renderer"
+
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "Room"
