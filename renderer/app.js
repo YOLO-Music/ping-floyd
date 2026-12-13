@@ -209,8 +209,8 @@ function renderChannels() {
     const b = document.createElement('button');
     b.className = 'channel';
     b.textContent = `# ${c}`;
-    b.setAttribute('aria-current', c === state.channel);
-    b.onclick = () => { state.channel = c; renderChannels(); renderMessages(); };
+    b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
+    b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); };
     li.append(b);
     return li;
   }));
@@ -671,10 +671,13 @@ function fitGrid() {
   g.style.setProperty('--tile-w', `${Math.floor(Math.max(best, 120))}px`);
 }
 new ResizeObserver(fitGrid).observe($('call-grid'));
-const callSizeIcon = () => setIcon($('call-size'), ...($('call').classList.contains('small') ? ['maximize-2', 'Bigger call view'] : ['minimize-2', 'Smaller call view']));
-$('call').classList.toggle('small', localStorage.callSize === 'small');
-callSizeIcon();
-$('call-size').onclick = () => { localStorage.callSize = $('call').classList.toggle('small') ? 'small' : 'big'; callSizeIcon(); };
+// Computers, like Discord: in voice, the main column shows the call (Lounge) or a text channel's chat, not both stacked
+// (style.css). Joining voice shows the call; a text channel shows its chat. Phones switch with their tabs instead.
+function setView(view) {
+  document.body.dataset.view = view;
+  $('voice-channel').setAttribute('aria-current', view === 'call');
+  renderChannels();
+}
 // iPhone Safari can put only a video itself in full screen (webkitEnterFullscreen), not an element
 const fullScreen = (v) => (v.requestFullscreen ? v.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen?.());
 
@@ -729,7 +732,7 @@ function watchLevel(stream, id) {
 }
 
 $('voice-channel').onclick = async () => {
-  if (state.inVoice) return;
+  if (state.inVoice) return setView('call');
   rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
   try {
     const mic = await rtc.startMic();
@@ -741,6 +744,7 @@ $('voice-channel').onclick = async () => {
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true });
+  setView('call');
   keepAwake();
 };
 
@@ -762,6 +766,7 @@ $('leave-btn').onclick = () => {
   wakeLock = null;
   $('voice-bar').hidden = true;
   send({ t: 'voice', joined: false });
+  setView('chat');
 };
 
 function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }
