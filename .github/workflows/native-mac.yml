@@ -81,7 +81,8 @@ jobs:
         env:
           PF_NATIVE_NULL: '1'
         run: |
-          (perl -e 'alarm 240; exec @ARGV' npm run e2e || true) | tee "$RUNNER_TEMP/e2e.log"
+          perl -e 'alarm 240; exec @ARGV' node scripts/e2e.js > "$RUNNER_TEMP/e2e.log" 2>&1 || true # a file, not a pipe: Electron copies outlive the cut
+          cat "$RUNNER_TEMP/e2e.log"
           grep -E '^(FAIL|SKIP)' "$RUNNER_TEMP/e2e.log" || true
           grep -q '^PASS  native engine: Voice again closes the device' "$RUNNER_TEMP/e2e.log"
           ! grep -q '^FAIL  native engine' "$RUNNER_TEMP/e2e.log"
