@@ -1899,7 +1899,8 @@ async function joinVoice(channel) {
   state.joiningVoice = true;
   try {
     // macOS: with the app's mic access off (or stale after an update: it's ad-hoc signed), Electron records silence
-    if (await window.pingFloyd?.micAccess() === false) alert('Ping Floyd may not use your microphone, so friends will hear silence. Allow it in System Settings › Privacy & Security › Microphone, then join again.');
+    // ask(), not alert(): alert() stops the page (the room socket, a reconnect's rejoin, a test driving it) until clicked
+    if (await window.pingFloyd?.micAccess() === false) ask('Ping Floyd may not use your microphone, so friends will hear silence. Allow it in System Settings › Privacy & Security › Microphone, then join again.', 'OK');
     const mic = await rtc.startMic();
     state.stopMicLevel = watchLevel(mic, state.me);
   } catch (e) {

@@ -61,9 +61,15 @@ const rtc = {
       return await navigator.mediaDevices.getUserMedia(this.micConstraints(input));
     } catch (e) {
       if (e.name !== 'OverconstrainedError' || !input.id) throw e;
-      // the same device on another USB port (or PipeWire profile) gets another id: find it by its saved name
-      const same = input.label && (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && d.label === input.label);
-      if (same && same.deviceId !== input.id) { input.id = same.deviceId; return this.openInput(input); }
+      // the same device on another USB port (or PipeWire profile) gets another id: find it by its saved name. Only one
+      // such device, and not hardware another strip is on (two "USB Audio CODEC"s: a voice mic must not become the guitar).
+      // The new id is saved in use(), so two strips on one moved interface both find it.
+      const mics = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+      const taken = new Set(this.inputs.filter((x) => x !== input).map((x) => mics.find((d) => d.deviceId === (x.id || 'default'))?.groupId).filter(Boolean));
+      const named = mics.filter((d) => input.label && d.label === input.label && !taken.has(d.groupId));
+      if (named.length === 1 && named[0].deviceId !== input.id) {
+        return Object.assign(await this.openInput({ ...input, id: named[0].deviceId }), { movedTo: named[0].deviceId });
+      }
       // A guitar never falls back: the laptop mic through an amp sends the room, distorted
       if (input.type === 'guitar') throw new Error('Interface not connected');
       // a voice uses the system default, and keeps the saved id for when it's plugged back in (ondevicechange)
@@ -193,7 +199,10 @@ const rtc = {
   use({ stream, parts }) {
     this.mic = stream;
     this.mixParts = parts;
-    parts.forEach((p) => p.attach?.());
+    parts.forEach((p) => {
+      if (p.stream?.movedTo) p.input.id = p.stream.movedTo; // found by name (openInput)
+      p.attach?.();
+    });
     this.applyMicOn();
     this.applyMonitor();
     this.rebuiltAt = performance.now();

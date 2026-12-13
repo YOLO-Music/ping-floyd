@@ -183,13 +183,14 @@ async function guitarChecks(X, Y) {
     rtc.inputs.push({ id: 'unplugged-mic', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
     r.voice = [rtc.part(v).stream?.getAudioTracks()[0].readyState, v.id]; rtc.inputs.pop();
     const dev = (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && !/^(default|communications)$/.test(d.deviceId));
-    Object.assign(g, { id: 'moved-interface', label: dev.label }); await rtc.restartMic(); r.byName = !!rtc.part(g).stream && g.id === dev.deviceId; delete g.label;
+    Object.assign(g, { id: 'moved-interface', label: dev.label }); await rtc.restartMic(); r.byName = !!rtc.part(g).stream && g.id === dev.deviceId;
+    rtc.inputs.push({ id: dev.deviceId, gain: 1, muted: false }); g.id = 'gone-interface'; await rtc.restartMic(); r.nameTaken = !rtc.part(g).stream && g.id === 'gone-interface'; rtc.inputs.pop(); delete g.label;
     g.id = (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && !/^(default|communications)$/.test(d.deviceId)).deviceId;
     rtc.openInput = fake; await navigator.mediaDevices.ondevicechange(); await rtc.rebuilding; r.back = !!rtc.part(g)?.stream;
     g.id = id0; rtc.part(g).stream.getAudioTracks()[0].stop(); await navigator.mediaDevices.ondevicechange(); await rtc.rebuilding;
     r.ended = rtc.part(g)?.stream?.getAudioTracks()[0].readyState; return r`);
-  check('a missing interface: the strip sends nothing, says "Interface not connected", keeps its device; a missing voice mic uses the default; found by name on a new id; replugged or ended, the mix rebuilds',
-    missing.error === 'Interface not connected' && !missing.sent && missing.id === 'unplugged-interface' && missing.voice.join() === 'live,unplugged-mic' && missing.byName && missing.back && missing.ended === 'live', JSON.stringify(missing));
+  check('a missing interface: the strip sends nothing, says "Interface not connected", keeps its device; a missing voice mic uses the default; found by name on a new id (not on another strip\'s device of that name); replugged or ended, the mix rebuilds',
+    missing.error === 'Interface not connected' && !missing.sent && missing.id === 'unplugged-interface' && missing.voice.join() === 'live,unplugged-mic' && missing.byName && missing.nameTaken && missing.back && missing.ended === 'live', JSON.stringify(missing));
   // the engine can't load (a missing file stands in): joining voice still works, the strip sends the dry guitar and says why
   const failed = await X(`${WAIT} await guitarTone(rtc.inputs[0], { model: ${JSON.stringify(TEST_AMP)}, ir: null, meta: {} }); $('mixer').close(); $('leave-btn').click();
     window.realLoadNam = rtc.loadNam; rtc.loadNam = async () => { rtc.namError = 'missing'; return null; }; $('voice-channel').click();
