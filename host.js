@@ -3,7 +3,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds, soundOf } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -44,7 +44,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
   const wss = new WebSocketServer({ host, port, maxPayload: 256 * 1024 });
   const members = new Map(); // id -> { id, ws, name, voice, admin, ip }
-  let nextId = 1;
+  // ids after any in the chat: after a restart, a new member must not own (edit) an older visit's messages
+  const stored = Object.values(history).flat();
+  let nextId = 1 + Math.max(0, ...stored.map((m) => m.from ?? 0));
+  let nextMsg = 1 + Math.max(0, ...stored.map((m) => m.id ?? 0)); // message ids (deletes leave a tombstone: never reused)
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
   const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
@@ -128,7 +131,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         members.set(id, { id, ws, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
           t: 'welcome', id, channels: Object.keys(history), voiceChannels,
-          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.slice(-SEND)])), pics: pics(), board,
+          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)])), pics: pics(), board,
         });
         return pushRoster();
       }
@@ -136,8 +139,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const me = members.get(id);
       if (!me) return; // removed by an admin; its socket is closing
       if (isChat(msg, Object.keys(history))) {
-        const entry = chatEntry(msg, { id, name: me.name });
-        const h = history[msg.channel] = [...history[msg.channel], entry].slice(-KEEP);
+        const entry = { ...chatEntry(msg, { id, name: me.name }), id: nextMsg++ };
+        const h = history[msg.channel] = [...history[msg.channel], entry].filter((m, i, all) => i >= all.length - KEEP || m.pinned); // pins stay
         for (let i = h.length - 1, pics = 0; i >= 0; i--) if (h[i].image && ++pics > PIC_KEEP) { const { image, w, h: hh, ...rest } = h[i]; h[i] = rest; }
         save();
         broadcast({ t: 'chat', msg: entry });
@@ -154,6 +157,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+      } else if (isMessageChange(msg, Object.keys(history))) {
+        const h = history[msg.channel];
+        const i = h.findIndex((m) => m.id === msg.id);
+        const change = messageChange(h[i], msg, me, () => h.filter((m) => m.pinned).length);
+        if (change.error) return notice(ws, change.error);
+        h[i] = change.entry;
+        save();
+        broadcast({ t: 'update', msg: change.entry });
+      } else if (msg.t === 'pins' && Object.keys(history).includes(msg.channel)) {
+        send(ws, { t: 'pins', channel: msg.channel, msgs: history[msg.channel].filter((m) => m.pinned).map(({ image, w, h, ...m }) => m) }); // the list shows no pictures
       } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
         const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
         searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake

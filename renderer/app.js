@@ -296,6 +296,10 @@ function handle(msg) {
       return [msg.from, state.me].every((id) => sameVoice(state.members.find((m) => m.id === id))) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'update':
+      return messageUpdate(msg.msg);
+    case 'pins':
+      return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
     case 'board':
@@ -414,6 +418,7 @@ function appendMessage(m) {
     }
     li.append(wrap);
   }
+  messageTools(li, m);
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
@@ -541,7 +546,7 @@ $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
-  if (!runCommand(text.trim())) send({ t: 'chat', channel: state.channel, text });
+  if (!runCommand(text.trim())) send({ t: 'chat', channel: state.channel, text, ...takeReply() });
   $('chat-input').value = '';
   $('suggest').hidden = true;
 };
@@ -921,6 +926,160 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
     pc.close();
     rtc.sendSignal(from, { file: { xfer, error: 'failed' } });
   }
+}
+
+// ---------- messages: reactions, replies, edits, pins ----------
+// Each message has an id from its server (older stored ones have none and get no controls). Changes come back to
+// everyone as {t:'update', msg}: the message as it is now (or deleted), redrawn in place. Hover a message for its tools;
+// touch screens have a ⋯ button instead.
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
+let replyTo = null; // { id, name, text, channel }
+
+function messageTools(li, m) {
+  if (!m.id) return;
+  li.dataset.id = m.id;
+  const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
+  const tool = (label, text, onclick) => {
+    const b = el('button', { type: 'button', textContent: text, title: label, onclick });
+    b.setAttribute('aria-label', label);
+    return b;
+  };
+  const time = li.querySelector('time');
+  if (m.edited) time.after(el('span', { className: 'edited', textContent: '(edited)' }));
+  if (m.pinned) time.after(el('span', { className: 'pinned-mark', textContent: '📌', title: 'Pinned' }));
+  if (m.reply) {
+    // the quoted message as it is now when loaded here; missing but newer than the oldest loaded means deleted (ids only grow)
+    const h = state.history[m.channel] ?? [];
+    const now = h.find((x) => x.id === m.reply.id);
+    const gone = !now && m.reply.id > (h.find((x) => x.id)?.id ?? Infinity);
+    const text = now ? now.text.replace(FILE_TAG, '').trim().slice(0, 100) : gone ? 'Original message was deleted' : m.reply.text;
+    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => jumpTo(m.reply.id) },
+      el('strong', { textContent: m.reply.name }), text);
+    li.prepend(quote);
+  }
+  // the history is drawn before the roster arrives: then our name is the one we joined with (as the server trims it)
+  const me = state.members.find((x) => x.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon');
+  const reacted = Object.entries(m.reactions ?? {});
+  if (reacted.length) {
+    li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
+      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => change('react', { emoji }));
+      chip.className = 'reaction';
+      chip.title = names.join(', ');
+      chip.setAttribute('aria-pressed', names.includes(me));
+      return chip;
+    })));
+  }
+  const mine = m.from === state.me; // ids change every join: "mine" is what you sent this visit
+  const tools = el('div', { className: 'msg-tools' });
+  // built when shown, not drawn: whether we're an admin is known only once the roster is in
+  const fill = () => tools.replaceChildren(
+    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
+    tool('Reply', '↩', () => startReply(m)),
+    tool(m.pinned ? 'Unpin' : 'Pin', '📌', () => change('pin', { pinned: !m.pinned })),
+    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '✏️', () => startEdit(li, m))] : []),
+    ...(mine || amAdmin() ? [tool('Delete', '🗑', () => askDelete(() => change('delete')))] : []));
+  li.addEventListener('pointerenter', fill);
+  li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
+  // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
+  const more = tool('Message actions', '⋯', () => { fill(); li.classList.toggle('tools-open'); });
+  more.className = 'tools-toggle';
+  li.append(more, tools);
+}
+
+const askDelete = (then) => ask('Delete this message?', 'Delete', then);
+
+function messageUpdate(m) {
+  // only changes that can touch the list: a reaction burst must not resend it (each costs reads and the change ration)
+  if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
+  const h = state.history[m.channel] ?? [];
+  const i = h.findIndex((x) => x.id === m.id);
+  if (i < 0) return; // not loaded here
+  if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
+  if (m.deleted) h.splice(i, 1); else h[i] = m;
+  if (m.channel !== state.channel) return;
+  redraw(m);
+  h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
+}
+
+// A message drawn again in its place (or removed), keeping the scroll. Not while it's being edited: that redraws when it ends.
+function redraw(m) {
+  const box = $('messages');
+  const old = box.querySelector(`li[data-id="${m.id}"]`);
+  if (!old || m.deleted) return old?.remove();
+  if (old.querySelector('.edit-box')) return;
+  const top = box.scrollTop;
+  appendMessage(m); // drawn like any message, then moved into the old one's place
+  const li = box.lastElementChild;
+  li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
+  old.replaceWith(li);
+  box.scrollTop = top;
+}
+
+function jumpTo(id) {
+  const li = $('messages').querySelector(`li[data-id="${Number(id)}"]`);
+  if (!li) return; // deleted, or older than the history loaded
+  li.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  li.classList.add('flash');
+  setTimeout(() => li.classList.remove('flash'), 1500);
+}
+
+function startReply(m) {
+  replyTo = { id: m.id, name: m.name, text: m.text.replace(FILE_TAG, '').trim().slice(0, 100), channel: m.channel };
+  $('reply-name').textContent = m.name;
+  $('reply-bar').hidden = false;
+  $('chat-input').focus();
+}
+function cancelReply() { replyTo = null; $('reply-bar').hidden = true; }
+// the reply for the message being sent ({} if none), and the reply bar goes
+function takeReply() {
+  const r = replyTo?.channel === state.channel && replyTo;
+  cancelReply();
+  return r ? { reply: { id: r.id, name: r.name, text: r.text } } : {};
+}
+$('reply-cancel').onclick = cancelReply;
+$('channels').addEventListener('click', cancelReply); // a reply belongs to its channel
+$('chat-input').addEventListener('keydown', (e) => { if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply(); });
+
+// Inline: Enter saves, Shift+Enter is a new line, Esc cancels. The server's update redraws the message.
+function startEdit(li, m) {
+  li.classList.remove('tools-open');
+  if (li.querySelector('.edit-box')) return;
+  const text = li.querySelector(':scope > p');
+  const box = el('textarea', { className: 'edit-box', value: m.text, rows: Math.min(8, m.text.split('\n').length) });
+  box.setAttribute('aria-label', 'Edit message');
+  const done = () => {
+    box.remove();
+    if (text) text.hidden = false;
+    const now = state.history[m.channel]?.find((x) => x.id === m.id);
+    if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
+  };
+  box.onkeydown = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); done(); }
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (box.value.trim() && box.value !== m.text) send({ t: 'edit', channel: m.channel, id: m.id, text: box.value });
+    done();
+  };
+  if (text) { text.hidden = true; text.after(box); } else li.querySelector('time').after(box);
+  box.focus();
+}
+
+$('pins-btn').onclick = () => {
+  $('pins-title').textContent = `Pinned in #${state.channel}`;
+  $('pins-list').replaceChildren(el('li', { className: 'hint', textContent: 'Loading…' }));
+  $('pins-dialog').showModal();
+  send({ t: 'pins', channel: state.channel });
+};
+function showPins(msg) {
+  if (!$('pins-dialog').open || msg.channel !== state.channel) return;
+  $('pins-list').replaceChildren(...msg.msgs.map((m) => {
+    const when = new Date(m.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    const b = el('button', { type: 'button', className: 'pin-item', title: 'Show it in the chat' },
+      el('strong', { textContent: m.name }), el('time', { textContent: when }), el('span', { textContent: m.text.replace(FILE_TAG, '') }));
+    b.onclick = () => { $('pins-dialog').close(); jumpTo(m.id); };
+    return el('li', {}, b);
+  }));
+  if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its 📌 button.' }));
 }
 
 // ---------- members ----------

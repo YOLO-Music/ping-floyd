@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -98,7 +98,8 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS bans (ip TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS admins (hash TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS pics (id INTEGER PRIMARY KEY, pic TEXT);
-      CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
+      CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
+      CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1`); // only pinned rows
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
   async voiceChannels() { return (await this.ctx.storage.get('voiceChannels')) ?? VOICE_CHANNELS; }
@@ -146,13 +147,15 @@ export class Room extends DurableObject {
       const times = (this.chatTimes.get(me.ip) ?? []).filter((t) => now - t < 2000);
       if (times.length >= 10) return this.send(ws, { t: 'notice', text: 'Slow down: too many messages at once.' });
       this.chatTimes.set(me.ip, [...times, now]);
-      const entry = chatEntry(msg, me);
-      const [{ n }] = this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?) RETURNING n', msg.channel, JSON.stringify(entry));
+      // the row's n is the message's id, stored in it too (deletes leave a tombstone row, so the newest n is never reused)
+      const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
+      const entry = { ...chatEntry(msg, me), id: n };
+      this.sql('INSERT INTO chat (n, channel, msg) VALUES (?, ?, ?)', n, msg.channel, JSON.stringify(entry));
       if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
         AND n < (SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL ORDER BY n DESC LIMIT 1 OFFSET ?)`, msg.channel, msg.channel, PIC_KEEP - 1);
       // trimmed every 50th message, not every one: each trim reads ~KEEP rows, and the free plan counts rows read per day
-      if (n % 50 === 0) this.sql('DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)',
-        msg.channel, msg.channel, KEEP);
+      if (n % 50 === 0) this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
+        AND json_extract(msg, '$.pinned') IS NOT 1`, msg.channel, msg.channel, KEEP); // pins stay
       this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
     } else if (msg.t === 'voice') {
       const voice = voiceOf(msg, await this.voiceChannels());
@@ -178,6 +181,8 @@ export class Room extends DurableObject {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
       this.send(ws, { t: 'gifs', q, pos, ...(await this.gifs(me.ip, q, pos)) }); // rationed per address: a stranger's many sockets share one ration
+    } else if (isMessageChange(msg, await this.channels()) || (msg.t === 'pins' && (await this.channels()).includes(msg.channel))) {
+      this.messageChange(ws, me, msg);
     } else if (msg.t === 'sounds') {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       this.send(ws, { t: 'sounds', q, ...(await this.sounds(me.ip, q)) });
@@ -186,6 +191,24 @@ export class Room extends DurableObject {
     } else if (msg.t === 'sound') {
       await this.playSound(ws, me, msg);
     }
+  }
+
+  // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
+  // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
+  messageChange(ws, me, msg) {
+    const now = Date.now();
+    this.changeTimes ??= new Map();
+    const times = (this.changeTimes.get(me.ip) ?? []).filter((t) => now - t < 2000);
+    if (times.length >= 10) return this.send(ws, { t: 'notice', text: 'Slow down: too many changes at once.' });
+    this.changeTimes.set(me.ip, [...times, now]);
+    // without picture previews: the list doesn't show them (up to 20 × 100 KB)
+    const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
+    if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
+    const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
+    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length);
+    if (change.error) return this.send(ws, { t: 'notice', text: change.error });
+    this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
+    this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: change.entry }));
   }
 
   // In memory: a sleeping room forgets the cache, which only costs a search.
@@ -278,7 +301,7 @@ export class Room extends DurableObject {
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = Object.fromEntries(channels.map((c) => [c, this.sql(
-      'SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) ORDER BY n', c, SEND,
+      "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n", c, SEND,
     ).map((r) => JSON.parse(r.msg))]));
     // pictures of members who left without a close (e.g. a deploy) go now
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', JSON.stringify(this.members().map((m) => m.id)));

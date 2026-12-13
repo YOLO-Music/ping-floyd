@@ -288,6 +288,107 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });
 
+test('message ids, reactions, replies, edits, deletes and pins; kept across a restart', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  // an old message without an id: nothing can be done to it
+  fs.writeFileSync(df, JSON.stringify({ general: [{ channel: 'general', from: 7, name: 'old', text: 'before ids', ts: 1 }], random: [] }));
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.ok(wa.id > 7, 'member ids start after the stored ones, so nobody owns an older visit\'s messages');
+  const b = client();
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const update = async () => (await Promise.all([a.next('update'), b.next('update')]))[0].msg; // both see each change
+
+  a.send({ t: 'chat', channel: 'general', text: 'one' });
+  const one = (await b.next('chat')).msg;
+  await a.next('chat');
+  assert.equal(one.id, 1);
+  b.send({ t: 'chat', channel: 'general', text: 'reply', reply: { id: one.id, name: 'alice', text: 'x'.repeat(500) } });
+  const reply = (await a.next('chat')).msg;
+  assert.deepEqual([reply.id, reply.reply.id, reply.reply.text.length], [2, 1, 100]);
+  b.send({ t: 'chat', channel: 'general', text: 'junk reply', reply: { id: 'x' } });
+  assert.equal((await a.next('chat')).msg.reply, undefined);
+
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' });
+  assert.deepEqual((await update()).reactions, { '👍': ['bob'] });
+  a.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' });
+  assert.deepEqual((await update()).reactions, { '👍': ['bob', 'alice'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' }); // again: takes it back
+  assert.deepEqual((await update()).reactions, { '👍': ['alice'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '💩' });
+  assert.equal((await b.next('notice')).text, 'Unknown reaction.');
+
+  b.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack' });
+  assert.match((await b.next('notice')).text, /only edit your own/);
+  a.send({ t: 'edit', channel: 'general', id: one.id, text: 'one!' });
+  assert.deepEqual([(await update())].map((m) => [m.text, m.edited, m.reactions['👍']]), [['one!', true, ['alice']]]);
+  a.send({ t: 'edit', channel: 'general', id: 999, text: 'nope' });
+  assert.equal((await a.next('notice')).text, 'That message is gone.');
+  a.send({ t: 'react', channel: 'general', id: undefined, emoji: '👍' }); // the old message has no id: ignored
+
+  b.send({ t: 'pin', channel: 'general', id: one.id, pinned: true });
+  assert.equal((await update()).pinned, true);
+  b.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await b.next('pins')).msgs.map((m) => m.text), ['one!']);
+
+  a.send({ t: 'delete', channel: 'general', id: reply.id }); // bob's, and alice is admin here (loopback)
+  assert.deepEqual(await update(), { id: reply.id, channel: 'general', deleted: true });
+  a.send({ t: 'react', channel: 'general', id: reply.id, emoji: '👍' });
+  assert.equal((await a.next('notice')).text, 'That message is gone.');
+  a.ws.close(); b.ws.close();
+  await host.close();
+
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual(wc.history.general.map((m) => [m.id, m.text, !!m.pinned]), [[undefined, 'before ids', false], [1, 'one!', true], [3, 'junk reply', false]]);
+  c.send({ t: 'chat', channel: 'general', text: 'after restart' });
+  assert.equal((await c.next('chat')).msg.id, 4); // ids carry on, the deleted one's included
+  c.send({ t: 'edit', channel: 'general', id: 1, text: 'mine now?' }); // an earlier visit's message
+  assert.match((await c.next('notice')).text, /only edit your own/);
+  c.ws.close();
+  await host.close();
+});
+
+test('a pinned message outlives the history trim; an unpinned one does not', async () => {
+  const { KEEP } = require('./rules');
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (const text of ['pinned', 'unpinned']) a.send({ t: 'chat', channel: 'general', text });
+  const [p, u] = [(await a.next('chat')).msg, (await a.next('chat')).msg];
+  a.send({ t: 'pin', channel: 'general', id: p.id, pinned: true });
+  a.send({ t: 'pin', channel: 'general', id: u.id, pinned: true });
+  a.send({ t: 'pin', channel: 'general', id: u.id, pinned: false });
+  for (let i = 0; i < 3; i++) await a.next('update');
+  for (let i = 0; i < KEEP; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
+  for (let i = 0; i < KEEP; i++) await a.next('chat');
+  a.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await a.next('pins')).msgs.map((m) => m.text), ['pinned']);
+  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general;
+  assert.deepEqual([stored.length, stored[0].text, stored[1].text], [KEEP + 1, 'pinned', 'm0']);
+  a.ws.close();
+  await host.close();
+});
+
+test('pins are capped per channel; unpinning always works', () => {
+  const { messageChange } = require('./rules');
+  const m = { id: 1, channel: 'general', from: 2, name: 'a', text: 'hi' };
+  const pin = (pinned, n, msg = m) => messageChange(msg, { t: 'pin', channel: 'general', id: 1, pinned }, { id: 3 }, () => n);
+  assert.equal(pin(true, 49).entry.pinned, true);
+  assert.match(pin(true, 50).error, /50 pinned/);
+  assert.equal(pin(false, 50).entry.pinned, false);
+});
+
 test('noise gate worklet: shut when quiet, opens at once, holds through gaps, then fades out', () => {
   let Proc;
   require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/noise-gate.js'), 'utf8'), {

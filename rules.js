@@ -19,7 +19,42 @@ const AVATAR_MAX = 40000;
 const avatarOf = (pic) => (pic === null ? null : typeof pic === 'string' && pic.length <= AVATAR_MAX && JPEG.test(pic) ? pic : undefined);
 
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg) });
+const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
+
+// ---------- messages: reactions, replies, edits, pins. A message's id is assigned by its server (worker: chat.n).
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // renderer/app.js has the same list
+const MAX_PINS = 50; // per channel
+const okId = (id) => Number.isInteger(id) && id > 0;
+// a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
+const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: String(r.name ?? '').slice(0, 32), text: String(r.text ?? '').slice(0, 100) } } : {});
+const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin'].includes(msg.t) && channels.includes(msg.channel) && okId(msg.id);
+// { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
+// { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
+// pins(): how many messages of the channel are pinned (only asked when pinning).
+function messageChange(m, msg, me, pins) {
+  if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
+  if (msg.t === 'react') {
+    if (!REACTIONS.includes(msg.emoji)) return { error: 'Unknown reaction.' };
+    // keyed by name: member ids change every join (names are free text, fine among friends)
+    const reactions = { ...m.reactions };
+    const names = reactions[msg.emoji] ?? [];
+    reactions[msg.emoji] = names.includes(me.name) ? names.filter((n) => n !== me.name) : [...names, me.name].slice(-50);
+    if (!reactions[msg.emoji].length) delete reactions[msg.emoji];
+    return { entry: { ...m, reactions } };
+  }
+  if (msg.t === 'edit') {
+    if (m.from !== me.id) return { error: 'You can only edit your own messages (from this visit).' };
+    if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
+    return { entry: { ...m, text: msg.text.slice(0, 4000), edited: true } };
+  }
+  if (msg.t === 'delete') {
+    if (m.from !== me.id && !me.admin) return { error: 'You can only delete your own messages (from this visit).' };
+    return { entry: { id: m.id, channel: m.channel, deleted: true } };
+  }
+  if (!msg.pinned) return { entry: { ...m, pinned: false } };
+  if (!m.pinned && pins() >= MAX_PINS) return { error: `A channel can have ${MAX_PINS} pinned messages. Unpin one first.` };
+  return { entry: { ...m, pinned: true } };
+}
 
 // "#Movie Night" -> "movie-night"; null when it can't be a channel name
 const channelName = (s) => {
@@ -59,7 +94,7 @@ function channelChange(channels, msg) {
 const voiceOf = (msg, voiceChannels) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
   : voiceChannels.includes(msg.channel) ? msg.channel : undefined);
 
-module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange };
+module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';

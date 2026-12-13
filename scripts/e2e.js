@@ -82,6 +82,10 @@ if (require.main !== module) return;
     await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
     await sleep(400);
     check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
+    await B(`const li = document.querySelector('#messages li[data-id]:last-of-type'); li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('[aria-label="React ❤️"]').click()`);
+    await sleep(400);
+    const chip = await A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c && [c.textContent, c.title]`);
+    check('a reaction through the hosted relay shows for the sender', chip?.[0] === '❤️ 1' && chip[1] === 'bob', JSON.stringify(chip));
 
     // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
     const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
