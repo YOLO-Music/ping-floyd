@@ -8,7 +8,7 @@
     "start": "electron .",
     "test": "node --test --test-force-exit host.test.js native-monitor/pf-host.test.js",
     "dist": "electron-builder",
-    "e2e": "node scripts/e2e.js && node scripts/tone3000-e2e.js",
+    "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
     "latency": "node scripts/latency.js",
     "monitor-latency": "node scripts/monitor-latency.js",
@@ -92,8 +92,7 @@
   "devDependencies": {
     "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "electron": "^45.7.0",
-    "electron-builder": "^26.18.0",
-    "neural-amp-modeler-wasm": "4.1.0"
+    "electron-builder": "^26.18.0"
   },
   "allowScripts": {
     "electron-winstaller": false

@@ -15,10 +15,6 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
   onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
   installUpdate: () => ipcRenderer.invoke('install-update'),
-  // TONE3000's sign-in window (main.js): { code, state, tone_id } | { canceled } | { error }
-  tone3000SignIn: (authorizeUrl) => ipcRenderer.invoke('tone3000-sign-in', authorizeUrl),
-  tone3000SignOut: () => ipcRenderer.invoke('tone3000-sign-out'), // forgets TONE3000's own sign-in cookie
-  tone3000Download: (url, token) => call('tone3000-download', url, token), // a model file: { ok, status, text }
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; onPcm(cb) gets the processed stereo (16-bit 48 kHz) and returns a function that stops it.
   native: {
