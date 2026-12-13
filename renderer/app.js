@@ -933,6 +933,9 @@ function paintTyping() {
     : names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} typing…` : '';
 }
 const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; };
+// phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
+$('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
+$('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
 $('chat-input').addEventListener('input', () => {
   fitInput();
   const text = $('chat-input').value;
@@ -1220,11 +1223,13 @@ function messageTools(li, m) {
     tool(m.pinned ? 'Unpin' : 'Pin', '📌', () => change('pin', { pinned: !m.pinned })),
     ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '✏️', () => startEdit(li, m))] : []),
     ...(mine || amAdmin() ? [tool('Delete', '🗑', () => askDelete(() => change('delete')))] : []));
-  li.addEventListener('pointerenter', fill);
+  // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
+  li.addEventListener('pointerenter', (e) => e.pointerType !== 'touch' && fill());
   li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
   // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
   const more = tool('Message actions', '⋯', () => { fill(); li.classList.toggle('tools-open'); });
   more.className = 'tools-toggle';
+  tools.addEventListener('click', () => li.classList.remove('tools-open')); // a tool was picked: the bar goes
   li.append(more, tools);
 }
 
@@ -2091,40 +2096,80 @@ let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.
 function playSound(url, name) {
   if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
   const audio = new Audio(url);
+  audio.url = url; // .src may be normalized
   audio.volume = soundVolume;
   routeOutput(audio);
   audio.onended = () => stopSound(audio);
-  audio.onerror = () => { if (playing.has(audio)) notice(`Couldn't play ${name}.`); stopSound(audio); };
+  // shown in the soundboard only: nothing about sounds goes to chat
+  audio.onerror = () => { if (playing.has(audio) && $('sound-dialog').open) $('sound-error').textContent = `Couldn't play ${name}.`; stopSound(audio); };
   audio.timer = setTimeout(() => stopSound(audio), SOUND_MS);
   playing.add(audio);
   audio.play().catch(() => {}); // a failed load also fires onerror
+  paintPlaying();
 }
 function stopSound(audio) {
   playing.delete(audio);
   clearTimeout(audio.timer);
   audio.pause();
+  paintPlaying();
 }
 const stopSounds = () => playing.forEach(stopSound);
+const isPlaying = (url) => [...playing].some((a) => a.url === url);
+// Tiles and previews show what's playing; Stop shows only then
+function paintPlaying() {
+  $('sound-stop').hidden = !playing.size;
+  document.querySelectorAll('#sound-dialog [data-url]').forEach((b) => b.classList.toggle('playing', isPlaying(b.dataset.url)));
+  document.querySelectorAll('#sound-results .sb-preview').forEach((b) => {
+    b.textContent = isPlaying(b.dataset.url) ? '■' : '▶';
+  });
+}
 function gotSound(msg) {
   if (!state.inVoice || state.deafened || person(nameOf(msg.from)).muted) return; // Mute for me covers their sounds too
-  notice(`🔊 ${nameOf(msg.from)} played ${msg.name}`);
   playSound(msg.url, msg.name);
 }
 $('leave-btn').addEventListener('click', stopSounds);
 $('deafen-btn').addEventListener('click', () => state.deafened && stopSounds()); // after its own handler flipped it
 
+let soundEditing = false;
 function renderBoard() {
+  $('sound-board').classList.toggle('editing', soundEditing);
+  $('sound-edit').setAttribute('aria-pressed', soundEditing);
+  $('sound-edit').textContent = soundEditing ? 'Done' : 'Edit';
+  $('sound-edit').hidden = !state.board.length;
   $('sound-board').replaceChildren(...state.board.map((s) => {
     const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
-    play.onclick = () => send({ t: 'sound', url: s.url, name: s.name });
+    play.dataset.url = s.url;
+    play.style.setProperty('--c', colorOf(s.name));
+    play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
     const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
     remove.setAttribute('aria-label', remove.title);
     remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
     return el('div', { className: 'sound' }, play, remove);
   }));
-  if (!state.board.length) $('sound-board').append(el('p', { className: 'hint', textContent: 'No sounds yet. Search MyInstants below and add some.' }));
+  if (!state.board.length) {
+    soundEditing = false;
+    const find = el('button', { type: 'button', className: 'sb-pill', textContent: 'Find sounds' });
+    find.onclick = () => soundTab('add');
+    $('sound-board').append(el('div', { className: 'sb-empty' }, el('p', { textContent: 'No sounds yet.' }), find));
+  }
+  paintPlaying();
   if (shownSounds) showSounds(shownSounds); // Add / Added
 }
+function soundTab(tab) {
+  const add = tab === 'add';
+  $('sound-tab-board').setAttribute('aria-selected', !add);
+  $('sound-tab-add').setAttribute('aria-selected', add);
+  $('sound-board-view').hidden = add;
+  $('sound-add-view').hidden = !add;
+  $('sound-error').textContent = '';
+  if (add) {
+    if (soundQuery === null) findSounds(''); // MyInstants' top list
+    if (!phoneLayout.matches) $('sound-search').focus(); // a phone keyboard would cover the results
+  }
+}
+$('sound-tab-board').onclick = () => soundTab('board');
+$('sound-tab-add').onclick = () => soundTab('add');
+$('sound-edit').onclick = () => { soundEditing = !soundEditing; renderBoard(); };
 
 const soundCache = new Map(); // search -> results, for this session
 let soundQuery = null;
@@ -2149,22 +2194,28 @@ function showSounds(results) {
   if (!results.length) return $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'No sounds found.' }));
   $('sound-results').replaceChildren(...results.map((s) => {
     const added = state.board.some((b) => b.url === s.url);
-    const preview = el('button', { type: 'button', className: 'secondary', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+    const preview = el('button', { type: 'button', className: 'sb-preview', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+    preview.dataset.url = s.url;
     preview.setAttribute('aria-label', preview.title);
-    preview.onclick = () => playSound(s.url, s.name);
-    const add = el('button', { type: 'button', textContent: added ? 'Added' : 'Add', disabled: added, title: `Add ${s.name} to the board` });
+    preview.onclick = () => (isPlaying(s.url) ? [...playing].filter((a) => a.url === s.url).forEach(stopSound) : playSound(s.url, s.name));
+    const add = el('button', { type: 'button', className: added ? 'sb-add added' : 'sb-add', textContent: added ? '✓ Added' : '+ Add', disabled: added, title: `Add ${s.name} to the board` });
     add.setAttribute('aria-label', add.title);
     add.onclick = () => { add.disabled = true; send({ t: 'board', do: 'add', ...s }); };
-    return el('li', {}, el('span', { textContent: s.name, title: s.name }), preview, add);
+    return el('li', {}, preview, el('span', { textContent: s.name, title: s.name }), add);
   }));
+  paintPlaying();
 }
 $('sound-btn').onclick = () => {
   $('sound-search').value = '';
   $('sound-volume').value = Math.round(soundVolume * 100);
+  soundEditing = false;
+  soundQuery = null;
+  shownSounds = null;
   renderBoard();
+  soundTab(state.board.length ? 'board' : 'add'); // an empty board: straight to finding some
   $('sound-dialog').showModal();
-  findSounds(''); // MyInstants' top list
 };
+$('sound-dialog').addEventListener('close', () => { soundEditing = false; });
 $('sound-volume').oninput = () => {
   soundVolume = $('sound-volume').value / 100;
   localStorage.soundVolume = soundVolume;

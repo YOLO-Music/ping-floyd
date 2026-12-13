@@ -5,7 +5,7 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
   <title>Ping Floyd</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1e1f22">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-192.png">
@@ -361,20 +361,33 @@
 
   <dialog id="sound-dialog" class="card sound-dialog" aria-labelledby="sound-title">
     <form method="dialog">
-      <h2 id="sound-title">Soundboard</h2>
-      <p class="hint">Tap a sound: everyone in your voice channel hears it. Anyone in the room can add or remove sounds.</p>
-      <div id="sound-board" class="sound-grid"></div>
-      <div class="sound-controls">
-        <label class="sound-volume">Volume <input id="sound-volume" type="range" min="0" max="100" step="5"></label>
-        <button id="sound-stop" type="button" class="secondary">Stop sounds</button>
+      <header class="sb-head">
+        <div>
+          <h2 id="sound-title">Soundboard</h2>
+          <p class="sb-sub">Everyone in your voice channel hears what you tap.</p>
+        </div>
+        <button value="cancel" class="sb-close" title="Close" aria-label="Close soundboard">×</button>
+      </header>
+      <div class="sb-tabs" role="tablist" aria-label="Soundboard">
+        <button id="sound-tab-board" type="button" role="tab" aria-selected="true" aria-controls="sound-board-view">Board</button>
+        <button id="sound-tab-add" type="button" role="tab" aria-selected="false" aria-controls="sound-add-view">Add sounds</button>
       </div>
-      <input id="sound-search" type="search" maxlength="50" placeholder="Search MyInstants to add sounds" aria-label="Search MyInstants" autocomplete="off" enterkeyhint="search">
-      <p id="sound-error" class="error" role="alert"></p>
-      <ul id="sound-results" class="sound-results" aria-label="Sounds found"></ul>
-      <div class="dialog-buttons">
-        <span class="powered">Sounds from MyInstants</span>
-        <button value="cancel" class="secondary">Close</button>
-      </div>
+      <section id="sound-board-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-board">
+        <div id="sound-board" class="sound-grid"></div>
+        <footer class="sb-foot">
+          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg>
+            <input id="sound-volume" type="range" min="0" max="100" step="5" aria-label="Soundboard volume"></label>
+          <button id="sound-stop" type="button" class="sb-pill stop" hidden>Stop</button>
+          <button id="sound-edit" type="button" class="sb-pill" aria-pressed="false">Edit</button>
+        </footer>
+      </section>
+      <section id="sound-add-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-add" hidden>
+        <div class="sb-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="sound-search" type="search" maxlength="50" placeholder="Search MyInstants" aria-label="Search MyInstants" autocomplete="off" enterkeyhint="search"></div>
+        <ul id="sound-results" class="sound-results" aria-label="Sounds found"></ul>
+        <p class="powered">Sounds from MyInstants · ▶ previews play only for you</p>
+      </section>
+      <p id="sound-error" class="error sb-error" role="alert"></p>
     </form>
   </dialog>
 

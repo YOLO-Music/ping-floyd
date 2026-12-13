@@ -148,6 +148,13 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
         toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, pinsBtn: getComputedStyle($('pins-btn')).display, replyBar: $('reply-bar').hidden }`);
     check('a reaction shows as a chip with who reacted; a reply quotes the message and jumps to it', reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false'
       && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.pinsBtn !== 'none', JSON.stringify(reacted));
+    const touch = await A.run(`${LAST} li.querySelector('.tools-toggle').click(); const btn = li.querySelector('.msg-tools [aria-label="Reply"]');
+      li.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'touch' })); const same = li.querySelector('.msg-tools [aria-label="Reply"]') === btn;
+      btn.click(); const r = { same, closed: !li.classList.contains('tools-open'), replying: !$('reply-bar').hidden };
+      $('chat-input').focus(); r.typing = getComputedStyle(document.querySelector('.tabs')).display === 'none' && getComputedStyle($('voice-bar')).display === 'none';
+      $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`);
+    check('phone: a tap on Reply works the first time (a touch doesn\'t rebuild the tools) and closes them; typing hides the tabs and voice bar',
+      touch.same && touch.closed && touch.replying && touch.typing && touch.back, JSON.stringify(touch));
     const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await new Promise((r) => setTimeout(r, 600));
       ${LAST.replace('const li', 'const li2')} ${HOVER('li2')} li2.querySelector('.msg-tools [aria-label="Pin"]').click(); await new Promise((r) => setTimeout(r, 600));
@@ -314,35 +321,39 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       const row = [...$('voice-bar').querySelectorAll('.buttons button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.getBoundingClientRect());
       const r = { oneRow: row.every((x) => Math.abs(x.top - row[0].top) < 1), right: Math.max(...row.map((x) => x.right)), label: $('sound-btn').getAttribute('aria-label') };
       $('sound-btn').click(); ${until(`$('sound-results').querySelector('li button')`)}
-      r.open = $('sound-dialog').open; r.top = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
+      r.open = $('sound-dialog').open; r.tab = $('sound-tab-add').getAttribute('aria-selected') + !$('sound-add-view').hidden; r.top = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
       r.empty = $('sound-board').textContent; r.credit = $('sound-dialog').textContent.includes('Sounds from MyInstants');
       $('sound-search').value = 'bruh'; $('sound-search').dispatchEvent(new Event('input'));
       ${until(`$('sound-results').textContent.includes('Bruh 2')`)}
       r.found = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
-      $('sound-results').querySelector('[aria-label^="Preview BRUH"]').click(); r.preview = [...playing].map((a) => a.src);
-      $('sound-stop').click(); r.stopped = playing.size;
+      $('sound-results').querySelector('[aria-label^="Preview BRUH"]').click(); r.preview = [...playing].map((a) => a.src); r.previewing = $('sound-results').querySelector('[aria-label^="Preview BRUH"]').textContent; r.stopShown = !$('sound-stop').hidden;
+      $('sound-stop').click(); r.stopped = playing.size; r.stopHidden = $('sound-stop').hidden;
       $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').click();
       ${until(`document.querySelector('#sound-board .sound-play')`)}
       r.board = [...document.querySelectorAll('#sound-board .sound-play')].map((b) => b.textContent);
       r.added = $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent;
       r.overflow = $('sound-dialog').scrollWidth > $('sound-dialog').clientWidth;
+      $('sound-tab-board').click(); const tile = document.querySelector('#sound-board .sound-play'); r.boardTab = !$('sound-board-view').hidden && $('sound-add-view').hidden;
+      r.tile = tile.getBoundingClientRect().height >= 48 && getComputedStyle(document.querySelector('#sound-board .sound-remove')).display === 'none';
       return r`);
     await shot(A, 'web-5b-soundboard-phone.png');
-    check('soundboard: a voice-bar button (still one row on a phone) opens it; MyInstants top list, search, preview and Stop',
-      sb.oneRow && sb.right <= 390 && sb.label === 'Soundboard' && sb.open && sb.top.join() === 'VINE-BOOM,AIRHORN,SAD-TROMBONE' && /No sounds yet/.test(sb.empty)
-        && sb.credit && sb.found.join() === 'BRUH,Bruh 2' && sb.preview.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && sb.stopped === 0, JSON.stringify(sb));
-    check('soundboard: Add puts the sound on the board, for everyone', sb.board.join() === 'BRUH' && sb.added === 'Added' && !sb.overflow
+    check('soundboard: a voice-bar button (still one row on a phone) opens it, on Add sounds while the board is empty; MyInstants top list, search, preview (■ while playing) and Stop (only while playing)',
+      sb.oneRow && sb.right <= 390 && sb.label === 'Soundboard' && sb.open && sb.tab === 'truetrue' && sb.top.join() === 'VINE-BOOM,AIRHORN,SAD-TROMBONE' && /No sounds yet/.test(sb.empty)
+        && sb.credit && sb.found.join() === 'BRUH,Bruh 2' && sb.preview.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && sb.stopped === 0 && sb.previewing === '■' && sb.stopShown && sb.stopHidden, JSON.stringify(sb));
+    check('soundboard: Add puts the sound on the board (a tile, no remove button until Edit), for everyone', sb.board.join() === 'BRUH' && sb.added === '✓ Added' && !sb.overflow && sb.boardTab && sb.tile
       && (await B.run(`return state.board.map((s) => s.name).join()`)) === 'BRUH', JSON.stringify(sb));
     await A.run(`document.querySelector('#sound-board .sound-play').click()`);
     await sleep(800);
-    const heard = await B.run(`return { sounds, notice: [...document.querySelectorAll('#messages li.notice')].map((li) => li.textContent).at(-1) }`);
-    check('soundboard: a tap plays it from MyInstants for everyone in the voice channel, with a notice',
-      heard.sounds.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && heard.notice === '🔊 ann played BRUH', JSON.stringify(heard));
-    await B.run(`$('sound-btn').click(); document.querySelector('#sound-board .sound-remove').click(); $('sound-dialog').close()`);
+    const heard = await B.run(`return { sounds, chat: [...document.querySelectorAll('#messages li')].some((li) => /BRUH|played/.test(li.textContent)) }`);
+    check('soundboard: a tap plays it from MyInstants for everyone in the voice channel, and nothing shows in chat',
+      heard.sounds.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && !heard.chat, JSON.stringify(heard));
+    const edit = await B.run(`$('sound-btn').click(); const r = { tab: $('sound-tab-board').getAttribute('aria-selected') }; $('sound-edit').click();
+      const x = document.querySelector('#sound-board .sound-remove'); r.shown = getComputedStyle(x).display !== 'none'; r.label = $('sound-edit').textContent; x.click(); return r`);
     await sleep(700);
     const after = await A.run(`const r = { board: state.board.length, buttons: document.querySelectorAll('#sound-board .sound-play').length,
       add: $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent }; $('sound-dialog').close(); return r`);
-    check('soundboard: anyone can remove a sound (bob removes ann\'s)', after.board === 0 && after.buttons === 0 && after.add === 'Add', JSON.stringify(after));
+    await B.run(`$('sound-dialog').close()`);
+    check('soundboard: anyone can remove a sound with Edit (bob removes ann\'s)', edit.tab === 'true' && edit.shown && edit.label === 'Done' && after.board === 0 && after.buttons === 0 && after.add === '+ Add', JSON.stringify({ edit, after }));
     check('soundboard: MyInstants was asked once per search', instantsCalls.join() === '/en/index/us/,/en/search/?name=bruh', instantsCalls.join());
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
