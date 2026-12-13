@@ -130,8 +130,8 @@ if (require.main !== module) return;
     check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
 
     // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
-    const mix = await B(`const row = [...$('voice-members').children].find((li) => li.firstChild.textContent === 'alice');
-      const own = [...$('voice-members').children].find((li) => li.firstChild.textContent === 'bob');
+    const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');
+      const own = [...$('voice-members').children].find((li) => li.children[1].textContent === 'bob');
       const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
       const slider = $('person-volume');
       const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
@@ -207,6 +207,28 @@ if (require.main !== module) return;
     await B(`$('leave-btn').click()`);
     await sleep(800);
     check('leave closes the call', (await A(`return rtc.peers.size`)) === 0);
+
+    // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
+    const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '🔊 ${name}').click()`;
+    await A(`admin('newvoice', { name: 'Jam' })`); // alice hosts: she's the admin
+    await sleep(500);
+    await B(tap('Jam'));
+    await sleep(2000);
+    const apart = await B(`return { peers: rtc.peers.size, list: $('voice-channels').textContent, title: $('call-title').textContent, mine: $('voice-members').textContent }`);
+    apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
+      handle({ t: 'signal', from: bob, data: { description: { type: 'offer', sdp: 'v=0' } } }); await new Promise((r) => setTimeout(r, 300)); return rtc.peers.size`);
+    check('different voice channels: no call, a forged offer is ignored; the sidebar shows who is where', apart.peers === 0 && apart.alicePeers === 0
+      && /Lounge.*alice.*Jam.*bob/s.test(apart.list) && apart.title === '🔊 Jam' && /bob/.test(apart.mine) && !/alice/.test(apart.mine), JSON.stringify(apart));
+    const t1 = Date.now();
+    await A(tap('Jam'));
+    while ((await A(STATE)) !== 'connected' && Date.now() - t1 < 15000) await sleep(100);
+    check('switching into the same channel connects', (await A(STATE)) === 'connected', `${Date.now() - t1} ms`);
+    await A(tap('Lounge'));
+    await sleep(1500);
+    check('switching away hangs up', (await A(`return rtc.peers.size + ':' + state.voice`)) === '0:lounge' && (await B(`return rtc.peers.size`)) === 0);
+    await A(`admin('deletevoice', { name: 'jam' })`);
+    await sleep(800);
+    check('deleting a voice channel takes its people out of voice', !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)));
   } catch (e) {
     check('run', false, e.message);
   } finally {

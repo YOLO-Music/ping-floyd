@@ -20,6 +20,7 @@ document.addEventListener('pointerdown', () => rtc.actx?.resume());
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
   members: [], inVoice: false, muted: false, deafened: false,
+  voiceChannels: [], voice: false, // the room's voice channels; the one we're in (false: none)
   speaking: new Set(),
   pics: new Map(), // member id -> profile picture (data: URL)
   latency: new Map(), // peerId -> one-way ms
@@ -79,7 +80,7 @@ async function checkBuild() {
   else reloadForUpdate();
 }
 function reloadForUpdate() {
-  if (state.joined) sessionStorage.retry = JSON.stringify({ address: state.address, password: $('password').value, voice: state.inVoice, n: 0 });
+  if (state.joined) sessionStorage.retry = JSON.stringify({ address: state.address, password: $('password').value, voice: state.voice, n: 0 });
   location.reload();
 }
 $('web-update').onclick = reloadForUpdate;
@@ -184,7 +185,7 @@ function connect(address) {
     if (state.ws !== ws) return; // replaced by a newer attempt
     if (state.joined) {
       // Start clean: reload, then join again (and rejoin voice) from sessionStorage, which lasts until the app closes.
-      sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.inVoice, n: 0 });
+      sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.voice, n: 0 });
       return location.reload();
     }
     const retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
@@ -243,12 +244,19 @@ function handle(msg) {
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
-      if (JSON.parse(sessionStorage.retry ?? '{}').voice) setTimeout(() => $('voice-channel').click()); // after the roster
+      state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
+      renderVoiceChannels();
+      { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster
+        const v = JSON.parse(sessionStorage.retry ?? '{}').voice;
+        if (v) setTimeout(() => joinVoice(state.voiceChannels.includes(v) ? v : state.voiceChannels[0]));
+      }
       stopRetry();
       return;
     case 'members': {
-      const was = new Set(state.members.filter((m) => m.voice && m.id !== state.me).map((m) => m.id));
-      const now = new Set(msg.members.filter((m) => m.voice && m.id !== state.me).map((m) => m.id));
+      for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
+      // cues and calls: only people in our own voice channel
+      const was = new Set(state.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
+      const now = new Set(msg.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
       if (state.inVoice && !state.deafened) {
         if ([...now].some((id) => !was.has(id))) playCue('join');
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
@@ -256,7 +264,9 @@ function handle(msg) {
       state.members = msg.members;
       renderMembers();
       renderVoice();
-      if (state.inVoice) rtc.syncPeers(msg.members.filter((m) => m.voice).map((m) => m.id));
+      // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
+      // offers, so theirs accept them (after a switch, an older roster could still have us in the last channel)
+      if (state.inVoice && sameVoice(msg.members.find((m) => m.id === state.me))) rtc.syncPeers([...now]);
       return;
     }
     case 'avatar':
@@ -270,10 +280,18 @@ function handle(msg) {
       return;
     case 'signal':
       if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
-      // calls only with people in voice: a member outside it must not get our mic by sending an offer
-      return state.members.some((m) => m.id === msg.from && m.voice) && rtc.handleSignal(msg.from, msg.data);
+      // calls only with people in our voice channel: anyone else must not get our mic by sending an offer
+      return state.members.some((m) => m.id === msg.from && sameVoice(m)) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'voiceChannels':
+      state.voiceChannels = msg.voiceChannels;
+      if (state.voice && !msg.voiceChannels.includes(state.voice)) { // ours was deleted: the room has us out of voice
+        $('leave-btn').click();
+        notice('Your voice channel was deleted, so you left voice.');
+      }
+      renderVoiceChannels();
+      return;
   }
 }
 
@@ -480,6 +498,8 @@ const COMMANDS = [
   { name: 'unadmin', arg: 'person', help: 'Take away an admin' },
   { name: 'newchannel', arg: 'name', help: 'Add a text channel' },
   { name: 'deletechannel', arg: 'channel', help: 'Delete a text channel and its messages' },
+  { name: 'newvoice', arg: 'name', help: 'Add a voice channel' },
+  { name: 'deletevoice', arg: 'voice channel', help: 'Delete a voice channel (its people leave voice)' },
   { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
   { name: 'claim', help: 'Become the admin of a room that has none', anyone: true },
 ];
@@ -504,7 +524,7 @@ function suggestions(text) {
   }
   const cmd = myCommands().find((c) => c.name === word.toLowerCase());
   const pool = cmd?.arg === 'person' ? state.members.filter((x) => x.id !== state.me || cmd.name === 'unadmin').map((x) => x.name)
-    : cmd?.arg === 'channel' ? state.channels : [];
+    : cmd?.arg === 'channel' ? state.channels : cmd?.arg === 'voice channel' ? state.voiceChannels : [];
   return pool.filter((s) => s.toLowerCase().startsWith(rest.toLowerCase()) && s !== rest)
     .map((s) => ({ text: `/${cmd.name} ${s}`, label: s, help: '' }));
 }
@@ -759,10 +779,12 @@ function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
       m.name + (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
+    if (m.voice) li.title = `In 🔊 ${voiceTitle(m.voice)}`;
     if (m.id !== state.me) { li.className = 'tappable'; li.onclick = () => openPerson(m.id); } // volume; kick for admins
     return li;
   }));
-  $('add-channel').hidden = !amAdmin();
+  $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
+  renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();
 }
 
@@ -827,9 +849,10 @@ paintOwnAvatar();
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
   const muted = mutedBadge();
-  const li = el('li', {}, el('span', { textContent: m.name }), muted, latency);
+  const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
+  const li = el('li', {}, av, el('span', { textContent: m.name }), muted, latency);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openPerson(m.id); }
-  return { li, latency, muted };
+  return { li, av, latency, muted };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
@@ -863,7 +886,7 @@ function cameraStreams() {
 const sameChildren = (box, kids) => kids.length === box.children.length && kids.every((k, i) => box.children[i] === k);
 
 function renderVoice() {
-  const inVoice = state.members.filter((m) => m.voice);
+  const inVoice = state.members.filter(sameVoice); // our channel only; renderVoiceChannels lists the others
   const here = new Set(inVoice.map((m) => m.id));
   for (const map of [voiceRows, voiceTiles]) for (const id of map.keys()) if (!here.has(id)) map.delete(id);
   const cams = cameraStreams();
@@ -877,6 +900,7 @@ function renderVoice() {
     const mutedForMe = m.id !== state.me && person(m.name).muted;
     row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
     paintAvatar(t.av, m.name, state.pics.get(m.id));
+    paintAvatar(row.av, m.name, state.pics.get(m.id));
     row.li.classList.toggle('speaking', speaking);
     t.tile.classList.toggle('speaking', speaking);
     row.muted.hidden = t.muted.hidden = !mutedForMe;
@@ -888,7 +912,7 @@ function renderVoice() {
     rows.push(row.li);
     tiles.push(t.tile);
   }
-  if (!sameChildren($('voice-members'), rows)) $('voice-members').replaceChildren(...rows);
+  if (!sameChildren(voiceMembers, rows)) voiceMembers.replaceChildren(...rows);
   $('call-grid').hidden = !tiles.length || !(phoneLayout.matches || state.inVoice);
   if (!sameChildren($('call-grid'), tiles)) { $('call-grid').replaceChildren(...tiles); fitGrid(); }
   showCall();
@@ -915,11 +939,11 @@ function fitGrid() {
   g.style.setProperty('--tile-w', `${Math.floor(Math.max(best, 120))}px`);
 }
 new ResizeObserver(fitGrid).observe($('call-grid'));
-// Computers, like Discord: in voice, the main column shows the call (Lounge) or a text channel's chat, not both stacked
+// Computers, like Discord: in voice, the main column shows the call (your voice channel) or a text channel's chat, not both stacked
 // (style.css). Joining voice shows the call; a text channel shows its chat. Phones switch with their tabs instead.
 function setView(view) {
   document.body.dataset.view = view;
-  $('voice-channel').setAttribute('aria-current', view === 'call');
+  renderVoiceChannels();
   renderChannels();
 }
 // iPhone Safari can put only a video itself in full screen (webkitEnterFullscreen), not an element
@@ -1007,8 +1031,9 @@ function watchLevel(stream, id) {
   return () => { clearInterval(timer); src.disconnect(); state.speaking.delete(id); renderVoice(); };
 }
 
-$('voice-channel').onclick = async () => {
-  if (state.inVoice) return setView('call');
+async function joinVoice(channel) {
+  if (state.voice === channel) return setView('call');
+  if (state.inVoice) return switchVoice(channel);
   if (state.joiningVoice) return; // a double tap would open a second mic that is never stopped
   rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
   state.joiningVoice = true;
@@ -1021,12 +1046,13 @@ $('voice-channel').onclick = async () => {
     state.joiningVoice = false;
   }
   state.inVoice = true;
+  state.voice = channel;
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
-  send({ t: 'voice', joined: true });
+  send({ t: 'voice', joined: true, channel });
   setView('call');
   keepAwake();
-};
+}
 
 // Web app on a phone: keep the screen on during a call, since a phone browser may cut the mic when it sleeps.
 // The lock ends when the page is hidden, so take it again when it comes back.
@@ -1041,12 +1067,55 @@ $('leave-btn').onclick = () => {
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
+  state.voice = false;
   document.body.classList.remove('in-voice');
   wakeLock?.release();
   wakeLock = null;
   $('voice-bar').hidden = true;
   send({ t: 'voice', joined: false });
   setView('chat');
+};
+
+// ---------- voice channels: a room has several (state.voiceChannels, default ['lounge']); calls only within one
+const voiceTitle = (c) => c[0].toUpperCase() + c.slice(1).replace(/[-_]/g, ' '); // "movie-night" -> "Movie night"
+const sameVoice = (m) => !!m && !!state.voice && m.voice === state.voice; // in our voice channel (us too)
+const voiceMembers = $('voice-members'); // our channel's rows (renderVoice); moved under our channel's button
+const voiceLis = new Map(); // channel -> { li, btn, names }, kept so a roster change doesn't steal focus
+// The sidebar list (the Voice tab on phones): each channel, and who's in it. Ours shows the rich rows (delay, muted).
+function renderVoiceChannels() {
+  for (const c of voiceLis.keys()) if (!state.voiceChannels.includes(c)) voiceLis.delete(c);
+  const lis = state.voiceChannels.map((c, i) => {
+    if (!voiceLis.has(c)) {
+      const btn = el('button', { type: 'button', className: 'channel voice-channel', textContent: `🔊 ${voiceTitle(c)}` });
+      btn.onclick = () => joinVoice(c);
+      voiceLis.set(c, { li: el('li', {}, btn), btn, names: el('ul', { className: 'voice-members' }) });
+    }
+    const { li, btn, names } = voiceLis.get(c);
+    if (i === 0) btn.id = 'voice-channel'; else btn.removeAttribute('id'); // tests know the first one by this id
+    btn.classList.toggle('mine', c === state.voice);
+    btn.setAttribute('aria-current', c === state.voice && document.body.dataset.view === 'call');
+    if (c !== state.voice) names.replaceChildren(...state.members.filter((m) => m.voice === c)
+      .map((m) => el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)), m.name)));
+    const list = c === state.voice ? voiceMembers : names;
+    if (li.lastChild !== list) li.replaceChildren(btn, list);
+    return li;
+  });
+  if (!sameChildren($('voice-channels'), lis)) $('voice-channels').replaceChildren(...lis);
+  $('call-title').textContent = state.voice ? `🔊 ${voiceTitle(state.voice)}` : '';
+}
+// Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
+function switchVoice(channel) {
+  rtc.syncPeers([]);
+  state.voice = channel;
+  send({ t: 'voice', joined: true, channel });
+  renderVoice();
+  setView('call');
+}
+$('add-voice').onclick = () => {
+  setView('chat');
+  $('chat-input').value = '/newvoice ';
+  $('chat-input').focus();
+  showSuggest();
 };
 
 function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }

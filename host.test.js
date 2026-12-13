@@ -118,6 +118,60 @@ test('the host is the admin: kick, admin, channels (kept with the chat); a non-a
   await host.close();
 });
 
+test('voice channels: join one (older apps: the first), add/delete (admins), kept in chat.json next to an old-format history', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  fs.writeFileSync(df, JSON.stringify({ general: [{ text: 'old', name: 'x', ts: 1 }] })); // a file from before voice channels
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('host', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual([wa.channels, wa.voiceChannels, wa.history.general[0].text], [['general'], ['lounge'], 'old']);
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  const said = async (c, re) => { let t; do t = (await c.next('notice')).text; while (!re.test(t)); return t; }; // skips other notices
+  const voiceOf = async (id) => { let r; do r = (await a.next('members')).members; while (!r.find((m) => m.id === id)); return r.find((m) => m.id === id).voice; };
+  await voiceOf(wb.id);
+  b.send({ t: 'voice', joined: true }); // an older app: the first channel
+  assert.equal(await voiceOf(wb.id), 'lounge');
+  b.send({ t: 'voice', joined: true, channel: 'nope' }); // not a channel: ignored (no roster), so the next one shows
+  b.send({ t: 'voice', joined: false });
+  assert.equal(await voiceOf(wb.id), false);
+  a.send({ t: 'admin', do: 'newvoice', name: 'Movie Night' });
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge', 'movie-night']);
+  await said(b, /host added 🔊 movie-night/);
+  b.send({ t: 'voice', joined: true, channel: 'movie-night' });
+  assert.equal(await voiceOf(wb.id), 'movie-night');
+  a.send({ t: 'admin', do: 'newvoice', name: 'movie-night' });
+  await said(a, /^🔊 movie-night already exists\.$/);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'movie-night' }); // bob is in it: out of voice
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge']);
+  assert.equal(await voiceOf(wb.id), false);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
+  await said(a, /^A room needs at least one voice channel\.$/);
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both are on this machine, so both start as admins
+  await said(b, /no longer an admin/);
+  b.send({ t: 'admin', do: 'newvoice', name: 'mine' });
+  await said(b, /^Only room admins can do that\.$/);
+  for (let i = 0; i < 9; i++) a.send({ t: 'admin', do: 'newvoice', name: `v${i}` });
+  let n;
+  do n = (await a.next('voiceChannels')).voiceChannels.length; while (n < 10);
+  a.send({ t: 'admin', do: 'newvoice', name: 'one-more' });
+  await said(a, /^A room can have 10 voice channels\.$/);
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual([wc.channels, wc.voiceChannels.length], [['general'], 10]); // "!voice" is no text channel
+  c.ws.close();
+  await host.close();
+});
+
 test('an oversized message before login is dropped without taking the host down', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;

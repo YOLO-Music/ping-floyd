@@ -69,8 +69,8 @@
       </div>
       <h2 class="with-action">Text channels <button id="add-channel" type="button" class="link" title="New channel" aria-label="New channel" hidden>+</button></h2>
       <ul id="channels" class="channel-list"></ul>
-      <h2>Voice</h2>
-      <button id="voice-channel" class="channel">🔊 Lounge</button>
+      <h2 class="with-action">Voice channels <button id="add-voice" type="button" class="link" title="New voice channel" aria-label="New voice channel" hidden>+</button></h2>
+      <ul id="voice-channels" class="channel-list"></ul>
       <ul id="voice-members" class="voice-members"></ul>
 
       <div class="me-panel">
@@ -97,6 +97,7 @@
     </nav>
 
     <section class="main">
+      <header id="call-title" class="channel-title"></header>
       <div id="call" class="call" hidden>
         <div id="stage" class="stage" hidden></div>
         <div id="call-grid" class="call-grid" hidden></div>

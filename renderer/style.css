@@ -45,10 +45,10 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .host-info code { color: var(--text); display: block; font-size: 15px; user-select: all; }
 .channel { display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
 .channel:hover, .channel[aria-current="true"] { background: #404249; color: var(--text); }
-.voice-members li { padding: 3px 8px 3px 36px; color: var(--muted); font-size: 14px; position: relative; }
-.voice-members li::before { content: ""; position: absolute; left: 18px; top: 8px; width: 10px; height: 10px; border-radius: 50%; background: #4e5058; }
+.voice-members li { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 26px; color: var(--muted); font-size: 14px; }
+.voice-members .avatar.mini { width: 24px; font-size: 12px; transition: box-shadow .1s; }
 .voice-members li.speaking { color: var(--text); }
-.voice-members li.speaking::before { background: var(--green); box-shadow: 0 0 0 2px rgba(35,165,89,.4); }
+.voice-members li.speaking .avatar { box-shadow: 0 0 0 2px var(--green); } /* a ring, like the call tiles: no layout shift */
 /* your own mix: click a name for their volume (#person-dialog) */
 .voice-members li.tappable { cursor: pointer; border-radius: 4px; }
 .voice-members li.tappable:hover { background: var(--bg-3); }
@@ -187,9 +187,9 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
-  .server-name, .sidebar h2, #channel-title, .update { display: none; }
+  .server-name, .sidebar h2, #channel-title, #call-title, .update { display: none; }
   body:not([data-tab="chat"]) :is(#channels, #messages, #chat-form) { display: none; }
-  body:not([data-tab="voice"]) :is(#voice-channel, #call-grid) { display: none; }
+  body:not([data-tab="voice"]) :is(#voice-channels, #call-grid) { display: none; }
   #voice-members { display: none; } /* phones: the grid instead */
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body[data-tab="people"] #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
@@ -199,10 +199,11 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
   #channels li { flex: none; }
   #channels .channel { width: auto; margin: 0; padding: 8px 14px; border-radius: 18px; background: var(--bg-2); }
   #channels .channel[aria-current="true"] { background: var(--accent); color: #fff; }
-  #voice-channel { order: 1; width: auto; margin: 12px; padding: 14px; text-align: center; font-size: 17px; font-weight: 600; background: var(--bg-2); color: var(--text); }
-  body:not(.in-voice) #voice-channel { background: var(--green); color: #fff; }
-  body:not(.in-voice) #voice-channel::after { content: " · tap to join"; font-weight: 400; }
-  /* Voice tab: the call fills the space between Lounge and the controls; Chat tab: only a screen share, above the chat */
+  #voice-channels { order: 1; }
+  #voice-channels .voice-channel { width: calc(100% - 24px); margin: 12px 12px 4px; padding: 14px; text-align: center; font-size: 17px; font-weight: 600; background: var(--bg-2); color: var(--text); }
+  #voice-channels .voice-channel:not(.mine) { background: var(--green); color: #fff; }
+  #voice-channels .voice-channel:not(.mine)::after { content: " · tap to join"; font-weight: 400; }
+  /* Voice tab: the call fills the space between the voice channels and the controls; Chat tab: only a screen share, above the chat */
   #call { order: 2; flex: 1; min-height: 0; height: auto; padding: 0 12px 8px; background: none; --strip: 80px; }
   body[data-tab="chat"] #call { flex: none; height: 34dvh; padding-top: 8px; }
   #call-grid { --ar: 1; } /* square tiles suit a tall screen */
@@ -225,19 +226,19 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
   .in-voice .tabs [data-tab="voice"] span { color: var(--green); }
 }
 
-/* Computers, like Discord: in voice, Lounge shows the call and a text channel shows its chat, one at a time, each filling
+/* Computers, like Discord: in voice, your voice channel shows the call and a text channel shows its chat, one at a time, each filling
    the main column (body[data-view] from app.js; phones have their tabs instead). The query is the phone one, negated. */
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
   body[data-view="call"] :is(#channel-title, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
-  body:not([data-view="call"]) .call { display: none; }
+  body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
 }
 
-/* a phone turned sideways: the people go in a column beside the screen share, and Lounge (you're in it) makes room */
+/* a phone turned sideways: the people go in a column beside the screen share, and the voice channels make room */
 @media (pointer: coarse) and (max-height: 500px) {
   .call.sharing { flex-direction: row; }
   .call.sharing .call-grid { grid-auto-flow: row; grid-template-columns: max-content; overflow: hidden auto; }
-  body.in-voice #voice-channel { display: none; }
+  body.in-voice #voice-channels { display: none; }
 }
 
 /* share dialog */

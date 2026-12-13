@@ -303,6 +303,21 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, 'ann')));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
+    // voice channels (bob is still in Lounge; ann made the room, so she's its admin): each is a "tap to join" button on
+    // the phone's Voice tab; a different channel doesn't connect, the same one does
+    await A.run(`admin('newvoice', { name: 'Jam' })`); await sleep(500);
+    const tabs = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click();
+      return [...document.querySelectorAll('#voice-channels .voice-channel')].map((b) => [b.textContent, getComputedStyle(b, '::after').content, b.getBoundingClientRect().height > 0])`);
+    check('phone Voice tab: each voice channel is a "tap to join" button', tabs.length === 2 && tabs.every(([, after, shown]) => /tap to join/.test(after) && shown) && tabs[1][0] === '🔊 Jam', JSON.stringify(tabs));
+    await A.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '🔊 Jam').click()`); await sleep(2000);
+    const apart = { ann: await A.run(`return rtc.peers.size`), bob: await B.run(`return rtc.peers.size`), lounge: await A.run(`return $('voice-channels').textContent`) };
+    check('different voice channels don\'t connect; the list shows who is in Lounge', apart.ann === 0 && apart.bob === 0 && /Lounge.*bob.*Jam/s.test(apart.lounge), JSON.stringify(apart));
+    await B.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '🔊 Jam').click()`);
+    const t2 = Date.now(); st = '';
+    while (Date.now() - t2 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
+    check('switching into the same channel connects', st === 'connected', `${Date.now() - t2} ms`);
+    await A.run(`$('leave-btn').click()`); await B.run(`$('leave-btn').click()`);
+
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
