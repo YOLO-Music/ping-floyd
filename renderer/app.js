@@ -2558,7 +2558,7 @@ function renderNoise() {
       type.value = input.type ?? 'voice';
       type.onchange = () => changeInputs(() => {
         if (type.value === 'guitar') asGuitar(input);
-        else { delete input.type; input.channel = null; } // keeps its key: back to Guitar finds its tone; a voice's channel pick is opt-in
+        else { delete input.type; delete input.engine; input.channel = null; } // keeps its key: back to Guitar finds its tone; a voice's channel pick is opt-in
       });
       head.push(type);
     }

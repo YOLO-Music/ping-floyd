@@ -283,7 +283,11 @@ const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native
 function nativeStart() {
   if (native.proc) return native.ready;
   const proc = native.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  native.ready = new Promise((resolve, reject) => { native.onReady = resolve; proc.once('error', reject); });
+  native.ready = new Promise((resolve, reject) => {
+    native.onReady = resolve;
+    proc.once('error', reject);
+    proc.once('exit', () => reject(new Error('The guitar engine didn\'t start.'))); // e.g. a missing DLL: no caller waits forever
+  });
   native.ready.catch(() => {});
   let rest = Buffer.alloc(0), text = '';
   proc.stdout.on('data', (d) => {
@@ -309,7 +313,8 @@ function nativeStart() {
 
 function nativeLine(line) {
   let m;
-  try { m = JSON.parse(line); } catch { return console.log('pf-host:', line); } // a plug-in's own logging
+  try { m = JSON.parse(line); } catch {}
+  if (!m || typeof m !== 'object') return console.log('pf-host:', line); // a plug-in's own logging (a bare `null` line threw below)
   if (m.event === 'ready') return native.onReady(m);
   if (m.id) { native.waiting.get(m.id)?.(m); return native.waiting.delete(m.id); }
   if (m.event === 'closed') native.opened = null; // the interface went away
@@ -337,7 +342,7 @@ async function nativeRun(cmd, args = {}) {
   if (cmd === 'open') {
     const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64,
       inputs: Array.isArray(args.inputs) ? args.inputs.filter((c) => [0, 1].includes(c)) : [0] };
-    if ((open.type === 'null') !== NATIVE_TEST) throw new Error('No such device.');
+    if (open.type !== (NATIVE_TEST ? 'null' : 'ASIO')) throw new Error('No such device.'); // only what list offers: never WASAPI/DirectSound speakers
     const key = JSON.stringify(open);
     if (native.opened?.key === key) return native.opened.reply;
     native.open = open;
@@ -374,7 +379,7 @@ function nativeExit(proc, code) {
   clearInterval(native.poll);
   native.proc = null;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
-  const { open, state, monitor, wasLoaded } = native;
+  const { open, state, wasLoaded } = native;
   Object.assign(native, { opened: null, loaded: null, wasLoaded: false });
   if (!open || native.quitting) return;
   native.crashes = native.crashes.filter((t) => Date.now() - t < 60000);
@@ -384,11 +389,12 @@ function nativeExit(proc, code) {
   }
   nativeSend({ event: 'restarting', code });
   setTimeout(async () => {
+    if (native.open !== open) return; // the page closed the device (left voice) or opened another meanwhile
     try {
       await nativeRun('open', open);
       if (wasLoaded) await nativeRun('load');
       if (state) { native.state = null; await nativeRun('setState', { state }); }
-      if (monitor) await nativeRun('monitor', monitor);
+      if (native.monitor) await nativeRun('monitor', native.monitor); // as it is now: a Deafen may have come meanwhile
       nativeSend({ event: 'restarted' });
     } catch (e) { nativeSend({ event: 'error', message: `The guitar engine stopped and couldn't restart: ${e.message}` }); }
   }, 500);

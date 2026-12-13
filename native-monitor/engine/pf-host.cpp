@@ -90,6 +90,7 @@ public:
         work.setSize (ch, block);
         if (plugin) { plugin->setRateAndBufferSizeDetails (rate, block); plugin->prepareToPlay (rate, block); }
         last = 0;
+        gain = 0; // a reopened device starts silent: no first block ramping down from the old monitor gain
     }
 
     void audioDeviceAboutToStart (AudioIODevice* d) override { prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples()); }
@@ -102,6 +103,7 @@ public:
     void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* outs, int numOut, int n,
                                            const AudioIODeviceCallbackContext&) override
     {
+        const ScopedNoDenormals noDenormals; // the driver's thread may not flush them: a decaying tail would spike the CPU
         const auto t0 = Time::getHighResolutionTicks();
         const ScopedTryLock sl (lock);
         if (! sl.isLocked() || n > work.getNumSamples()) // a plug-in swap, or a block bigger than prepared: never allocate here
@@ -129,6 +131,8 @@ public:
         for (int c = 1; c < buf.getNumChannels(); ++c) buf.copyFrom (c, 0, mono, n);
         if (plugin) plugin->processBlock (buf, midi);
         midi.clear();
+        for (int c = 0; c < buf.getNumChannels(); ++c) // a plug-in's NaN or Inf never reaches the headphones (a float driver takes it raw) or the call
+            for (auto* s = buf.getWritePointer (c), * e = s + n; s < e; ++s) *s = std::isfinite (*s) ? jlimit (-1.0f, 1.0f, *s) : 0.0f;
 
         // Hearing yourself: the plug-in's stereo on outputs 1-2, ramped to the new gain over one block (no clicks).
         const float g0 = gain, g1 = monitorGain;
