@@ -19,6 +19,7 @@ const showTab = (tab) => document.querySelector(`.tabs [data-tab="${tab}"]`).cli
 // Phones, like Discord's app: a drawer with your rooms (the rail) and the channel list (style.css, body.drawer-open).
 // ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
 function openDrawer(open) {
+  if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
 }
@@ -893,7 +894,7 @@ function unreadBadge(b, c) { // called by renderChannels
 function paintUnread() {
   const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
-  document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0); // phones
+  document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
 }
 function noteChat(m) { // every chat message that arrives
   typing.delete(m.from);
@@ -1780,7 +1781,7 @@ function renderDms() {
     x.onclick = () => closeDm(id);
     return el('li', { className: 'dm-row' }, b, x);
   }));
-  chatTab.classList.toggle('unread', [...dms.values()].some((c) => c.unread));
+  paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
   if (!open) return;
