@@ -626,3 +626,158 @@ test('pf-host killed mid-take: the take\'s WAV keeps all but about the last seco
   assert.ok(x.length === 2 && x[0].length >= (secs - 1.6) * 48000 && x[0].length <= secs * 48000, `${x[0].length} frames after ${secs} s`);
   assert.strictEqual(hz(Array.from(x[0].subarray(0, 48000), (v) => v * 32768)), 110, 'the test tone, readable');
 });
+
+// ---------- the console: several strips on one interface (null device: inputs 1 + 2 are 110 and 220 Hz tones at 0.05)
+// a tone's amplitude in a channel of 16-bit PCM (0-1): one DFT bin over whole periods (4800 samples hold whole
+// periods of 110 and 220 Hz), so the other tone adds nothing
+const amp = (x, f) => {
+  const n = Math.floor(x.length / 4800) * 4800;
+  let re = 0, im = 0;
+  for (let i = 0; i < n; i++) { const w = (2 * Math.PI * f * i) / 48000; re += x[i] * Math.cos(w); im += x[i] * Math.sin(w); }
+  return (2 * Math.hypot(re, im)) / n / 32768;
+};
+const near = (v, want, tol = 0.001) => Math.abs(v - want) <= tol;
+
+test('console: strips with their own inputs; send, monitor, mute, solo and pan route exactly; gain ramps; levels', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  const sixteen = Array.from({ length: 16 }, (_, i) => ({ id: `s${i}`, inputs: [i % 4] }));
+  for (const list of [undefined, [], 'x', [...sixteen, { id: 'x', inputs: [0] }], [{ id: 'a' }], [{ id: '', inputs: [0] }], [{ id: 'a'.repeat(33), inputs: [0] }],
+    [{ id: 'a', inputs: [0] }, { id: 'a', inputs: [1] }], [{ id: 'a', inputs: [0, 1, 2] }], [{ id: 'a', inputs: [64] }], [{ id: 'a', inputs: [-1] }], [{ id: 'a', inputs: ['0'] }], [{ id: 5, inputs: [0] }], [null]])
+    assert.strictEqual((await h.send('strips', { list })).ok, false, `refused: ${JSON.stringify(list)?.slice(0, 80)}`);
+  assert.strictEqual((await h.send('strips', { list: sixteen })).strips.length, 16, '16 strips');
+  const s = await h.send('strips', { list: [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }] });
+  assert.deepStrictEqual(s.strips, [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }]);
+  for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }])
+    assert.strictEqual((await h.send('mix', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
+  const { id: _, ...defaults } = await h.send('mix', { strip: 'b' });
+  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: true, monitor: false }, 'the defaults, unchanged by the refusals');
+
+  // the call: every strip sent at unity by default
+  const call = async () => { await sleep(100); const b = await h.feed(600); return [side(b, 0), side(b, 1)]; };
+  let [L, R] = await call();
+  assert.ok([L, R].every((x) => near(amp(x, 110), 0.05) && near(amp(x, 220), 0.05)), `both strips in the call, both sides: ${amp(L, 110)} ${amp(L, 220)}`);
+  assert.ok((await h.fresh('stats')).outPeaks.every((x) => x === 0), 'monitoring off: silence on every output');
+
+  // send off: that strip is gone from the call; gain and pan: exact
+  assert.ok((await h.send('mix', { strip: 'b', send: false })).ok);
+  const ga = await h.send('mix', { strip: 'a', gain: 6, pan: -1 });
+  assert.ok(ga.ok && ga.gain === 6 && ga.pan === -1, JSON.stringify(ga));
+  [L, R] = await call();
+  assert.ok(amp(L, 220) < 2e-4 && amp(R, 220) < 2e-4, `b not sent: ${amp(L, 220)}`);
+  assert.ok(near(amp(L, 110), 0.05 * 10 ** (6 / 20)) && amp(R, 110) < 2e-4, `a at +6 dB, panned left: ${amp(L, 110)} ${amp(R, 110)}`);
+  assert.ok((await h.send('mix', { strip: 'a', mute: true })).ok);
+  [L, R] = await call();
+  assert.ok(L.every((v) => v === 0) && R.every((v) => v === 0), 'a muted, b not sent: the call is exact silence');
+
+  // the monitor: the strips with monitor on, panned apart (a left, b right), under the master switch
+  assert.ok((await h.send('mix', { strip: 'a', mute: false, monitor: true })).ok && (await h.send('mix', { strip: 'b', pan: 1, monitor: true })).ok);
+  assert.ok((await h.send('monitor', { on: true })).ok);
+  let { outPeaks } = await h.fresh('stats');
+  assert.ok(near(outPeaks[0], 0.0998, 0.002) && near(outPeaks[1], 0.05, 0.002) && outPeaks[2] === 0 && outPeaks[3] === 0, `a on out 1, b on out 2: ${outPeaks}`);
+  const lv = await h.fresh('levels');
+  assert.ok(near(lv.strips.a.peak, -20, 0.3) && near(lv.strips.b.peak, -26, 0.3) && lv.strips.a.rms < lv.strips.a.peak, `post-fader levels in dBFS: ${JSON.stringify(lv)}`);
+  // solo: the monitor plays only the soloed strip (b, though a has monitor on); the call is unchanged
+  assert.ok((await h.send('mix', { strip: 'b', solo: true })).ok);
+  ({ outPeaks } = await h.fresh('stats'));
+  assert.ok(outPeaks[0] === 0 && near(outPeaks[1], 0.05, 0.002), `solo b: ${outPeaks}`);
+  [L, R] = await call();
+  assert.ok(near(amp(L, 110), 0.0998, 0.002) && amp(L, 220) < 2e-4, 'solo leaves the call alone');
+  assert.ok((await h.send('mix', { strip: 'b', solo: false, monitor: false })).ok);
+  ({ outPeaks } = await h.fresh('stats'));
+  assert.ok(near(outPeaks[0], 0.0998, 0.002) && outPeaks[1] === 0, `b's monitor off: ${outPeaks}`);
+  assert.ok((await h.send('monitor', { on: false })).ok);
+  ({ outPeaks } = await h.fresh('stats'));
+  assert.ok(outPeaks.every((x) => x === 0), `master off: exact silence: ${outPeaks}`);
+  assert.ok((await h.send('mix', { strip: 'b', mute: true })).ok);
+  assert.strictEqual((await h.fresh('levels')).strips.b.peak, -100, 'a muted strip meters silence');
+
+  // gain ramps: muting and unmuting a loud strip (+18 dB: 0.4) never steps (a 110 Hz sine moves < 190 a sample, a
+  // block's ramp < 210 more); unramped, each toggle would jump up to 13000
+  assert.ok((await h.send('mix', { strip: 'a', gain: 18, pan: 0 })).ok);
+  await sleep(100);
+  h.takePcm();
+  for (let k = 0; k < 8; k++) { await sleep(120); assert.ok((await h.send('mix', { strip: 'a', mute: k % 2 === 0 })).ok); }
+  await sleep(150);
+  const x = side(h.takePcm(), 0);
+  const steps = x.slice(1).map((v, i) => Math.abs(v - x[i]));
+  t.diagnostic(`largest step: ${Math.max(...steps)}, peak ${Math.max(...x)}`);
+  assert.ok(Math.max(...x) > 12000 && x.filter((v) => v === 0).length > 2000, 'loud, and muted stretches');
+  assert.ok(Math.max(...steps) < 600, `no step: ${Math.max(...steps)}`);
+  const st = await h.fresh('stats');
+  assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins, x.latencySamples]), [['a', 0, 0], ['b', 0, 0]], JSON.stringify(st.strips));
+});
+
+test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-takes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = (n) => path.join(dir, n);
+  clickWav(f('a.wav'), 48000, 3, 4800);
+  const onA = (p) => (p - 2400) % 4800 === 0;
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  // the player plays what they hear: the timeline on outputs 1 + 2 comes back on inputs 3 + 4 after 128 samples
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2, 3] }, { id: 'c', inputs: [3] }] })).ok);
+  assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
+  assert.ok((await h.send('monitor', { on: true })).ok, 'the track only: no strip monitored');
+  for (const arm of [{ takes: 'x' }, { takes: [{ strip: 'a', file: f('x.wav') }, { strip: 'a', file: f('y.wav') }] }, { takes: [{ strip: 'nope', file: f('x.wav') }] },
+    { takes: [{ strip: 'a', file: f('x.wav') }, { strip: 'b', file: f('x.wav') }] }, { takes: [{ strip: 'a', file: f('x.flac') }, { strip: 'b', file: f('x.flac.wav') }] }, { takes: [null] }])
+    assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
+  assert.ok(!existsSync(f('x.wav')) && !existsSync(f('x.flac.wav')), 'refused arms leave no files');
+  const armed = await h.send('jam.arm', { takes: [{ strip: 'a', file: f('ta.wav') }, { strip: 'b', file: f('tb.wav'), dry: f('tbdry.wav') }, { strip: 'c', file: f('tc.flac') }] });
+  assert.ok(armed.ok && armed.armed, armed.error);
+  assert.strictEqual((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2, 3] }] })).ok, false, 'an armed strip stays');
+  assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
+  await sleep(1500);
+  assert.ok((await h.send('jam.stop')).ok);
+  const done = await h.event('take.done');
+  t.diagnostic(JSON.stringify(done.takes.map((x) => [x.strip, x.passes])));
+  assert.strictEqual(done.dropped, 0);
+  assert.deepStrictEqual(done.takes.map((x) => x.strip), ['a', 'b', 'c']);
+  assert.deepStrictEqual([done.file, done.latencySamples, done.passes], [done.takes[0].file, done.takes[0].latencySamples, done.takes[0].passes], 'the first take\'s fields at the top');
+  for (const k of done.takes) assert.deepStrictEqual([one(k).start, one(k).in, k.latencySamples, one(k).length], [24000 - 128, 0, 128, one(done).length], `${k.strip}: placed one round trip early, same length`);
+  assert.ok(done.takes[2].file === f('tc.flac') && existsSync(f('tc.flac')) && !existsSync(f('tc.flac.wav')), 'a FLAC take converted at punch-out');
+  const [A, B, D] = [readWav(f('ta.wav')), readWav(f('tb.wav')), readWav(done.takes[1].dry.file)];
+  assert.deepStrictEqual([A.length, B.length, D.length], [2, 2, 2], 'stereo takes; b\'s stereo input: a stereo dry take');
+  assert.ok(A[0].length === B[0].length && A[0].every((v, i) => v === B[0][i]), 'a and b recorded the same input from the same sample: identical, 0 samples apart');
+  const hits = takeClicks(done.takes[0]);
+  assert.ok(hits.length >= 8 && hits.every(onA), `every click on the timeline's: ${hits}`);
+  assert.deepStrictEqual(takeClicks(done.takes[1]), hits);
+  assert.deepStrictEqual(takeClicks(done.takes[1].dry), hits);
+  assert.deepStrictEqual(clicks(B[1], 0.35), clicks(A[0], 0.35), 'b\'s right side (input 4) in step with its left (input 3)');
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
+});
+
+const scanFx = () => existsSync(EXE) && execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.plugin).map((x) => x.plugin);
+const fxs = scanFx() || [];
+const fx2 = fxs.find((e) => e.name !== 'TONE3000') ?? fxs[0];
+test('console: each strip has its own rack; a strip keeps it when its id survives', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fx2 && 'no VST3 effect installed') }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }] })).ok);
+  const a = await h.send('add', { strip: 'a', side: 'pre', index: 0, file: fx2.file, uid: fx2.uid });
+  assert.ok(a.ok, a.error);
+  assert.strictEqual((await h.send('add', { strip: 'nope', side: 'pre', index: 0, file: fx2.file, uid: fx2.uid })).ok, false, 'no such strip');
+  assert.deepStrictEqual((await h.send('rack')).pre.map((x) => x.slot), [a.slot], 'no strip: the first');
+  assert.deepStrictEqual((await h.send('rack', { strip: 'b' })).pre, [], 'b\'s rack is its own');
+  assert.strictEqual((await h.send('bypass', { strip: 'b', slot: a.slot, on: true })).ok, false, 'a\'s effect is not in b');
+  assert.strictEqual((await h.send('getState', { strip: 'b', slot: a.slot })).ok, false);
+  assert.ok((await h.send('getState', { strip: 'a', slot: a.slot })).ok);
+  for (let k = 0; k < 7; k++) await h.send('add', { strip: 'b', side: 'post', index: 0, file: fx2.file, uid: fx2.uid });
+  assert.deepStrictEqual([(await h.send('rack', { strip: 'b' })).post.length, (await h.send('rack', { strip: 'a' })).pre.length], [6, 1], '6 per side, per strip');
+  assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM keeps flowing through both racks');
+  const st = await h.fresh('stats');
+  assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins]), [['a', 1], ['b', 6]], JSON.stringify(st.strips));
+  // reordered, b gone, c new: a keeps its rack, b's plug-ins are released
+  assert.ok((await h.send('strips', { list: [{ id: 'c', inputs: [1] }, { id: 'a', inputs: [0] }] })).ok);
+  assert.deepStrictEqual((await h.send('rack', { strip: 'a' })).pre.map((x) => x.slot), [a.slot], 'a kept its rack');
+  assert.strictEqual((await h.send('rack', { strip: 'b' })).ok, false, 'b is gone');
+  assert.deepStrictEqual((await h.send('rack')).pre, [], 'the first strip is c now, with an empty rack');
+  assert.ok((await h.feed(300)).length > 0, 'still flowing');
+});
