@@ -676,7 +676,7 @@ async function gotTake(ev) {
 }
 // A ticket over the socket (the server checks the lock, size, room and member budgets, the ration), then the bytes over HTTP
 // a jam message the room answers with a jamTicket of the same req
-async function ask(msg, ms = 15000) {
+async function roomAsk(msg, ms = 15000) {
   const req = jam.nextReq++;
   const answer = new Promise((res, rej) => { jam.reqs.set(req, res); setTimeout(() => rej(new Error('The room server did not answer. Try again.')), ms); });
   send({ t: 'jam', req, ...msg });
@@ -685,10 +685,10 @@ async function ask(msg, ms = 15000) {
   return out;
 }
 async function upload(song, meta, bytes) {
-  const ticket = await ask({ do: 'upload', song, ...meta });
+  const ticket = await roomAsk({ do: 'upload', song, ...meta });
   if (ticket.drive) { // the room's Google Drive: main PUTs it there (no CORS in main), then the room checks the file
     const file = await window.pingFloyd.jamFile('drive', { url: ticket.drive, bytes });
-    return (await ask({ do: 'uploaded', ticket: ticket.ticket, file }, 30000)).blob;
+    return (await roomAsk({ do: 'uploaded', ticket: ticket.ticket, file }, 30000)).blob;
   }
   // a bare byte body has no Content-Type, so the desktop app's file: page needs no CORS preflight
   const res = await fetch(`${httpBase()}/jam/${encodeURIComponent(ticket.ticket)}`, { method: 'POST', body: bytes });
