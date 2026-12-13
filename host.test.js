@@ -707,3 +707,22 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
     delete process.env.MYINSTANTS;
   }
 });
+
+test('TONE3000: PKCE challenge, authorize URL, callback checks', async () => {
+  const { challengeOf, authorizeUrl, callbackResult, REDIRECT } = require('./renderer/tone3000');
+  const verifier = require('crypto').randomBytes(32).toString('base64url');
+  assert.equal(await challengeOf(verifier), require('crypto').createHash('sha256').update(verifier).digest('base64url')); // S256, base64url without =
+  const url = new URL(authorizeUrl('chal', 'st'));
+  assert.equal(url.origin + url.pathname, 'https://www.tone3000.com/api/v1/oauth/authorize'); // main.js accepts only this prefix
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    client_id: 't3k_pub_0HSTl-iX8RxwyI0IJnQ9wxOxIWvXMRHk', redirect_uri: REDIRECT, response_type: 'code', code_challenge: 'chal',
+    code_challenge_method: 'S256', state: 'st', prompt: 'select_tone', gears: 'amp_amp-cab', format: 'nam', architecture: '2', menubar: 'true',
+  });
+  assert.deepEqual(callbackResult({ code: 'c', state: 'st', tone_id: '42' }, 'st'), { code: 'c', toneId: '42' });
+  assert.equal(callbackResult({ canceled: true }, 'st'), null); // window closed
+  assert.equal(callbackResult({ canceled: 'true', code: 'c', state: 'st' }, 'st'), null); // TONE3000's close button
+  assert.throws(() => callbackResult({ code: 'c', state: 'other', tone_id: '42' }, 'st'), /another sign-in/);
+  assert.throws(() => callbackResult({ code: 'c', state: 'st', tone_id: '../me' }, 'st'), /no tone/);
+  assert.throws(() => callbackResult({ error: 'access_denied' }, 'st'), /canceled/);
+  assert.throws(() => callbackResult({ error: 'TONE3000 is unreachable' }, 'st'), /unreachable/);
+});

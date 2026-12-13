@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -98,6 +98,10 @@ app.whenReady().then(() => {
 
   ipcMain.handle('stop-app-audio', (_e, key) => stopCapture(key));
 
+  ipcMain.handle('tone3000-sign-in', (e, url) => tone3000SignIn(BrowserWindow.fromWebContents(e.sender), url));
+  ipcMain.handle('tone3000-sign-out', () => session.fromPartition(T3K_PARTITION).clearStorageData());
+  if (process.env.PF_TONE3000_BASE) [session.defaultSession, session.fromPartition(T3K_PARTITION)].forEach(fakeTone3000);
+
   ipcMain.handle('update-state', () => update);
   // Restart now (silent install, then relaunch), or on mac open the new dmg. The URL is ours, never the page's.
   ipcMain.handle('install-update', () => (update.url ? shell.openExternal(update.url)
@@ -158,6 +162,49 @@ function listApps() {
       .sort((a, b) => a.label.localeCompare(b.label));
     resolve(apps);
   }));
+}
+
+// TONE3000 sign-in and tone picker (renderer/tone3000.js): TONE3000's own pages in a sandboxed modal window on its
+// own session, never in the app window. It ends on the registered loopback callback, caught before it loads (no server).
+const T3K = 'https://www.tone3000.com';
+const T3K_PARTITION = 'persist:tone3000'; // persist: TONE3000 keeps you signed in between launches (else an email code each time)
+const T3K_CALLBACK = 'http://127.0.0.1:47877/tone3000/callback';
+function tone3000SignIn(parent, authorizeUrl) {
+  // the page may only open TONE3000's sign-in, never another address
+  if (typeof authorizeUrl !== 'string' || !authorizeUrl.startsWith(`${T3K}/api/v1/oauth/authorize?`)) return { error: 'not a TONE3000 sign-in address' };
+  const ses = session.fromPartition(T3K_PARTITION);
+  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); // Electron grants mic, camera, etc. by default
+  ses.setPermissionCheckHandler(() => false); // else enumerateDevices() hands the page every mic, camera and output by name
+  const win = new BrowserWindow({
+    parent, modal: true, width: 1000, height: 760, title: 'TONE3000', autoHideMenuBar: true, backgroundColor: '#000000',
+    webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true }, // no preload: no window.pingFloyd
+  });
+  return new Promise((resolve) => {
+    const finish = (result) => { resolve(result); if (!win.isDestroyed()) win.close(); };
+    const guard = (e, url) => {
+      if (url.split(/[?#]/)[0] === T3K_CALLBACK) { e.preventDefault(); finish(Object.fromEntries(new URL(url).searchParams)); }
+      else if (!/^https:\/\/(www\.)?tone3000\.com(\/|$)/i.test(url)) e.preventDefault();
+    };
+    win.webContents.on('will-navigate', guard);
+    win.webContents.on('will-redirect', guard);
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    });
+    // -3 is ERR_ABORTED: our own preventDefault
+    win.webContents.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => mainFrame && code !== -3 && finish({ error: 'TONE3000 is unreachable' }));
+    win.on('closed', () => resolve({ canceled: true })); // no-op once settled
+    win.loadURL(authorizeUrl).catch(() => {}); // failures arrive in did-fail-load
+  });
+}
+
+// Test only (scripts/tone3000-e2e.js): answer https://www.tone3000.com from a fake server; pages and the CSP still see TONE3000.
+function fakeTone3000(ses) {
+  ses.protocol.handle('https', async (req) => {
+    if (!req.url.startsWith(`${T3K}/`)) return net.fetch(req, { bypassCustomProtocolHandlers: true });
+    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await req.arrayBuffer();
+    return fetch(process.env.PF_TONE3000_BASE + req.url.slice(T3K.length), { method: req.method, headers: req.headers, body, redirect: 'manual' });
+  });
 }
 
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };
