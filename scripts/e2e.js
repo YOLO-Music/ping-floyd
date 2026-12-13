@@ -83,6 +83,32 @@ if (require.main !== module) return;
     await sleep(400);
     check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
 
+    // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
+    const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
+    const set = await A(`${WAIT} const r = { gear: !$('settings-btn').hidden };
+      $('settings-btn').click(); r.open = $('settings-dialog').open;
+      $('set-channel-name').value = 'Jam Night'; $('set-channel-form').requestSubmit(); await wait(500);
+      r.added = state.channels.includes('jam-night') && !!document.querySelector('[aria-label="Delete #jam-night"]');
+      document.querySelector('[aria-label="Delete #jam-night"]').click(); r.asked = $('confirm-dialog').open && /messages/.test($('confirm-text').textContent);
+      $('confirm-yes').click(); await wait(500);
+      r.deleted = !state.channels.includes('jam-night') && !document.querySelector('[aria-label="Delete #jam-night"]');
+      r.self = [...document.querySelectorAll('#set-members button')].filter((b) => /alice/.test(b.getAttribute('aria-label'))).map((b) => b.getAttribute('aria-label')).join();
+      document.querySelector('[aria-label="Remove admin from bob"]')?.click(); await wait(500); // both copies connect from this computer, and the host makes local sockets admin
+      document.querySelector('[aria-label="Make bob admin"]').click(); await wait(500);
+      r.op = state.members.find((m) => m.name === 'bob').admin && !document.querySelector('[aria-label="Kick bob"]');
+      r.status = $('settings-status').textContent; return r`);
+    check('room settings: add and delete a text channel (asks first), make someone admin, status line',
+      set.gear && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status), JSON.stringify(set));
+    const bobSet = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+    await A(`${WAIT} document.querySelector('[aria-label="Remove admin from bob"]').click(); await wait(500); $('settings-dialog').close();`);
+    const bobAfter = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+    check('a new admin gets the gear and the / button; removed, they go', bobSet.gear && bobSet.cmds && !bobAfter.gear && !bobAfter.cmds, JSON.stringify([bobSet, bobAfter]));
+    const cmds = await A(`$('cmd-btn').click(); const items = [...$('suggest').children].map((li) => li.textContent);
+      $('suggest').children[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); const filled = $('chat-input').value;
+      $('chat-input').value = ''; $('suggest').hidden = true; return { items, filled }`);
+    check('the / button lists your commands with their help; picking one fills the message box',
+      cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
+
     const dpr = await A(`return devicePixelRatio`);
     await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
     await sleep(300);
