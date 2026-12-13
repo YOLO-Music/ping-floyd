@@ -91,9 +91,9 @@ async function voiceChecks(X) {
 }
 
 // The native guitar engine (main.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
-// device (internal clock, a 110 Hz test tone, no audio I/O). Guitar is offered only with it; the strip streams it into
-// the mix and to Y, saves the plug-in state (in X's userData, dir), survives pf-host being killed, and closes the device
-// when it goes. xPid: X's Electron.
+// device (internal clock, 4 test-tone inputs, 4 outputs, no audio I/O). Guitar is offered only with it; the strip streams
+// it into the mix and to Y, picks its channels, its amp (or none) and effects (any installed VST3: skipped without one),
+// saves its rack (in X's userData, dir), survives pf-host being killed, and closes the device when it goes. xPid: X's Electron.
 async function nativeChecks(X, Y, xPid, dir) {
   const ok = await X('return rtc.nativeOk');
   if (!ok) return console.log('SKIP  native guitar engine (pf-host not built: npm run native:build)');
@@ -116,7 +116,8 @@ async function nativeChecks(X, Y, xPid, dir) {
         .concat(['.tone-card', '.meter.in'].filter((c) => $('mixer').querySelector(c)), /≈|Too late/.test($('noise').textContent) ? ['in-app latency'] : []),
       hear: $('noise').querySelector('.guitar-row .hear')?.textContent,
       asio: [asioFor('Analogue 1 + 2 (Focusrite USB Audio)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }]), asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }], ['Analogue 1 + 2 (Focusrite USB Audio)']),
-        asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }])].map((d) => d.name).join('|') });
+        asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }]),
+        ...['Quad Cortex (1+2) (Quad Cortex)', 'Analogue 1 + 2 (Focusrite USB Audio)'].map((l) => asioFor(l, ['ASIO Stadium', 'Focusrite Thunderbolt ASIO', 'Focusrite USB ASIO', 'Voicemeeter Virtual ASIO', 'NeuralDSP Quad Cortex'].map((name) => ({ name }))))].map((d) => d.name).join('|') });
     const devices = nativeState.devices; nativeState.devices = []; renderMixer(); r.noAsio = $('noise').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
     return r`);
   check('native guitar: a strip made Guitar runs native at once (no engine choice), unmuted; one guitar at a time; a muted guitar says so',
@@ -125,12 +126,54 @@ async function nativeChecks(X, Y, xPid, dir) {
     on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error && /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency)
       && (on.open || on.get) && /headphone output/.test(on.hear) && !on.inApp.length, JSON.stringify(on));
   check('native guitar: no ASIO driver listed says what\'s needed', /Guitar needs an audio interface with an ASIO driver\..*driver from its maker/.test(on.noAsio), on.noAsio);
-  check('native guitar: the ASIO driver matching the interface\'s Windows name, else one matching another input, else the first', on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium', on.asio);
+  check('native guitar: the ASIO driver matching the interface\'s Windows name (most brand words, USB breaks a tie), else one matching another input, else the first',
+    on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium|NeuralDSP Quad Cortex|Focusrite USB ASIO', on.asio);
   const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
   check('native guitar: friends receive it', sent > 0.005, `energy +${sent.toFixed(4)}`);
   const hear = await X(`${WAIT} $('noise').querySelector('.guitar-row .hear').click(); await wait(200); const r = { listen: rtc.inputs[0].listen, pressed: $('noise').querySelector('.guitar-row .hear').getAttribute('aria-pressed') };
     $('noise').querySelector('.guitar-row .hear').click(); return r`);
   check('native guitar: Hear yourself toggles (monitoring on the interface)', hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
+  const UNTIL = `const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); };`;
+  const rack = await X(`${WAIT} ${UNTIL} const q = (l) => $('noise').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
+    const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done); };
+    const r = { strip: [...$('noise').querySelectorAll('.rack > b')].map((b) => b.textContent).join(), empty: $('noise').querySelector('.fx-empty')?.textContent,
+      free: [...$('noise').querySelectorAll('.free-fx a')].map((a) => new URL(a.href).host).join(),
+      ins: [...q('Input 1 input channels').options].map((o) => o.value).join('|'), outs: [...q('Input 1 monitor outputs').options].map((o) => o.value).join('|') };
+    await set('Input 1 input channels', '2,3', () => part.native.rack.inputs.join() === '2,3');
+    await set('Input 1 monitor outputs', '2,3', () => part.native.rack.outputs.join() === '2,3');
+    r.route = [part.native.rack.inputs, part.native.rack.outputs].join('/');
+    await set('Input 1 input channels', '0', () => part.native.rack.inputs.join() === '0');
+    await set('Input 1 monitor outputs', '0,1', () => part.native.rack.outputs.join() === '0,1');
+    await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
+    r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('noise').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('noise').querySelector('.powered') };
+    await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
+    q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
+    await until(() => fx.list || $('fx-error').textContent); await until(() => fx.list || $('fx-error').textContent);
+    r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
+    if (!fx.list?.length) { $('fx-dialog').close(); return r; }
+    const name = r.name = fx.list[0].name;
+    $('fx-search').value = 'zzz-none'; $('fx-search').dispatchEvent(new Event('input')); r.nothing = $('fx-list').textContent;
+    $('fx-search').value = name.toLowerCase(); $('fx-search').dispatchEvent(new Event('input'));
+    $('fx-list').querySelector(\`[aria-label="Add \${name}"]\`).click(); r.closed = !$('fx-dialog').open;
+    await until(() => part.native.rack.post.length);
+    r.post = part.native.rack.post.map((x) => x.name).join(); r.empty2 = !!$('noise').querySelector('.fx-empty');
+    r.chip = [...$('noise').querySelectorAll('.fx-chip button')].map((b) => b.getAttribute('aria-label') + (b.disabled ? ' (off)' : '')).join('|');
+    q(\`\${name} on\`).click(); await until(() => part.native.rack.post[0]?.bypass);
+    r.bypass = [part.native.rack.post[0]?.bypass, !!$('noise').querySelector('.fx-chip.off'), q(\`\${name} on\`).getAttribute('aria-pressed')].join();
+    q(\`Move \${name} earlier\`).click(); await until(() => part.native.rack.pre.length);
+    r.moved = [part.native.rack.pre.length, part.native.rack.post.length].join();
+    return r`);
+  check('native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver\'s names',
+    rack.strip === 'PRE,AMP,POST' && /^Add effects: chorus, delay, reverb… \(any VST3 you've installed\) Get free effects/.test(rack.empty)
+      && rack.free === 'github.com,github.com,www.airwindows.com,surge-synth-team.org,tal-software.com,valhalladsp.com,kilohearts.com'
+      && rack.ins === '0|1|2|3|0,1|2,3' && rack.outs === '0,1|2,3' && rack.route === '2,3/2,3', JSON.stringify(rack));
+  check('native rack: amp None (hardware amp) leaves out TONE3000\'s steps', rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
+  check('native rack: + opens the effects list (scanned in its own process), grouped by category', rack.dialog && (rack.count === 0 || (rack.count > 0 && rack.groups.length > 0)), JSON.stringify(rack));
+  if (rack.name) {
+    check('native rack: search, add after the amp, chip controls by keyboard (open, on, earlier, later, remove), bypass, move across the amp',
+      /No effect matches/.test(rack.nothing) && rack.closed && rack.post === rack.name && !rack.empty2
+        && rack.chip === `${rack.name} on|Open ${rack.name}|Move ${rack.name} earlier|Move ${rack.name} later (off)|Remove ${rack.name}` && rack.bypass === 'true,true,false' && rack.moved === '1,0', JSON.stringify(rack));
+  } else console.log('SKIP  native rack effects (no VST3 effect installed)');
   const key = await X('return rtc.inputs[0].key');
   if (on.open) {
     const file = path.join(dir, 'racks', `${key}.json`);
@@ -141,8 +184,15 @@ async function nativeChecks(X, Y, xPid, dir) {
   // pf-host dies: main.js restarts it with the same device, and the mix plays again (the call never dropped)
   require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
     `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);
-  const back = await X(`${WAIT} await wait(2500); ${METER} return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('noise').querySelector('.guitar-row .strip-error')?.textContent ?? '' }`);
+  const back = await X(`${WAIT} await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
+    return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('noise').querySelector('.guitar-row .strip-error')?.textContent ?? '',
+      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), chip: !!$('noise').querySelector('.fx-chip') }`);
   check('native guitar: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
+  if (rack.name) {
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8'));
+    check('native rack: the effect comes back after the restart (bypassed, before the amp) and is saved for the strip',
+      back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && typeof saved.pre[0].uid === 'string' && !('slot' in saved.pre[0]), JSON.stringify({ back, saved: saved.pre }));
+  }
   const off = await X(`${WAIT} const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
     q('type').value = 'voice'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding; await wait(300);

@@ -581,10 +581,10 @@ Object.assign(rtc, {
 });
 
 // ---------- native guitar engine
-// A Guitar strip (desktop, when main.js found pf-host): the interface (ASIO) and the TONE3000 plug-in run in pf-host,
-// in the driver's callback. Hear yourself plays on the interface's outputs at the driver's latency (no browser in that
-// path); what friends hear comes here as PCM into the Add app worklet. One interface at a time (one helper). main.js
-// keeps the plug-in's state (the tone) per strip (input.key) and restores it.
+// A Guitar strip (desktop, when main.js found pf-host): the interface (ASIO) and the strip's rack (effects, the TONE3000
+// plug-in or none) run in pf-host, in the driver's callback. Hear yourself plays on the interface's outputs at the
+// driver's latency (no browser in that path); what friends hear comes here as PCM into the Add app worklet. One
+// interface at a time (one helper). main.js keeps the rack (channels, effects, states) per strip (input.key) and restores it.
 Object.assign(rtc, {
   legacyState: async () => null, // (input) -> a state saved before main.js kept them; app.js sets it
   nativeOk: false, // pf-host is in this build (app.js asks main.js)
@@ -595,20 +595,18 @@ Object.assign(rtc, {
     const native = window.pingFloyd.native;
     const { type = 'ASIO', device, buffer = 64 } = input.native ?? {};
     if (!device) throw new Error('Pick your interface');
-    const open = await native.call('open', { type, device, buffer, inputs: [0, 1].includes(input.channel) ? [input.channel] : [0, 1] });
+    const open = await native.call('open', { type, device, buffer });
     this.nativeUsers++;
     const release = () => { if (--this.nativeUsers === 0) native.call('close').catch(() => {}); };
     try {
       const plugin = await native.call('load').catch((e) => ({ error: `Sending your dry guitar: ${e.message}` }));
-      if (!plugin.missing && !plugin.error) {
-        const { restored } = await native.call('restore', { key: input.key });
-        const old = !restored && await this.legacyState(input).catch(() => null);
-        if (old) await native.call('setState', { state: old });
-      }
+      const { restored, rack } = await native.call('restore', { key: input.key, channel: input.channel });
+      const old = !restored && !plugin.missing && !plugin.error && await this.legacyState(input).catch(() => null);
+      if (old) await native.call('setState', { state: old });
       await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
       const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
       const stop = native.onPcm((chunk) => node.port.postMessage(chunk));
-      return { node, native: { ...open, missing: !!plugin.missing }, error: plugin.error, stop: () => { stop(); node.disconnect(); release(); } };
+      return { node, native: { ...open, rack, missing: !!plugin.missing }, error: plugin.error, stop: () => { stop(); node.disconnect(); release(); } };
     } catch (e) {
       release();
       throw e;

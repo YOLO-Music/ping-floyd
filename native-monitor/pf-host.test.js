@@ -1,12 +1,15 @@
-// pf-host's JSON-lines protocol against its null device (no audio I/O, internal clock, test tone): part of npm test.
-// Skipped when pf-host isn't built (npm run native:build); the plug-in parts are skipped when TONE3000 isn't installed.
+// pf-host's JSON-lines protocol against its null device (no audio I/O, internal clock, test tones): part of npm test.
+// Skipped when pf-host isn't built (npm run native:build); the plug-in parts are skipped when TONE3000 (or any other
+// VST3 effect) isn't installed.
 const test = require('node:test');
 const assert = require('node:assert');
-const { spawn } = require('child_process');
-const { existsSync } = require('fs');
+const { spawn, execFileSync } = require('child_process');
+const { existsSync, mkdtempSync, writeFileSync, rmSync } = require('fs');
+const os = require('os');
 const path = require('path');
 
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function start() {
   const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -37,8 +40,24 @@ function start() {
     throw new Error(`no ${name} event`);
   };
   const takePcm = () => { const b = Buffer.concat(pcm); pcm = []; return b; };
-  return { p, send, event, takePcm };
+  const feed = async (ms) => { takePcm(); await sleep(ms); return takePcm(); };
+  return { p, send, event, takePcm, feed };
 }
+
+// a channel of 16-bit stereo PCM as numbers
+const side = (b, c) => Array.from({ length: Math.floor(b.length / 4) }, (_, i) => b.readInt16LE(i * 4 + c * 2));
+// its frequency, from rising zero crossings (the null device's inputs are 110 Hz x channel number)
+const hz = (x) => { let n = 0; for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) n++; return Math.round((n * 48000) / x.length / 10) * 10; };
+// a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
+function clickWav(file, rate, seconds, every) {
+  const n = rate * seconds, b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i += every) b.writeInt16LE(29000, 44 + i * 2);
+  writeFileSync(file, b);
+}
+// where the clicks land in a channel: local peaks well above the test tone
+const clicks = (x) => x.reduce((a, v, i) => (v > 12000 && v >= (x[i - 1] ?? 0) && v > (x[i + 1] ?? 0) && (!a.length || i - a.at(-1) > 100) ? [...a, i] : a), []);
 
 test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
@@ -55,47 +74,131 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   assert.strictEqual(open.rate, 48000);
   assert.strictEqual(open.buffer, 64);
   assert.ok(open.roundTripMs > 0);
+  assert.deepStrictEqual([open.inputNames.length, open.outputNames.length], [4, 4], 'the null device has 4 inputs and 4 outputs');
 
-  await t.test('PCM flows: 16-bit stereo 48 kHz, the test tone', async () => {
-    h.takePcm();
-    await new Promise((r) => setTimeout(r, 1000));
-    const b = h.takePcm();
+  await t.test('PCM flows: 16-bit stereo 48 kHz, input 1 (110 Hz) on both sides', async () => {
+    const b = await h.feed(1000);
     const frames = b.length / 4;
     assert.ok(frames > 48000 * 0.6 && frames < 48000 * 1.4, `${frames} frames in 1 s`);
-    let peak = 0;
-    for (let i = 0; i + 1 < b.length; i += 2) peak = Math.max(peak, Math.abs(b.readInt16LE(i)));
-    assert.ok(peak > 300, `tone in the feed (peak ${peak})`);
+    assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [110, 110]);
     const stats = await h.event('stats');
     assert.ok(stats.callbacks > 500 && stats.open && stats.dropouts === 0, JSON.stringify(stats));
   });
 
-  await t.test('monitor and bad input', async () => {
+  await t.test('routing: a mono input on both sides, a stereo pair kept stereo, monitoring on the chosen output pair', async () => {
+    assert.ok((await h.send('route', { inputs: [1], outputs: [0] })).ok);
+    let b = await h.feed(500);
+    assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [220, 220], 'input 2 alone');
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [2] })).ok);
     assert.ok((await h.send('monitor', { on: true })).ok);
+    b = await h.feed(500);
+    assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [330, 440], 'inputs 3 + 4 as a stereo pair');
+    await h.event('stats'); // the one spanning the change
+    const { outPeaks } = await h.event('stats');
+    assert.ok(outPeaks[0] === 0 && outPeaks[1] === 0 && outPeaks[2] > 0.01 && outPeaks[3] > 0.01, `monitor on outputs 3 + 4 only: ${outPeaks}`);
     assert.ok((await h.send('monitor', { on: false })).ok);
+    assert.strictEqual((await h.send('route', { inputs: [99] })).ok, false, 'no such channel');
+    assert.ok((await h.send('route', { inputs: [0], outputs: [0] })).ok);
+  });
+
+  await t.test('monitor and bad input', async () => {
     const bad = await h.send('nope');
     assert.strictEqual(bad.ok, false);
     h.p.stdin.write('not json\n');
     assert.ok((await h.send('stats')).ok, 'still answering after a bad line');
   });
 
-  await t.test('TONE3000 plug-in: load and state round trip', { skip: !ready.plugin && 'TONE3000 not installed' }, async () => {
-    const load = await h.send('load');
-    assert.ok(load.ok, load.error);
-    assert.strictEqual(load.name, 'TONE3000');
+  await t.test('backing track: mixed into the feed, clicks exactly on time (48 kHz as is, 44.1 kHz resampled), transport', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-track-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 'a.wav'), 48000, 3, 4800);
+    clickWav(path.join(dir, 'b.wav'), 44100, 3, 4410);
+    assert.strictEqual((await h.send('track', { load: path.join(dir, 'nope.wav') })).ok, false, 'a missing file is refused');
+    for (const f of ['a.wav', 'b.wav']) {
+      const loaded = await h.send('track', { load: path.join(dir, f), volume: 1, loop: true, seek: 0 });
+      assert.ok(loaded.ok && loaded.name === f && Math.abs(loaded.dur - 3) < 0.01 && !loaded.playing, JSON.stringify(loaded));
+      assert.ok((await h.send('track', { play: true })).ok);
+      const b = await h.feed(1500);
+      const at = clicks(side(b, 0));
+      const gaps = at.slice(1).map((v, i) => v - at[i]);
+      assert.ok(gaps.length >= 8 && gaps.every((g) => Math.abs(g - 4800) <= (f === 'a.wav' ? 0 : 1)), `${f}: clicks every 4800 samples in the feed: ${gaps}`);
+      assert.deepStrictEqual(clicks(side(b, 1)), at, 'same on both sides');
+      const ev = await h.event('track');
+      assert.ok(ev.playing && ev.pos > 0 && ev.loop, JSON.stringify(ev));
+    }
+    const paused = await h.send('track', { play: false, seek: 2.5, loop: false });
+    assert.ok(!paused.playing && Math.abs(paused.pos - 2.5) < 0.05 && !paused.loop, JSON.stringify(paused));
+    await sleep(200); // what was already on its way
+    assert.strictEqual(clicks(side(await h.feed(300), 0)).length, 0, 'paused: no track');
+    await h.send('track', { play: true });
+    await sleep(800);
+    assert.strictEqual((await h.send('track', {})).playing, false, 'stops at the end without loop');
+    assert.ok((await h.send('track', { unload: true })).ok);
+    assert.strictEqual((await h.send('track', {})).ok, false, 'unloaded');
+  });
+
+  const amp = !!ready.plugin && await h.send('load');
+  await t.test('TONE3000 plug-in: load, state round trip, amp off', { skip: !ready.plugin && 'TONE3000 not installed' }, async () => {
+    assert.ok(amp.ok, amp.error);
+    assert.strictEqual(amp.name, 'TONE3000');
+    assert.strictEqual(amp.slot, 0);
     const a = await h.send('getState');
     assert.ok(a.ok && a.state.length > 10);
     assert.ok((await h.send('setState', { state: a.state })).ok);
-    const b = await h.send('getState');
+    const b = await h.send('getState', { slot: 0 });
     assert.strictEqual(b.state, a.state);
     assert.strictEqual((await h.send('setState', { state: '***' })).ok, false, 'bad base64 refused');
-    h.takePcm();
-    await new Promise((r) => setTimeout(r, 500));
-    assert.ok(h.takePcm().length > 48000 * 4 * 0.3, 'PCM keeps flowing through the plug-in');
+    assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM keeps flowing through the plug-in');
+    assert.ok((await h.send('amp', { on: false })).ok);
+    assert.strictEqual((await h.send('rack')).ampOn, false);
+    assert.strictEqual(hz(side(await h.feed(500), 0)), 110, 'amp off: the dry input again');
+    assert.ok((await h.send('amp', { on: true })).ok);
+  });
+
+  // pf-host --scan, as main.js runs it: its own process
+  const scanned = execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l));
+  const effects = scanned.filter((x) => x.plugin).map((x) => x.plugin);
+  await t.test('scan: JSON lines, every file announced before it is read, done at the end', () => {
+    assert.deepStrictEqual(scanned.at(-1), { done: true });
+    for (const e of effects) assert.ok(e.name && e.uid && e.file && typeof e.category === 'string', JSON.stringify(e));
+    if (ready.plugin) assert.ok(effects.some((e) => e.name === 'TONE3000'), 'TONE3000 found');
+    const skipped = execFileSync(EXE, ['--scan', ...scanned.filter((x) => x.scanning).flatMap((x) => ['--skip', x.scanning])], { timeout: 60000 }).toString().trim();
+    assert.strictEqual(skipped, '{"done": true}', '--skip leaves those files out');
+  });
+
+  const fx = effects.find((e) => e.name !== 'TONE3000') ?? effects[0];
+  await t.test('effects rack: add, move, bypass, state, remove, 6 per side; the feed keeps flowing', { skip: !fx && 'no VST3 effect installed' }, async () => {
+    const a = await h.send('add', { side: 'pre', index: 0, file: fx.file, uid: fx.uid });
+    assert.ok(a.ok && a.slot > 0 && a.name === fx.name && a.uid === fx.uid && a.latencySamples >= 0, JSON.stringify(a));
+    const b = await h.send('add', { side: 'post', index: 5, file: fx.file, uid: fx.uid });
+    assert.ok(b.ok && b.slot > a.slot);
+    assert.strictEqual((await h.send('add', { side: 'pre', index: 0, file: fx.file, uid: 'VST3-nope' })).ok, false, 'another uid in that file is refused');
+    assert.strictEqual((await h.send('add', { side: 'middle', file: fx.file, uid: fx.uid })).ok, false);
+    let rack = await h.send('rack');
+    assert.deepStrictEqual([rack.pre.map((s) => s.slot), rack.post.map((s) => s.slot)], [[a.slot], [b.slot]]);
+    rack = await h.send('move', { slot: a.slot, side: 'post', index: 1 });
+    assert.deepStrictEqual([rack.pre.length, rack.post.map((s) => s.slot)], [0, [b.slot, a.slot]], 'moved after the amp, last');
+    assert.ok((await h.send('bypass', { slot: b.slot, on: true })).ok);
+    assert.strictEqual((await h.send('rack')).post[0].bypass, true);
+    const s1 = await h.send('getState', { slot: a.slot });
+    assert.ok(s1.ok && s1.state.length > 0);
+    assert.ok((await h.send('setState', { slot: a.slot, state: s1.state })).ok);
+    assert.strictEqual((await h.send('getState', { slot: a.slot })).state, s1.state, 'state round trip');
+    assert.strictEqual((await h.send('getState', { slot: 999 })).ok, false);
+    assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM keeps flowing through the rack');
+    const stats = await h.event('stats');
+    assert.strictEqual(stats.pluginLatencySamples, rack.latencySamples, 'the readout counts the plug-ins\' latency');
+    rack = await h.send('remove', { slot: a.slot });
+    assert.deepStrictEqual(rack.post.map((s) => s.slot), [b.slot]);
+    assert.ok((await h.send('remove', { slot: b.slot })).ok);
+    assert.strictEqual((await h.send('remove', { slot: b.slot })).ok, false, 'gone');
+    for (let k = 0; k < 7; k++) await h.send('add', { side: 'pre', index: 0, file: fx.file, uid: fx.uid });
+    assert.strictEqual((await h.send('rack')).pre.length, 6, '6 per side at most');
   });
 
   await t.test('closing stdin quits cleanly', async () => {
     const exited = new Promise((r) => h.p.once('exit', r));
     h.p.stdin.end();
-    assert.strictEqual(await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 5000))]), 0);
+    assert.strictEqual(await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 10000))]), 0);
   });
 });
