@@ -57,7 +57,7 @@
         <code id="host-ip"></code>
         <button id="copy-ip" class="link">Copy</button>
       </div>
-      <h2>Text channels</h2>
+      <h2 class="with-action">Text channels <button id="add-channel" type="button" class="link" title="New channel" aria-label="New channel" hidden>+</button></h2>
       <ul id="channels" class="channel-list"></ul>
       <h2>Voice</h2>
       <button id="voice-channel" class="channel">🔊 Lounge</button>
@@ -93,7 +93,8 @@
       <header id="channel-title" class="channel-title"></header>
       <ol id="messages" class="messages" aria-live="polite"></ol>
       <form id="chat-form" class="chat-form">
-        <input id="chat-input" autocomplete="off" maxlength="4000" aria-label="Message">
+        <ul id="suggest" class="suggest" role="listbox" aria-label="Commands" hidden></ul>
+        <input id="chat-input" autocomplete="off" maxlength="4000" aria-label="Message" aria-autocomplete="list" aria-controls="suggest">
         <button id="gif-btn" type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF">GIF</button>
         <button id="file-btn" type="button" class="gif-btn"></button>
         <input id="file-input" type="file" hidden>
@@ -219,10 +220,17 @@
         <div id="person-avatar" class="avatar"></div>
         <div><h3 id="person-name"></h3><span id="person-latency" class="hint"></span></div>
       </div>
-      <label class="person-volume">Volume <output id="person-volume-out"></output>
-        <input id="person-volume" type="range" min="0" max="100" step="5">
-      </label>
-      <p class="hint">Only changes what you hear.</p>
+      <div id="person-voice">
+        <label class="person-volume">Volume <output id="person-volume-out"></output>
+          <input id="person-volume" type="range" min="0" max="100" step="5">
+        </label>
+        <p class="hint">Only changes what you hear.</p>
+      </div>
+      <div id="person-admin" class="dialog-buttons" hidden>
+        <button id="person-op" type="button" class="secondary">Make admin</button>
+        <button id="person-kick" type="button" class="secondary">Kick</button>
+        <button id="person-ban" type="button" class="danger">Ban</button>
+      </div>
       <div class="dialog-buttons">
         <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>

@@ -18,6 +18,7 @@
       "main.js",
       "preload.js",
       "host.js",
+      "rules.js",
       "renderer/**"
     ],
     "publish": {

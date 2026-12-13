@@ -84,6 +84,40 @@ test('join, password, signaling relay, chat history', async () => {
   await host.close();
 });
 
+test('the host is the admin: kick, admin, channels (kept with the chat); a non-admin is refused', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('host', 'pw');
+  const wa = await a.next('welcome');
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  let roster;
+  do roster = (await a.next('members')).members; while (roster.length < 2);
+  assert.deepEqual(roster.map((m) => m.admin), [true, true]); // both from this machine in a test
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id });
+  assert.match((await b.next('notice')).text, /bob is no longer an admin/);
+  b.send({ t: 'admin', do: 'kick', id: wa.id });
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  a.send({ t: 'admin', do: 'newchannel', name: 'Games' });
+  assert.deepEqual((await b.next('channels')).channels, ['general', 'random', 'games']);
+  a.send({ t: 'admin', do: 'deletechannel', name: 'general' });
+  assert.deepEqual((await b.next('channels')).channels, ['random', 'games']);
+  a.send({ t: 'admin', do: 'kick', id: wb.id });
+  assert.equal((await b.next('error')).msg, 'host removed you from the room.');
+  a.ws.close();
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).channels, ['random', 'games']);
+  c.ws.close();
+  await host.close();
+});
+
 test('an oversized message before login is dropped without taking the host down', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;

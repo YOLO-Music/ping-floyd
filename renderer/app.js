@@ -131,6 +131,9 @@ function urlFor(address) {
   return address.includes(':') ? `ws://${address}` : `ws://${address}:${PORT}`;
 }
 
+// A room admin's key, kept per room: the room server knows admins only by it.
+const keyFor = (address) => `adminKey:${urlFor(address)}`;
+
 function connect(address) {
   state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
   localStorage.name = $('name').value.trim();
@@ -140,7 +143,7 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value }));
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)] }));
   ws.onmessage = (e) => state.ws === ws && e.data !== 'pong' && handle(JSON.parse(e.data));
   ws.onclose = () => {
     clearInterval(ping);
@@ -163,18 +166,39 @@ function connect(address) {
   };
 }
 
+if (sessionStorage.removed) { showConnectError(sessionStorage.removed); delete sessionStorage.removed; }
 const resume = sessionStorage.retry && JSON.parse(sessionStorage.retry);
 if (resume) { $('password').value = resume.password; connect(resume.address); }
 
 function handle(msg) {
   switch (msg.t) {
-    case 'error': stopRetry(); return showConnectError(msg.msg);
+    case 'error':
+      stopRetry();
+      if (!state.joined) return showConnectError(msg.msg);
+      // removed by an admin: start clean on the join screen, without rejoining
+      sessionStorage.removed = msg.msg;
+      state.ws = null; // so its close doesn't reconnect
+      return location.reload();
+    case 'key':
+      localStorage[keyFor(state.address)] = msg.key;
+      return;
+    case 'notice':
+      return notice(msg.text);
+    case 'channels':
+      state.channels = msg.channels;
+      for (const c of msg.channels) state.history[c] ??= [];
+      if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
+      renderChannels();
+      renderMessages();
+      return;
     case 'welcome':
+      if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
       state.joined = true;
       state.me = msg.id;
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.history = msg.history;
+      if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       $('connect').hidden = true;
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
@@ -389,9 +413,107 @@ $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
-  send({ t: 'chat', channel: state.channel, text });
+  if (!runCommand(text.trim())) send({ t: 'chat', channel: state.channel, text });
   $('chat-input').value = '';
+  $('suggest').hidden = true;
 };
+
+// ---------- admin commands: type / in chat (with suggestions), or the buttons on a person and by Text channels ----------
+const COMMANDS = [
+  { name: 'kick', arg: 'person', help: 'Remove someone (they can join again)' },
+  { name: 'ban', arg: 'person', help: 'Remove someone and keep their internet connection out' },
+  { name: 'unban', help: 'Let everyone banned join again' },
+  { name: 'admin', arg: 'person', help: 'Make someone a room admin' },
+  { name: 'unadmin', arg: 'person', help: 'Take away an admin' },
+  { name: 'newchannel', arg: 'name', help: 'Add a text channel' },
+  { name: 'deletechannel', arg: 'channel', help: 'Delete a text channel and its messages' },
+  { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
+  { name: 'claim', help: 'Become the admin of a room that has none', anyone: true },
+];
+const amAdmin = () => !!state.members.find((m) => m.id === state.me)?.admin;
+const myCommands = () => COMMANDS.filter((c) => (c.anyone ? !state.members.some((m) => m.admin) : amAdmin()));
+const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
+function notice(text) {
+  const li = el('li', { className: 'notice', textContent: text });
+  $('messages').append(li);
+  li.scrollIntoView({ block: 'end' });
+}
+
+// What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
+function suggestions(text) {
+  const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
+  if (!m) return [];
+  const [, word, rest] = m;
+  if (rest === undefined) {
+    return myCommands().filter((c) => c.name.startsWith(word.toLowerCase()))
+      .map((c) => ({ text: `/${c.name}${c.arg ? ' ' : ''}`, label: `/${c.name}${c.arg ? ` <${c.arg}>` : ''}`, help: c.help }))
+      .filter((s) => s.text !== text);
+  }
+  const cmd = myCommands().find((c) => c.name === word.toLowerCase());
+  const pool = cmd?.arg === 'person' ? state.members.filter((x) => x.id !== state.me || cmd.name === 'unadmin').map((x) => x.name)
+    : cmd?.arg === 'channel' ? state.channels : [];
+  return pool.filter((s) => s.toLowerCase().startsWith(rest.toLowerCase()) && s !== rest)
+    .map((s) => ({ text: `/${cmd.name} ${s}`, label: s, help: '' }));
+}
+// A known command runs (true); anything else, even starting with /, is sent as chat.
+function runCommand(text) {
+  const [, word = '', rest = ''] = /^\/(\S+)(?: (.*))?$/s.exec(text) ?? [];
+  const cmd = COMMANDS.find((c) => c.name === word.toLowerCase());
+  if (!cmd) return false;
+  const arg = rest.trim();
+  if (cmd.arg && !arg) notice(`Type /${cmd.name} <${cmd.arg}>`);
+  else if (cmd.arg === 'person') {
+    const who = state.members.find((m) => m.name.toLowerCase() === arg.toLowerCase());
+    if (who) admin(cmd.name, { id: who.id }); else notice(`Nobody called "${arg}" is in the room.`);
+  } else if (cmd.name === 'password') {
+    admin('password', { password: arg });
+    if (amAdmin()) $('password').value = arg; // our own reconnects need the new one
+  } else admin(cmd.name, { name: arg });
+  return true;
+}
+
+let pick = 0;
+function showSuggest() {
+  const list = suggestions($('chat-input').value);
+  pick = Math.min(pick, Math.max(0, list.length - 1));
+  $('suggest').hidden = !list.length;
+  $('suggest').replaceChildren(...list.map((s, i) => {
+    const li = el('li', { role: 'option', className: 'suggest-item' }, el('strong', { textContent: s.label }), el('span', { textContent: s.help }));
+    li.setAttribute('aria-selected', i === pick);
+    li.onmousedown = (e) => { e.preventDefault(); choose(s); }; // before the input's blur hides the list
+    return li;
+  }));
+  return list;
+}
+function choose(s) {
+  $('chat-input').value = s.text;
+  pick = 0;
+  showSuggest();
+  $('chat-input').focus();
+}
+$('chat-input').addEventListener('input', () => { pick = 0; showSuggest(); });
+$('chat-input').addEventListener('blur', () => { $('suggest').hidden = true; });
+$('chat-input').addEventListener('keydown', (e) => {
+  if ($('suggest').hidden) return;
+  const list = suggestions($('chat-input').value);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    pick = (pick + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length;
+    showSuggest();
+  } else if (e.key === 'Tab' || e.key === 'Enter') {
+    e.preventDefault();
+    choose(list[pick]);
+  } else if (e.key === 'Escape') $('suggest').hidden = true;
+});
+$('add-channel').onclick = () => {
+  setView('chat');
+  $('chat-input').value = '/newchannel ';
+  $('chat-input').focus();
+  showSuggest();
+};
+$('person-kick').onclick = () => { admin('kick', { id: personId }); $('person-dialog').close(); };
+$('person-ban').onclick = () => { admin('ban', { id: personId }); $('person-dialog').close(); };
+$('person-op').onclick = () => admin(state.members.find((m) => m.id === personId)?.admin ? 'unadmin' : 'admin', { id: personId });
 
 // ---------- files: drop one in chat; friends download it straight from you ----------
 // The chat message only names it ("[file:<id>]" on its last line); the bytes go over a data channel of their own (one
@@ -412,17 +534,25 @@ const gathered = (pc) => new Promise((r) => {
 
 setIcon($('file-btn'), 'paperclip', 'Send a file');
 $('file-btn').onclick = () => $('file-input').click();
-// A file dropped on the window would replace the app (the call drops): drops do nothing; send with the paperclip.
-for (const t of ['dragover', 'drop']) addEventListener(t, (e) => e.preventDefault());
-$('file-input').onchange = async () => {
+$('file-input').onchange = () => {
   const file = $('file-input').files[0];
   $('file-input').value = '';
-  if (!file) return;
+  if (file) sendFile(file);
+};
+// Drop a file anywhere on the window to send it, like the paperclip. Every drop is cancelled either way: left alone,
+// the window would open the file in place of the app (the call drops).
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer?.files[0];
+  if (file && state.joined) sendFile(file);
+});
+async function sendFile(file) {
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
   const id = crypto.randomUUID();
   sharedFiles.set(id, file);
   send({ t: 'chat', channel: state.channel, text: `📎 ${file.name} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
-};
+}
 
 // A picture also goes in the chat as a small preview everyone sees, now and later (the room keeps the newest 20 per
 // channel): a JPEG of up to 800 px, under the room's 100 KB limit. The full file is still the Download.
@@ -575,9 +705,12 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = document.createElement('li');
-    li.textContent = m.name + (m.id === state.me ? ' (you)' : '') + (m.voice ? ' 🔊' : '');
+    li.textContent = m.name + (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : '');
+    if (m.id !== state.me) { li.className = 'tappable'; li.onclick = () => openPerson(m.id); } // volume; kick for admins
     return li;
   }));
+  $('add-channel').hidden = !amAdmin();
+  if ($('person-dialog').open) showPerson();
 }
 
 // Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
@@ -694,7 +827,7 @@ function setView(view) {
 // iPhone Safari can put only a video itself in full screen (webkitEnterFullscreen), not an element
 const fullScreen = (v) => (v.requestFullscreen ? v.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen?.());
 
-// One person's volume and mute, only for you (tap their tile or name).
+// One person's volume and mute, only for you (tap their tile or name); for an admin, also kick, ban and admin.
 let personId = null;
 function openPerson(id) {
   if (id === state.me || !state.members.some((m) => m.id === id)) return;
@@ -703,8 +836,12 @@ function openPerson(id) {
   $('person-dialog').showModal();
 }
 function showPerson() {
-  const m = state.members.find((x) => x.id === personId && x.voice);
+  const m = state.members.find((x) => x.id === personId);
   if (!m) return $('person-dialog').close();
+  $('person-voice').hidden = $('person-mute').hidden = !m.voice;
+  $('person-admin').hidden = !amAdmin();
+  $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
+  $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
   $('person-name').textContent = m.name;
   $('person-avatar').textContent = ([...m.name.trim()][0] ?? '?').toUpperCase();
@@ -715,7 +852,7 @@ function showPerson() {
   $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
-  $('person-full').hidden = !voiceTiles.get(m.id)?.video.srcObject;
+  $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
 }
 const personName = () => state.members.find((x) => x.id === personId)?.name;
 $('person-volume').oninput = () => { if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
