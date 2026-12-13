@@ -1,0 +1,24 @@
+# Builds the native guitar engine (pf-host) with npm run native:build: Windows x64 (MSVC, Ninja), macOS universal.
+# The CMake build dir (JUCE's checkout and its compiled modules included) is cached, so a rebuild compiles pf-host.cpp
+# and links. Used by release.yml and native-mac.yml; run it after actions/checkout and npm ci.
+name: pf-host
+description: Build pf-host (Windows or macOS) with a cached JUCE and build dir
+runs:
+  using: composite
+  steps:
+    # The runner image is in the key: link-time-optimized objects only link with the compiler that made them, and an
+    # image update can bring a new MSVC or Xcode. CMakeLists.txt holds the JUCE version (GIT_TAG).
+    - id: image
+      shell: bash
+      run: echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with:
+        path: native-monitor/engine/build/out
+        key: pf-host-${{ steps.image.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}
+    - if: runner.os == 'Windows'
+      uses: ilammy/msvc-dev-cmd@v1 # cl, link and VS's CMake and Ninja on PATH; build.cmd then skips vcvars64
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: brew install ninja
+    - shell: bash
+      run: npm run native:build

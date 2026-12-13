@@ -87,12 +87,20 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      # the native guitar engine (extraResources in package.json); Linux has none
+      - if: runner.os != 'Linux'
+        uses: ./.github/actions/pf-host
+      - run: npm test # includes pf-host's protocol tests on its null device where it was built
+      # electron-builder only warns about a missing extraResources file, so check: never ship without the engine
+      - name: pf-host is built
+        if: runner.os != 'Linux'
+        shell: bash
+        run: ls -l native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: npx electron-builder --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false # no certificate; the mac app is ad-hoc signed (build.mac.identity "-")
       - if: runner.os == 'macOS'
-        run: for app in dist/mac*/*.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
+        run: for app in dist/mac*/*.app; do codesign --verify --deep --strict --verbose=2 "$app" && test -x "$app/Contents/Resources/pf-host" || exit 1; done
       - uses: actions/upload-artifact@v4
         with:
           name: installers-${{ matrix.os }}

@@ -23,8 +23,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: brew install ninja
-      - run: npm run native:build
+      - uses: ./.github/actions/pf-host # the same build (and cache) as release.yml
       - name: pf-host is one universal binary
         run: |
           f=native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
