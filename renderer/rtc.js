@@ -119,8 +119,9 @@ const rtc = {
   },
 
   stopParts(parts) {
-    for (const { stream, stop, pre, gain, rnnoise, gate } of parts) {
+    for (const { stream, stop, pre, gain, source, rnnoise, gate } of parts) {
       stream?.getTracks().forEach((t) => t.stop()); stop?.(); pre?.disconnect(); gain.disconnect();
+      [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
       [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
     }
   },
@@ -493,9 +494,10 @@ Object.assign(rtc, {
   // slider sets the threshold and its level reads `level` (what the gate hears).
   denoise(src, input, part) {
     const { ns, gate } = this.noise(input);
+    part.source = src;
     if (ns === 'strong') {
-      // one RNNoise per channel: a stereo input stays stereo
-      const options = { processorOptions: { maxChannels: this.stereo ? 2 : 1, wasmBinary: this.rnnoiseWasm } };
+      // one RNNoise per channel (only channels that arrive cost CPU): a stereo input stays stereo, even in voice mode
+      const options = { processorOptions: { maxChannels: 2, wasmBinary: this.rnnoiseWasm } };
       src = src.connect(part.rnnoise = new AudioWorkletNode(this.actx, '@sapphi-red/web-noise-suppressor/rnnoise', options));
     }
     if (gate) {
