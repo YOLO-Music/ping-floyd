@@ -9,18 +9,19 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { install, FREE_FX } = require('./fx-install');
 
-// a minimal zip: [name, content | null for a directory, deflate?]
+// a minimal zip (made on Unix, so the mode counts): [name, content | null for a directory, deflate? | 'link']
 function zip(entries) {
   const locals = [], centrals = [];
   let at = 0;
-  for (const [name, content, deflate] of entries) {
-    const raw = Buffer.from(content ?? ''), data = deflate ? zlib.deflateRawSync(raw) : raw, n = Buffer.from(name);
+  for (const [name, content, how] of entries) {
+    const deflate = how === true, raw = Buffer.from(content ?? ''), data = deflate ? zlib.deflateRawSync(raw) : raw, n = Buffer.from(name), crc = zlib.crc32(raw);
+    const mode = how === 'link' ? 0o120777 : content === null ? 0o40755 : 0o100644;
     const head = Buffer.alloc(30);
-    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(deflate ? 8 : 0, 8);
+    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(deflate ? 8 : 0, 8); head.writeUInt32LE(crc, 14);
     head.writeUInt32LE(data.length, 18); head.writeUInt32LE(raw.length, 22); head.writeUInt16LE(n.length, 26);
     const c = Buffer.alloc(46);
-    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(deflate ? 8 : 0, 10); c.writeUInt32LE(data.length, 20);
-    c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(((content === null ? 0o40755 : 0o100644) << 16) >>> 0, 38); c.writeUInt32LE(at, 42);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(0x031e, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(deflate ? 8 : 0, 10); c.writeUInt32LE(crc, 16);
+    c.writeUInt32LE(data.length, 20); c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE((mode << 16) >>> 0, 38); c.writeUInt32LE(at, 42);
     locals.push(head, n, data); centrals.push(c, n);
     at += 30 + n.length + data.length;
   }
@@ -32,7 +33,9 @@ function zip(entries) {
 
 const files = {
   '/good.zip': zip([['pkg/Foo.vst3/', null], ['pkg/Foo.vst3/Contents/x86_64-win/Foo.vst3', 'plug-in code', true], ['pkg/Foo.clap', 'not wanted'], ['pkg/Other.vst3/Contents/x', 'not wanted']]),
-  '/evil.zip': zip([['Foo.vst3/Contents/x', 'ok'], ['Foo.vst3/../../../escaped.txt', 'pwned']]),
+  '/dotdot.zip': zip([['Foo.vst3/Contents/x', 'ok'], ['Foo.vst3/../../../escaped.txt', 'pwned']]),
+  '/absolute.zip': zip([['Foo.vst3/Contents/x', 'ok'], ['/abs.txt', 'pwned']]),
+  '/link.zip': zip([['Foo.vst3/Contents/x', 'ok'], ['Foo.vst3/l', '../../..', 'link']]),
 };
 let server, base, hits = 0;
 test.before(async () => {
@@ -51,7 +54,9 @@ function dirs() {
 }
 const ls = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true }).map((f) => f.replaceAll('\\', '/')).sort() : []);
 
-test('installs only the wanted bundle, with progress, and leaves no temporary files', async () => {
+// the archive tests need the system's bsdtar: Windows and macOS (Linux has no native engine, and GNU tar reads no zips)
+const tar = { skip: process.platform === 'linux' && 'no bsdtar on Linux' };
+test('installs only the wanted bundle, with progress, and leaves no temporary files', tar, async () => {
   const d = dirs(), said = [];
   const r = await install({ items: [item('/good.zip')], ...d, progress: (t) => said.push(t) });
   assert.deepStrictEqual(r, { installed: ['Foo'], skipped: [], failed: [] });
@@ -66,16 +71,26 @@ test('a hash mismatch is refused and installs nothing', async () => {
   const r = await install({ items: [item('/good.zip', '0'.repeat(64))], ...d });
   assert.deepStrictEqual(r.installed, []);
   assert.match(r.failed[0], /^Foo: the download doesn't match its checksum$/);
-  assert.deepStrictEqual(ls(path.dirname(d.target)), []);
+  assert.deepStrictEqual(ls(path.dirname(d.target)), ['VST3']);
 });
 
-test('path traversal in the archive is refused and writes nothing', async () => {
+test('a download bigger than its pinned size is cut off', async () => {
   const d = dirs();
-  const r = await install({ items: [item('/evil.zip')], ...d });
-  assert.match(r.failed[0], /unsafe path in the archive/);
-  assert.deepStrictEqual(ls(d.root), ['system', 'user']); // user: the VST3 folder's parent, where it unpacks
-  assert.ok(!fs.existsSync(path.join(d.root, '..', 'escaped.txt')) && !fs.existsSync(path.join(d.root, 'escaped.txt')));
+  const r = await install({ items: [{ ...item('/good.zip'), size: 100 }], ...d });
+  assert.deepStrictEqual(r.failed, ['Foo: the download is bigger than expected']);
+  assert.deepStrictEqual(ls(path.dirname(d.target)), ['VST3']);
 });
+
+for (const [file, why] of [['/dotdot.zip', /unsafe path in the archive: Foo.vst3\/\.\.\//], ['/absolute.zip', /unsafe path in the archive: \/abs.txt/],
+  ['/link.zip', /link in the archive|Can't create/]]) {
+  test(`an archive with ${file.slice(1, -4)} in it is refused whole and writes nothing`, tar, async () => {
+    const d = dirs();
+    const r = await install({ items: [item(file)], ...d });
+    assert.match(r.failed[0] ?? '', why, JSON.stringify(r));
+    assert.deepStrictEqual(ls(d.root), ['system', 'user', 'user/VST3']); // nothing installed, nothing left
+    assert.ok(!fs.existsSync(path.join(d.root, '..', 'escaped.txt')) && !fs.existsSync(path.join(os.tmpdir(), 'abs.txt')));
+  });
+}
 
 test('an effect already installed (either folder) is skipped without downloading', async () => {
   for (const where of ['target', 'system']) {
@@ -90,7 +105,19 @@ test('an effect already installed (either folder) is skipped without downloading
   }
 });
 
-test('one failure doesn\'t stop the others', async () => {
+test('a VST3 folder that is a link (a junction to another drive) unpacks beside the real folder', tar, async () => {
+  const d = dirs(), real = path.join(d.root, 'D', 'VST3');
+  fs.mkdirSync(real, { recursive: true });
+  fs.mkdirSync(path.dirname(d.target), { recursive: true });
+  fs.symlinkSync(real, d.target, 'junction');
+  const seen = [];
+  const r = await install({ items: [item('/good.zip')], ...d, progress: () => seen.push(fs.existsSync(path.join(d.root, 'D', '.pf-fx-tmp'))) });
+  assert.deepStrictEqual(r.installed, ['Foo']);
+  assert.ok(seen.every(Boolean) && fs.existsSync(path.join(real, 'Foo.vst3')));
+  assert.deepStrictEqual(ls(path.join(d.root, 'D')).filter((f) => !f.startsWith('VST3')), []);
+});
+
+test('one failure doesn\'t stop the others', tar, async () => {
   const d = dirs();
   const r = await install({ items: [{ ...item('/good.zip'), name: 'Gone', url: `${base}/missing.zip` }, item('/good.zip')], ...d });
   assert.deepStrictEqual(r, { installed: ['Foo'], skipped: [], failed: ['Gone: download failed (HTTP 404)'] });

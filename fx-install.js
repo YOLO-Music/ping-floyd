@@ -1,8 +1,8 @@
 // Install free effects: pinned open-source VST3 releases, downloaded from their makers' GitHub releases (URL, size and
 // SHA-256 hard-coded here, never taken from the page), unpacked into the per-user VST3 folder (no admin), where
-// pf-host --scan finds them. Bundles already in either VST3 folder are left alone. Windows: zips, read here (only the
-// wanted .vst3 bundles; an archive with an unsafe path or a link is refused whole). macOS: a zip, or a dmg holding a pkg
-// (hdiutil attach, pkgutil --expand-full, ditto: no admin, nothing runs the maker's installer).
+// pf-host --scan finds them. Bundles already in either VST3 folder are left alone. Windows: zips (the system's tar; an
+// archive with an unsafe path or a link is refused whole). macOS: a zip, or a dmg holding a pkg (hdiutil attach,
+// pkgutil --expand-full: no admin, nothing runs the maker's installer). Only the wanted .vst3 bundles are kept.
 // Not here: BYOD and ChowTapeModel on Windows (admin-only Inno Setup installers) and Airwindows Consolidated (its
 // release assets are rebuilt under new names every few days, so nothing to pin): the page links to their sites.
 'use strict';
@@ -10,7 +10,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
 
@@ -44,7 +43,7 @@ function vst3Dirs() {
   return { target: path.join(os.homedir(), 'Library', 'Audio', 'Plug-Ins', 'VST3'), existing: ['/Library/Audio/Plug-Ins/VST3'] };
 }
 
-const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000 },
+const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000, maxBuffer: 64 << 20 },
   (e, out, err) => (e ? reject(new Error(`${cmd}: ${(err || e.message).trim()}`)) : resolve(out))));
 
 async function download(item, file, progress) {
@@ -64,48 +63,26 @@ async function download(item, file, progress) {
   if (hash.digest('hex') !== item.sha256) throw new Error('the download doesn\'t match its checksum');
 }
 
-// The wanted bundles (<name>.vst3/…, wherever they sit in the archive) into dest. No zip64, encryption or links.
-function unzip(file, wanted, dest) {
-  const fd = fs.openSync(file, 'r');
-  const read = (pos, len) => { const b = Buffer.alloc(len); fs.readSync(fd, b, 0, len, pos); return b; };
-  try {
-    const size = fs.fstatSync(fd).size, tailAt = Math.max(0, size - 65557), tail = read(tailAt, size - tailAt);
-    const end = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
-    if (end < 0) throw new Error('not a zip file');
-    const count = tail.readUInt16LE(end + 10), cd = read(tail.readUInt32LE(end + 16), tail.readUInt32LE(end + 12));
-    if (count === 0xffff) throw new Error('zip64 isn\'t supported');
-    const entries = [];
-    for (let p = 0, i = 0; i < count; i++) {
-      if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error('a damaged zip file');
-      const n = cd.readUInt16LE(p + 28), name = cd.toString('utf8', p + 46, p + 46 + n);
-      entries.push({ name, flags: cd.readUInt16LE(p + 8), method: cd.readUInt16LE(p + 10), csize: cd.readUInt32LE(p + 20),
-        usize: cd.readUInt32LE(p + 24), mode: cd.readUInt32LE(p + 38) >>> 16, at: cd.readUInt32LE(p + 42) });
-      p += 46 + n + cd.readUInt16LE(p + 30) + cd.readUInt16LE(p + 32);
-    }
-    for (const e of entries) { // the whole archive is refused, not just the bad entry
-      if (/^[/\\]|[\\:]|\0/.test(e.name) || e.name.split('/').includes('..')) throw new Error(`an unsafe path in the archive: ${e.name}`);
-      if ((e.mode & 0o170000) === 0o120000) throw new Error(`a link in the archive: ${e.name}`);
-      if (e.flags & 1) throw new Error('an encrypted zip file');
-    }
-    for (const e of entries) {
-      const parts = e.name.split('/').filter((s) => s && s !== '.'), at = parts.findIndex((s) => s.endsWith('.vst3'));
-      if (at < 0 || !wanted.includes(parts[at].slice(0, -5))) continue;
-      const out = path.join(dest, ...parts.slice(at));
-      if (e.name.endsWith('/')) { fs.mkdirSync(out, { recursive: true }); continue; }
-      const local = read(e.at, 30);
-      if (local.readUInt32LE(0) !== 0x04034b50) throw new Error('a damaged zip file');
-      const data = read(e.at + 30 + local.readUInt16LE(26) + local.readUInt16LE(28), e.csize);
-      const body = e.method === 0 ? data : e.method === 8 ? zlib.inflateRawSync(data) : null;
-      if (!body || body.length !== e.usize) throw new Error(`can't unpack ${e.name}`);
-      fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, body, { mode: e.mode & 0o111 ? 0o755 : 0o644 });
-    }
-  } finally { fs.closeSync(fd); }
+// The system's bsdtar (Windows 10 1803+ and macOS ship it) unpacks the zip. Refused whole: a name with .., an absolute
+// path or a drive (bsdtar would refuse .. but only strip the others), anything bsdtar itself refuses (exit code), a link.
+const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar';
+async function untar(file, x) {
+  for (const name of (await run(TAR, ['-tf', file])).split(/\r?\n/).filter(Boolean)) {
+    if (/^[/\\]|^[a-z]:|[\\:]/i.test(name) || name.split('/').includes('..')) throw new Error(`an unsafe path in the archive: ${name}`);
+  }
+  fs.mkdirSync(x);
+  await run(TAR, ['-xf', file, '-C', x]);
+  noLinks(x);
+}
+function noLinks(dir) {
+  for (const rel of fs.readdirSync(dir, { recursive: true })) {
+    if (fs.lstatSync(path.join(dir, rel)).isSymbolicLink()) throw new Error(`a link in the archive: ${rel}`);
+  }
 }
 
-// macOS: the dmg's pkg expanded (its payload as files, no scripts run), the wanted bundles copied out with ditto
-async function fromDmg(dmg, wanted, dest, work) {
-  const mnt = path.join(work, 'mnt'), x = path.join(work, 'pkg');
+// macOS: the dmg's pkg expanded into x (its payload as files, no scripts run)
+async function fromDmg(dmg, x, work) {
+  const mnt = path.join(work, 'mnt');
   fs.mkdirSync(mnt);
   await run('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mnt, dmg]);
   try {
@@ -113,11 +90,22 @@ async function fromDmg(dmg, wanted, dest, work) {
     if (!pkg) throw new Error('no installer package in the disk image');
     await run('pkgutil', ['--expand-full', path.join(mnt, pkg), x]);
   } finally { await run('hdiutil', ['detach', mnt, '-force']).catch(() => {}); }
+}
+
+// The wanted bundles (<name>.vst3, wherever they sit in x, not inside another bundle), link-free, moved into dest
+function pick(x, wanted, dest) {
   const names = wanted.map((w) => `${w}.vst3`);
   for (const rel of fs.readdirSync(x, { recursive: true })) {
-    if (!names.includes(path.basename(rel)) || path.dirname(rel).includes('.vst3')) continue; // not inside another bundle
-    if (fs.lstatSync(path.join(x, rel)).isDirectory()) await run('ditto', [path.join(x, rel), path.join(dest, path.basename(rel))]);
+    if (!names.includes(path.basename(rel)) || path.dirname(rel).includes('.vst3') || !fs.lstatSync(path.join(x, rel)).isDirectory()) continue;
+    noLinks(path.join(x, rel));
+    fs.renameSync(path.join(x, rel), path.join(dest, path.basename(rel)));
   }
+}
+
+// a dmg left mounted (a quit or crash mid-install) would make the folder undeletable (EROFS)
+async function clean(work) {
+  if (process.platform === 'darwin') await run('hdiutil', ['detach', path.join(work, 'mnt'), '-force']).catch(() => {});
+  fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }); // Windows: a file a moment from closed (a cut download), antivirus
 }
 
 // Installs what's missing; returns { installed, skipped, failed } (names; failed: "name: why"). progress(text) as it goes.
@@ -125,32 +113,34 @@ async function fromDmg(dmg, wanted, dest, work) {
 async function install({ items = FREE_FX[process.platform] ?? [], target, existing, progress = () => {} } = {}) {
   if (!target) ({ target, existing } = vst3Dirs());
   const installed = [], skipped = [], failed = [];
-  const work = path.join(path.dirname(target), '.pf-fx-tmp'); // beside the VST3 folder: not scanned, and a rename away
-  fs.rmSync(work, { recursive: true, force: true });
+  let work;
   for (const item of items) {
     const missing = item.bundles.filter((b) => ![target, ...existing].some((d) => fs.existsSync(path.join(d, `${b}.vst3`))));
     if (!missing.length) { skipped.push(item.name); continue; }
-    const out = path.join(work, 'out');
     try {
+      // beside the real VST3 folder (a junction may put it on another drive): not scanned, and a rename away
+      fs.mkdirSync(target, { recursive: true });
+      work ??= path.join(path.dirname(fs.realpathSync(target)), '.pf-fx-tmp');
+      await clean(work);
+      const out = path.join(work, 'out'), x = path.join(work, 'x'), file = path.join(work, 'download');
       fs.mkdirSync(out, { recursive: true });
-      const file = path.join(work, 'download');
       await download(item, file, progress);
       progress(`Installing ${item.name}…`);
-      if (item.url.endsWith('.dmg')) await fromDmg(file, missing, out, work);
-      else unzip(file, missing, out);
+      if (item.url.endsWith('.dmg')) await fromDmg(file, x, work);
+      else await untar(file, x);
+      pick(x, missing, out);
       for (const b of missing) if (!fs.existsSync(path.join(out, `${b}.vst3`))) throw new Error(`${b} wasn't in the download`);
       // macOS checks quarantined code when it's loaded; a plain download isn't quarantined, but be sure
       if (process.platform === 'darwin') await run('xattr', ['-dr', 'com.apple.quarantine', out]).catch(() => {});
-      fs.mkdirSync(target, { recursive: true });
       for (const b of missing) fs.renameSync(path.join(out, `${b}.vst3`), path.join(target, `${b}.vst3`));
       installed.push(item.name);
     } catch (e) {
       failed.push(`${item.name}: ${e.message}`);
     } finally {
-      fs.rmSync(work, { recursive: true, force: true });
+      if (work) await clean(work).catch(() => {}); // the next item's clean says why, if it fails again
     }
   }
   return { installed, skipped, failed };
 }
 
-module.exports = { install, FREE_FX, unzip };
+module.exports = { install, FREE_FX };
