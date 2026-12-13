@@ -1333,7 +1333,8 @@ function showPins(msg) {
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
-      styleName(el('span', { textContent: m.name }), m.id, m.name), (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
+      styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+      el('span', { className: 'member-tags', textContent: [m.id === state.me && '(you)', m.admin && '👑', m.voice && '🔊'].filter(Boolean).join(' ') }));
     if (m.voice) li.title = `In 🔊 ${voiceTitle(m.voice)}`;
     li.className = 'tappable';
     li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
