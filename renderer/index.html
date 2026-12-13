@@ -191,6 +191,9 @@
         <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
           <input id="stereo" type="checkbox"><span>Stereo</span>
         </label>
+        <label class="lamp desktop-only" title="Low-latency jam audio (experimental): in Stereo, sends uncompressed sound straight to friends who turned it on too (~1.8 Mbps each way per friend). Needs a good wired connection.">
+          <input id="jam" type="checkbox" aria-label="Low-latency jam audio (experimental)"><span>Jam</span>
+        </label>
         <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
         <div class="tape fixed">Friends hear</div>
       </section>

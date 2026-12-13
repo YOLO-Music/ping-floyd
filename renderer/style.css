@@ -460,6 +460,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .lamp input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .lamp:has(input:checked) { background: var(--led-green); color: #06240f; box-shadow: 0 0 12px rgba(62, 207, 110, .4); }
 .lamp:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; }
+.lamp:has(input:disabled) { opacity: .4; }
 
 /* console tape: the label strip people write on with a marker; here it's also the device picker */
 .tape {

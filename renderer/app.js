@@ -2020,9 +2020,11 @@ function applyVolume(m) {
   const p = person(nameOf(m.peerId));
   const [muted, volume] = m.tile ? [p.shareMuted, p.shareVolume] : [p.muted, p.volume];
   const v = state.deafened || muted ? 0 : volume;
-  if (m.gain) m.gain.gain.value = v;
-  else { m.el.volume = v; m.el.muted = v === 0; }
+  const jam = !m.tile && rtc.jamGain(m.peerId, v); // their jam audio plays instead: don't hear them twice
+  if (m.gain) m.gain.gain.value = jam ? 0 : v;
+  else { m.el.volume = v; m.el.muted = jam || v === 0; }
 }
+rtc.onJam = (peerId) => state.media.forEach((m) => m.peerId === peerId && applyVolume(m));
 $('mute-btn').onclick = () => { state.muted = !state.muted; applyMicState(); };
 
 // iPhone: loudspeaker (on, the default) or earpiece. Replays friends' voices through the other path (see onRemoteStream).
@@ -2048,6 +2050,8 @@ async function swapMic(change) {
   }
 }
 $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
+const routeJam = () => state.outputId && rtc.jamCtx?.setSinkId(state.outputId).catch((e) => console.warn('setSinkId', e));
+$('jam').onchange = (e) => rtc.setJam(e.target.checked).then(routeJam, (err) => alert(`Jam audio failed: ${err.message}`));
 
 // ---------- mixer ----------
 // Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input
@@ -2395,6 +2399,8 @@ function renderMixer() {
   if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
+  $('jam').checked = rtc.jam;
+  $('jam').disabled = !rtc.stereo;
   renderNoise();
 }
 
@@ -2424,6 +2430,7 @@ $('master-mute').onclick = () => { state.muted = !state.muted; applyMicState(); 
 $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
   state.media.forEach(({ el }) => el && routeOutput(el));
+  routeJam();
 };
 
 // ---------- noise suppression

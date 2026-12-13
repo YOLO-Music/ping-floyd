@@ -187,7 +187,7 @@ const rtc = {
   },
 
   setMicOn(on) { this.micOn = on; this.applyMicOn(); },
-  applyMicOn() { this.mic?.getAudioTracks().forEach((t) => { t.enabled = this.micOn; }); },
+  applyMicOn() { this.mic?.getAudioTracks().forEach((t) => { t.enabled = this.micOn; }); this.jamTap(); }, // runs after every mix build too
 
   // Make our peer connections match the set of people in voice.
   syncPeers(voiceIds) {
@@ -209,6 +209,7 @@ const rtc = {
     peer.micSender = pc.addTrack(micTrack, this.mic);
     if (this.share) this.addShare(peer);
     if (this.camera) this.addCamera(peer);
+    if (this.jamOn()) this.jamChannel(peer);
 
     pc.onnegotiationneeded = async () => {
       try {
@@ -245,6 +246,7 @@ const rtc = {
 
   closePeer(id) {
     clearTimeout(this.peers.get(id)?.watchdog);
+    this.jamClose(this.peers.get(id));
     this.peers.get(id)?.pc.close();
     this.peers.delete(id);
     this.onPeerClosed(id);
@@ -513,5 +515,85 @@ Object.assign(rtc, {
     this.inputs[i].threshold = db;
     const param = this.mixParts[i]?.gate?.parameters.get('threshold');
     if (param) param.value = db;
+  },
+});
+
+// ---------- jam audio (desktop, music mode, experimental)
+// WebRTC audio can't go under ~40 ms one-way (NetEq's jitter buffer, history.md 2026-12-13). Jam audio sends the mix
+// as raw 16-bit stereo PCM, a packet per `jamFrames` frames (128 = 2.7 ms, ~1.6 Mbps), over an unordered data
+// channel that never retransmits (like UDP) on each call, and plays it with our own small jitter buffer
+// (jam-audio.js). Only between two people who both turned it on (each only sends to a friend it hears jam audio
+// from, plus a probe a second). Their WebRTC audio keeps flowing as the fallback; app.js mutes it while jam audio
+// arrives (applyVolume via jamGain). Playback has its own AudioContext so it can go to the chosen output (setSinkId).
+Object.assign(rtc, {
+  jam: false,
+  jamFrames: 128,
+  onJam: () => {}, // (peerId) jam audio from them started or stopped
+  jamOn() { return this.jam && this.stereo && !!this.mic; },
+
+  async setJam(on) {
+    this.jam = on;
+    if (on && !this.jamSend) {
+      const actx = this.audio();
+      this.jamCtx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+      await Promise.all([actx.audioWorklet.addModule('jam-audio.js'), this.jamCtx.audioWorklet.addModule('jam-audio.js')]);
+      this.jamIn = new GainNode(actx);
+      this.jamSend = new AudioWorkletNode(actx, 'jam-send', { numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit', processorOptions: { frames: this.jamFrames } });
+      this.jamIn.connect(this.jamSend);
+      this.jamSend.port.onmessage = ({ data }) => this.jamOut(data);
+      setInterval(() => this.peers.forEach((p) => p.jamLive && performance.now() - p.jamHeard > 300 && this.jamLost(p)), 250);
+    }
+    this.jamTap();
+    this.jamCtx?.resume();
+  },
+
+  // After each mix (re)build: the mix's faders feed the jam sender too (the one tap into the mixer)
+  jamTap() {
+    if (!this.jamSend) return;
+    this.mixParts.forEach((p) => p.gain.connect(this.jamIn));
+    this.jamIn.gain.value = this.micOn ? 1 : 0; // a lone input goes quiet with its track; a mix's faders don't
+    this.jamSend.port.postMessage(this.jamOn());
+    if (this.jamOn()) this.peers.forEach((p) => this.jamChannel(p));
+    else this.peers.forEach((p) => p.jamLive && this.jamLost(p));
+  },
+
+  // negotiated: both ends make the same channel, no in-band handshake. Adding it renegotiates once (the data section).
+  jamChannel(peer) {
+    peer.jamDc ??= Object.assign(peer.pc.createDataChannel('jam', { negotiated: true, id: 7, ordered: false, maxRetransmits: 0 }),
+      { binaryType: 'arraybuffer', onmessage: ({ data }) => this.jamHear(peer, data) });
+  },
+
+  jamOut(packet) {
+    const now = performance.now(), probe = new Uint32Array(packet, 0, 1)[0] % 375 === 0;
+    for (const p of this.peers.values()) {
+      // a backlog means the path can't carry it: drop, as a network would, rather than queue delay
+      if (p.jamDc?.readyState === 'open' && (now - p.jamHeard < 1000 || probe) && p.jamDc.bufferedAmount < 16384) p.jamDc.send(packet);
+    }
+  },
+
+  jamHear(peer, packet) {
+    if (!this.jamOn() || this.peers.get(peer.id) !== peer) return;
+    peer.jamHeard = performance.now();
+    if (!peer.jamPlay) {
+      peer.jamPlay = new AudioWorkletNode(this.jamCtx, 'jam-play', { numberOfInputs: 0, outputChannelCount: [2] });
+      peer.jamPlay.port.onmessage = ({ data }) => { peer.jamStats = data; };
+      peer.jamPlay.connect(peer.jamVol = new GainNode(this.jamCtx)).connect(this.jamCtx.destination);
+    }
+    peer.jamPlay.port.postMessage(packet, [packet]);
+    if (!peer.jamLive) { peer.jamLive = true; this.onJam(peer.id); }
+  },
+
+  jamLost(peer) { peer.jamLive = false; this.onJam(peer.id); },
+
+  // app.js: what you hear of them. True while their jam audio plays (so their WebRTC audio should be muted).
+  jamGain(peerId, volume) {
+    const p = this.peers.get(peerId);
+    if (p?.jamVol) p.jamVol.gain.value = volume;
+    return !!p?.jamLive;
+  },
+
+  jamClose(peer) {
+    peer?.jamPlay?.port.postMessage('stop');
+    peer?.jamVol?.disconnect();
   },
 });

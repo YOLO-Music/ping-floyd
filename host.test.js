@@ -291,6 +291,39 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });
 
+test('jam-audio worklets: packets in order, loss repeats the last packet fading, an underrun grows the buffer', () => {
+  const P = {};
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-audio.js'), 'utf8'), {
+    AudioWorkletProcessor: class { constructor() { this.port = { postMessage: () => {} }; } },
+    registerProcessor: (name, cls) => { P[name] = cls; },
+    Int16Array, Uint32Array, ArrayBuffer,
+  });
+  const send = new P['jam-send']({ processorOptions: { frames: 128 } });
+  const packets = [];
+  send.port.postMessage = (buf) => packets.push(buf);
+  send.process([[new Float32Array(128).fill(0.5), new Float32Array(128).fill(2)]]); // off: nothing sent
+  send.port.onmessage({ data: true });
+  for (let i = 0; i < 6; i++) send.process([[new Float32Array(128).fill(i / 10), new Float32Array(128).fill(2)]]);
+  assert.deepEqual(packets.map((b) => new Uint32Array(b, 0, 1)[0]), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual([...new Int16Array(packets[1], 4, 2)], [3277, 32767]); // left 0.1, right clipped
+
+  const play = new P['jam-play']();
+  const quantum = () => { const out = [new Float32Array(128), new Float32Array(128)]; play.process([], [out]); return Math.round(out[0][9] * 32767); };
+  const hear = (n) => play.port.onmessage({ data: packets[n] });
+  hear(0);
+  assert.equal(quantum(), 0); // one packet: waits for two
+  hear(1); hear(3); // 2 is lost
+  assert.deepEqual([quantum(), quantum(), quantum(), quantum()], [0, 3277, 1638, 9830]); // 0, 1, 1 again at half, 3
+  assert.equal(play.stats.lost, 1);
+  assert.equal(quantum(), 0); // ran dry
+  assert.equal(play.stats.underruns, 1);
+  assert.equal(play.target, 384);
+  hear(4); hear(5);
+  assert.equal(quantum(), 0); // two packets aren't enough any more
+  hear(2); // too late: its turn passed
+  assert.equal(play.stats.late, 1);
+});
+
 test('message ids, reactions, replies, edits, deletes and pins; kept across a restart', async () => {
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   // an old message without an id: nothing can be done to it
