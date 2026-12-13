@@ -1683,8 +1683,10 @@ function showPerson() {
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   const ms = state.latency.get(m.id);
   $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
-  // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter
-  $('person-tip').hidden = !(ms > 50);
+  // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
+  // The graph's 2-min average, not the last sample: a LAN reads ~40-55, and a tip blinking every 2 s moved the buttons under it.
+  const log = state.latencyLog.get(m.id) ?? [];
+  $('person-tip').hidden = !(log.reduce((a, s) => a + s.ms, 0) / log.length > 50);
   drawGraph();
   if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);
   $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;

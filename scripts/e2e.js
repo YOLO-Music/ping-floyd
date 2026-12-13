@@ -238,7 +238,8 @@ if (require.main !== module) return;
       const g = { shown: !$('person-graph').hidden, points: $('person-line').getAttribute('points').split(' ').length, summary: $('person-graph-text').textContent };
       svg.dispatchEvent(new PointerEvent('pointermove', { clientX: r.right - 1, clientY: r.top + 10 })); g.hover = $('person-graph-text').textContent;
       svg.dispatchEvent(new PointerEvent('pointerleave')); g.back = $('person-graph-text').textContent === g.summary;
-      state.latency.set(personId, 80); showPerson(); g.tip = !$('person-tip').hidden; state.latency.set(personId, 40); showPerson(); g.noTip = $('person-tip').hidden;
+      const real = state.latencyLog.get(personId), fake = (...ms) => { state.latencyLog.set(personId, ms.map((v) => ({ t: Date.now(), ms: v }))); showPerson(); };
+      fake(80); g.tip = !$('person-tip').hidden; fake(40, 40, 56); g.noTip = $('person-tip').hidden; state.latencyLog.set(personId, real);
       $('person-dialog').close(); return g`);
     check('latency graph in the person dialog, value under the pointer; the jam tip past 50 ms', graph.shown && graph.points >= 2 && /^Last 2 min: low \d+/.test(graph.summary) && /^\d+ ms, \d+ s ago$/.test(graph.hover) && graph.back && graph.tip && graph.noTip, JSON.stringify(graph));
 
