@@ -73,6 +73,7 @@ const fake = http.createServer(async (req, res) => {
   const proc = launch(9431);
   try {
     const A = await page(9431);
+    await sleep(1000); // page() can connect before the scripts ran (a cold start failed on "tone3000 is not defined")
     check('window.tone3000 exists in the desktop app, signed out', await A(`return typeof tone3000?.pick === 'function' && !tone3000.signedIn()`));
 
     const splash = await A(`window.t3k = tone3000.pick().then((v) => ({ v }), (e) => ({ e: e.message }));
