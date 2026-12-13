@@ -2497,7 +2497,7 @@ function renderNoise() {
       type.value = input.type ?? 'voice';
       type.onchange = () => changeInputs(() => {
         if (type.value === 'guitar') Object.assign(input, { type: 'guitar', channel: input.channel ?? 0, key: input.key ?? crypto.randomUUID() });
-        else { delete input.type; input.gain = Math.min(input.gain, 2); } // keeps its key: back to Guitar finds its tone; a voice fader stops at +6 dB
+        else { delete input.type; Object.assign(input, { gain: Math.min(input.gain, 2), channel: null }); } // keeps its key: back to Guitar finds its tone; a voice fader stops at +6 dB; a voice's channel pick is opt-in
       });
       head.push(type);
     }
