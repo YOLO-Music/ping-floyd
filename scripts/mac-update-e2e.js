@@ -139,6 +139,7 @@ async function updateOnce(feed, data, spoil) {
     console.log(log);
     check('rolled back: the bundle is the old one, signature intact', plistVersion() === old && ok('codesign', ['--verify', '--deep', '--strict', APP]));
     check('rolled back: the log says so', /rolled back/.test(log));
+    check('rolled back: the version is recorded (no retry loop)', fs.readFileSync(path.join(data2, 'pf-update.failed'), 'utf8').trim() === next);
     check('rolled back: the bad copy is gone', !fs.existsSync(STAGED) && !fs.existsSync(path.join(apps, '.pf-update', 'old.app')));
   } catch (e) {
     check('no errors', false, e.stack);

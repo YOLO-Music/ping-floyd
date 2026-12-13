@@ -148,21 +148,27 @@ const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.ur
 const FEED = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.PF_UPDATE_FEED ?? '') ? process.env.PF_UPDATE_FEED : UPDATES; // tests only: a local feed
 const MAC_APP = path.resolve(process.execPath, '../../..'); // <name>.app/Contents/MacOS/<name>
 const macWork = () => path.join(app.getPath('userData'), 'update');
+const macFailed = () => path.join(app.getPath('userData'), 'pf-update.failed'); // the version whose swap rolled back
 let macBusy = false, macRestart = false;
 async function checkForUpdates() {
   if (!app.isPackaged) return;
   if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
   // net.fetch: the system proxy, like everything else (Node's fetch ignores it); it follows the redirects
   const feed = macUpdate.parseFeed(await (await net.fetch(`${FEED}/latest-mac.yml`)).text(), process.arch);
+  if (!feed) return;
+  if (!macUpdate.newer(feed.version, app.getVersion())) return void macUpdate.clean(macWork(), MAC_APP).catch(() => {}); // leftovers
   // a failed update stays a Download button until the next launch (no 130 MB retry every 30 min)
-  if (!feed || !macUpdate.newer(feed.version, app.getVersion()) || macBusy || update.next === feed.version) return;
+  if (macBusy || update.next === feed.version) return;
   const url = `${FEED}/${feed.url}`;
-  const reason = macUpdate.whyNot(MAC_APP);
+  let failed = '';
+  try { failed = fs.readFileSync(macFailed(), 'utf8').trim(); } catch {} // none
+  // the swap of this version failed and rolled back: don't download and fail again on every quit
+  const reason = failed === feed.version ? 'It didn\'t install in the app last time.' : macUpdate.whyNot(MAC_APP);
   if (reason) return setUpdate({ state: 'available', next: feed.version, url, reason });
   macBusy = true;
   setUpdate({ state: 'downloading', next: feed.version, percent: 0, url: undefined, reason: undefined });
   try {
-    await macUpdate.prepare({ fetch: (u) => net.fetch(u), url, feed, work: macWork(), app: MAC_APP, progress: (percent) => setUpdate({ percent }) });
+    await macUpdate.prepare({ fetch: (u, o) => net.fetch(u, o), url, feed, work: macWork(), app: MAC_APP, progress: (percent) => setUpdate({ percent }) });
     setUpdate({ state: 'ready' });
   } catch (e) {
     console.warn('mac update', e.message);
@@ -217,7 +223,7 @@ app.on('will-quit', () => {
   if (process.platform === 'darwin' && update.state === 'ready') {
     try {
       macUpdate.install(MAC_APP, macRestart ? process.argv.slice(1).filter((a) => !a.startsWith('-psn_')) : null,
-        path.join(app.getPath('userData'), 'pf-update.log'));
+        path.join(app.getPath('userData'), 'pf-update.log'), update.next, macFailed());
     } catch (e) { console.warn('mac update', e.message); }
   }
 });

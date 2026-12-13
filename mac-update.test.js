@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const mac = require('./mac-update');
 
 // v0.2.34's latest-mac.yml, as released
@@ -79,15 +79,64 @@ test('download: redirects, size and sha512 checked; prepare cleans up', async (t
   assert.ok(!fs.existsSync(work) && !fs.existsSync(mac.paths(app).dir) && fs.existsSync(app));
 });
 
-// The swap's rollback: a staged app that fails codesign (here a plain folder) puts the old one back
-test('swap: a bad staged app is rolled back', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('download: a stalled server is given up on', async (t) => {
+  const server = http.createServer((req, res) => { res.writeHead(200); res.write(Buffer.alloc(1000)); }); // never ends
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await assert.rejects(mac.download(fetch, `http://127.0.0.1:${server.address().port}/x.dmg`, path.join(dir, 'f'),
+    { size: 5000, sha512: 'x' }, () => {}, 300), /stalled/);
+});
+
+// The swap script with fake codesign and open (first in PATH): runs on Linux and macOS CI
+test('swap: waits, installs, keeps a good install, rolls back', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-swap-'));
-  const app = path.join(dir, 'Ping Floyd.app'), { next, old } = mac.paths(app);
-  fs.mkdirSync(app); fs.writeFileSync(path.join(app, 'which'), 'old');
-  fs.mkdirSync(next, { recursive: true }); fs.writeFileSync(path.join(next, 'which'), 'new');
-  // pid 2^22+1 doesn't exist: no wait; relaunch 0
-  assert.throws(() => execFileSync('/bin/sh', ['-c', mac.SWAP, 'pf-update', '4194305', app, next, old, '0'], { stdio: 'pipe' }));
-  assert.strictEqual(fs.readFileSync(path.join(app, 'which'), 'utf8'), 'old');
-  assert.ok(!fs.existsSync(old));
+  const bin = path.join(dir, 'bin'), opened = path.join(dir, 'opened'), failed = path.join(dir, 'failed');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'codesign'), '#!/bin/sh\n[ -n "$FAKE_RM" ] && rm -rf "$FAKE_RM"\nexit ${FAKE_CODESIGN:-0}\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'open'), `#!/bin/sh\necho "$@" >> "${opened}"\nexit \${FAKE_OPEN:-0}\n`, { mode: 0o755 });
+  const app = path.join(dir, 'Apps', 'Ping Floyd.app'), { next, old } = mac.paths(app);
+  const which = () => fs.readFileSync(path.join(app, 'which'), 'utf8');
+  const setup = () => {
+    for (const f of [path.dirname(app), opened, failed]) fs.rmSync(f, { recursive: true, force: true });
+    fs.mkdirSync(app, { recursive: true }); fs.writeFileSync(path.join(app, 'which'), 'old');
+    fs.mkdirSync(next, { recursive: true }); fs.writeFileSync(path.join(next, 'which'), 'new');
+  };
+  // pid: a sleep that isn't our child (a zombie child of ours would pass kill -0 forever: execFileSync blocks reaping)
+  const swap = (env = {}, pid = '4194305') => {
+    const r = spawnSync('/bin/sh', ['-c', mac.SWAP, 'pf-update', pid, app, next, old, '1', '9.9.9', failed, '--mute-audio'],
+      { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } });
+    return { code: r.status, log: r.stdout + r.stderr };
+  };
+
+  setup();
+  const pid = execFileSync('/bin/sh', ['-c', 'sleep 1 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).trim();
+  const t0 = Date.now();
+  let r = swap({}, pid);
+  assert.ok(Date.now() - t0 > 600, 'waited for the pid to exit');
+  assert.strictEqual(r.code, 0, r.log);
+  assert.strictEqual(which(), 'new');
+  assert.ok(!fs.existsSync(path.join(path.dirname(app), '.pf-update')), 'old copy and staging folder gone');
+  assert.strictEqual(fs.readFileSync(opened, 'utf8').trim(), `${app} --args --mute-audio`);
+  assert.ok(!fs.existsSync(failed));
+
+  setup(); // open fails: the new app stays
+  r = swap({ FAKE_OPEN: '1' });
+  assert.strictEqual(r.code, 0, r.log);
+  assert.strictEqual(which(), 'new');
+
+  setup(); // the new app fails its signature: the old one is back, the version recorded, the old one relaunched
+  r = swap({ FAKE_CODESIGN: '1' });
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(which(), 'old');
+  assert.match(r.log, /rolled back/);
+  assert.strictEqual(fs.readFileSync(failed, 'utf8').trim(), '9.9.9');
+  assert.strictEqual(fs.readFileSync(opened, 'utf8').trim(), `${app} --args --mute-audio`);
+
+  setup(); // the rollback itself fails (the old copy vanished): says where it was
+  r = swap({ FAKE_CODESIGN: '1', FAKE_RM: old });
+  assert.strictEqual(r.code, 1);
+  assert.match(r.log, new RegExp(`rollback failed: the old app is at ${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   fs.rmSync(dir, { recursive: true });
 });

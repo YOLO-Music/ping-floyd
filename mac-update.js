@@ -47,21 +47,31 @@ const paths = (app) => {
 const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000 },
   (e, out, err) => (e ? reject(new Error(`${path.basename(cmd)}: ${(err || e.message).trim()}`)) : resolve(out))));
 
-// To file, refused past size bytes; then the size and sha512 must match. progress(percent).
-async function download(fetchFn, url, file, { size, sha512 }, progress = () => {}) {
-  const res = await fetchFn(url);
-  if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
+// To file, refused past size bytes; then the size and sha512 must match. progress(percent). A download with nothing
+// new for idleMs is abandoned (else a stalled connection showed "Downloading…" until the next launch).
+async function download(fetchFn, url, file, { size, sha512 }, progress = () => {}, idleMs = 60000) {
+  const ctl = new AbortController();
+  let timer;
+  const idle = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), idleMs); };
   const hash = crypto.createHash('sha512');
   let got = 0, shown = -1;
-  await pipeline(res.body, async function* count(chunks) {
-    for await (const c of chunks) {
-      if ((got += c.length) > size) throw new Error('the download is bigger than expected');
-      hash.update(c);
-      const pct = Math.floor((got / size) * 100);
-      if (pct !== shown) progress(shown = pct);
-      yield c;
-    }
-  }, fs.createWriteStream(file));
+  idle();
+  try {
+    const res = await fetchFn(url, { signal: ctl.signal });
+    if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
+    await pipeline(res.body, async function* count(chunks) {
+      for await (const c of chunks) {
+        idle();
+        if ((got += c.length) > size) throw new Error('the download is bigger than expected');
+        hash.update(c);
+        const pct = Math.floor((got / size) * 100);
+        if (pct !== shown) progress(shown = pct);
+        yield c;
+      }
+    }, fs.createWriteStream(file));
+  } catch (e) {
+    throw ctl.signal.aborted ? new Error('the download stalled') : e;
+  } finally { clearTimeout(timer); }
   if (got !== size) throw new Error('the download is smaller than expected');
   if (hash.digest('base64') !== sha512) throw new Error('the download doesn\'t match its checksum');
 }
@@ -106,27 +116,33 @@ async function prepare({ fetch: fetchFn, url, feed, work, app, progress }) {
   await clean(work); // the dmg and mount: only the staged app stays
 }
 
-// $1 our pid, $2 the app, $3 the staged app, $4 where the old one goes, $5 1 = relaunch, then the relaunch's arguments.
-// A folder in the way of a rename is never moved into ([ ! -e ]); any failure puts the old bundle back.
-const SWAP = `pid=$1 app=$2 new=$3 old=$4 again=$5; shift 5
+// $1 our pid, $2 the app, $3 the staged app, $4 where the old one goes, $5 1 = relaunch, $6 the new version, $7 the file
+// that records a failed version (main then offers the dmg instead of looping), then the relaunch's arguments.
+// A folder in the way of a rename is never moved into ([ ! -e ]); any failure puts the old bundle back. Once it starts
+// moving bundles, signals are ignored: killed between the renames would leave no app.
+const SWAP = `pid=$1 app=$2 new=$3 old=$4 again=$5 version=$6 failed=$7; shift 7
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+trap '' HUP INT TERM
 echo "$(date) installing $new"
 rm -rf "$old"
 if [ ! -e "$old" ] && mv "$app" "$old"; then
-  if [ ! -e "$app" ] && mv "$new" "$app" && codesign --verify --deep --strict "$app" && { [ "$again" = 0 ] || open "$app" --args "$@"; }; then
-    rm -rf "$old"; rmdir "\${old%/*}" 2>/dev/null; echo "$(date) installed"; exit 0
+  if [ ! -e "$app" ] && mv "$new" "$app" && codesign --verify --deep --strict "$app"; then
+    rm -rf "$old"; rmdir "\${old%/*}" 2>/dev/null; echo "$(date) installed"
+    [ "$again" = 0 ] || open "$app" --args "$@"
+    exit 0
   fi
   echo "$(date) failed: rolling back"
-  rm -rf "$app" && mv "$old" "$app" && echo "$(date) rolled back"
+  { rm -rf "$app" && mv "$old" "$app" && echo "$(date) rolled back"; } || echo "$(date) rollback failed: the old app is at $old"
 fi
+echo "$version" > "$failed"
 [ "$again" = 0 ] || open "$app" --args "$@"
 exit 1`;
 
 // Called as we quit with an update staged. args: relaunch with these (Restart to update), or null (a plain quit).
-function install(app, args, log) {
+function install(app, args, log, version, failed) {
   const { next, old } = paths(app);
   const out = fs.openSync(log, 'a');
-  spawn('/bin/sh', ['-c', SWAP, 'pf-update', String(process.pid), app, next, old, args ? '1' : '0', ...(args ?? [])],
+  spawn('/bin/sh', ['-c', SWAP, 'pf-update', String(process.pid), app, next, old, args ? '1' : '0', version, failed, ...(args ?? [])],
     { detached: true, stdio: ['ignore', out, out] }).unref();
   fs.closeSync(out);
 }
