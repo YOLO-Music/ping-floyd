@@ -256,6 +256,7 @@ function handle(msg) {
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       gotProfiles(msg.profiles);
       state.board = msg.board ?? []; // the soundboard
+      gotJams(msg.jams ?? [], msg.jamKey); // the jam room (jam.js)
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
       renderVoiceChannels();
       { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster
@@ -319,6 +320,12 @@ function handle(msg) {
       return renderBoard();
     case 'sound':
       return gotSound(msg);
+    case 'jams': // the jam room (jam.js)
+      return gotJams(msg.jams);
+    case 'jamSong':
+      return gotJamSong(msg);
+    case 'jamTicket':
+      return gotJamTicket(msg);
     case 'voiceChannels':
       state.voiceChannels = msg.voiceChannels;
       if (state.voice && !msg.voiceChannels.includes(state.voice)) { // ours was deleted: the room has us out of voice

@@ -207,3 +207,90 @@ const searchQuery = (q) => { const s = String(q ?? '').trim().slice(0, 100); ret
 const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts }); // no picture: results stay small
 
 Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit });
+
+// ---------- jam room (renderer/jam.js): songs anyone adds takes to, each on their own time. Both servers keep the songs
+// (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_blobs; host.js:
+// files in a jam folder). These helpers decide every change; the servers only store what they return.
+// A song: { id, name, bpm, by, ts, changed, next, backing?, tracks: [track] };
+// a track: { id, blob, label, by, offset (s), dur (s), gain, muted, size, ts }. by: a member name (fine among friends).
+// ROOM_MAX: the free plan has 5 GB of Durable Object storage for the whole account; MEMBER_MAX: per name, per room.
+const JAM = { FILE_MAX: 20 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 50 * 2 ** 20, TRACKS: 24, SONGS: 20, CHUNK: 2 ** 20, TICKET_MS: 5 * 60000 };
+const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
+const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
+const bpmOf = (v) => (typeof v === 'number' && v >= 30 && v <= 300 ? Math.round(v) : undefined);
+const partsOf = (song) => [song.backing, ...song.tracks].filter(Boolean);
+// bytes stored in the room: what the 500 MB cap counts
+const jamUsed = (songs, by) => songs.reduce((n, s) => n + partsOf(s).reduce((m, t) => m + (by === undefined || t.by === by ? t.size ?? 0 : 0), 0), 0);
+// The room's and the member's budgets for size more bytes: an error, or null
+function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX } = {}) {
+  if (jamUsed(songs) + size > roomMax) return `Room storage is full (${MB(roomMax)}): delete a song or some takes first.`;
+  if (jamUsed(songs, me.name) + size > memberMax) return `You have ${MB(memberMax)} of recordings in this room: delete some of yours first.`;
+  return null;
+}
+// welcome.jams and { t: 'jams' }: the list, without the tracks
+const jamList = (songs) => songs.map(({ id, name, bpm, by, ts, changed, tracks }) => ({ id, name, bpm, by, ts, changed, trackCount: tracks.length }));
+// { t: 'jam', do, song?, ... } by member me on the room's songs (caps: { roomMax, memberMax }, tests make them small): { song } (new or changed), { removed: id }, either with
+// freed: [blob ids to delete], { upload } (an upload may go ahead: the server hands out a ticket for it) or { error }.
+function jamChange(songs, msg, me, { now = Date.now(), ...caps } = {}) {
+  if (msg.do === 'new') {
+    if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
+    return { song: { id: crypto.randomUUID(), name: plain(msg.name, 40) || 'New song', bpm: bpmOf(msg.bpm) ?? 120, by: me.name, ts: now, changed: now, next: 1, tracks: [] } };
+  }
+  const song = songs.find((s) => s.id === msg.song);
+  if (!song) return { error: 'That song is gone.' };
+  const part = partsOf(song).find((t) => t.id === msg.track);
+  const mayDelete = (who) => who === me.name || me.admin;
+  switch (msg.do) {
+    case 'edit': {
+      const name = msg.name === undefined ? song.name : plain(msg.name, 40);
+      const bpm = msg.bpm === undefined ? song.bpm : bpmOf(msg.bpm);
+      if (!name) return { error: 'A song needs a name.' };
+      if (!bpm) return { error: 'BPM goes from 30 to 300.' };
+      return { song: { ...song, name, bpm, changed: now } };
+    }
+    case 'track': {
+      if (!part) return { error: 'That take is gone.' };
+      const label = msg.label === undefined ? part.label : plain(msg.label, 40) || part.label;
+      const t = { ...part, label, offset: jamNum(msg.offset, -30, 3600) ?? part.offset, gain: jamNum(msg.gain, 0, 2) ?? part.gain,
+        muted: typeof msg.muted === 'boolean' ? msg.muted : part.muted };
+      return { song: { ...song, changed: now, ...(part === song.backing ? { backing: t } : { tracks: song.tracks.map((x) => (x === part ? t : x)) }) } };
+    }
+    case 'deltrack': {
+      if (!part) return { error: 'That take is gone.' };
+      if (!mayDelete(part.by)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
+      const { backing, ...rest } = song;
+      return { song: { ...(part === backing ? rest : song), tracks: song.tracks.filter((t) => t !== part), changed: now }, freed: [part.blob] };
+    }
+    case 'delsong':
+      if (!mayDelete(song.by)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
+      return { removed: song.id, freed: partsOf(song).map((t) => t.blob) };
+    case 'upload': {
+      const backing = msg.kind === 'backing';
+      if (!backing && msg.kind !== 'take') return { error: 'Unknown upload.' };
+      if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > JAM.FILE_MAX) return { error: `A file can be up to ${MB(JAM.FILE_MAX)}.` };
+      if (!backing && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} takes. Delete one first.` };
+      const full = jamRoom(songs, msg.size, me, caps);
+      if (full) return { error: full };
+      return { upload: { song: song.id, kind: msg.kind, size: msg.size, label: plain(msg.label, 40) || (backing ? 'Backing track' : 'Take'),
+        offset: jamNum(msg.offset, -30, 3600) ?? 0, dur: jamNum(msg.dur, 0, 3600) ?? 0 } };
+    }
+  }
+  return { error: 'Unknown jam change.' };
+}
+// The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with its new take or backing (freed:
+// the backing it replaced), or { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
+function jamAdd(songs, upload, blob, me, { now = Date.now(), ...caps } = {}) {
+  const song = songs.find((s) => s.id === upload.song);
+  if (!song) return { error: 'That song is gone.' };
+  if (upload.kind === 'take' && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} takes. Delete one first.` };
+  const full = jamRoom(songs, upload.size, me, caps);
+  if (full) return { error: full };
+  const { label, offset, dur, size } = upload;
+  const t = { id: song.next, blob, label, by: me.name, offset, dur, gain: 1, muted: false, size, ts: now };
+  const next = { ...song, next: song.next + 1, changed: now };
+  if (upload.kind === 'take') return { song: { ...next, tracks: [...song.tracks, t] } };
+  return { song: { ...next, backing: { ...t, offset: 0 } }, freed: song.backing ? [song.backing.blob] : [] };
+}
+LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
+LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
+Object.assign(module.exports, { JAM, jamUsed, jamList, jamChange, jamAdd });
