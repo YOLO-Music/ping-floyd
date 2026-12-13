@@ -78,6 +78,26 @@ test('first join sets the password; members, signaling, chat history, roster on 
   a.ws.close(); c.ws.close();
 });
 
+test('a picture preview is kept with its message (valid JPEG data: URLs only), on the newest 20 per channel', async () => {
+  const a = client('pics');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const jpeg = 'data:image/jpeg;base64,/9j/4AAQ';
+  a.send({ t: 'chat', channel: 'general', text: 'bad', image: 'data:text/html;base64,PHA+', w: 5, h: 5 });
+  assert.equal((await a.next('chat')).msg.image, undefined);
+  a.send({ t: 'chat', channel: 'general', text: 'huge', image: jpeg + 'A'.repeat(100000) });
+  assert.equal((await a.next('chat')).msg.image, undefined);
+  for (let i = 0; i < 21; i++) a.send({ t: 'chat', channel: 'general', text: `pic ${i}`, image: jpeg, w: 9999, h: 3 });
+  let last;
+  for (let i = 0; i < 21; i++) last = (await a.next('chat')).msg;
+  assert.deepEqual([last.image, last.w, last.h], [jpeg, 800, 3]);
+  const b = client('pics');
+  await b.join('bob', 'pw');
+  const pics = (await b.next('welcome')).history.general.filter((m) => m.text.startsWith('pic '));
+  assert.deepEqual(pics.map((m) => !!m.image), [false, ...Array(20).fill(true)]); // the oldest lost its preview, kept its text
+  a.ws.close(); b.ws.close();
+});
+
 test('rooms are separate', async () => {
   const a = client('one');
   await a.join('alice', 'pw1');

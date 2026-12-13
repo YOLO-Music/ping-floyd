@@ -55,6 +55,11 @@ test('join, password, signaling relay, chat history', async () => {
   a.send({ t: 'chat', channel: 'general', text: 'hello' });
   a.send({ t: 'chat', channel: 'nope', text: 'dropped' });
   assert.equal((await b.next('chat')).msg.text, 'hello');
+  // a picture preview: only a JPEG data: URL is kept
+  a.send({ t: 'chat', channel: 'random', text: 'pic', image: 'data:image/jpeg;base64,/9j/', w: 10, h: 20 });
+  a.send({ t: 'chat', channel: 'random', text: 'bad', image: 'javascript:alert(1)' });
+  assert.deepEqual([(await b.next('chat')).msg].map((m) => [m.image, m.w, m.h]), [['data:image/jpeg;base64,/9j/', 10, 20]]);
+  assert.equal((await b.next('chat')).msg.image, undefined);
 
   a.ws.close(); b.ws.close();
   await host.close();
@@ -66,7 +71,7 @@ test('join, password, signaling relay, chat history', async () => {
   await c.join('carol', 'pw');
   const wc = await c.next('welcome');
   assert.deepEqual(wc.history.general.map((m) => m.text), ['hello']);
-  assert.deepEqual(wc.history.random, []);
+  assert.deepEqual(wc.history.random.map((m) => m.text), ['pic', 'bad']);
   c.ws.close();
   await host.close();
 });
