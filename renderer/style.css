@@ -347,7 +347,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .sb-tabs button { flex: 1; background: none; color: var(--muted); padding: 7px 12px; border-radius: 8px; font-size: 14px; font-weight: 600; }
 .sb-tabs button[aria-selected="true"] { background: #404249; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.35); }
 .sb-view { display: flex; flex-direction: column; height: min(360px, 52dvh); }
-.sound-grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); grid-auto-rows: 64px; gap: 8px; overflow-y: auto; padding: 2px; align-content: start; }
+.sound-grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); grid-auto-rows: 64px; gap: 8px; overflow-y: auto; padding: 8px; align-content: start; } /* room for Edit's × (6 px out) inside the scroll box */
 .sound { position: relative; min-width: 0; }
 .sound-play { --c: var(--accent); width: 100%; height: 100%; padding: 6px 10px; border-radius: 12px; font-size: 14px; font-weight: 600; line-height: 1.25;
   color: var(--text); background: color-mix(in srgb, var(--c) 22%, var(--bg-2)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
