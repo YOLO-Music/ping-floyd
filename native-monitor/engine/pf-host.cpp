@@ -17,11 +17,11 @@
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
 //   in?, length?}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
-//   mute?, solo?, stereo?}; jam.arm {file: .wav | .flac, dry?: file} (file null: disarm); jam.record {on}; jam.tempo {bpm?:
+//   mute?, solo?, stereo?}; jam.arm {file: .wav | .flac, dry?: file, adjust?: ±48000 samples of extra compensation} (new files only; file null: disarm); jam.record {on}; jam.tempo {bpm?:
 //   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo); events
-//   "jam" (4x a second) and "take.done" {file, start, offset, length, latencySamples, dropped, underruns, passes: [{in, start,
-//   length}], dry?: {...}}: the take as clips, placed by the round trip (and the plug-ins', for the processed take); one pass
-//   per loop pass (the top-level clip is the last full one). The metronome's click is on the monitor outputs only.
+//   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}], dry?: {file,
+//   latencySamples, passes}}: the take as clips (one, or one per loop pass), placed by the round trip (and the plug-ins', for
+//   the processed take). The metronome's click is on the monitor outputs only.
 // pf-host --scan [--skip <file>]...: lists the VST3 effects in the standard folders as JSON lines on stdout
 //   ({"scanning": file}, then {"plugin": {...}} per effect, then {"done": true}) and quits. main.js runs it as its own
 //   process with a timeout, so a plug-in that crashes or hangs while scanned never takes down the engine or the call.
@@ -138,7 +138,8 @@ public:
             tick[i] = (float) (0.6 * e * std::cos (1000 * w));
         }
         startThread (Thread::Priority::high);
-        writerThread.startThread();
+        // shortcut: the take's disk writes share one high-priority thread; a polling writer with its own FIFO if dropouts show while recording
+        writerThread.startThread (Thread::Priority::high);
     }
     ~Jam() override { stopThread (2000); }
 
@@ -150,16 +151,20 @@ public:
         const ScopedLock a (audioLock);
         std::swap (tracks, t);
         playing = false;
-        resetAt (playhead);
+        resetAt (countLeft > 0 ? countTo : playhead.load()); // during a count-in: the record point, not a pre-roll position
         return t;
     }
     void seek (int64 pos) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); resetAt (pos); }
-    void setLoop (int64 start, int64 end) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); loopStart = start; loopEnd = end; resetAt (playhead); }
+    void setLoop (int64 start, int64 end) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); loopStart = start; loopEnd = end; resetAt (countLeft > 0 ? countTo : playhead.load()); }
     void play() { if (playing) return; cue(); playing = true; }
-    String arm (const File& file, const File& dry, int dryChannels)
+    // adjust: signed samples added to the latency compensation (converters the driver doesn't count)
+    String arm (const File& file, const File& dry, int dryChannels, int adjust)
     {
         if (recording) return "recording";
         disarm();
+        if (dry == file) return "the dry take needs its own file";
+        for (auto& f : { file, recPath (file), dry, recPath (dry) })
+            if (f != File() && f.exists()) return f.getFullPathName() + " already exists"; // never overwrite (or later delete) someone's file
         take = writer (file, 2);
         if (take == nullptr) return "can't write " + file.getFullPathName() + " (.wav: 32-bit float, .flac: 24-bit)";
         takeFile = file;
@@ -169,13 +174,14 @@ public:
             if (dryTake == nullptr) { disarm(); return "can't write " + dry.getFullPathName(); }
             dryFile = dry;
         }
+        armAdjust = adjust;
         return {};
     }
     void disarm()
     {
         if (recording) return;
         take = nullptr; dryTake = nullptr;
-        takeFile.deleteFile(); dryFile.deleteFile(); // armed, never recorded: empty files
+        for (auto& f : { takeFile, dryFile }) if (f != File()) recPath (f).deleteFile(); // armed, never recorded: the empty files we made
         takeFile = dryFile = File();
     }
     // Starts recording now (and playing, from the playhead, if stopped). latency: what the take's input lags the
@@ -188,11 +194,12 @@ public:
         const ScopedLock a (audioLock);
         // the first recorded sample is the one played at the record point: after the count-in, else the next block
         recStart = countLeft > 0 ? countTo : playhead.load(); recorded = 0; dropped = 0; underrunsAtStart = underruns;
-        takeLatency = latency; dryTakeLatency = dryLatency;
+        takeLatency = latency + armAdjust; dryTakeLatency = dryLatency + armAdjust;
         playing = recording = true;
         return {};
     }
-    // Stops recording (playing on) and writes the files: the take as a clip for the timeline, or void if not recording.
+    // Stops recording (playing on) and writes the files: the take as clips for the timeline (a FLAC take is converted
+    // from its WAV first), or void if not recording.
     var punchOut()
     {
         if (! recording) return {};
@@ -207,16 +214,16 @@ public:
             const int64 len = loopEnd - loopStart, start = recStart - latency;
             const int64 in = jmax<int64> (0, (looped && recStart >= loopStart ? loopStart : 0) - start);
             Array<var> passes;
-            const auto pass = [&] (int64 from, int64 at, int64 to) { if (to > from) passes.add (object ({ { "in", from }, { "start", at }, { "length", to - from } })); };
+            const auto pass = [&] (int64 from, int64 at, int64 to)
+            {
+                if (from < 0) { at -= from; from = 0; } // a negative adjust: a pass can begin before the file
+                if (to > from) passes.add (object ({ { "in", from }, { "start", at }, { "length", to - from } }));
+            };
             int64 b = looped ? loopEnd - recStart + latency : recorded; // the first wrap, in the file
             pass (in, start + in, jmin (b, recorded));
             for (; b < recorded; b += len) pass (b, loopStart, jmin (b + len, recorded));
             if (passes.size() > 1 && (int64) passes.getLast()["length"] < 12000) passes.removeLast(); // a last pass under 0.25 s
-            var top; // the last full pass (old callers read one clip)
-            for (auto& p : passes) if (! looped || (int64) p["length"] == len) top = p;
-            if (top.isVoid()) top = passes.isEmpty() ? object ({ { "in", in }, { "start", start + in }, { "length", 0 } }) : passes.getLast();
-            return object ({ { "file", f.getFullPathName() }, { "start", top["start"] }, { "offset", top["in"] },
-                             { "length", top["length"] }, { "latencySamples", latency }, { "passes", passes } });
+            return object ({ { "file", finish (f).getFullPathName() }, { "latencySamples", latency }, { "passes", passes } });
         };
         auto v = clip (takeFile, takeLatency);
         auto* o = v.getDynamicObject();
@@ -351,17 +358,43 @@ private:
         countLeft = pre; countTo = at;
     }
 
-    std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer (const File& f, int channels)
+    // A take always records to a WAV, whose header is rewritten every second, so a crash keeps all but the last second
+    // (FLAC can't be flushed): a .flac take records to <name>.flac.wav and is converted after punch-out.
+    static File recPath (const File& f) { return f.hasFileExtension ("flac") ? f.getSiblingFile (f.getFileName() + ".wav") : f; }
+    static std::unique_ptr<AudioFormatWriter> fileWriter (const File& f, int channels) // a new file (.wav: 32-bit float, .flac: 24-bit)
     {
         const bool flac = f.hasFileExtension ("flac");
-        if (! (flac || f.hasFileExtension ("wav")) || ! f.deleteFile()) return {};
+        if (! (flac || f.hasFileExtension ("wav")) || f.exists()) return {};
         std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (f);
         if (static_cast<FileOutputStream&> (*os).failedToOpen()) return {};
         const auto opts = AudioFormatWriterOptions{}.withSampleRate (48000).withNumChannels (channels).withBitsPerSample (flac ? 24 : 32)
                               .withSampleFormat (flac ? AudioFormatWriterOptions::SampleFormat::integral : AudioFormatWriterOptions::SampleFormat::floatingPoint);
         auto w = flac ? FlacAudioFormat().createWriterFor (os, opts) : WavAudioFormat().createWriterFor (os, opts);
+        if (w == nullptr) f.deleteFile(); // ours: just made
+        return w;
+    }
+    std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer (const File& f, int channels)
+    {
+        auto w = fileWriter (recPath (f), channels);
         if (w == nullptr) return {};
-        return std::make_unique<AudioFormatWriter::ThreadedWriter> (w.release(), writerThread, 2 * 48000); // 2 s of slack for the disk
+        auto t = std::make_unique<AudioFormatWriter::ThreadedWriter> (w.release(), writerThread, 2 * 48000); // 2 s of slack for the disk
+        t->setFlushInterval (48000);
+        return t;
+    }
+    // The finished take's file: a .flac take converted from its WAV (which then goes); the WAV if that fails.
+    // shortcut: converts on the message thread (about a second per few minutes of take stalls commands); a job if that shows
+    static File finish (const File& f)
+    {
+        const auto wav = recPath (f);
+        if (wav == f) return f;
+        {
+            std::unique_ptr<AudioFormatReader> r (WavAudioFormat().createReaderFor (wav.createInputStream().release(), true));
+            auto w = r ? fileWriter (f, (int) r->numChannels) : nullptr; // null if f appeared meanwhile: not ours, untouched
+            if (w == nullptr) return wav;
+            if (! w->writeFromAudioReader (*r, 0, -1)) { w = nullptr; f.deleteFile(); return wav; }
+        } // the FLAC is complete once its writer is gone
+        wav.deleteFile();
+        return f;
     }
 
     // ----- the streaming thread: the next chunk of every track into the FIFO, in the playhead's order (loop included)
@@ -428,6 +461,7 @@ private:
     std::atomic<int> underruns { 0 }, dropped { 0 };
     int underrunsAtStart = 0;
     int64 recStart = 0, recorded = 0, takeLatency = 0, dryTakeLatency = 0;
+    int armAdjust = 0;
     TimeSliceThread writerThread { "pf-take" }; // before the writers: they flush into it as they go
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> take, dryTake;
     File takeFile, dryFile;
@@ -1018,7 +1052,9 @@ private:
     String jam (const String& cmd, const var& msg)
     {
         auto& j = engine->jam;
-        const auto pos = [&] (const var& v, int64 fallback) { return v.isVoid() ? fallback : (int64) v; };
+        const auto isNum = [] (const var& v) { return v.isInt() || v.isInt64() || v.isDouble(); };
+        // a position (48 kHz samples), or the fallback if missing; not a number: -1, which every caller refuses
+        const auto pos = [&] (const var& v, int64 fallback) { return v.isVoid() ? fallback : isNum (v) ? (int64) v : (int64) -1; };
         if (cmd == "state") return {};
         if (cmd == "tempo") // any of {bpm, beats, click, level, countIn}; all checked before any is set
         {
@@ -1028,7 +1064,7 @@ private:
             {
                 const auto& v = msg[r.key];
                 const double x = v;
-                if (msg.hasProperty (r.key) && (! (v.isInt() || v.isInt64() || v.isDouble()) || x < r.lo || x > r.hi || (r.whole && x != std::floor (x))))
+                if (msg.hasProperty (r.key) && (! isNum (v) || x < r.lo || x > r.hi || (r.whole && x != std::floor (x))))
                     return String (r.key) + " must be " + (r.whole ? "a whole number " : "a number ") + String (r.lo) + "-" + String (r.hi);
             }
             if (msg.hasProperty ("click") && ! msg["click"].isBool()) return "click must be true or false";
@@ -1043,7 +1079,7 @@ private:
         if (cmd == "stop") { takeDone (j.stop()); return {}; }
         if (cmd == "mix")
         {
-            auto* t = j.track ((int) msg["track"]);
+            auto* t = isNum (msg["track"]) ? j.track ((int) msg["track"]) : nullptr;
             if (t == nullptr) return "no such track";
             if (msg.hasProperty ("gain")) t->gain = jlimit (0.0f, 8.0f, (float) msg["gain"]);
             if (msg.hasProperty ("pan")) t->pan = jlimit (-1.0f, 1.0f, (float) msg["pan"]);
@@ -1054,10 +1090,13 @@ private:
         }
         if (cmd == "arm")
         {
-            if (! msg["file"].isString()) { j.disarm(); return j.isRecording() ? "recording" : String(); }
+            if (msg["file"].isVoid()) { j.disarm(); return j.isRecording() ? "recording" : String(); } // null or none: disarm
             const auto file = msg["file"].toString(), dry = msg["dry"].toString();
             if (! File::isAbsolutePath (file) || (dry.isNotEmpty() && ! File::isAbsolutePath (dry))) return "takes need absolute paths";
-            return j.arm (File (file), dry.isEmpty() ? File() : File (dry), engine->inputChannels());
+            const auto& adjust = msg["adjust"]; // signed samples added to the latency compensation ("recording offset")
+            if (! adjust.isVoid() && (! isNum (adjust) || std::abs ((double) adjust) > 48000 || (double) adjust != std::floor ((double) adjust)))
+                return "adjust must be whole samples, -48000 to 48000";
+            return j.arm (File (file), dry.isEmpty() ? File() : File (dry), engine->inputChannels(), adjust.isVoid() ? 0 : (int) adjust);
         }
         if (cmd == "record")
         {
@@ -1092,6 +1131,8 @@ private:
             int clips = 0;
             for (auto& tv : *ts)
             {
+                if (! tv.isObject()) return "each track must be an object";
+                if (tv.hasProperty ("clips") && ! tv["clips"].isArray()) return "clips must be a list";
                 auto t = std::make_unique<JamTrack>();
                 t->gain = jlimit (0.0f, 8.0f, tv.hasProperty ("gain") ? (float) tv["gain"] : 1.0f);
                 t->pan = jlimit (-1.0f, 1.0f, (float) tv["pan"]);
@@ -1102,6 +1143,7 @@ private:
                 for (int k = 0; cs != nullptr && k < cs->size(); ++k)
                 {
                     const auto& cv = (*cs)[k];
+                    if (! cv.isObject()) return "each clip must be an object";
                     if (++clips > 512) return "512 clips at most";
                     const auto path = cv["file"].toString();
                     if (! File::isAbsolutePath (path)) return "clip files need absolute paths";
