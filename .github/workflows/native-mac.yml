@@ -1,0 +1,88 @@
+# The native guitar engine (pf-host) on macOS: builds it universal, runs its protocol tests on the null device, loads
+# the TONE3000 plug-in (VST3 and AU) and the free effects we recommend (state round trip, editor, a screenshot), runs
+# the desktop e2e with pf-host's null device, and builds the dmgs with pf-host inside for someone to try.
+# Never releases: that is release.yml's job.
+name: Native engine (macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac-native]
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: brew install ninja
+      - run: npm run native:build
+      - name: pf-host is one universal binary
+        run: |
+          f=native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
+          lipo -archs "$f" | tee /dev/stderr | grep -q 'x86_64 arm64'
+          otool -l "$f" | grep -A3 LC_BUILD_VERSION | grep minos
+      - name: npm test (pf-host on the null device, no plug-ins yet)
+        run: npm test
+
+      - name: Install TONE3000 and the free effects (their official releases)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dl" && cd "$RUNNER_TEMP/dl"
+          gh release download -R tone-3000/tone3000-plugin -p '*macos-universal.pkg'
+          gh release download -R Chowdhury-DSP/BYOD -p 'BYOD-Mac-*.dmg'
+          gh release download -R michaelwillis/dragonfly-reverb -p '*macos-universal.dmg'
+          sudo installer -pkg TONE3000-*.pkg -target /
+          for dmg in *.dmg; do
+            hdiutil attach -nobrowse -mountpoint /Volumes/plug "$dmg"
+            find /Volumes/plug -maxdepth 2 | head -40
+            pkg=$(find /Volumes/plug -maxdepth 2 -name '*.pkg' | head -1)
+            if [ -n "$pkg" ]; then sudo installer -pkg "$pkg" -target /
+            else sudo cp -R /Volumes/plug/*.vst3 /Library/Audio/Plug-Ins/VST3/; fi
+            hdiutil detach /Volumes/plug
+          done
+          ls /Library/Audio/Plug-Ins/VST3 /Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3 2>/dev/null || true
+      - name: pf-host with the plug-ins (load, state, editor, screenshot)
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          p=()
+          for f in /Library/Audio/Plug-Ins/VST3/BYOD.vst3 /Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3 /Library/Audio/Plug-Ins/Components/TONE3000.component; do
+            [ -e "$f" ] && p+=("$f") || echo "::warning::not installed: $f"
+          done
+          export PF_TEST_PLUGINS="$(IFS=:; echo "${p[*]}")" PF_EDITOR_TEST=1 PF_EDITOR_SHOT="$RUNNER_TEMP/shots/tone3000-editor.png"
+          echo "PF_TEST_PLUGINS=$PF_TEST_PLUGINS"
+          node --test --test-reporter=spec native-monitor/pf-host.test.js
+      - name: dmgs with pf-host inside
+        if: ${{ !cancelled() }}
+        run: |
+          npx electron-builder --mac --publish never
+          for app in dist/mac*/*.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv "$app/Contents/Resources/pf-host" 2>&1 | grep -E 'Signature|Identifier'
+          done
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-dmgs
+          path: dist/*.dmg
+          if-no-files-found: error
+      - name: Desktop e2e (pf-host's null device, muted copies)
+        if: ${{ !cancelled() }}
+        env:
+          PF_NATIVE_NULL: '1'
+        run: npm run e2e
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore

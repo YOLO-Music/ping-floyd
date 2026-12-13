@@ -12,7 +12,7 @@
     "e2e:web": "node scripts/web-e2e.js",
     "latency": "node scripts/latency.js",
     "monitor-latency": "node scripts/monitor-latency.js",
-    "native:build": "native-monitor\\engine\\build.cmd"
+    "native:build": "node -e \"require('child_process').execSync(process.platform === 'win32' ? 'build.cmd' : './build.sh', { cwd: 'native-monitor/engine', stdio: 'inherit' })\""
   },
   "build": {
     "appId": "app.pingfloyd.desktop",
@@ -40,6 +40,12 @@
       ],
       "identity": "-",
       "hardenedRuntime": false,
+      "extraResources": [
+        {
+          "from": "native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host",
+          "to": "pf-host"
+        }
+      ],
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Ping Floyd uses your microphone for voice chat.",
         "NSCameraUsageDescription": "Ping Floyd shows your camera to friends when you turn it on.",

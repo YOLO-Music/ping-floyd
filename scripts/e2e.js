@@ -215,12 +215,12 @@ async function nativeChecks(X, Y, xPid) {
   const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
   const on = await X(`${WAIT} $('mixer').showModal(); await fillDevices(); const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     rtc.inputs[0].muted = true; q('type').value = 'guitar'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding;
-    const r = { engines: [...q('engine').options].map((o) => o.textContent).join('|'), defaultEngine: rtc.inputs[0].engine, guitarMuted: rtc.inputs[0].muted, tip: !!q('switch to Native') };
+    const r = { driver: DRIVER, engines: [...q('engine').options].map((o) => o.textContent).join('|'), defaultEngine: rtc.inputs[0].engine, guitarMuted: rtc.inputs[0].muted, tip: !!q('switch to Native') };
     rtc.setInputMuted(0, true); renderMixer(); r.mutedLine = $('noise').querySelector('.muted-line')?.textContent;
     q('engine').value = 'native'; q('engine').dispatchEvent(new Event('change')); await rtc.rebuilding; r.nativeMuted = rtc.inputs[0].muted;
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input'));
     ${METER} renderMixer(); const part = rtc.part(rtc.inputs[0]);
-    Object.assign(r, { rms, device: q('ASIO device')?.value, buffer: q('buffer')?.value, latency: $('noise').querySelector('.guitar-row .late')?.textContent,
+    Object.assign(r, { rms, device: q(DRIVER + ' device')?.value, buffer: q('buffer')?.value, latency: $('noise').querySelector('.guitar-row .late')?.textContent,
       open: !!q('open TONE3000'), get: !!$('noise').querySelector('a[href*="tone3000.com/plugin"]'), error: part?.error, native: part?.native,
       inApp: ['Load amp (.nam)', 'Load cab (.wav)', 'Browse TONE3000', 'amp drive', 'amp level', 'noise gate', 'switch to Native'].filter((l) => q(l))
         .concat(['.tone-card', '.meter.in', '.muted-line'].filter((c) => $('mixer').querySelector(c)), /≈|Too late/.test($('noise').textContent) ? ['in-app latency'] : []),
@@ -229,7 +229,7 @@ async function nativeChecks(X, Y, xPid) {
         asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }])].map((d) => d.name).join('|') });
     q('engine').focus(); return r`);
   check('native engine: offered beside In-app (not picked: In-app until a real interface is listed, with a Switch to Native line); a strip made Guitar or Native is unmuted; a muted guitar says so',
-    on.engines === 'Native: lowest latency (ASIO)|In-app (no plug-in)' && on.defaultEngine === 'auto' && on.tip && on.guitarMuted === false && /^Muted: friends can't hear your guitar/.test(on.mutedLine) && on.nativeMuted === false, JSON.stringify(on));
+    on.engines === `Native: lowest latency (${on.driver})|In-app (no plug-in)` && on.defaultEngine === 'auto' && on.tip && on.guitarMuted === false && /^Muted: friends can't hear your guitar/.test(on.mutedLine) && on.nativeMuted === false, JSON.stringify(on));
   check('native engine: the null device streams its tone through pf-host into the mix; latency readout; Open TONE3000 or the install link; Hear yourself says where; none of the in-app amp controls',
     on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error && /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency)
       && (on.open || on.get) && /headphone output/.test(on.hear) && !on.inApp.length, JSON.stringify(on));
@@ -245,8 +245,9 @@ async function nativeChecks(X, Y, xPid) {
     check('native engine: the plug-in state is saved for the strip', saved);
   }
   // pf-host dies: main.js restarts it with the same device, and the mix plays again (the call never dropped)
-  require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
+  if (process.platform === 'win32') require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
     `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);
+  else require('child_process').execFileSync('pkill', ['-KILL', '-P', String(xPid), '-x', 'pf-host']);
   const back = await X(`${WAIT} await wait(2500); ${METER} return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('noise').querySelector('.guitar-row .strip-error')?.textContent ?? '' }`);
   check('native engine: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
   const off = await X(`${WAIT} const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);

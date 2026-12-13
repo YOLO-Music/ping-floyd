@@ -2779,11 +2779,12 @@ function guitarRow(input, i, head) {
 }
 
 // ---------- native guitar engine
-// When main.js found pf-host (Windows for now), a Guitar strip picks its engine: Native (the interface's ASIO driver and
+// When main.js found pf-host (Windows and macOS), a Guitar strip picks its engine: Native (the interface's ASIO driver and
 // the TONE3000 plug-in in pf-host: a few ms to hear yourself) or In-app (the browser's audio and the built-in amp, as
 // before). rtc.openNative runs it. One native strip at a time (one interface). The plug-in's state (its tone) is saved
 // per strip in IndexedDB (main.js sends it every few seconds when it changes) and restored when the strip opens.
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
+const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '' }; // devices: [{ type, name }], listed when the mixer opens
 rtc.loadNativeState = (input) => toneDb('readonly', (s) => s.get(`native:${input.key}`));
 window.pingFloyd?.native?.available().then((ok) => {
@@ -2836,8 +2837,8 @@ function useNative(input, test) {
 }
 
 function enginePick(input, n) {
-  const pick = el('select', { ariaLabel: `Input ${n} engine`, title: 'Native: your interface\'s ASIO driver and the TONE3000 plug-in, a few ms late. In-app: the browser\'s audio and the built-in amp, ~50 ms or more.' },
-    new Option('Native: lowest latency (ASIO)', 'native'), new Option('In-app (no plug-in)', 'app'));
+  const pick = el('select', { ariaLabel: `Input ${n} engine`, title: `Native: your interface (${DRIVER}) and the TONE3000 plug-in, a few ms late. In-app: the browser\'s audio and the built-in amp, ~50 ms or more.` },
+    new Option(`Native: lowest latency (${DRIVER})`, 'native'), new Option('In-app (no plug-in)', 'app'));
   pick.value = input.engine === 'native' ? 'native' : 'app';
   pick.options[0].disabled = rtc.inputs.some((x) => x !== input && x.engine === 'native'); // one interface at a time
   pick.onchange = () => changeInputs(() => { if (pick.value === 'native') useNative(input, true); else input.engine = 'app'; });
@@ -2874,7 +2875,7 @@ function nativeOptions(input) {
   const { device } = input.native ?? {}, devices = nativeState.devices ?? [];
   const options = devices.map((d) => new Option(d.name, d.name, false, d.name === device));
   if (device && !devices.some((d) => d.name === device)) options.unshift(new Option(`${device} (not found)`, device, true, true));
-  return options.length ? options : [new Option('No ASIO driver found', '')];
+  return options.length ? options : [new Option(`No ${DRIVER} device found`, '')];
 }
 function pickNative(input, name) {
   const d = nativeState.devices?.find((x) => x.name === name);
@@ -2883,7 +2884,7 @@ function pickNative(input, name) {
 
 function nativeRow(input, i, head) {
   const n = i + 1, native = input.native ??= {}, part = rtc.part(input), call = window.pingFloyd.native.call;
-  const device = el('select', { ariaLabel: `Input ${n} ASIO device`, title: 'Your audio interface (its ASIO driver)' }, ...nativeOptions(input));
+  const device = el('select', { ariaLabel: `Input ${n} ${DRIVER} device`, title: `Your audio interface (${DRIVER})` }, ...nativeOptions(input));
   device.onchange = () => changeInputs(() => pickNative(input, device.value));
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
     ...[64, 128, 256].map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));

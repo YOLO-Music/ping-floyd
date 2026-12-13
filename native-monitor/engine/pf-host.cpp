@@ -1,6 +1,6 @@
 // pf-host: Ping Floyd's native guitar engine, a helper process that Electron's main.js runs (desktop only).
-// It opens an audio interface (ASIO first; WASAPI / CoreAudio / ALSA through JUCE), runs the guitar input through a
-// hosted VST3 plug-in (TONE3000's, which the user installs) in the driver callback, plays the result on the
+// It opens an audio interface (ASIO on Windows, CoreAudio on macOS), runs the guitar input through a hosted VST3 (on
+// macOS also AU) plug-in (TONE3000's, which the user installs) in the driver callback, plays the result on the
 // interface's outputs when monitoring is on (hearing yourself at the driver's latency), and sends the same stereo
 // to the call.
 //
@@ -44,23 +44,21 @@ static var object (std::initializer_list<std::pair<const char*, var>> props)
     return var (o);
 }
 
-// Where TONE3000's installer puts the plug-in (system-wide or per user).
+// Where TONE3000's installer puts the plug-in (system-wide or per user): the VST3, else (macOS) the AU.
 static File findPlugin()
 {
-    StringArray dirs;
+    StringArray paths;
 #if JUCE_WINDOWS
-    dirs.add (SystemStats::getEnvironmentVariable ("CommonProgramFiles", "C:\\Program Files\\Common Files") + "\\VST3");
-    dirs.add (SystemStats::getEnvironmentVariable ("LOCALAPPDATA", {}) + "\\Programs\\Common\\VST3");
+    paths.add (SystemStats::getEnvironmentVariable ("CommonProgramFiles", "C:\\Program Files\\Common Files") + "\\VST3\\TONE3000.vst3");
+    paths.add (SystemStats::getEnvironmentVariable ("LOCALAPPDATA", {}) + "\\Programs\\Common\\VST3\\TONE3000.vst3");
 #elif JUCE_MAC
-    dirs.add ("/Library/Audio/Plug-Ins/VST3");
-    dirs.add ("~/Library/Audio/Plug-Ins/VST3");
-#else
-    dirs.add ("~/.vst3"); dirs.add ("/usr/local/lib/vst3"); dirs.add ("/usr/lib/vst3");
+    for (auto* p : { "/Library/Audio/Plug-Ins/VST3/TONE3000.vst3", "~/Library/Audio/Plug-Ins/VST3/TONE3000.vst3",
+                     "/Library/Audio/Plug-Ins/Components/TONE3000.component", "~/Library/Audio/Plug-Ins/Components/TONE3000.component" })
+        paths.add (String (p).replace ("~", File::getSpecialLocation (File::userHomeDirectory).getFullPathName()));
 #endif
-    for (auto& d : dirs)
-        if (auto f = File (d.replace ("~", File::getSpecialLocation (File::userHomeDirectory).getFullPathName()))
-                         .getChildFile ("TONE3000.vst3"); d.isNotEmpty() && f.exists())
-            return f;
+    for (auto& p : paths)
+        if (File::isAbsolutePath (p) && File (p).exists()) // LOCALAPPDATA may be unset
+            return File (p);
     return {};
 }
 
@@ -286,6 +284,9 @@ public:
 #endif
         if (nul >= 0) pf_dup2 (nul, 1);
         engine = std::make_unique<Engine> (pf_fdopen (pcm, "wb"));
+#if JUCE_MAC
+        Process::setDockIconVisible (false); // an accessory: no Dock icon or menu bar, but its editor window can take the keyboard
+#endif
 
         addDefaultFormatsToManager (formats);
         devices.addChangeListener (this);
@@ -483,6 +484,9 @@ private:
             editor = std::make_unique<EditorWindow> (e, [] { emit (object ({ { "event", "editor" }, { "visible", false } })); });
         }
         editor->setVisible (true);
+#if JUCE_MAC
+        Process::makeForegroundProcess(); // the click was in Ping Floyd: bring the editor in front of it
+#endif
         editor->toFront (true);
         return {};
     }

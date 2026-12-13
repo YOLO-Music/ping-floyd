@@ -93,6 +93,35 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok(h.takePcm().length > 48000 * 4 * 0.3, 'PCM keeps flowing through the plug-in');
   });
 
+  // Editor windows pop up on screen: only with PF_EDITOR_TEST=1 (CI). PF_EDITOR_SHOT=<file.png> screenshots it (macOS).
+  const noEditor = !process.env.PF_EDITOR_TEST && 'editor windows only with PF_EDITOR_TEST=1';
+  await t.test('TONE3000 editor opens and hides', { skip: (!ready.plugin && 'TONE3000 not installed') || noEditor }, async () => {
+    const show = await h.send('editor', { show: true });
+    assert.ok(show.ok && show.visible, show.error);
+    await new Promise((r) => setTimeout(r, 3000)); // let it draw
+    try { if (process.env.PF_EDITOR_SHOT) require('child_process').execFileSync('screencapture', ['-x', process.env.PF_EDITOR_SHOT]); }
+    catch (e) { t.diagnostic(`no screenshot: ${e.message}`); }
+    const hide = await h.send('editor', { show: false });
+    assert.ok(hide.ok && !hide.visible);
+  });
+
+  // Other VST3s by path (CI: the free effects the app recommends): PF_TEST_PLUGINS=<path><path.delimiter><path>...
+  for (const f of (process.env.PF_TEST_PLUGINS ?? '').split(path.delimiter).filter(Boolean)) {
+    await t.test(`plug-in ${path.basename(f)}: load, state, PCM, editor`, async () => {
+      const load = await h.send('load', { path: f });
+      assert.ok(load.ok, load.error);
+      const a = await h.send('getState');
+      assert.ok(a.ok && (await h.send('setState', { state: a.state })).ok);
+      h.takePcm();
+      await new Promise((r) => setTimeout(r, 500));
+      assert.ok(h.takePcm().length > 48000 * 4 * 0.3, 'PCM keeps flowing through the plug-in');
+      if (noEditor) return;
+      const ed = await h.send('editor', { show: true });
+      assert.ok(ed.ok && ed.visible, ed.error);
+      assert.ok((await h.send('editor', { show: false })).ok);
+    });
+  }
+
   await t.test('closing stdin quits cleanly', async () => {
     const exited = new Promise((r) => h.p.once('exit', r));
     h.p.stdin.end();

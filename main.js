@@ -267,16 +267,20 @@ const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', nativeStop);
 
-// ---------- native guitar engine (native-monitor/engine: pf-host, Windows for now)
-// pf-host runs the interface (ASIO) and the TONE3000 plug-in in the driver's callback. Commands go to its stdin as JSON
-// lines, replies and events come back on stderr, and its stdout is the processed stereo as 16-bit 48 kHz PCM, sent to
-// the page like Add app's chunks (app-audio.js). Started on demand. After a crash it is restarted with the last device,
+// ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
+// pf-host runs the interface (ASIO on Windows, CoreAudio on macOS) and the TONE3000 plug-in in the driver's callback.
+// Commands go to its stdin as JSON lines, replies and events come back on stderr, and its stdout is the processed stereo
+// as 16-bit 48 kHz PCM, sent to the page like Add app's chunks (app-audio.js). Started on demand. After a crash it is restarted with the last device,
 // plug-in state and monitoring (the call goes on: the page's worklet plays silence meanwhile).
 // A test copy (--mute-audio, which doesn't reach pf-host) or PF_NATIVE_NULL gets only pf-host's null device (no audio
 // I/O, a test tone) and never a real interface: nothing a test runs can play through speakers.
 const NATIVE_TEST = !!process.env.PF_NATIVE_NULL || process.argv.includes('--mute-audio');
-const NATIVE_EXE = process.platform === 'win32' ? [app.isPackaged && path.join(process.resourcesPath, 'pf-host.exe'),
-  path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe')].find((f) => f && fs.existsSync(f)) : null;
+// Linux has no native engine (guitar isn't offered there, as on the web). macOS: Contents/Resources/pf-host, signed
+// with the app; a child of the app, so macOS asks for the microphone as Ping Floyd (its Info.plist text).
+const NATIVE_TYPE = { win32: 'ASIO', darwin: 'CoreAudio' }[process.platform];
+const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
+const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
+  path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
 const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, loaded: null, wasLoaded: false, state: null, monitor: null, crashes: [] };
 const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native.owner.send('native-event', ev);
 
@@ -338,12 +342,12 @@ async function nativeRun(cmd, args = {}) {
   await nativeStart();
   if (cmd === 'list') {
     const { types } = await nativeCmd('list');
-    return types.filter((t) => (NATIVE_TEST ? t.type === 'null' : t.type === 'ASIO'));
+    return types.filter((t) => t.type === (NATIVE_TEST ? 'null' : NATIVE_TYPE));
   }
   if (cmd === 'open') {
     const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64,
       inputs: Array.isArray(args.inputs) ? args.inputs.filter((c) => [0, 1].includes(c)) : [0] };
-    if (open.type !== (NATIVE_TEST ? 'null' : 'ASIO')) throw new Error('No such device.'); // only what list offers: never WASAPI/DirectSound speakers
+    if (open.type !== (NATIVE_TEST ? 'null' : NATIVE_TYPE)) throw new Error('No such device.'); // only what list offers: never WASAPI/DirectSound speakers
     const key = JSON.stringify(open);
     if (native.opened?.key === key) return native.opened.reply;
     native.open = open;

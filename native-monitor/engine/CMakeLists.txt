@@ -1,7 +1,10 @@
-# pf-host: Ping Floyd's native guitar engine. JUCE 9 for devices (ASIO/WASAPI/CoreAudio/ALSA/JACK) and VST3/AU
+# pf-host: Ping Floyd's native guitar engine (Windows: ASIO, macOS: CoreAudio). JUCE 9 for devices and VST3/AU
 # hosting with editor windows. Licence: AGPLv3, using JUCE's AGPLv3 option (see ../LICENSE.md).
-#   npm run native:build   (Windows: build.cmd), or: cmake -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/out
+#   npm run native:build   (Windows: build.cmd, macOS: build.sh), or: cmake -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/out
 cmake_minimum_required(VERSION 3.22)
+# macOS: one universal binary for both dmgs; Electron 45 needs macOS 12 anyway
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
+set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0 CACHE STRING "")
 project(pf_host VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 
@@ -16,6 +19,8 @@ FetchContent_MakeAvailable(juce)
 juce_add_gui_app(pf-host PRODUCT_NAME "pf-host")
 juce_generate_juce_header(pf-host)
 target_sources(pf-host PRIVATE pf-host.cpp)
+# a plain executable, not an .app: it lives in Ping Floyd.app/Contents/Resources (signed with the app) and has no Dock icon
+set_target_properties(pf-host PROPERTIES MACOSX_BUNDLE FALSE)
 target_compile_definitions(pf-host PRIVATE
   JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_ASIO=1 $<$<PLATFORM_ID:Linux>:JUCE_JACK=1>
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
