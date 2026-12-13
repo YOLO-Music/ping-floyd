@@ -149,6 +149,12 @@ if (require.main !== module) return;
     check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
     await sleep(2500);
     check('latency readout shown', /\d+ ms/.test(await B(`return $('voice-members').textContent`)));
+    await sleep(2500);
+    const graph = await B(`openPerson([...state.latencyLog.keys()][0]); const svg = $('person-graph').querySelector('svg'), r = svg.getBoundingClientRect();
+      const g = { shown: !$('person-graph').hidden, points: $('person-line').getAttribute('points').split(' ').length, summary: $('person-graph-text').textContent };
+      svg.dispatchEvent(new PointerEvent('pointermove', { clientX: r.right - 1, clientY: r.top + 10 })); g.hover = $('person-graph-text').textContent;
+      svg.dispatchEvent(new PointerEvent('pointerleave')); g.back = $('person-graph-text').textContent === g.summary; $('person-dialog').close(); return g`);
+    check('latency graph in the person dialog, value under the pointer', graph.shown && graph.points >= 2 && /^Last 2 min: low \d+/.test(graph.summary) && /^\d+ ms, \d+ s ago$/.test(graph.hover) && graph.back, JSON.stringify(graph));
 
     // Listen / Solo route the strip to your own output. A tone into the strip, since the fake mic only beeps now and then.
     const heard = `const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); rtc.monitor.connect(a); const b = new Float32Array(2048); let peak = 0;
