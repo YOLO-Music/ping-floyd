@@ -269,7 +269,7 @@ test('unlinked: a revoked token tells everyone and every call says relink; unlin
 test('in the room server: /oauth/google and { t: "drive" } (admins link and unlink, members see the status)', async () => {
   const worker = await unstable_dev('worker.js', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true },
-    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google' },
+    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '1000' },
   });
   g.redirect = 'http://127.0.0.1:1/oauth/google';
   try {
@@ -281,8 +281,8 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
       const next = async (t) => { for (;;) { const i = inbox.findIndex((m) => m.t === t); if (i >= 0) return inbox.splice(i, 1)[0]; await new Promise((r) => { wake = r; }); } };
       await new Promise((r) => { ws.onopen = r; });
       ws.send(JSON.stringify({ t: 'join', name, password: 'pw' }));
-      await next('welcome');
-      return { ws, next, send: (m) => ws.send(JSON.stringify(m)) };
+      const w = await next('welcome');
+      return { ws, next, w, send: (m) => ws.send(JSON.stringify(m)) };
     };
     const a = await client('alice'); // made the room: admin
     const b = await client('bob');
@@ -307,10 +307,51 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     assert.match((await b.next('notice')).text, /^alice linked Google Drive/);
     assert.equal((await back({ state, code: 'good' })).status, 400, 'one use');
 
+    // the jam room's audio goes to the Drive now: past the room's own cap (1000 bytes here), the member's app PUTs to Google
+    a.send({ t: 'jam', do: 'new', name: 'Drive song' });
+    const song = (await a.next('jamSong')).song.id;
+    const bytes = new Uint8Array(3000).map((_, i) => i & 255);
+    a.send({ t: 'jam', do: 'upload', song, name: 'Take', ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 1 });
+    const t = await a.next('jamTicket');
+    assert.match(t.drive, /^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/);
+    assert.deepEqual([g.started.meta.name, g.started.size, g.started.type], ['Take.flac', 3000, 'audio/flac']);
+    const folder = g.started.meta.parents[0]; // the room's folder
+    g.files.set('take-file-0001', { data: bytes, parents: [folder], appProperties: g.started.meta.appProperties }); // what Google got
+    a.send({ t: 'jam', do: 'uploaded', ticket: t.ticket, file: 'take-file-0001', req: 2 });
+    assert.deepEqual(await a.next('jamTicket'), { t: 'jamTicket', req: 2, blob: 'take-file-0001' });
+    let clip, track;
+    do { track = (await b.next('jamSong')).song.tracks[0]; clip = track?.clips[0]; } while (!clip);
+    assert.deepEqual([clip.blob, clip.drive, clip.size, clip.by], ['take-file-0001', true, 3000, 'alice']);
+    a.send({ t: 'jam', do: 'uploaded', ticket: t.ticket, file: 'take-file-0001', req: 3 }); // a ticket is spent
+    assert.match((await a.next('jamTicket')).error, /used, or is unknown/);
+    a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 4 });
+    const t2 = await a.next('jamTicket');
+    a.send({ t: 'jam', do: 'uploaded', ticket: t2.ticket, file: 'take-file-0001', req: 5 }); // the same file twice
+    assert.match((await a.next('jamTicket')).error, /already in the room/);
+    a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 9 });
+    const t3 = await a.next('jamTicket'); // a Drive ticket can't put the bytes in the room's own storage (its caps)
+    assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/drv/jam/${t3.ticket}`, { method: 'POST', body: bytes })).status, 403);
+    // a download streams through from the Drive, for members only
+    const blobUrl = (key) => `http://127.0.0.1:${worker.port}/room/drv/jam/blob/take-file-0001?key=${key}`;
+    assert.equal((await fetch(blobUrl('nope'))).status, 403);
+    g.release = null; // an earlier test's
+    const down = fetch(blobUrl(b.w.jamKey));
+    for (let i = 0; i < 50 && !g.release; i++) await new Promise((r) => setTimeout(r, 20));
+    g.release?.(); g.release = null;
+    const got = await down;
+    assert.equal(got.status, 200);
+    assert.deepEqual(new Uint8Array(await got.arrayBuffer()), bytes);
+    // deleting the take trashes its file
+    a.send({ t: 'jam', do: 'delclip', song, track: track.id, clip: clip.id });
+    for (let i = 0; i < 50 && !g.files.get('take-file-0001').trashed; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(g.files.get('take-file-0001').trashed, true);
+
     b.send({ t: 'drive', do: 'unlink' });
     assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
     a.send({ t: 'drive', do: 'unlink' });
     assert.deepEqual(await b.next('drive'), { t: 'drive', linked: false });
+    a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 6 }); // the room's own storage again
+    assert.match((await a.next('jamTicket')).error, /room is full .*link a Google Drive/);
     a.ws.close(); b.ws.close();
   } finally {
     await worker.stop();

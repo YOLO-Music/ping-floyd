@@ -251,6 +251,10 @@ function handle(msg) {
     case 'key':
       localStorage[keyFor(state.address)] = msg.key;
       return;
+    case 'drive': // the room's Google Drive for jam audio (server/drive.js): its status, or the sign-in page for an admin
+      if (msg.url) { window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; } // desktop: main opens the browser
+      else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
+      return renderAdmin();
     case 'notice':
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
       return notice(msg.text);
@@ -265,6 +269,8 @@ function handle(msg) {
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address, $('password').value);
       state.joined = true;
+      state.drive = null;
+      if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
       state.me = msg.id;
       rtc.myId = msg.id;
       state.channels = msg.channels;
@@ -742,7 +748,7 @@ function renderAdmin() {
   $('cmd-btn').hidden = !myCommands().length;
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
-  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin])]);
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive]);
   if (shown === adminShown) return;
   adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
@@ -770,6 +776,14 @@ function renderAdmin() {
       button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
   }));
   $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
+  const drive = state.drive;
+  $('set-drive-section').hidden = !drive;
+  if (drive) {
+    $('set-drive-status').textContent = drive.linked ? `Linked${drive.email ? ` to ${drive.email}` : ''}: new jam recordings go to its "Ping Floyd: <room>" folder.`
+      : drive.error ?? 'Not linked: jam recordings use the room server\'s storage (200 MB).';
+    $('set-drive-link').textContent = drive.linked ? 'Unlink Google Drive' : 'Link Google Drive';
+    if (drive.linked) $('set-drive-go').hidden = true;
+  }
   if (focused) $('settings-dialog').querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 $('settings-btn').onclick = () => {
@@ -789,6 +803,10 @@ $('set-password-form').onsubmit = (e) => {
   $('set-password-form').reset();
 };
 $('set-unban').onclick = () => admin('unban');
+$('set-drive-link').onclick = () => {
+  if (!state.drive?.linked) return send({ t: 'drive', do: 'link' });
+  ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));
+};
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
 $('cmd-btn').onclick = () => {
   setView('chat');

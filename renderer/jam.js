@@ -675,12 +675,21 @@ async function gotTake(ev) {
   }
 }
 // A ticket over the socket (the server checks the lock, size, room and member budgets, the ration), then the bytes over HTTP
-async function upload(song, meta, bytes) {
+// a jam message the room answers with a jamTicket of the same req
+async function ask(msg, ms = 15000) {
   const req = jam.nextReq++;
-  const answer = new Promise((res, rej) => { jam.reqs.set(req, res); setTimeout(() => rej(new Error('The room server did not answer. Try again.')), 15000); });
-  send({ t: 'jam', do: 'upload', song, req, ...meta });
-  const ticket = await answer.finally(() => jam.reqs.delete(req));
-  if (ticket.error) throw new Error(ticket.error);
+  const answer = new Promise((res, rej) => { jam.reqs.set(req, res); setTimeout(() => rej(new Error('The room server did not answer. Try again.')), ms); });
+  send({ t: 'jam', req, ...msg });
+  const out = await answer.finally(() => jam.reqs.delete(req));
+  if (out.error) throw new Error(out.error);
+  return out;
+}
+async function upload(song, meta, bytes) {
+  const ticket = await ask({ do: 'upload', song, ...meta });
+  if (ticket.drive) { // the room's Google Drive: main PUTs it there (no CORS in main), then the room checks the file
+    const file = await window.pingFloyd.jamFile('drive', { url: ticket.drive, bytes });
+    return (await ask({ do: 'uploaded', ticket: ticket.ticket, file }, 30000)).blob;
+  }
   // a bare byte body has no Content-Type, so the desktop app's file: page needs no CORS preflight
   const res = await fetch(`${httpBase()}/jam/${encodeURIComponent(ticket.ticket)}`, { method: 'POST', body: bytes });
   const out = await res.json().catch(() => ({}));
@@ -695,7 +704,7 @@ $('jam-import').onchange = async (e) => {
   if (!file || !jam.song || !canEdit()) return;
   const ext = file.name.split('.').pop().toLowerCase();
   if (!JAM_EXTS.includes(ext)) return jamStatus('WAV, AIFF, FLAC, Ogg or MP3 only.');
-  if (file.size > JAM_FILE_MAX) return jamStatus('A file can be up to 50 MB.');
+  if (file.size > (state.drive?.linked ? 2 ** 30 : JAM_FILE_MAX)) return jamStatus(state.drive?.linked ? 'A file can be up to 1 GB.' : 'A file can be up to 50 MB.');
   try {
     jamStatus('Checking the file…');
     const bytes = new Uint8Array(await file.arrayBuffer());

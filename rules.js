@@ -218,24 +218,29 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // one file) and plays lanes[lane]. by: a member name (fine among friends).
 // The record lock: one member records at a time (their socket's jamLock: {song, since}); while it's held, nobody else
 // can change anything. It goes with the recorder's socket (leave, disconnect, kick), so it can't outlive them.
+// A room with a linked Google Drive (server/drive.js) keeps its audio there: clips with drive: true (blob = the Drive file
+// id), up to DRIVE_MAX each, outside the room's caps; deleting them trashes the file.
 // ROOM_MAX: the free plan has 5 GB of Durable Object storage for the whole account; MEMBER_MAX: per name, per room.
 const JAM = { RATE: 48000, FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 * 2 ** 20, SONGS: 20, TRACKS: 16, CLIPS: 128, LANES: 32,
-  CHUNK: 2 ** 20, TICKET_MS: 5 * 60000, LOCK_MS: 30 * 60000, EXTS: ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff'] };
+  DRIVE_MAX: 2 ** 30, CHUNK: 2 ** 20, TICKET_MS: 5 * 60000, LOCK_MS: 30 * 60000, EXTS: ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff'] };
 const HOUR = JAM.RATE * 3600; // the timeline's end
 const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
 const jamInt = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
 const bpmOf = (v) => (typeof v === 'number' && v >= 30 && v <= 300 ? Math.round(v) : undefined);
 const clipsOf = (song) => song.tracks.flatMap((t) => t.clips);
+// what deleting these clips frees: blobs the server deletes, and Drive files it trashes
+const freedOf = (clips) => ({ freed: clips.filter((c) => !c.drive).map((c) => c.blob), trash: clips.filter((c) => c.drive).map((c) => c.blob) });
 // a clip's place: {start, in, length}, or undefined
 const placeOf = (p) => {
   const start = jamInt(p?.start, 0, HOUR), at = jamInt(p?.in ?? 0, 0, HOUR), length = jamInt(p?.length, 1, HOUR);
   return start === undefined || at === undefined || length === undefined ? undefined : { start, in: at, length };
 };
 // bytes stored in the room (or by one name): what the caps count
-const jamUsed = (songs, by) => songs.reduce((n, s) => n + clipsOf(s).reduce((m, c) => m + (by === undefined || c.by === by ? c.size ?? 0 : 0), 0), 0);
+const jamUsed = (songs, by) => songs.reduce((n, s) => n + clipsOf(s).reduce((m, c) => m + (!c.drive && (by === undefined || c.by === by) ? c.size ?? 0 : 0), 0), 0);
 // The room's and the member's budgets for size more bytes: an error, or null
-function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX } = {}) {
+function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive } = {}) {
+  if (drive) return null; // the admin's own Drive: Google says when it's full
   if (jamUsed(songs) + size > roomMax) return `The room is full (${MB(roomMax)} of recordings): delete a song or some takes first.`;
   if (jamUsed(songs, me.name) + size > memberMax) return `You have ${MB(memberMax)} of recordings in this room: delete some of yours first.`;
   return null;
@@ -289,7 +294,7 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
     case 'deltrack': // an empty track: anyone; else who recorded all of it, or an admin
       if (!track) return { error: 'That track is gone.' };
       if (!track.clips.every((c) => mine(c.by))) return { error: 'Only an admin can delete a track with someone else\'s takes.' };
-      return { ...changed(song.tracks.filter((t) => t !== track)), freed: track.clips.map((c) => c.blob) };
+      return { ...changed(song.tracks.filter((t) => t !== track)), ...freedOf(track.clips) };
     case 'clip': { // move it (its lanes with it), or play another lane
       if (!clip) return { error: 'That take is gone.' };
       let c = clip;
@@ -308,23 +313,25 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
     case 'delclip':
       if (!clip) return { error: 'That take is gone.' };
       if (!mine(clip.by)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
-      return { ...withTrack({ ...track, clips: track.clips.filter((c) => c !== clip) }), freed: [clip.blob] };
+      return { ...withTrack({ ...track, clips: track.clips.filter((c) => c !== clip) }), ...freedOf([clip]) };
     case 'delsong':
       if (!mine(song.by)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
-      return { removed: song.id, freed: clipsOf(song).map((c) => c.blob) };
+      return { removed: song.id, ...freedOf(clipsOf(song)) };
     case 'upload': { // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
       if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
       if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
       if (clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
       if (!JAM.EXTS.includes(msg.ext)) return { error: 'WAV, AIFF, FLAC, Ogg or MP3 only.' };
-      if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > JAM.FILE_MAX) return { error: `A file can be up to ${MB(JAM.FILE_MAX)}.` };
+      if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > (caps.drive ? JAM.DRIVE_MAX : JAM.FILE_MAX)) {
+        return { error: caps.drive ? 'A file can be up to 1 GB.' : `A file can be up to ${MB(JAM.FILE_MAX)}.` };
+      }
       const place = placeOf(msg);
       const lanes = msg.lanes === undefined ? undefined : Array.isArray(msg.lanes) && msg.lanes.length <= JAM.LANES ? msg.lanes.map(placeOf) : [undefined];
       if (!place || lanes?.some((l) => !l)) return { error: 'That take has no place on the timeline.' };
       const full = jamRoom(songs, msg.size, me, caps);
       if (full) return { error: full };
       const lane = lanes && (jamInt(msg.lane, 0, lanes.length - 1) ?? lanes.length - 1); // the pass that plays: the last full one
-      return { upload: { song: song.id, track: track?.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, ...place, ...(lanes?.length && { lanes, lane }) } };
+      return { upload: { song: song.id, track: track?.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, ...place, ...(lanes?.length && { lanes, lane }), ...(caps.drive && { drive: true }) } };
     }
   }
   return { error: 'Unknown jam change.' };
@@ -335,13 +342,13 @@ const newTrack = (song, name, me) => ({ id: song.next, name: plain(name, 40) || 
 function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
-  const full = jamRoom(songs, up.size, me, caps);
+  const full = jamRoom(songs, up.size, me, { ...caps, drive: up.drive });
   if (full) return { error: full };
   let track = song.tracks.find((t) => t.id === up.track), next = song.next;
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
   const { start, in: at, length, lanes, lane, ext, size } = up;
-  const clip = { id: next++, blob, ext, by: me.name, size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }) };
+  const clip = { id: next++, blob, ext, by: me.name, size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }), ...(up.drive && { drive: true }) };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
   return { song: { ...song, next, changed: now, tracks } };
