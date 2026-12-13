@@ -274,7 +274,7 @@ function appendMessage(m) {
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
     for (const pic of images) {
-      const img = el('img', { src: pic.src, alt: pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+      const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
       if (pic.w && pic.h) { img.width = pic.w; img.height = pic.h; } // reserves its space, so the chat doesn't jump
       img.onload = () => { if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight; }; // size wasn't known
       img.onerror = () => { // gone, blocked or not an image: fall back to the link
@@ -285,6 +285,7 @@ function appendMessage(m) {
       const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
+      if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
       wrap.append(fig);
     }
     li.append(wrap);
@@ -298,7 +299,7 @@ function appendMessage(m) {
 // that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
 // (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
 // which becomes its GIF), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
-// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= (the GIF picker adds them).
+// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
 const MAX_PICS = 4;
 function imageOf(link) {
   let u;
@@ -316,7 +317,8 @@ function imageOf(link) {
   }
   if (!src) return null;
   const size = (k) => { const n = Number(u.searchParams.get(k)); return n > 0 && n < 5000 ? n : 0; };
-  return { link, src, gif, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
+  const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
+  return { link, src, gif, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
 }
 // Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
 function imageHost(u) {
@@ -366,6 +368,7 @@ function gotGifs(msg) {
 function showGifs({ results, next }, more) {
   if (!results.length && !more) return $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'No GIFs found.' }));
   $('gif-results').querySelector('.gif-more')?.remove();
+  const q = gifQuery; // '' for trending: no caption
   const picks = results.map((r) => {
     const b = el('button', { type: 'button', className: 'gif-pick', title: r.title || 'GIF' });
     b.setAttribute('aria-label', r.title || 'GIF');
@@ -375,6 +378,7 @@ function showGifs({ results, next }, more) {
       try {
         const u = new URL(r.url);
         if (r.w && r.h) { u.searchParams.set('ww', r.w); u.searchParams.set('hh', r.h); }
+        if (q) u.searchParams.set('gq', q);
         link = u.href;
       } catch {}
       send({ t: 'chat', channel: state.channel, text: link });
