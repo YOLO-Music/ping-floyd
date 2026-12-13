@@ -87,7 +87,16 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .chat-form { padding: 0 16px 20px; display: flex; gap: 8px; }
 .chat-form input { background: #383a40; padding: 12px; flex: 1; min-width: 0; }
 .gif-btn { padding: 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .5px; background: #383a40; color: var(--muted); }
-.messages img.gif { display: block; max-width: min(100%, 320px); max-height: 260px; width: auto; height: auto; object-fit: contain; border-radius: 6px; margin-top: 4px; background: #2b2d31; }
+.pics { margin-top: 4px; }
+.pics.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 160px)); gap: 4px; }
+.pic { margin: 0; }
+.pic img { display: block; max-width: min(100%, 320px); max-height: 260px; width: auto; height: auto; object-fit: contain; border-radius: 6px; background: #2b2d31; cursor: zoom-in; }
+.pics.grid .pic img { width: 100%; height: 120px; max-height: none; object-fit: cover; }
+.pic figcaption { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.viewer { padding: 0; border: 0; background: none; max-width: 96vw; max-height: 96vh; overflow: visible; }
+.viewer::backdrop { background: rgba(0, 0, 0, .85); }
+.viewer img { display: block; max-width: 94vw; max-height: 86vh; margin: auto; object-fit: contain; cursor: zoom-out; }
+.viewer-link { margin: 8px auto 0; max-width: 94vw; color: #c4c9ce; font-size: 12px; text-align: center; overflow-wrap: anywhere; user-select: text; cursor: text; }
 #gif-dialog { width: min(560px, 94vw); }
 #gif-search { width: 100%; padding: 10px 12px; background: #1e1f22; }
 .gif-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; max-height: 55vh; min-height: 120px; overflow-y: auto; margin: 8px 0; }

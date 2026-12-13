@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; connect-src ws: wss:; img-src 'self' data: https://static.klipy.com https://*.giphy.com https://media.tenor.com https://c.tenor.com; media-src 'self' blob: mediastream:">
+        content="default-src 'self'; connect-src ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream:">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1e1f22">
@@ -202,6 +202,11 @@
         <button value="cancel" class="secondary">Close</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="viewer" class="viewer" aria-label="Picture">
+    <img id="viewer-img" alt="" referrerpolicy="no-referrer">
+    <p id="viewer-link" class="viewer-link"></p>
   </dialog>
 
   <script src="sdp.js"></script>

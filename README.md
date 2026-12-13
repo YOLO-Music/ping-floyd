@@ -50,7 +50,7 @@ For a LAN party, or if the room server is down: one person types a name and a pa
 
 ### In the room
 
-- **Text:** pick `# general` or `# random` on the left and type at the bottom. Click **GIF** next to the message box to search for a GIF (powered by KLIPY) and tap one to send it. Pasted GIF links from KLIPY, Giphy or Tenor show as the GIF too.
+- **Text:** pick `# general` or `# random` on the left and type at the bottom. Click **GIF** next to the message box to search for a GIF (powered by KLIPY) and tap one to send it. Pasted image links (any https link ending in .png, .jpg, .gif or .webp, plus Giphy page links) show as the picture; tap one to see it full size. Nothing is uploaded: each person's app loads the picture from the site it's on.
 - **Voice:** click **🔊 Lounge** to join. The call buttons are icons (hover for their names): **Mute** (mic), **Deafen** (headphones: mute and stop hearing others), **Share screen**, **Camera**, **Mixer** (sliders) and **Leave** (red phone). The number next to each person is the estimated one-way delay from them to you.
 - **Your own mix:** under each person in the call there's a **Mute** button and a volume slider. They only change what *you* hear (nobody else is affected), and they're remembered by name for next time. **Deafen** still silences everyone.
 - **Share screen:** click **Share screen** and pick a whole screen or one app window. Then choose the resolution (720p, 1080p, 1440p or source), frame rate (15, 30 or 60) and **Motion** (games, video) or **Text** (code, documents). Click **Go live**. Anyone can click a shared screen to watch it full screen.

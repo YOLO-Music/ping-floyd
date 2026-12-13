@@ -207,42 +207,71 @@ function appendMessage(m) {
   const text = document.createElement('p');
   text.textContent = m.text; // never innerHTML: text comes from other people
   li.append(who, time);
-  const gif = gifIn(m.text);
-  if (!gif || m.text.trim() !== gif.link) li.append(text); // a message that is only a GIF link shows just the GIF
-  if (gif) {
-    const img = el('img', { className: 'gif', src: gif.src, alt: 'GIF', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
-    if (gif.w && gif.h) { img.width = gif.w; img.height = gif.h; } // reserves its space, so the chat doesn't jump
-    // still scroll if the size wasn't known
-    img.onload = () => { if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight; };
-    img.onerror = () => { img.remove(); if (!text.isConnected) li.append(text); }; // gone or blocked: show the link
-    li.append(img);
+  const images = imagesIn(m.text);
+  // a message that is only image links shows just the images (the link text comes back if they all fail)
+  const onlyLinks = images.length && !m.text.replace(/https:\/\/\S+/g, '').trim();
+  if (!onlyLinks) li.append(text);
+  if (images.length) {
+    const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
+    for (const pic of images) {
+      const img = el('img', { src: pic.src, alt: pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+      if (pic.w && pic.h) { img.width = pic.w; img.height = pic.h; } // reserves its space, so the chat doesn't jump
+      img.onload = () => { if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight; }; // size wasn't known
+      img.onerror = () => { // gone, blocked or not an image: fall back to the link
+        fig.remove();
+        if (!wrap.children.length) { wrap.remove(); if (!text.isConnected) li.append(text); }
+      };
+      img.onclick = () => viewImage(pic);
+      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
+      // where a picture comes from, when its link isn't shown (the GIF services are obvious)
+      if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
+      wrap.append(fig);
+    }
+    li.append(wrap);
   }
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
 
-// ---------- GIFs ----------
-// A GIF link in a message shows as the GIF, only from these image hosts (also the CSP's img-src):
-// KLIPY (static.klipy.com/ii/…, from the picker), Giphy (media*.giphy.com, i.giphy.com) and Tenor (media/c.tenor.com).
-// A Giphy page link (giphy.com/gifs/name-ID) becomes its GIF. Size hints: ?ww=&hh= (the picker adds them, like Bluesky).
-function gifIn(text) {
-  const link = text.match(/https:\/\/\S+/)?.[0];
-  if (!link || link.length > 500) return null;
+// ---------- images and GIFs in chat ----------
+// Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
+// that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
+// (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
+// which becomes its GIF), or any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif. Not http (and the CSP
+// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= (the GIF picker adds them).
+const MAX_PICS = 4;
+function imageOf(link) {
   let u;
   try { u = new URL(link); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
   const host = u.hostname;
-  let src = null;
-  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) src = u.href;
-  else if (/^(media\d?|i)\.giphy\.com$/.test(host) && /\.(gif|webp)$/.test(u.pathname)) src = u.href;
-  else if ((host === 'media.tenor.com' || host === 'c.tenor.com') && /\.(gif|webp)$/.test(u.pathname)) src = u.href;
+  let src = null, gif = false;
+  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) { src = u.href; gif = true; }
   else if (/^(www\.)?giphy\.com$/.test(host)) {
     const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
-    if (id) src = `https://media.giphy.com/media/${id}/giphy.gif`;
+    if (id) { src = `https://media.giphy.com/media/${id}/giphy.gif`; gif = true; }
+  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname)) {
+    src = u.href;
+    gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
   }
   if (!src) return null;
   const size = (k) => { const n = Number(u.searchParams.get(k)); return n > 0 && n < 5000 ? n : 0; };
-  return { link, src, w: size('ww'), h: size('hh') };
+  return { link, src, gif, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
 }
+function imagesIn(text) {
+  const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
+  return [...new Set(links)].filter((l) => l.length <= 1000).map(imageOf).filter(Boolean).slice(0, MAX_PICS);
+}
+
+// Tap a picture: full size (fit to the window), with its link to copy. Tap anywhere or Esc to close.
+function viewImage(pic) {
+  $('viewer-img').src = pic.src;
+  $('viewer-img').alt = pic.gif ? 'GIF' : 'Image';
+  $('viewer-link').textContent = pic.link;
+  $('viewer').showModal();
+}
+$('viewer').onclick = (e) => { if (e.target !== $('viewer-link')) $('viewer').close(); };
+$('viewer').onclose = () => { $('viewer-img').removeAttribute('src'); };
 
 const gifCache = new Map(); // search -> results, for this session
 let gifQuery = '';

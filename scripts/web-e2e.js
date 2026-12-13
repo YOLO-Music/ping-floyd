@@ -51,7 +51,7 @@ async function tab(port) {
           return m.result?.result?.value;
         };
         await cdp('Runtime.enable');
-        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }] });
+        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }] });
         return { cdp, run, errors };
       }
     } catch {}
@@ -115,18 +115,31 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('GIF picker: trending, then search results after a pause, with KLIPY credit', pick.trending === 6 && pick.found === 6 && pick.powered && !pick.error && !pick.overflow, JSON.stringify(pick));
     await A.run(`document.querySelector('.gif-pick').click()`);
     await sleep(1200);
-    const seen = await B.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('img.gif');
+    const seen = await B.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('.pic.gif img');
       return img && { src: img.src, w: img.getAttribute('width'), h: img.getAttribute('height'), loaded: img.complete && img.naturalWidth > 0, text: !!li.querySelector('p'), dialogOpen: false }`);
     check('a picked GIF arrives as the GIF (no link text), sized before it loads', seen?.src.startsWith('https://static.klipy.com/ii/cat0/medium.gif') && seen.w === '240' && seen.h === '180' && seen.loaded && !seen.text, JSON.stringify(seen));
     check('the picker closes after sending, and KLIPY was asked once per search', !(await A.run(`return $('gif-dialog').open`)) && klipyCalls.join() === '/v2/featured ,/v2/search cat', klipyCalls.join());
     await B.run(`$('chat-input').value = 'lol https://giphy.com/gifs/funny-cat-JIX9t2j0ZTN9S'; $('chat-form').requestSubmit();`);
     await sleep(800);
-    const pasted = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('img.gif');
+    const pasted = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('.pic img');
       return { text: li.querySelector('p')?.textContent, src: img?.src, loaded: img?.complete && img.naturalWidth > 0 }`);
     check('a pasted Giphy page link shows its GIF under the text', pasted.src === 'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif' && pasted.loaded && /^lol /.test(pasted.text), JSON.stringify(pasted));
-    await B.run(`$('chat-input').value = 'https://example.com/x.gif'; $('chat-form').requestSubmit();`);
-    await sleep(800);
-    check('images from other sites stay a plain link', await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return !li.querySelector('img') && li.querySelector('p').textContent === 'https://example.com/x.gif'`));
+    // any https image link shows (loaded from its own site); captioned with the site when the link is hidden
+    const say = async (text) => { await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`); await sleep(800);
+      return A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
+        return { text: li.querySelector('p')?.textContent ?? null, imgs: imgs.map((i) => i.src), loaded: imgs.every((i) => i.complete && i.naturalWidth > 0),
+          caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`); };
+    const photo = await say('https://example.com/photo.jpg?size=large');
+    check('an image link from any https site shows the image, captioned with the site', photo.text === null && photo.imgs[0] === 'https://example.com/photo.jpg?size=large' && photo.loaded && photo.caption === 'example.com', JSON.stringify(photo));
+    const two = await say('look (https://example.com/a.png) and https://example.com/b.webp!');
+    check('text with two image links: the text, then both in a grid', two.text?.startsWith('look') && two.imgs.join() === 'https://example.com/a.png,https://example.com/b.webp' && two.grid && !two.caption, JSON.stringify(two));
+    const page = await say('https://example.com/page');
+    const plain = await say('http://example.com/x.png');
+    const svg = await say('https://example.com/x.svg');
+    check('not images: a page link, http, SVG', [page, plain, svg].every((r) => !r.imgs.length && r.text), JSON.stringify([page, plain, svg].map((r) => r.text)));
+    const viewer = await A.run(`[...document.querySelectorAll('.pic img')].find((i) => i.src.includes('photo.jpg')).click();
+      const r = { open: $('viewer').open, src: $('viewer-img').src, link: $('viewer-link').textContent }; $('viewer').click(); r.closed = !$('viewer').open; return r`);
+    check('tapping a picture opens it full size with its link, tapping again closes', viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed, JSON.stringify(viewer));
     await shot(A, 'web-2c-gif-in-chat-phone.png');
 
     const join = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click(); const b = $('voice-channel');
