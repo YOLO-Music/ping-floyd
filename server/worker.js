@@ -93,7 +93,8 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS bans (ip TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS admins (hash TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS pics (id INTEGER PRIMARY KEY, pic TEXT);
-      CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
+      CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
+      CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1`); // only pinned rows
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
 
@@ -177,15 +178,16 @@ export class Room extends DurableObject {
     }
   }
 
-  // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write; the pins list reads the channel's rows
-  // (rare: the pin dialog). Same ration as chat, its own count.
+  // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
+  // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
   messageChange(ws, me, msg) {
     const now = Date.now();
     this.changeTimes ??= new Map();
     const times = (this.changeTimes.get(me.ip) ?? []).filter((t) => now - t < 2000);
     if (times.length >= 10) return this.send(ws, { t: 'notice', text: 'Slow down: too many changes at once.' });
     this.changeTimes.set(me.ip, [...times, now]);
-    const pinned = () => this.sql("SELECT msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
+    // without picture previews: the list doesn't show them (up to 20 × 100 KB)
+    const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
     const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length);

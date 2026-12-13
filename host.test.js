@@ -302,6 +302,30 @@ test('message ids, reactions, replies, edits, deletes and pins; kept across a re
   await host.close();
 });
 
+test('a pinned message outlives the history trim; an unpinned one does not', async () => {
+  const { KEEP } = require('./rules');
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (const text of ['pinned', 'unpinned']) a.send({ t: 'chat', channel: 'general', text });
+  const [p, u] = [(await a.next('chat')).msg, (await a.next('chat')).msg];
+  a.send({ t: 'pin', channel: 'general', id: p.id, pinned: true });
+  a.send({ t: 'pin', channel: 'general', id: u.id, pinned: true });
+  a.send({ t: 'pin', channel: 'general', id: u.id, pinned: false });
+  for (let i = 0; i < 3; i++) await a.next('update');
+  for (let i = 0; i < KEEP; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
+  for (let i = 0; i < KEEP; i++) await a.next('chat');
+  a.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await a.next('pins')).msgs.map((m) => m.text), ['pinned']);
+  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general;
+  assert.deepEqual([stored.length, stored[0].text, stored[1].text], [KEEP + 1, 'pinned', 'm0']);
+  a.ws.close();
+  await host.close();
+});
+
 test('pins are capped per channel; unpinning always works', () => {
   const { messageChange } = require('./rules');
   const m = { id: 1, channel: 'general', from: 2, name: 'a', text: 'hi' };

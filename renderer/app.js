@@ -779,8 +779,13 @@ function messageTools(li, m) {
   if (m.edited) time.after(el('span', { className: 'edited', textContent: '(edited)' }));
   if (m.pinned) time.after(el('span', { className: 'pinned-mark', textContent: '📌', title: 'Pinned' }));
   if (m.reply) {
+    // the quoted message as it is now when loaded here; missing but newer than the oldest loaded means deleted (ids only grow)
+    const h = state.history[m.channel] ?? [];
+    const now = h.find((x) => x.id === m.reply.id);
+    const gone = !now && m.reply.id > (h.find((x) => x.id)?.id ?? Infinity);
+    const text = now ? now.text.replace(FILE_TAG, '').trim().slice(0, 100) : gone ? 'Original message was deleted' : m.reply.text;
     const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => jumpTo(m.reply.id) },
-      el('strong', { textContent: m.reply.name }), m.reply.text);
+      el('strong', { textContent: m.reply.name }), text);
     li.prepend(quote);
   }
   // the history is drawn before the roster arrives: then our name is the one we joined with (as the server trims it)
@@ -803,7 +808,7 @@ function messageTools(li, m) {
     tool('Reply', '↩', () => startReply(m)),
     tool(m.pinned ? 'Unpin' : 'Pin', '📌', () => change('pin', { pinned: !m.pinned })),
     ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '✏️', () => startEdit(li, m))] : []),
-    ...(mine || amAdmin() ? [tool('Delete', '🗑', () => confirm('Delete this message?') && change('delete'))] : []));
+    ...(mine || amAdmin() ? [tool('Delete', '🗑', () => askDelete(() => change('delete')))] : []));
   li.addEventListener('pointerenter', fill);
   li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
   // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
@@ -812,19 +817,33 @@ function messageTools(li, m) {
   li.append(more, tools);
 }
 
+// shortcut: the browser's own confirm; swap in the in-page ask() dialog when that lands
+const askDelete = (then) => confirm('Delete this message?') && then();
+
 function messageUpdate(m) {
+  // only changes that can touch the list: a reaction burst must not resend it (each costs reads and the change ration)
+  if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
   const h = state.history[m.channel] ?? [];
   const i = h.findIndex((x) => x.id === m.id);
   if (i < 0) return; // not loaded here
+  if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1); else h[i] = m;
   if (m.channel !== state.channel) return;
-  if ($('pins-dialog').open) send({ t: 'pins', channel: m.channel });
+  redraw(m);
+  h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
+}
+
+// A message drawn again in its place (or removed), keeping the scroll. Not while it's being edited: that redraws when it ends.
+function redraw(m) {
   const box = $('messages');
   const old = box.querySelector(`li[data-id="${m.id}"]`);
   if (!old || m.deleted) return old?.remove();
+  if (old.querySelector('.edit-box')) return;
   const top = box.scrollTop;
   appendMessage(m); // drawn like any message, then moved into the old one's place
-  old.replaceWith(box.lastElementChild);
+  const li = box.lastElementChild;
+  li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
+  old.replaceWith(li);
   box.scrollTop = top;
 }
 
@@ -860,7 +879,12 @@ function startEdit(li, m) {
   const text = li.querySelector(':scope > p');
   const box = el('textarea', { className: 'edit-box', value: m.text, rows: Math.min(8, m.text.split('\n').length) });
   box.setAttribute('aria-label', 'Edit message');
-  const done = () => { box.remove(); if (text) text.hidden = false; };
+  const done = () => {
+    box.remove();
+    if (text) text.hidden = false;
+    const now = state.history[m.channel]?.find((x) => x.id === m.id);
+    if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
+  };
   box.onkeydown = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); done(); }
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;

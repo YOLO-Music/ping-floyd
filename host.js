@@ -149,7 +149,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         save();
         broadcast({ t: 'update', msg: change.entry });
       } else if (msg.t === 'pins' && Object.keys(history).includes(msg.channel)) {
-        send(ws, { t: 'pins', channel: msg.channel, msgs: history[msg.channel].filter((m) => m.pinned) });
+        send(ws, { t: 'pins', channel: msg.channel, msgs: history[msg.channel].filter((m) => m.pinned).map(({ image, w, h, ...m }) => m) }); // the list shows no pictures
       }
     });
     ws.on('close', () => {
