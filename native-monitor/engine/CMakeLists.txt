@@ -16,11 +16,15 @@ endif()
 FetchContent_Declare(juce GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.7 GIT_SHALLOW ON)
 FetchContent_MakeAvailable(juce)
 
-juce_add_gui_app(pf-host PRODUCT_NAME "pf-host")
+if(APPLE)
+  # a plain executable, not an .app: it lives in Ping Floyd.app/Contents/Resources (signed with the app); still a GUI
+  # (JUCEApplication, editor windows), running as an accessory without a Dock icon (pf-host.cpp)
+  juce_add_console_app(pf-host PRODUCT_NAME "pf-host")
+else()
+  juce_add_gui_app(pf-host PRODUCT_NAME "pf-host")
+endif()
 juce_generate_juce_header(pf-host)
 target_sources(pf-host PRIVATE pf-host.cpp)
-# a plain executable, not an .app: it lives in Ping Floyd.app/Contents/Resources (signed with the app) and has no Dock icon
-set_target_properties(pf-host PROPERTIES MACOSX_BUNDLE FALSE)
 target_compile_definitions(pf-host PRIVATE
   JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_ASIO=1 $<$<PLATFORM_ID:Linux>:JUCE_JACK=1>
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0

@@ -74,6 +74,17 @@ Click **Mixer** in the voice panel. Each strip has a fader and a meter. Click th
 - **Send your DAW mix:** set your DAW's output to the virtual cable (VB-Cable or BlackHole), add that cable as a mixer input, and turn on **Stereo**.
 - **Record friends in your DAW:** choose the virtual cable under **Play friends through** at the bottom of the mixer, and record that cable in your DAW.
 
+### Guitar through the TONE3000 plug-in (Windows and Mac)
+
+Ping Floyd can run your guitar through the free TONE3000 amp plug-in, so you hear yourself a few milliseconds late on your interface's headphones and friends hear the same sound. Mac setup:
+
+1. Install the TONE3000 plug-in (free): https://www.tone3000.com/plugin/download (the Mac `.pkg`). Optional free effects: [ChowDSP BYOD](https://github.com/Chowdhury-DSP/BYOD/releases) (pedals) and [Dragonfly Reverb](https://github.com/michaelwillis/dragonfly-reverb/releases).
+2. Install Ping Floyd from the `.dmg` as above (the first launch needs *Open Anyway* or `xattr -cr`), and allow **Microphone** when asked: the guitar engine uses it to open your interface.
+3. Plug in your interface (any class-compliant USB interface, or a Quad Cortex: no driver needed on a Mac) and set it to **48 kHz** in *Audio MIDI Setup*.
+4. In voice, open **Mixer**, **Add guitar**, pick **Native: lowest latency (CoreAudio)** and your interface, then **Open TONE3000** to pick your tone, and turn on **Hear yourself**. Use headphones on the interface.
+
+On Windows it's the same with your interface's ASIO driver.
+
 ## Troubleshooting
 
 - **"Could not reach the room server":** check your internet connection. Office, school and some VPN networks may block it.
