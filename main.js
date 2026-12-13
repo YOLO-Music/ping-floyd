@@ -174,6 +174,7 @@ function tone3000SignIn(parent, authorizeUrl) {
   if (typeof authorizeUrl !== 'string' || !authorizeUrl.startsWith(`${T3K}/api/v1/oauth/authorize?`)) return { error: 'not a TONE3000 sign-in address' };
   const ses = session.fromPartition(T3K_PARTITION);
   ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); // Electron grants mic, camera, etc. by default
+  ses.setPermissionCheckHandler(() => false); // else enumerateDevices() hands the page every mic, camera and output by name
   const win = new BrowserWindow({
     parent, modal: true, width: 1000, height: 760, title: 'TONE3000', autoHideMenuBar: true, backgroundColor: '#000000',
     webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true }, // no preload: no window.pingFloyd

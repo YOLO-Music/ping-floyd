@@ -9,6 +9,7 @@ const { launch, stop, page, check, failures } = require('./e2e');
 const MODEL = '{"version":"0.5.4","architecture":"WaveNet","weights":[1,2,3]}';
 let challenge = null; // from the last authorize request
 let cancelNext = false;
+let mic = null; // the sign-in page's microphone permission (granted would also hand it every device's name)
 const seen = [];
 
 const fake = http.createServer(async (req, res) => {
@@ -30,8 +31,13 @@ const fake = http.createServer(async (req, res) => {
     if (cancelNext) back.searchParams.set('canceled', 'true');
     else if (ok) { back.searchParams.set('code', 'c1'); back.searchParams.set('state', q.get('state')); back.searchParams.set('tone_id', '42'); }
     else back.searchParams.set('error', 'invalid_request');
-    return send(302, '', { Location: back.href });
+    if (cancelNext || !ok) return send(302, '', { Location: back.href });
+    // a page this time: it reports its mic permission, then leaves by script (main's will-navigate). It reads the permission,
+    // not enumerateDevices(): --use-fake-ui-for-media-stream shows device names whatever the check handler says.
+    return send(200, `<script>navigator.permissions.query({ name: 'microphone' }).then((p) => fetch('/mic', { method: 'POST', body: p.state }))
+      .finally(() => { location.href = ${JSON.stringify(back.href)}; })</script>`, { 'Content-Type': 'text/html' });
   }
+  if (url.pathname === '/mic') { mic = body; return send(204, ''); }
   if (url.pathname === '/api/v1/oauth/token') {
     const f = new URLSearchParams(body);
     const pkce = crypto.createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url') === challenge;
@@ -73,6 +79,7 @@ const fake = http.createServer(async (req, res) => {
     check('pick() meta: title, creator (username when no display name), license, url, model name',
       meta?.toneId === 42 && meta.title === 'Plexi Crunch' && meta.creator === 'ampguy' && meta.avatar === 'https://example.com/a.png'
       && meta.license === 'cc-by' && meta.url === 'https://www.tone3000.com/tones/42' && meta.modelName === 'Plexi Crunch' && meta.source === 'tone3000', JSON.stringify(meta));
+    check('the sign-in window\'s permission checks say denied (no device names for TONE3000)', mic === 'denied', mic);
     check('tokens saved, signed in', await A(`return tone3000.signedIn() && JSON.parse(localStorage.tone3000).refresh_token === 'r1'`));
 
     cancelNext = true;
