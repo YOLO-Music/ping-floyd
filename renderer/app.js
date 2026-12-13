@@ -2402,7 +2402,8 @@ function renderMixer() {
   };
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addGuitar, addApp] : [])); // the amp engine is desktop only
 
-  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
+  // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
+  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: mixing ? 0.88 : 0.99 });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   renderNoise();
@@ -2420,7 +2421,7 @@ function drawMeters() {
     const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
     m.shown = Math.max(level, (m.shown ?? 0) - 0.025); // fast attack, slow fall, like a real meter
     if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= 0.99) m.clipAt = now; // at full scale: the clip LED holds 1 s
+    if (peak >= (m.clip ?? 0.99)) m.clipAt = now; // at full scale: the clip LED holds 1 s
     m.el.style.setProperty('--level', m.shown.toFixed(3));
     m.el.style.setProperty('--peak', m.hold.toFixed(3));
     m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
@@ -2473,7 +2474,7 @@ function renderNoise() {
       type.value = input.type ?? 'voice';
       type.onchange = () => changeInputs(() => {
         if (type.value === 'guitar') Object.assign(input, { type: 'guitar', channel: input.channel ?? 0, key: input.key ?? crypto.randomUUID() });
-        else delete input.type; // keeps its key: back to Guitar finds its tone
+        else { delete input.type; input.gain = Math.min(input.gain, 2); } // keeps its key: back to Guitar finds its tone; a voice fader stops at +6 dB
       });
       head.push(type);
     }

@@ -140,15 +140,15 @@ async function guitarChecks(X, Y) {
   const hot = await X(`${WAIT} const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input')); requestAnimationFrame(drawMeters); await wait(600);
     const a = new AnalyserNode(rtc.actx, { fftSize: 8192 }); const ms = rtc.actx.createMediaStreamSource(rtc.mic); ms.connect(a); await wait(200); const b = new Float32Array(8192); let peak = 0;
     for (let k = 0; k < 5; k++) { a.getFloatTimeDomainData(b); for (const v of b) peak = Math.max(peak, Math.abs(v)); await wait(150); } ms.disconnect();
-    return { peak, lamp: $('strips').querySelector('.meter:not(.in)').classList.contains('clip') }`);
+    return { peak, lamp: $('strips').querySelector('.meter:not(.in)').classList.contains('clip'), master: $('master-meter').classList.contains('clip') }`);
   const RCV = `${WAIT} const p = [...rtc.peers.values()][0]; const tr = p.pc.getReceivers().find((r) => r.track.kind === 'audio').track; const a = rtc.audio();
     const an = new AnalyserNode(a, { fftSize: 32768 }); const src = a.createMediaStreamSource(new MediaStream([tr])); src.connect(an); await wait(1000);
     let pk = 0, full = 0, n = 0; const b = new Float32Array(32768); for (let k = 0; k < 4; k++) { an.getFloatTimeDomainData(b); for (const v of b) { const x = Math.abs(v); pk = Math.max(pk, x); full += x > 0.999; n++; } await wait(700); }
     src.disconnect(); return { peak: +(20 * Math.log10(pk)).toFixed(2), full, n }`;
   const got = Y ? await Y(RCV) : null;
   await X(`const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));`);
-  check('a hot guitar (+18 dBFS into the bus) is soft-clipped: sent and received under full scale, clip LED lit',
-    hot.peak < 1 && hot.lamp && (!Y || (got.full === 0 && got.peak > -3)), JSON.stringify({ hot, got }));
+  check('a hot guitar (+18 dBFS into the bus) is soft-clipped: sent and received under full scale, the strip and master clip LEDs lit',
+    hot.peak < 1 && hot.lamp && hot.master && (!Y || (got.full === 0 && got.peak > -3)), JSON.stringify({ hot, got }));
   // music mode: a Voice input picks its interface input too (a vocal mic on In 2 mustn't carry the guitar on In 1)
   const voice = await X(`${WAIT} ${input1('type', 'voice')} await rtc.rebuilding; const r = { stereo: rtc.stereo, select: !!$('noise').querySelector('[aria-label="Input 1 channel"]') };
     ${input1('channel', '1')} { ${LR} r.in2 = lr; } ${input1('channel', '0')} { ${LR} r.in1 = lr; } ${input1('channel', 'both')} { ${LR} r.both = lr; }
