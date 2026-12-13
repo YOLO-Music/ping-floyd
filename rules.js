@@ -2,6 +2,8 @@
 // bundles this file). One copy, so the two servers can't drift apart.
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
+const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
+const MAX_VOICE = 10;
 const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
 const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
@@ -37,18 +39,24 @@ function adminError(me, msg, target) {
   return null;
 }
 
-// /newchannel and /deletechannel: { channels, name } with the new list, or { error }.
+// /newchannel, /deletechannel (text) and /newvoice, /deletevoice: { channels, name } with the new list, or { error }.
 function channelChange(channels, msg) {
+  const voice = /voice$/.test(msg.do), tag = voice ? '🔊 ' : '#', max = voice ? MAX_VOICE : MAX_CHANNELS, kind = voice ? 'voice channel' : 'channel';
   const name = channelName(msg.name);
   if (!name) return { error: 'A channel name is letters, numbers, - or _, up to 24.' };
-  if (msg.do === 'newchannel') {
-    if (channels.includes(name)) return { error: `#${name} already exists.` };
-    if (channels.length >= MAX_CHANNELS) return { error: `A room can have ${MAX_CHANNELS} channels.` };
+  if (/^new/.test(msg.do)) {
+    if (channels.includes(name)) return { error: `${tag}${name} already exists.` };
+    if (channels.length >= max) return { error: `A room can have ${max} ${kind}s.` };
     return { name, channels: [...channels, name] };
   }
-  if (!channels.includes(name)) return { error: `There's no #${name}.` };
-  if (channels.length === 1) return { error: 'A room needs at least one channel.' };
+  if (!channels.includes(name)) return { error: `There's no ${tag}${name}.` };
+  if (channels.length === 1) return { error: `A room needs at least one ${kind}.` };
   return { name, channels: channels.filter((c) => c !== name) };
 }
 
-module.exports = { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange };
+// { t: 'voice', joined, channel }: the voice channel the member is in now, or false; undefined for one that doesn't
+// exist (ignored). Older apps send joined: true without a channel: the first one.
+const voiceOf = (msg, voiceChannels) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
+  : voiceChannels.includes(msg.channel) ? msg.channel : undefined);
+
+module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange };
