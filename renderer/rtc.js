@@ -83,14 +83,18 @@ const rtc = {
     if (this.actx && this.actx.sinkId !== id) this.actx.setSinkId?.(id).catch((e) => console.warn('setSinkId', e));
   },
   part(input) { return this.mixParts.find((p) => p.input === input); }, // by input: mixParts keeps the old order until a rebuild ends
+  // one plain mic is sent as is: no Web Audio, so no bus soft clip and no added delay
+  direct() {
+    const [lone] = this.inputs;
+    return this.inputs.length === 1 && !lone.app && !lone.type && !this.processed(lone) && !(this.stereo && [0, 1].includes(lone.channel));
+  },
 
   async getMic() {
     const guitar = this.inputs.some((i) => i.type === 'guitar'); // a guitar in the call: music mode, no voice processing
     if (guitar && !this.stereo) this.guitarStereo = this.stereo = true;
     else if (!guitar && this.guitarStereo) this.guitarStereo = this.stereo = false; // the guitar turned it on: voice mode is back
     if (this.inputs.some((i) => this.processed(i))) await this.loadNoise(); // on failure processed() turns false
-    const lone = this.inputs[0];
-    if (this.inputs.length === 1 && !lone.app && !lone.type && !this.processed(lone) && !(this.stereo && [0, 1].includes(lone.channel))) {
+    if (this.direct()) {
       // sent direct; the Web Audio tap is only for listening to yourself
       const stream = await this.openInput(this.inputs[0]);
       const gain = new GainNode(this.audio());

@@ -2371,7 +2371,7 @@ function renderMixer() {
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
       body.append(el('div', { className: 'fader-slot' }, fader));
     } else {
-      body.append(el('p', { className: 'direct', textContent: rtc.processed(input) ? 'Through Web Audio for noise processing (a little delay).' : 'Sent direct, no mixing delay. Add an input to mix.' }));
+      body.append(el('p', { className: 'direct', textContent: rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).` }));
     }
 
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` });
@@ -2425,7 +2425,7 @@ function renderMixer() {
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addGuitar, addApp] : [])); // the amp engine is desktop only
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: mixing ? 0.88 : 0.99 });
+  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88 });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   renderNoise();
@@ -2452,7 +2452,8 @@ function drawMeters() {
   // stalls it once (≤ 2 underruns), so it takes 3 in a second; the warning stays 10 s.
   const stats = rtc.actx?.playbackStats;
   if (stats && now - cpu.at > 1000) {
-    if (stats.underrunEvents - (cpu.underruns ?? stats.underrunEvents) >= 3 && rtc.inputs.some((x) => x.type)) cpu.warnUntil = now + 10000;
+    // only back-to-back samples: after the mixer was closed or the window hidden (no frames) the count spans minutes
+    if (now - cpu.at < 2000 && stats.underrunEvents - cpu.underruns >= 3 && rtc.inputs.some((x) => x.type)) cpu.warnUntil = now + 10000;
     Object.assign(cpu, { at: now, underruns: stats.underrunEvents });
   }
   $('noise').querySelectorAll('.cpu-warn').forEach((p) => { p.hidden = now > cpu.warnUntil; });
