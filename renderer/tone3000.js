@@ -48,11 +48,13 @@
     localStorage.tone3000 = JSON.stringify({ access_token: t.access_token, refresh_token: t.refresh_token });
   }
 
-  // GET with the user's token (to TONE3000 only); an expired token is refreshed once
-  async function get(url, retried) {
+  // GET with the user's token (to TONE3000 only); an expired token is refreshed once. A model file comes through main
+  // (file; main.js tone3000Download): TONE3000 may serve it from another host, which this page's CSP doesn't allow.
+  async function get(url, file, retried) {
     const t = saved();
-    const res = await net(url, { headers: url.startsWith(`${BASE}/`) ? { Authorization: `Bearer ${t?.access_token}` } : {} });
-    if (res.status === 401 && !retried && t?.refresh_token) { await token({ grant_type: 'refresh_token', refresh_token: t.refresh_token }); return get(url, true); }
+    const res = file ? await window.pingFloyd.tone3000Download(url, t?.access_token).catch((e) => { throw new Error(`Couldn't download the model: ${e.message}.`); })
+      : await net(url, { headers: url.startsWith(`${BASE}/`) ? { Authorization: `Bearer ${t?.access_token}` } : {} });
+    if (res.status === 401 && !retried && t?.refresh_token) { await token({ grant_type: 'refresh_token', refresh_token: t.refresh_token }); return get(url, file, true); }
     if (!res.ok) throw new Error(`TONE3000 answered ${res.status} for ${new URL(url).pathname}.`);
     return res;
   }
@@ -78,7 +80,7 @@
     // shortcut: the picker returns a tone, not a model; takes its first full-size model. A model chooser is the upgrade.
     const m = models.find((x) => x.size === 'standard') ?? models[0];
     if (!m?.model_url) throw new Error(`"${tone.title}" has no NAM model Ping Floyd can play.`);
-    const model = await (await get(m.model_url)).text();
+    const model = (await get(m.model_url, true)).text;
     const user = tone.user ?? {};
     return {
       model,

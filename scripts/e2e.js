@@ -67,6 +67,10 @@ const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).j
 // Guitar input on X (in voice, mixer closed). Its interface is a stereo tone on In 1 only, silence on In 2. The test amp
 // is a valid one-tap Linear .nam model: ×0.1, so the amp's strip reads 20 dB under dry.
 const TEST_AMP = JSON.stringify({ version: '0.5.4', architecture: 'Linear', config: { receptive_field: 1, bias: false }, weights: [0.1], sample_rate: 48000 });
+// a mono 16-bit 48 kHz WAV of n samples, the first one full scale (an impulse), as JS that makes its ArrayBuffer
+const WAV = (n) => `(() => { const v = new DataView(new ArrayBuffer(44 + ${n} * 2)), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + ${n} * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, ${n} * 2, true); v.setInt16(44, 32767, true); return v.buffer; })()`;
 // X: the page with the guitar (in voice, stereo on); Y (optional): a friend in the same call, to check what arrives.
 async function guitarChecks(X, Y) {
   const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
@@ -113,13 +117,16 @@ async function guitarChecks(X, Y) {
     $('noise').querySelector('[aria-label="Input 1 noise gate"]').click(); ${loaded} await rtc.rebuilding; r.off = !rtc.mixParts[0].gate; return r`);
   check('a guitar\'s noise gate sits before the amp: at 0 dB it sends silence, at −80 the amp\'s level', gate.before && !gate.error && gate.closed < -80 && Math.abs(gate.open - amp.rms) < 1 && gate.off, JSON.stringify(gate));
   // a cab: a one-sample impulse WAV (IrNode levels it to unity, so the amp's level stays)
-  const cab = await X(`${WAIT} const amp0 = rtc.mixParts[0].nam, n = 4, v = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
-    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-    v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true); v.setInt16(44, 32767, true);
-    const file = $('noise').querySelector('[aria-label="Input 1 Load cab (.wav)"]'); const dt = new DataTransfer(); dt.items.add(new File([v.buffer], 'impulse.wav')); file.files = dt.files;
+  const cabFile = (name, n) => `const file = $('noise').querySelector('[aria-label="Input 1 Load cab (.wav)"]'); const dt = new DataTransfer();
+    dt.items.add(new File([${WAV(n)}], '${name}')); file.files = dt.files;`;
+  const cab = await X(`${WAIT} const amp0 = rtc.mixParts[0].nam; ${cabFile('impulse.wav', 4)}
     file.dispatchEvent(new Event('change')); for (let k = 0; k < 50 && !rtc.inputs[0].tone?.ir; k++) await wait(100);
     ${RMS} return { rms, error: rtc.mixParts[0].error ?? null, kept: rtc.mixParts[0].nam === amp0 && amp0.users === 1, card: $('noise').querySelector('.tone-card').textContent }`);
   check('a .wav cab loads beside the amp (an impulse keeps its level); the rebuild keeps the loaded amp', cab.kept && Math.abs(cab.rms - amp.rms) < 2 && !cab.error && /Test Amp.*cab: impulse/.test(cab.card), JSON.stringify(cab));
+  const song = await X(`${WAIT} ${cabFile('song.wav', 3 * 48000)} file.dispatchEvent(new Event('change'));
+    for (let k = 0; k < 30 && !$('noise').querySelector('.guitar-row .strip-error'); k++) await wait(100);
+    return { error: $('noise').querySelector('.guitar-row .strip-error')?.textContent, cab: rtc.inputs[0].tone.meta.cab }`);
+  check('a 3 s WAV is refused as a cab, saying why; the loaded cab stays', /^song\.wav: .*under 2 s/.test(song.error) && song.cab === 'impulse', JSON.stringify(song));
   const in2 = await X(`${WAIT} const ch = $('noise').querySelector('[aria-label="Input 1 channel"]'); ch.value = '1'; ch.dispatchEvent(new Event('change'));
     ${loaded} ${RMS} ch.value = '0'; ch.dispatchEvent(new Event('change')); await rtc.rebuilding; return rms`);
   check('In 2 picks the other interface input (silent here)', in2 < -80, `${in2.toFixed(1)} dB`);
@@ -155,6 +162,27 @@ async function guitarChecks(X, Y) {
     ${input1('type', 'guitar')} await rtc.rebuilding; r.back = rtc.inputs[0].channel; return r`);
   check('music mode: a Voice input picks In 1 (centred) or In 2 (silent here); both stays stereo', voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80
     && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10 && voice.back === 0, JSON.stringify(voice));
+  // strips 1 Voice, 2 Guitar (B), 3 Guitar (C): B's TONE3000 pick arrives after strip 1 is removed. It must land on B, not C.
+  const moved = await X(`${WAIT} const keep = rtc.inputs, guitar = (key) => ({ id: '', gain: 1, muted: false, type: 'guitar', channel: 0, key });
+    rtc.inputs = [{ id: '', gain: 1, muted: false }, guitar('k-B'), guitar('k-C')]; const [, b, c] = rtc.inputs; await rtc.restartMic();
+    window.tone3000 = { pick: () => new Promise((r) => setTimeout(() => r({ model: ${JSON.stringify(TEST_AMP)}, ir: null, meta: { title: 'for B' } }), 800)) };
+    renderMixer(); [...$('noise').querySelectorAll('.guitar-row button')].find((x) => x.textContent === 'Browse TONE3000').click(); await wait(100); // B's
+    document.querySelector('[aria-label="Remove input 1"]').click(); for (let k = 0; k < 30 && !b.tone; k++) await wait(100); await rtc.rebuilding;
+    const r = { b: b.tone?.meta?.title ?? null, c: c.tone?.meta?.title ?? null, n: rtc.inputs.length };
+    delete window.tone3000; await toneDb('readwrite', (s) => s.delete('k-B')); rtc.inputs = keep; saveInputs(); await rtc.restartMic(); renderMixer(); return r`);
+  check('a tone picked while an earlier strip is removed lands on its own strip', moved.b === 'for B' && moved.c === null && moved.n === 2, JSON.stringify(moved));
+  // the interface is unplugged: the strip sends nothing and says so, and keeps its device (a voice mic uses the default);
+  // plugged back in (devicechange), or its track ended, the mix is rebuilt
+  const missing = await X(`${WAIT} const fake = rtc.openInput, g = rtc.inputs[0], id0 = g.id; rtc.openInput = realOpen; g.id = 'unplugged-interface'; await rtc.restartMic(); renderMixer();
+    const r = { error: $('noise').querySelector('.guitar-row .strip-error')?.textContent, sent: !!rtc.part(g).stream, id: g.id };
+    rtc.inputs.push({ id: 'unplugged-mic', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
+    r.voice = [rtc.part(v).stream?.getAudioTracks()[0].readyState, v.id]; rtc.inputs.pop();
+    g.id = (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && !/^(default|communications)$/.test(d.deviceId)).deviceId;
+    rtc.openInput = fake; await navigator.mediaDevices.ondevicechange(); await rtc.rebuilding; r.back = !!rtc.part(g)?.stream;
+    g.id = id0; rtc.part(g).stream.getAudioTracks()[0].stop(); await navigator.mediaDevices.ondevicechange(); await rtc.rebuilding;
+    r.ended = rtc.part(g)?.stream?.getAudioTracks()[0].readyState; return r`);
+  check('a missing interface: the strip sends nothing, says "Interface not connected", keeps its device; a missing voice mic uses the default; replugged or ended, the mix rebuilds',
+    missing.error === 'Interface not connected' && !missing.sent && missing.id === 'unplugged-interface' && missing.voice.join() === 'live,unplugged-mic' && missing.back && missing.ended === 'live', JSON.stringify(missing));
   // the engine can't load (a missing file stands in): joining voice still works, the strip sends the dry guitar and says why
   const failed = await X(`${WAIT} await guitarTone(0, { model: ${JSON.stringify(TEST_AMP)}, ir: null, meta: {} }); $('mixer').close(); $('leave-btn').click();
     rtc.namLoad = null; rtc.namModule = './vendor/nam/missing.js'; $('voice-channel').click();
@@ -175,7 +203,7 @@ if (require.main !== module) return;
   const procs = [launch(9401), launch(9402)];
   try {
     const A = await page(9401);
-    const B = await page(9402);
+    let B = await page(9402);
     await sleep(1000);
 
     await A(`$('name').value = 'alice'; $('password').value = 'pw'; $('host-btn').click();`);
@@ -397,6 +425,21 @@ if (require.main !== module) return;
     await A(`$('camera-btn').click()`);
     await sleep(1500);
     check('stop camera: back to her initial; the grid stays while in voice, like Discord', await B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`));
+
+    // A dropped connection reloads and rejoins: Mute, Deafen and Listen stay as they were (friends must not suddenly hear
+    // you). Deafen silences Listen too.
+    const deaf = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); return rtc.monitor.gain.value`);
+    await B(`state.ws.close()`);
+    await sleep(2000);
+    B = await page(9402);
+    let back = null;
+    for (let i = 0; i < 40 && !back; i++, await sleep(250)) {
+      back = await B(`return state.inVoice && rtc.mixParts.length > 0 && { muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
+        listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
+    }
+    if (back) back.undeafened = await B(`$('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
+    check('a reconnect keeps Mute, Deafen and Listen; Deafen silences Listen', deaf === 0 && back?.muted && back.deafened && back.sending === false && back.listen
+      && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
 
     await B(`$('leave-btn').click()`);
     await sleep(800);

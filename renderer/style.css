@@ -524,7 +524,8 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .tone-card .file-btn { margin-left: auto; }
 .tone-card .powered { flex-basis: 100%; font-size: 11px; opacity: .75; }
 .guitar-row .strip-error, .guitar-row .hint { flex-basis: 100%; width: auto; margin: 0; }
-.guitar-row .strip-error[hidden] { display: none; }
+.cpu-warn { flex-basis: 100%; margin: 0; font-size: 11px; line-height: 1.35; color: var(--red); }
+.cpu-warn[hidden] { display: none; }
 .row-break { flex-basis: 100%; height: 0; }
 .file-btn:disabled { opacity: .6; cursor: default; }
 .file-btn.hear[aria-pressed="true"] { background: #00a8fc; color: #00222e; box-shadow: 0 0 12px rgba(0, 168, 252, .45); }
