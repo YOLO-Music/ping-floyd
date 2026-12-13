@@ -91,6 +91,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       if (t === A) {
         await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
         await t.cdp('Emulation.setTouchEmulationEnabled', { enabled: true });
+        await t.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }); // focus events fire as on a phone (a headless page may lack focus)
       } else await t.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       if (t === A) await t.cdp('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
       await t.cdp('Page.navigate', { url: SITE });
@@ -112,6 +113,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const roomTitle = await B.run(`return [$('room-name').textContent, document.title]`);
     check('the sidebar header and window title show the room name', roomTitle[0] === 'webtest' && roomTitle[1] === 'webtest · Ping Floyd', JSON.stringify(roomTitle));
     check('both joined the room through the same server', (await A.run(`return !$('app').hidden`)) && (await B.run(`return !$('app').hidden`)));
+    const joinedTabs = await A.run(`return { typing: document.body.classList.contains('typing-open'), tabs: getComputedStyle(document.querySelector('.tabs')).display }`);
+    check('phone: joining leaves the message box unfocused, so the tabs show', !joinedTabs.typing && joinedTabs.tabs !== 'none', JSON.stringify(joinedTabs));
     await A.run(`$('chat-input').value = 'hello from a phone'; $('chat-form').requestSubmit();`);
     await sleep(700);
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
@@ -155,6 +158,15 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`);
     check('phone: a tap on Reply works the first time (a touch doesn\'t rebuild the tools) and closes them; typing hides the tabs and voice bar',
       touch.same && touch.closed && touch.replying && touch.typing && touch.back, JSON.stringify(touch));
+    // Android: the keyboard shrinks the page (interactive-widget); Back hides it but keeps the focus
+    await A.run(`$('chat-input').focus()`);
+    await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
+    await sleep(300);
+    const kbUp = await A.run(`return document.body.classList.contains('typing-open')`);
+    await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await sleep(300);
+    const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open') }`);
+    check('phone: the keyboard going away (the page grows back) brings back the tabs and voice bar', kbUp && !kbDown.focused && !kbDown.typing, JSON.stringify({ kbUp, kbDown }));
     const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await new Promise((r) => setTimeout(r, 600));
       ${LAST.replace('const li', 'const li2')} ${HOVER('li2')} li2.querySelector('.msg-tools [aria-label="Pin"]').click(); await new Promise((r) => setTimeout(r, 600));

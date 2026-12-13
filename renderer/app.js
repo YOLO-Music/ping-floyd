@@ -250,7 +250,7 @@ function handle(msg) {
       renderChannels();
       renderMessages();
       renderRail();
-      $('chat-input').focus();
+      if (!phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open)
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
@@ -936,6 +936,13 @@ const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; t.s
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
 $('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
 $('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
+// Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
+let shortest = innerHeight;
+$('chat-input').addEventListener('focus', () => { shortest = innerHeight; });
+addEventListener('resize', () => {
+  shortest = Math.min(shortest, innerHeight);
+  if (document.activeElement === $('chat-input') && innerHeight > shortest + 150) $('chat-input').blur();
+});
 $('chat-input').addEventListener('input', () => {
   fitInput();
   const text = $('chat-input').value;
@@ -1224,7 +1231,8 @@ function messageTools(li, m) {
     ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '✏️', () => startEdit(li, m))] : []),
     ...(mine || amAdmin() ? [tool('Delete', '🗑', () => askDelete(() => change('delete')))] : []));
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
-  li.addEventListener('pointerenter', (e) => e.pointerType !== 'touch' && fill());
+  // (built once on a touch, though: a touch laptop shows them on :hover)
+  li.addEventListener('pointerenter', (e) => (e.pointerType !== 'touch' || !tools.childElementCount) && fill());
   li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
   // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
   const more = tool('Message actions', '⋯', () => { fill(); li.classList.toggle('tools-open'); });
@@ -2213,8 +2221,8 @@ $('sound-btn').onclick = () => {
   soundQuery = null;
   shownSounds = null;
   renderBoard();
+  $('sound-dialog').showModal(); // first: a closed dialog's search box can't take focus
   soundTab(state.board.length ? 'board' : 'add'); // an empty board: straight to finding some
-  $('sound-dialog').showModal();
 };
 $('sound-dialog').addEventListener('close', () => { soundEditing = false; });
 $('sound-volume').oninput = () => {
