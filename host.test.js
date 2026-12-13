@@ -72,6 +72,14 @@ test('join, password, signaling relay, chat history', async () => {
   const wc = await c.next('welcome');
   assert.deepEqual(wc.history.general.map((m) => m.text), ['hello']);
   assert.deepEqual(wc.history.random.map((m) => m.text), ['pic', 'bad']);
+  // only the newest 20 pictures keep their preview; older ones keep their text
+  for (let i = 0; i < 21; i++) c.send({ t: 'chat', channel: 'general', text: `p${i}`, image: 'data:image/jpeg;base64,/9j/' });
+  for (let i = 0; i < 21; i++) await c.next('chat');
+  const d = client();
+  await d.join('dave', 'pw');
+  const pics = (await d.next('welcome')).history.general.filter((m) => m.text.startsWith('p'));
+  assert.deepEqual(pics.map((m) => !!m.image), [false, ...Array(20).fill(true)]);
+  d.ws.close();
   c.ws.close();
   await host.close();
 });

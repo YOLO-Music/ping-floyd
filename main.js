@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session, shell, systemPreferences } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const os = require('os');
 const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
@@ -23,8 +24,11 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   win.webContents.on('did-start-loading', () => [...captures.keys()].forEach(stopCapture)); // page reloads on disconnect
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) e.preventDefault(); });
-  win.webContents.on('will-redirect', (e, url) => { if (!url.startsWith('file:')) e.preventDefault(); });
+  // Not any file: either (a file dropped on the window would load, an .html one with window.pingFloyd).
+  const page = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
+  const ours = (url) => url.split(/[?#]/)[0] === page;
+  win.webContents.on('will-navigate', (e, url) => { if (!ours(url)) e.preventDefault(); });
+  win.webContents.on('will-redirect', (e, url) => { if (!ours(url)) e.preventDefault(); });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }

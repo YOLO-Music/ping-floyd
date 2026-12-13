@@ -132,6 +132,7 @@ function urlFor(address) {
 }
 
 function connect(address) {
+  state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
   localStorage.name = $('name').value.trim();
   if (address !== '127.0.0.1') localStorage.address = address;
   showConnectError('Connecting…');
@@ -139,10 +140,11 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => send({ t: 'join', name: $('name').value.trim(), password: $('password').value });
-  ws.onmessage = (e) => e.data !== 'pong' && handle(JSON.parse(e.data));
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value }));
+  ws.onmessage = (e) => state.ws === ws && e.data !== 'pong' && handle(JSON.parse(e.data));
   ws.onclose = () => {
     clearInterval(ping);
+    if (state.ws !== ws) return; // replaced by a newer attempt
     if (state.joined) {
       // Start clean: reload, then join again (and rejoin voice) from sessionStorage, which lasts until the app closes.
       sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.inVoice, n: 0 });
@@ -194,7 +196,9 @@ function handle(msg) {
       if (msg.msg.channel === state.channel) appendMessage(msg.msg);
       return;
     case 'signal':
-      return msg.data?.file ? fileSignal(msg.from, msg.data.file) : rtc.handleSignal(msg.from, msg.data);
+      if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
+      // calls only with people in voice: a member outside it must not get our mic by sending an offer
+      return state.members.some((m) => m.id === msg.from && m.voice) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
   }
@@ -237,9 +241,11 @@ function appendMessage(m) {
   const fileId = m.text.match(FILE_TAG)?.[1];
   if (fileId) { text.textContent = m.text.replace(FILE_TAG, ''); text.append(fileButton(m, fileId)); }
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
-  const images = [...sent, ...imagesIn(m.text)].slice(0, MAX_PICS);
+  const linked = imagesIn(m.text);
+  const images = [...sent, ...linked].slice(0, MAX_PICS);
   // a message that is only image links shows just the images (the link text comes back if they all fail)
-  const onlyLinks = images.length && !m.text.replace(/https:\/\/\S+/g, '').trim();
+  const links = m.text.match(/https:\/\/\S+/g) ?? [];
+  const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
   if (!onlyLinks) li.append(text);
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
@@ -406,6 +412,8 @@ const gathered = (pc) => new Promise((r) => {
 
 setIcon($('file-btn'), 'paperclip', 'Send a file');
 $('file-btn').onclick = () => $('file-input').click();
+// A file dropped on the window would replace the app (the call drops): drops do nothing; send with the paperclip.
+for (const t of ['dragover', 'drop']) addEventListener(t, (e) => e.preventDefault());
 $('file-input').onchange = async () => {
   const file = $('file-input').files[0];
   $('file-input').value = '';
@@ -420,8 +428,9 @@ $('file-input').onchange = async () => {
 // channel): a JPEG of up to 800 px, under the room's 100 KB limit. The full file is still the Download.
 async function previewOf(file) {
   if (!file.type.startsWith('image/')) return {};
+  let bmp;
   try {
-    const bmp = await createImageBitmap(file);
+    bmp = await createImageBitmap(file);
     for (const [max, q] of [[800, 0.75], [800, 0.55], [600, 0.55], [400, 0.5]]) {
       const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
       const c = el('canvas', { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
@@ -433,17 +442,19 @@ async function previewOf(file) {
       if (image.length <= 100000) return { image, w: c.width, h: c.height };
     }
   } catch {} // a picture this browser can't read (e.g. HEIC): just the file
+  finally { bmp?.close(); } // a big photo is hundreds of MB decoded
   return {};
 }
 
 function fileButton(m, id) {
   if (m.from === state.me) return el('span', { className: 'file-note', textContent: sharedFiles.has(id) ? 'Friends download it from you while you stay in the room.' : '' });
   const b = el('button', { type: 'button', className: 'secondary file-get', textContent: 'Download' });
-  b.onclick = () => downloadFile(m.from, id, b);
+  const name = m.text.match(/^📎 (.*) \([^)]*\)\n\[file:/)?.[1]; // the name the chat shows
+  b.onclick = () => downloadFile(m.from, id, b, name);
   return b;
 }
 
-async function downloadFile(from, id, b) {
+async function downloadFile(from, id, b, name) {
   if (!state.members.some((x) => x.id === from)) { b.textContent = 'They left: ask them to send it again'; return; }
   b.disabled = true;
   b.textContent = 'Connecting…';
@@ -469,12 +480,14 @@ async function downloadFile(from, id, b) {
     b.textContent = 'Download again';
   };
   downloads.set(xfer, { pc, fail });
+  setTimeout(() => !meta && fail("Couldn't connect"), 20000); // the sender never answered (asleep, left, signal lost)
   dc.onmessage = ({ data }) => {
     if (!downloads.has(xfer)) return;
     if (typeof data === 'string' && data.startsWith('ping:')) return dc.send(data); // the sender times these
     if (typeof data === 'string') {
       try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
-      if (!(meta.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string') return fail('Download went wrong');
+      // the file must be the one the chat shows: a modified sender could post photo.jpg and send photo.jpg.exe
+      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || (name && meta.name !== name)) return fail('Download went wrong');
       return meta.size === 0 && finish();
     }
     if (!meta) return fail('Download went wrong');
@@ -570,8 +583,8 @@ function renderMembers() {
 // Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
 // - a compact list in the sidebar (computers): name and delay; click a name for their volume;
 // - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;
-//   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers above the chat while
-//   anyone's camera is on. Cameras live only here (screen shares are the big #stage tiles).
+//   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers in the call view
+//   (setView). Cameras live only here (screen shares are the big #stage tiles).
 const voiceRows = new Map();
 const voiceTiles = new Map();
 const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
@@ -733,12 +746,16 @@ function watchLevel(stream, id) {
 
 $('voice-channel').onclick = async () => {
   if (state.inVoice) return setView('call');
+  if (state.joiningVoice) return; // a double tap would open a second mic that is never stopped
   rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
+  state.joiningVoice = true;
   try {
     const mic = await rtc.startMic();
     state.stopMicLevel = watchLevel(mic, state.me);
   } catch (e) {
     return alert(`Could not use your microphone: ${e.message}`);
+  } finally {
+    state.joiningVoice = false;
   }
   state.inVoice = true;
   document.body.classList.add('in-voice');
@@ -830,7 +847,7 @@ $('speaker-btn').onclick = () => {
   state.speaker = !state.speaker;
   localStorage.speaker = state.speaker ? 'on' : 'off';
   showSpeaker();
-  [...state.media].forEach(([id, m]) => { if (!m.tile) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
+  [...state.media].forEach(([id, m]) => { if (!m.tile && !m.camera) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
 };
 $('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); };
 
@@ -1053,9 +1070,9 @@ rtc.onRemoteStream = (peerId, stream) => {
 rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
 rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
 
-function addTile(key, stream, label, peerId, { local = false, camera = false } = {}) {
+function addTile(key, stream, label, peerId, { local = false } = {}) {
   const tile = document.createElement('figure');
-  tile.className = camera ? 'tile camera' : 'tile';
+  tile.className = 'tile';
   const video = document.createElement('video');
   video.autoplay = true;
   video.playsInline = true;
@@ -1130,6 +1147,7 @@ $('share-btn').onclick = async () => {
 };
 
 $('share-start').onclick = async () => {
+  $('share-start').disabled = true; // a second click would start a second share that Stop never ends
   try {
     const stream = await rtc.startShare(selectedSource, {
       height: Number($('res').value) || null,
@@ -1142,6 +1160,7 @@ $('share-start').onclick = async () => {
     $('share-dialog').close();
   } catch (e) {
     $('share-error').textContent = `Could not start sharing: ${e.message}`;
+    $('share-start').disabled = false;
   }
 };
 

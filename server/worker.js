@@ -2,6 +2,7 @@
 // talks to either. Voice/video never touch it (peer to peer, or Cloudflare TURN when a direct path fails).
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
+import { lockoutKey } from './ip.js';
 
 const CHANNELS = ['general', 'random'];
 const KEEP = 1000; // messages stored per channel
@@ -84,14 +85,15 @@ export class Room extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS chat (n INTEGER PRIMARY KEY, channel TEXT, msg TEXT);
-      CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER)`);
+      CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER);
+      CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
   fetch(req) {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ ip: req.headers.get('CF-Connecting-IP') ?? 'local' });
+    server.serializeAttachment({ ip: lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local') });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -119,10 +121,11 @@ export class Room extends DurableObject {
 
     if (msg.t === 'chat' && CHANNELS.includes(msg.channel) && typeof msg.text === 'string' && msg.text.trim()) {
       const entry = { channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg) };
-      this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?)', msg.channel, JSON.stringify(entry));
+      const [{ n }] = this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?) RETURNING n', msg.channel, JSON.stringify(entry));
       if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
         AND n < (SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL ORDER BY n DESC LIMIT 1 OFFSET ?)`, msg.channel, msg.channel, PIC_KEEP - 1);
-      this.sql('DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)',
+      // trimmed every 50th message, not every one: each trim reads ~KEEP rows, and the free plan counts rows read per day
+      if (n % 50 === 0) this.sql('DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)',
         msg.channel, msg.channel, KEEP);
       this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
     } else if (msg.t === 'voice') {
@@ -134,7 +137,7 @@ export class Room extends DurableObject {
     } else if (msg.t === 'gifs') {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
-      this.send(ws, { t: 'gifs', q, pos, ...(await this.gifs(me.id, q, pos)) });
+      this.send(ws, { t: 'gifs', q, pos, ...(await this.gifs(me.ip, q, pos)) }); // rationed per address: a stranger's many sockets share one ration
     }
   }
 
