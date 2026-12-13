@@ -3,7 +3,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds, soundOf } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -12,6 +12,8 @@ const requirePassword = (p) => {
   if (!p) throw new Error('Set a room password to host.');
   return String(p);
 };
+
+const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
 
 // host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
 function startHost({ port = 7777, host, password, dataFile }) {
@@ -28,10 +30,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
       try { fs.renameSync(dataFile, `${dataFile}.bad`); } catch {}
     }
   }
+  let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
+  delete history[BOARD];
   const save = () => {
     // shortcut: rewrites the whole file per message, fine for a few friends; move to sqlite if it gets busy
     try {
-      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify({ ...history, '!voice': voiceChannels }));
+      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }) }));
       fs.renameSync(`${dataFile}.tmp`, dataFile); // all-or-nothing, so a crash never leaves a half-written file
     } catch (e) {
       console.error('chat save failed', e);
@@ -52,6 +56,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
+  const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
 
   // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
   function admin(me, msg) {
@@ -123,7 +128,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         members.set(id, { id, ws, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
           t: 'welcome', id, channels: Object.keys(history), voiceChannels,
-          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.slice(-SEND)])), pics: pics(),
+          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.slice(-SEND)])), pics: pics(), board,
         });
         return pushRoster();
       }
@@ -149,6 +154,21 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+      } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
+        const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
+        searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake
+      } else if (msg.t === 'board') { // anyone may edit the board
+        const change = boardChange(board, msg);
+        if (change.error) return notice(ws, change.error);
+        board = change.board;
+        save();
+        broadcast({ t: 'board', sounds: board });
+      } else if (msg.t === 'sound') { // to the sender's voice channel, one per 2 s per address
+        const sound = me.voice && board.find((s) => s.url === msg.url);
+        if (!sound) return;
+        if (Date.now() - (soundAt.get(ip) ?? 0) < 2000) return notice(ws, 'Wait a moment between sounds.');
+        soundAt.set(ip, Date.now());
+        members.forEach((m) => m.voice === me.voice && send(m.ws, { t: 'sound', from: id, ...sound }));
       }
     });
     ws.on('close', () => {

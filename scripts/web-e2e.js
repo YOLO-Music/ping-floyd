@@ -24,6 +24,17 @@ const klipy = require('http').createServer((req, res) => {
     media_formats: { tinygif: { url: `https://static.klipy.com/ii/${q || 'top'}${i}/tiny.gif`, dims: [100, 100] },
       mediumgif: { url: `https://static.klipy.com/ii/${q || 'top'}${i}/medium.gif`, dims: [240, 180] } } })) }));
 }).listen(8798, '127.0.0.1');
+// A fake MyInstants for the soundboard search: its HTML (a top list, or results for "bruh"); records what was asked.
+const instantsCalls = [];
+const instant = (title, file) => `<div class="instant"><button class="small-button" onclick="play('/media/sounds/${file}.mp3', 'loader-1', '${file}')" type="button"></button>
+  <a href="/en/instant/${file}/" class="instant-link link-secondary">${title}</a></div>`;
+const instants = require('http').createServer((req, res) => {
+  instantsCalls.push(req.url);
+  res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('')
+    : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
+}).listen(8797, '127.0.0.1');
+// a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
+const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
 const check = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
 
 async function tab(port) {
@@ -36,10 +47,11 @@ async function tab(port) {
         let n = 0; const pending = new Map(); const errors = [];
         ws.on('message', (raw) => {
           const m = JSON.parse(raw);
-          // GIF hosts aren't reachable from a test: answer them with a small GIF
+          // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
           if (m.method === 'Fetch.requestPaused') {
+            const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/');
             ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: 200,
-              responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }], body: TINY_GIF } }));
+              responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: mp3 ? SILENT_MP3 : TINY_GIF } }));
           }
           if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
           pending.get(m.id)?.(m);
@@ -51,7 +63,7 @@ async function tab(port) {
           return m.result?.result?.value;
         };
         await cdp('Runtime.enable');
-        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }] });
+        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }] });
         return { cdp, run, errors };
       }
     } catch {}
@@ -63,7 +75,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
 
 (async () => {
   const wrangler = spawn('npx', ['wrangler', 'dev', '--port', '8799', '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')),
-    '--var', 'KLIPY_API_KEY:test', '--var', 'KLIPY_API:http://127.0.0.1:8798/v2'],
+    '--var', 'KLIPY_API_KEY:test', '--var', 'KLIPY_API:http://127.0.0.1:8798/v2', '--var', 'MYINSTANTS:http://127.0.0.1:8797'],
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
   const procs = [];
   try {
@@ -231,6 +243,44 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('iPhone: Speaker off switches to <audio> (earpiece) and is saved', ios.earpiece.el && !ios.earpiece.gain && ios.earpiece.audioElements === 1 && ios.earpiece.saved === 'off');
     check('iPhone: Speaker on again goes back to Web Audio', ios.back.gain && ios.back.audioElements === 0 && ios.back.pressed === 'true');
     check('other phones: no Speaker button, <audio> as before', await B.run(`return $('speaker-btn').hidden && $('audio-sink').children.length >= 1`));
+    // soundboard: the phone opens it from the voice bar, searches the fake MyInstants, previews, adds; a tap plays it for both
+    await B.run(`const play = HTMLMediaElement.prototype.play; window.sounds = [];
+      HTMLMediaElement.prototype.play = function () { if (this.src.startsWith('https://www.myinstants.com/')) sounds.push(this.src); return play.call(this); }`);
+    const until = (cond) => `for (let i = 0; i < 50 && !(${cond}); i++) await new Promise((r) => setTimeout(r, 100));`;
+    const sb = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click();
+      const row = [...$('voice-bar').querySelectorAll('.buttons button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.getBoundingClientRect());
+      const r = { oneRow: row.every((x) => Math.abs(x.top - row[0].top) < 1), right: Math.max(...row.map((x) => x.right)), label: $('sound-btn').getAttribute('aria-label') };
+      $('sound-btn').click(); ${until(`$('sound-results').querySelector('li button')`)}
+      r.open = $('sound-dialog').open; r.top = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
+      r.empty = $('sound-board').textContent; r.credit = $('sound-dialog').textContent.includes('Sounds from MyInstants');
+      $('sound-search').value = 'bruh'; $('sound-search').dispatchEvent(new Event('input'));
+      ${until(`$('sound-results').textContent.includes('Bruh 2')`)}
+      r.found = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
+      $('sound-results').querySelector('[aria-label^="Preview BRUH"]').click(); r.preview = [...playing].map((a) => a.src);
+      $('sound-stop').click(); r.stopped = playing.size;
+      $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').click();
+      ${until(`document.querySelector('#sound-board .sound-play')`)}
+      r.board = [...document.querySelectorAll('#sound-board .sound-play')].map((b) => b.textContent);
+      r.added = $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent;
+      r.overflow = $('sound-dialog').scrollWidth > $('sound-dialog').clientWidth;
+      return r`);
+    await shot(A, 'web-5b-soundboard-phone.png');
+    check('soundboard: a voice-bar button (still one row on a phone) opens it; MyInstants top list, search, preview and Stop',
+      sb.oneRow && sb.right <= 390 && sb.label === 'Soundboard' && sb.open && sb.top.join() === 'VINE-BOOM,AIRHORN,SAD-TROMBONE' && /No sounds yet/.test(sb.empty)
+        && sb.credit && sb.found.join() === 'BRUH,Bruh 2' && sb.preview.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && sb.stopped === 0, JSON.stringify(sb));
+    check('soundboard: Add puts the sound on the board, for everyone', sb.board.join() === 'BRUH' && sb.added === 'Added' && !sb.overflow
+      && (await B.run(`return state.board.map((s) => s.name).join()`)) === 'BRUH', JSON.stringify(sb));
+    await A.run(`document.querySelector('#sound-board .sound-play').click()`);
+    await sleep(800);
+    const heard = await B.run(`return { sounds, notice: [...document.querySelectorAll('#messages li.notice')].map((li) => li.textContent).at(-1) }`);
+    check('soundboard: a tap plays it from MyInstants for everyone in the voice channel, with a notice',
+      heard.sounds.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && heard.notice === '🔊 ann played BRUH', JSON.stringify(heard));
+    await B.run(`$('sound-btn').click(); document.querySelector('#sound-board .sound-remove').click(); $('sound-dialog').close()`);
+    await sleep(700);
+    const after = await A.run(`const r = { board: state.board.length, buttons: document.querySelectorAll('#sound-board .sound-play').length,
+      add: $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent }; $('sound-dialog').close(); return r`);
+    check('soundboard: anyone can remove a sound (bob removes ann\'s)', after.board === 0 && after.buttons === 0 && after.add === 'Add', JSON.stringify(after));
+    check('soundboard: MyInstants was asked once per search', instantsCalls.join() === '/en/index/us/,/en/search/?name=bruh', instantsCalls.join());
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
@@ -382,6 +432,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
   } finally {
     procs.forEach((p) => p.kill());
     klipy.close();
+    instants.close();
     if (process.platform === 'win32') spawn('taskkill', ['/pid', String(wrangler.pid), '/t', '/f'], { stdio: 'ignore' });
     else try { process.kill(-wrangler.pid); } catch {}
     await sleep(1500);

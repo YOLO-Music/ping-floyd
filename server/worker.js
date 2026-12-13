@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -39,6 +39,11 @@ async function searchGifs(env, q, pos) {
   const next = typeof body.next === 'string' && body.next && body.next !== '0' ? body.next.slice(0, 200) : undefined; // where the next page starts
   return { results, next };
 }
+
+// Soundboard (rules.js): MyInstants searches are cached and rationed like GIFs (MYINSTANTS: tests point it at a fake);
+// the room's board is one storage value, written only when someone edits it. Plays are relayed, never stored.
+const SOUND_CACHE_MS = 30 * 60 * 1000;
+const SOUND_SEARCHES_PER_MINUTE = 10; // per address
 
 // Rooms that have had people in voice, kept by one extra Durable Object (not a room: room names have no "!").
 const registry = (env) => env.ROOMS.get(env.ROOMS.idFromName('registry!'));
@@ -173,6 +178,13 @@ export class Room extends DurableObject {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
       this.send(ws, { t: 'gifs', q, pos, ...(await this.gifs(me.ip, q, pos)) }); // rationed per address: a stranger's many sockets share one ration
+    } else if (msg.t === 'sounds') {
+      const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
+      this.send(ws, { t: 'sounds', q, ...(await this.sounds(me.ip, q)) });
+    } else if (msg.t === 'board') {
+      await this.editBoard(ws, me, msg);
+    } else if (msg.t === 'sound') {
+      await this.playSound(ws, me, msg);
     }
   }
 
@@ -193,6 +205,46 @@ export class Room extends DurableObject {
       this.gifCache.set(key, { at: now, found });
     }
     return found;
+  }
+
+  async sounds(member, q) {
+    const now = Date.now();
+    this.soundCache ??= new Map();
+    const hit = this.soundCache.get(q);
+    if (hit && now - hit.at < SOUND_CACHE_MS) return hit.found;
+    this.soundSearches ??= new Map();
+    const times = (this.soundSearches.get(member) ?? []).filter((t) => now - t < 60000);
+    if (times.length >= SOUND_SEARCHES_PER_MINUTE) return { error: 'Slow down a little: too many sound searches this minute.' };
+    this.soundSearches.set(member, [...times, now]);
+    const found = await searchSounds(q, this.env.MYINSTANTS);
+    if (found.results) {
+      if (this.soundCache.size > 200) this.soundCache.delete(this.soundCache.keys().next().value);
+      this.soundCache.set(q, { at: now, found });
+    }
+    return found;
+  }
+  async boardList() { return (await this.ctx.storage.get('board')) ?? []; }
+  // Anyone in the room may add or remove sounds; 5 changes per 10 s per address, since each is a write.
+  async editBoard(ws, me, msg) {
+    const now = Date.now();
+    this.boardTimes ??= new Map();
+    const times = (this.boardTimes.get(me.ip) ?? []).filter((t) => now - t < 10000);
+    if (times.length >= 5) return this.send(ws, { t: 'notice', text: 'Slow down: too many soundboard changes at once.' });
+    this.boardTimes.set(me.ip, [...times, now]);
+    const change = boardChange(await this.boardList(), msg);
+    if (change.error) return this.send(ws, { t: 'notice', text: change.error });
+    await this.ctx.storage.put('board', change.board);
+    this.members().forEach((m) => this.send(m.ws, { t: 'board', sounds: change.board }));
+  }
+  // A sound from the board, to everyone in the sender's voice channel (the sender too): one per 2 s per address.
+  async playSound(ws, me, msg) {
+    const sound = me.voice && (await this.boardList()).find((s) => s.url === msg.url);
+    if (!sound) return;
+    const now = Date.now();
+    this.playTimes ??= new Map();
+    if (now - (this.playTimes.get(me.ip) ?? 0) < 2000) return this.send(ws, { t: 'notice', text: 'Wait a moment between sounds.' });
+    this.playTimes.set(me.ip, now);
+    this.members().filter((m) => m.voice === me.voice).forEach((m) => this.send(m.ws, { t: 'sound', from: me.id, ...sound }));
   }
 
   async join(ws, me, msg) {
@@ -231,7 +283,7 @@ export class Room extends DurableObject {
     // pictures of members who left without a close (e.g. a deploy) go now
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', JSON.stringify(this.members().map((m) => m.id)));
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
-    this.send(ws, { t: 'welcome', id, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, ...(key && { key }) });
+    this.send(ws, { t: 'welcome', id, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, board: await this.boardList(), ...(key && { key }) });
     this.pushRoster();
   }
 

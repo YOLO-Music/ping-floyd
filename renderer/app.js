@@ -253,6 +253,7 @@ function handle(msg) {
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      state.board = msg.board ?? []; // the soundboard
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
       renderVoiceChannels();
       { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster
@@ -295,6 +296,13 @@ function handle(msg) {
       return [msg.from, state.me].every((id) => sameVoice(state.members.find((m) => m.id === id))) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'sounds':
+      return gotSounds(msg);
+    case 'board':
+      state.board = msg.sounds;
+      return renderBoard();
+    case 'sound':
+      return gotSound(msg);
     case 'voiceChannels':
       state.voiceChannels = msg.voiceChannels;
       if (state.voice && !msg.voiceChannels.includes(state.voice)) { // ours was deleted: the room has us out of voice
@@ -1413,6 +1421,111 @@ function noiseOf(ctx) {
   }
   return noises.get(ctx);
 }
+
+// ---------- soundboard: the room's shared board of MyInstants sounds (rules.js) ----------
+// A tap sends {t:'sound'}; the room server relays it to everyone in your voice channel (you too), and each app plays
+// the MP3 straight from myinstants.com in an <audio> (the site sends no CORS headers, so Web Audio would hear silence),
+// routed to your chosen output like friends' voices. Search results can be previewed (only you hear them) and added.
+const SOUND_MAX = 3; // playing at once; the oldest stops for a new one
+const SOUND_MS = 15000; // longer sounds are cut
+const playing = new Set();
+let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 0.5;
+function playSound(url, name) {
+  if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
+  const audio = new Audio(url);
+  audio.volume = soundVolume;
+  routeOutput(audio);
+  audio.onended = () => stopSound(audio);
+  audio.onerror = () => { if (playing.has(audio)) notice(`Couldn't play ${name}.`); stopSound(audio); };
+  audio.timer = setTimeout(() => stopSound(audio), SOUND_MS);
+  playing.add(audio);
+  audio.play().catch(() => {}); // a failed load also fires onerror
+}
+function stopSound(audio) {
+  playing.delete(audio);
+  clearTimeout(audio.timer);
+  audio.pause();
+}
+const stopSounds = () => playing.forEach(stopSound);
+function gotSound(msg) {
+  if (!state.inVoice || state.deafened || person(nameOf(msg.from)).muted) return; // Mute for me covers their sounds too
+  notice(`🔊 ${nameOf(msg.from)} played ${msg.name}`);
+  playSound(msg.url, msg.name);
+}
+$('leave-btn').addEventListener('click', stopSounds);
+$('deafen-btn').addEventListener('click', () => state.deafened && stopSounds()); // after its own handler flipped it
+
+function renderBoard() {
+  $('sound-board').replaceChildren(...state.board.map((s) => {
+    const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
+    play.onclick = () => send({ t: 'sound', url: s.url, name: s.name });
+    const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
+    remove.setAttribute('aria-label', remove.title);
+    remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
+    return el('div', { className: 'sound' }, play, remove);
+  }));
+  if (!state.board.length) $('sound-board').append(el('p', { className: 'hint', textContent: 'No sounds yet. Search MyInstants below and add some.' }));
+  if (shownSounds) showSounds(shownSounds); // Add / Added
+}
+
+const soundCache = new Map(); // search -> results, for this session
+let soundQuery = null;
+let soundTimer = 0;
+let shownSounds = null; // the results on screen
+function findSounds(q) {
+  soundQuery = q;
+  $('sound-error').textContent = '';
+  if (soundCache.has(q)) return showSounds(soundCache.get(q));
+  shownSounds = null;
+  $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'Searching…' }));
+  send({ t: 'sounds', q });
+}
+function gotSounds(msg) {
+  if (msg.results) soundCache.set(msg.q, msg.results);
+  if (msg.q !== soundQuery || !$('sound-dialog').open) return;
+  if (!msg.results) { shownSounds = null; $('sound-results').replaceChildren(); $('sound-error').textContent = msg.error; return; }
+  showSounds(msg.results);
+}
+function showSounds(results) {
+  shownSounds = results;
+  if (!results.length) return $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'No sounds found.' }));
+  $('sound-results').replaceChildren(...results.map((s) => {
+    const added = state.board.some((b) => b.url === s.url);
+    const preview = el('button', { type: 'button', className: 'secondary', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+    preview.setAttribute('aria-label', preview.title);
+    preview.onclick = () => playSound(s.url, s.name);
+    const add = el('button', { type: 'button', textContent: added ? 'Added' : 'Add', disabled: added, title: `Add ${s.name} to the board` });
+    add.setAttribute('aria-label', add.title);
+    add.onclick = () => { add.disabled = true; send({ t: 'board', do: 'add', ...s }); };
+    return el('li', {}, el('span', { textContent: s.name, title: s.name }), preview, add);
+  }));
+}
+$('sound-btn').onclick = () => {
+  $('sound-search').value = '';
+  $('sound-volume').value = Math.round(soundVolume * 100);
+  renderBoard();
+  $('sound-dialog').showModal();
+  findSounds(''); // MyInstants' top list
+};
+$('sound-volume').oninput = () => {
+  soundVolume = $('sound-volume').value / 100;
+  localStorage.soundVolume = soundVolume;
+  playing.forEach((a) => { a.volume = soundVolume; });
+};
+$('sound-stop').onclick = stopSounds;
+// wait for a pause in typing: searches are rationed on the room server
+$('sound-search').oninput = () => {
+  clearTimeout(soundTimer);
+  const q = $('sound-search').value.trim().toLowerCase();
+  soundTimer = setTimeout(() => findSounds(q.length >= 2 ? q : ''), 600);
+};
+$('sound-search').onkeydown = (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); // the dialog form would close
+  clearTimeout(soundTimer);
+  const q = $('sound-search').value.trim().toLowerCase();
+  findSounds(q.length >= 2 ? q : '');
+};
 
 function changeInputs(edit) {
   edit();
