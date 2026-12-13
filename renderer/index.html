@@ -102,9 +102,12 @@
         <div id="call-grid" class="call-grid" hidden></div>
       </div>
       <header id="channel-title" class="channel-title"></header>
+      <button id="pins-btn" type="button" class="pins-btn" title="Pinned messages" aria-label="Pinned messages">📌</button>
       <ol id="messages" class="messages" aria-live="polite"></ol>
       <form id="chat-form" class="chat-form">
         <ul id="suggest" class="suggest" role="listbox" aria-label="Commands" hidden></ul>
+        <div id="reply-bar" class="reply-bar" hidden>Replying to <strong id="reply-name"></strong>
+          <button id="reply-cancel" type="button" class="link" title="Cancel reply" aria-label="Cancel reply">×</button></div>
         <input id="chat-input" autocomplete="off" maxlength="4000" aria-label="Message" aria-autocomplete="list" aria-controls="suggest">
         <button id="gif-btn" type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF">GIF</button>
         <button id="file-btn" type="button" class="gif-btn"></button>
@@ -256,6 +259,14 @@
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
         <button value="close">Done</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="pins-dialog" class="card pins-dialog" aria-labelledby="pins-title">
+    <form method="dialog">
+      <h2 id="pins-title">Pinned</h2>
+      <ol id="pins-list" class="pins-list"></ol>
+      <div class="dialog-buttons"><button value="close">Close</button></div>
     </form>
   </dialog>
 

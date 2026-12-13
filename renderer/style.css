@@ -171,6 +171,52 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 .gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .powered { margin-right: auto; align-self: center; font-size: 12px; color: #949ba4; }
 
+/* messages: reactions, replies, edits, pins. Hover a message for its tools; touch screens tap its ⋯ instead. */
+.main { position: relative; }
+.pins-btn { position: absolute; top: 6px; right: 10px; padding: 6px 8px; background: none; }
+.messages li[data-id] { position: relative; margin: 0 -8px; padding: 4px 8px; border-radius: 4px; transition: background .4s; }
+.messages li[data-id]:hover { background: var(--bg-2); }
+.messages li.flash { background: rgba(88, 101, 242, .3); }
+.msg-tools { position: absolute; top: -14px; right: 8px; z-index: 2; display: none; gap: 2px; padding: 2px; background: var(--bg-2); border: 1px solid var(--bg-3); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+.messages li:is(:hover, :focus-within, .tools-open) > .msg-tools { display: flex; }
+.msg-tools button { background: none; padding: 4px 6px; line-height: 1.2; }
+.msg-tools button:hover { background: var(--bg-3); }
+.tools-toggle { position: absolute; top: 2px; right: 2px; padding: 2px 8px; background: none; color: var(--muted); font-size: 16px; opacity: 0; }
+.tools-toggle:focus-visible { opacity: 1; }
+@media (hover: none) {
+  .messages li[data-id] { padding-right: 32px; }
+  .tools-toggle { opacity: 1; }
+  .messages li:is(:hover, :focus-within) > .msg-tools { display: none; } /* a tap leaves :hover stuck */
+  .messages li.tools-open > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; }
+}
+.reply-quote { display: block; max-width: 100%; margin-bottom: 2px; padding: 0 0 0 16px; position: relative; background: none; color: var(--muted); font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reply-quote::before { content: ""; position: absolute; left: 3px; top: 55%; width: 9px; height: 7px; border: 2px solid #4e5058; border-width: 2px 0 0 2px; border-top-left-radius: 5px; }
+.reply-quote strong { color: var(--text); font-weight: 600; margin-right: 6px; }
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.reaction { padding: 2px 8px; font-size: 13px; background: var(--bg-2); color: var(--text); border: 1px solid transparent; border-radius: 8px; }
+.reaction[aria-pressed="true"] { background: rgba(88, 101, 242, .3); border-color: var(--accent); }
+.edited, .pinned-mark { margin-left: 6px; font-size: 11px; color: var(--muted); }
+.edit-box { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; background: #383a40; color: inherit; font: inherit; border: 0; border-radius: 4px; resize: vertical; }
+.chat-form { flex-wrap: wrap; }
+.reply-bar { order: -1; flex-basis: 100%; display: flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 13px; color: var(--muted); background: var(--bg-2); border-radius: 6px; }
+.reply-bar strong { color: var(--text); }
+.reply-bar .link { margin-left: auto; font-size: 18px; color: var(--muted); }
+.pins-dialog { width: min(480px, 94vw); }
+.pins-dialog h2 { margin: 0 0 12px; font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); }
+.pins-list { display: grid; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.pin-item { display: block; width: 100%; text-align: left; background: var(--bg-2); color: var(--text); padding: 8px 10px; }
+.pin-item time { margin-left: 8px; font-size: 12px; color: var(--muted); }
+.pin-item span { display: block; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
+  body[data-view="call"] .pins-btn { display: none; }
+}
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  /* phones: top right, beside the channel pills (the header is hidden there) */
+  .pins-btn { position: fixed; z-index: 3; top: calc(8px + env(safe-area-inset-top)); right: 6px; padding: 8px 10px; background: var(--bg); }
+  body:not([data-tab="chat"]) .pins-btn { display: none; }
+  .app #channels { padding-right: 56px; } /* .app: wins over the phone block's padding below */
+}
+
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
 .members li { padding: 4px 8px; color: var(--muted); }
 
