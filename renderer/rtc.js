@@ -61,6 +61,9 @@ const rtc = {
       return await navigator.mediaDevices.getUserMedia(this.micConstraints(input));
     } catch (e) {
       if (e.name !== 'OverconstrainedError' || !input.id) throw e;
+      // the same device on another USB port (or PipeWire profile) gets another id: find it by its saved name
+      const same = input.label && (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && d.label === input.label);
+      if (same && same.deviceId !== input.id) { input.id = same.deviceId; return this.openInput(input); }
       // A guitar never falls back: the laptop mic through an amp sends the room, distorted
       if (input.type === 'guitar') throw new Error('Interface not connected');
       // a voice uses the system default, and keeps the saved id for when it's plugged back in (ondevicechange)
@@ -90,6 +93,7 @@ const rtc = {
   },
 
   async getMic() {
+    this.rebuiltAt = performance.now(); // a model load stalls the audio thread: the CPU warning waits (app.js drawMeters)
     const guitar = this.inputs.some((i) => i.type === 'guitar'); // a guitar in the call: music mode, no voice processing
     if (guitar && !this.stereo) this.guitarStereo = this.stereo = true;
     else if (!guitar && this.guitarStereo) this.guitarStereo = this.stereo = false; // the guitar turned it on: voice mode is back
@@ -149,9 +153,13 @@ const rtc = {
   // speaker latency, and your mic adds its input latency, so live inputs are delayed only by what's left over.
   // shortcut: estimated from reported latencies, not measured; measure with a headphone-out -> interface-in cable.
   liveDelay(stream) {
-    const input = stream.getAudioTracks()[0]?.getSettings().latency ?? 0.01;
-    const output = this.actx.outputLatency || this.actx.baseLatency + 0.01; // reads 0 until audio has played
-    return Math.max(0, 0.03 - output - input);
+    return Math.max(0, 0.03 - (this.selfLatency(stream.getAudioTracks()[0]) ?? this.actx.baseLatency + 0.02));
+  },
+  // How late you hear an input yourself, in s: its capture latency (track.stats; getSettings().latency is a constant
+  // 10 ms) + the engine's base + output latency (they add up). null while outputLatency reads 0: nothing played yet.
+  selfLatency(track) {
+    const out = this.actx?.outputLatency;
+    return out ? (track?.stats?.averageLatency || 10) / 1000 + this.actx.baseLatency + out : null;
   },
 
   // Which input of a 2-channel device: channel 0 = In 1, 1 = In 2 (mono). null: a guitar sums both to mono (centred, each
@@ -178,12 +186,18 @@ const rtc = {
     }
   },
 
-  async startMic() {
-    ({ stream: this.mic, parts: this.mixParts } = await this.getMic());
-    this.mixParts.forEach((p) => p.attach?.());
+  async startMic() { return this.use(await this.getMic()); },
+
+  // Puts a new mix on air. A kept amp's new feed (amp()) is plugged in only here, once the old mix is out: both at
+  // once drive it 6 dB hot.
+  use({ stream, parts }) {
+    this.mic = stream;
+    this.mixParts = parts;
+    parts.forEach((p) => p.attach?.());
     this.applyMicOn();
     this.applyMonitor();
-    return this.mic;
+    this.rebuiltAt = performance.now();
+    return stream;
   },
 
   setListen(i, on) { this.inputs[i].listen = on; this.applyMonitor(); },
@@ -228,11 +242,7 @@ const rtc = {
     track.enabled = this.micOn; // before it goes on air: a muted user's new mix must not be heard while peers swap
     for (const peer of this.peers.values()) await peer.micSender?.replaceTrack(track);
     this.stopMic();
-    ({ stream: this.mic, parts: this.mixParts } = next);
-    // a kept amp's new feed (amp()), plugged in only once the old one is out: both at once drive it 6 dB hot
-    this.mixParts.forEach((p) => p.attach?.());
-    this.applyMicOn();
-    this.applyMonitor();
+    this.use(next);
     this.peers.forEach((p) => this.tune(p));
     return this.mic;
   },
@@ -539,15 +549,14 @@ Object.assign(rtc, {
   // Loads the worklets and the wasm once. Never throws or hangs (joining voice waits for it): a failure (old browser,
   // no wasm SIMD, CSP, a stuck download) sets noiseError.
   loadNoise() {
-    const late = (fail) => setTimeout(() => fail(new Error('loading took over 5 s')), 5000);
-    return (this.noiseLoad ??= Promise.race([new Promise((_, fail) => late(fail)), (async () => {
+    return (this.noiseLoad ??= this.within((async () => {
       const actx = this.audio();
       if (actx.sampleRate !== 48000) throw new Error(`audio runs at ${actx.sampleRate} Hz; RNNoise needs 48 kHz`);
       const wasm = await (await fetch('vendor/noise/rnnoise_simd.wasm')).arrayBuffer();
       await WebAssembly.compile(wasm); // fail here: in the worklet a bad wasm only means silence on air
       await Promise.all([actx.audioWorklet.addModule('vendor/noise/rnnoise.js'), actx.audioWorklet.addModule('noise-gate.js')]);
       this.rnnoiseWasm = wasm;
-    })()]).catch((e) => { this.noiseError = e.message; console.warn('noise suppression unavailable', e); }));
+    })()).catch((e) => { this.noiseError = e.message; console.warn('noise suppression unavailable', e); }));
   },
 
   // src -> [RNNoise] -> [gate], returns the last node. The part keeps the nodes: stopParts ends them, the mixer's gate
@@ -582,7 +591,6 @@ Object.assign(rtc, {
 // IndexedDB) has read it. If the engine or the tone can't load, the strip sends the dry guitar and shows why; joining
 // voice never waits more than 5 s on it.
 Object.assign(rtc, {
-  namModule: './vendor/nam/index.js',
   namError: null,
   loadTone: async () => null, // (input) -> its saved tone; app.js sets it
   irs: new WeakMap(), // IR bytes -> decoded AudioBuffer
@@ -595,7 +603,7 @@ Object.assign(rtc, {
   // { NamEngine, IrNode, …, engine } once; null (and namError) if it can't load here
   loadNam() {
     return (this.namLoad ??= this.within((async () => {
-      const lib = await import(this.namModule);
+      const lib = await import('./vendor/nam/index.js');
       return { ...lib, engine: await lib.NamEngine.attach(this.audio(), { assetBaseUrl: 'vendor/nam/' }) }; // our 48 kHz: A2 models need it
     })()).catch((e) => { this.namError = e.message; this.namLoad = null; console.warn('amp engine unavailable', e); return null; })); // the next rebuild tries again (a slow first load: cold disk, antivirus)
   },

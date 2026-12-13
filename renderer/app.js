@@ -1898,6 +1898,8 @@ async function joinVoice(channel) {
   rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
   state.joiningVoice = true;
   try {
+    // macOS: with the app's mic access off (or stale after an update: it's ad-hoc signed), Electron records silence
+    if (await window.pingFloyd?.micAccess() === false) alert('Ping Floyd may not use your microphone, so friends will hear silence. Allow it in System Settings › Privacy & Security › Microphone, then join again.');
     const mic = await rtc.startMic();
     state.stopMicLevel = watchLevel(mic, state.me);
   } catch (e) {
@@ -1985,14 +1987,17 @@ $('add-voice').onclick = () => {
 
 function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }
 // An icon button (sprite in index.html): the label is its tooltip and what screen readers say.
-function setIcon(btn, name, label) {
+function iconOf(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', 'icon');
   svg.setAttribute('aria-hidden', 'true');
   const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
   use.setAttribute('href', `#i-${name}`);
   svg.append(use);
-  btn.replaceChildren(svg);
+  return svg;
+}
+function setIcon(btn, name, label) {
+  btn.replaceChildren(iconOf(name));
   btn.title = label;
   btn.setAttribute('aria-label', label);
   return btn;
@@ -2069,7 +2074,7 @@ $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).the
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
-    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, channel: [0, 1].includes(i?.channel) ? i.channel : null, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, channel: [0, 1].includes(i?.channel) ? i.channel : null, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs, (k, v) => (k === 'tone' ? undefined : v)); }; // tones live in IndexedDB
@@ -2086,8 +2091,10 @@ async function fillDevices() {
   renderMixer();
 }
 // An unplugged device's track ends; a saved device plugged back in isn't in the mix yet (a guitar sat silent, a voice on
-// the default): either way, rebuild the mix
-navigator.mediaDevices.ondevicechange = async () => {
+// the default): either way, rebuild the mix. Also run when the mixer opens. On Linux the event can come before
+// PulseAudio/PipeWire has made the source, and no second one follows: so look once more 2 s later.
+navigator.mediaDevices.ondevicechange = async (e) => {
+  if (e) setTimeout(() => navigator.mediaDevices.ondevicechange(), 2000);
   await fillDevices();
   const stale = rtc.inputs.some((x) => {
     const track = rtc.part(x)?.stream?.getAudioTracks()[0];
@@ -2297,12 +2304,18 @@ $('sound-search').onkeydown = (e) => {
   findSounds(q.length >= 2 ? q : '');
 };
 
+// Every strip has a fader and its own Mute, except a lone plain input: it is sent as-is
+const hasFaders = () => rtc.inputs.length > 1 || rtc.inputs.some((x) => x.app || x.type);
+const asGuitar = (input) => Object.assign(input, { type: 'guitar', channel: input.channel ?? 0, key: input.key ?? crypto.randomUUID() });
 function changeInputs(edit) {
   edit();
-  if (rtc.inputs.length === 1 && !rtc.inputs[0].type) Object.assign(rtc.inputs[0], { gain: 1, muted: false }); // a lone input is sent as-is (a guitar keeps its fader)
+  if (!rtc.inputs.length) rtc.inputs.push({ id: '', gain: 1, muted: false }); // a lone app strip removed: the default mic
+  if (!hasFaders()) Object.assign(rtc.inputs[0], { gain: 1, muted: false });
+  if (!rtc.inputs.some((x) => x.type)) rtc.inputs.forEach((x) => { x.gain = Math.min(x.gain, 2); }); // faders stop at +6 dB without a guitar
+  rtc.inputs.forEach((x) => { x.label = state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === x.id)?.label ?? x.label; }); // the device's name finds it on another port
   saveInputs();
   renderMixer();
-  swapMic(() => rtc.restartMic()).then(renderMixer);
+  return swapMic(() => rtc.restartMic()).then(renderMixer);
 }
 
 const toDb = (gain) => (gain <= 0.001 ? -60 : 20 * Math.log10(gain));
@@ -2335,13 +2348,28 @@ function lamp(kind, label, title, pressed, toggle) {
   return b;
 }
 
+// The devices to pick for an input. A guitar's missing interface reads "Not connected" (it is silent, not on another device).
+function micOptions(input, mics) {
+  const id = input.id || 'default';
+  const options = mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === id));
+  if (input.type && input.id && !mics.some((d) => d.deviceId === id)) options.unshift(new Option('Not connected', input.id, true, true));
+  return options;
+}
+
+// One live region for the mixer (the error lines are re-made on every render, so they can't be their own)
+const announce = (text) => { if ($('mixer-status').textContent !== text) $('mixer-status').textContent = text; };
+
 function renderMixer() {
   if (!$('mixer').open) return;
+  // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
+  const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
+  const focused = document.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused);
   streamTaps.forEach((s) => s.disconnect());
   streamTaps = [];
   meters = [];
   const mics = state.devices.filter((d) => d.kind === 'audioinput');
-  const mixing = rtc.inputs.length > 1 || rtc.inputs.some((x) => x.app || x.type); // a guitar is always in Web Audio: it gets a fader
+  const mixing = hasFaders(); // a guitar is always in Web Audio: it gets a fader
+  const guitar = rtc.inputs.some((x) => x.type);
 
   const strips = rtc.inputs.map((input, i) => {
     const n = i + 1;
@@ -2351,8 +2379,8 @@ function renderMixer() {
 
     const body = el('div', { className: 'strip-body' }, meter);
     if (input.type) { // the guitar's level before the amp: a DI too quiet, or clipping the interface
-      const inMeter = el('div', { className: 'meter in', title: 'Guitar in, before the amp. Aim for peaks around −12 dB; red at the top: your interface clips, turn its gain down.' }, el('i'));
-      if (rtc.part(input)?.inMeter) meters.push({ el: inMeter, analyser: rtc.part(input).inMeter });
+      const inMeter = el('div', { className: 'meter in', ariaHidden: 'true', title: 'Guitar in, before the amp. Aim for peaks around −12 dB; red at the top: your interface clips, turn its gain down.' }, el('i'));
+      if (rtc.part(input)?.inMeter) meters.push({ el: inMeter, analyser: rtc.part(input).inMeter, clipped: `Input ${n}: your interface is clipping, turn its gain down.` });
       body.prepend(inMeter);
     }
     const error = rtc.part(input)?.error;
@@ -2360,12 +2388,13 @@ function renderMixer() {
     let readout = null;
     if (mixing) {
       const db = toDb(input.gain);
-      readout = el('output', { className: 'db', value: dbText(db) });
-      // +18 dB for a guitar: a quiet capture (no loudness in the file) needs ~+13 to sit with voices; the bus soft-clips
-      const fader = el('input', { type: 'range', className: 'fader', min: -60, max: input.type ? 18 : 6, step: 0.5, value: db, ariaLabel: `Input ${n} level` });
+      readout = el('output', { className: 'db', value: dbText(db), ariaHidden: 'true' }); // the fader says it (aria-valuetext)
+      // +18 dB with a guitar: a quiet capture (no loudness in the file) needs ~+13 to sit with voices; the bus soft-clips.
+      // Every strip then, so 0 dB sits at one height across the console.
+      const fader = el('input', { type: 'range', className: 'fader', min: -60, max: guitar ? 18 : 6, step: 0.5, value: db, ariaLabel: `Input ${n} level`, ariaValueText: dbText(db) });
       fader.oninput = () => {
         rtc.setGain(i, fromDb(+fader.value));
-        readout.value = dbText(+fader.value);
+        readout.value = fader.ariaValueText = dbText(+fader.value);
         saveInputs();
       };
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
@@ -2374,7 +2403,7 @@ function renderMixer() {
       body.append(el('p', { className: 'direct', textContent: rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).` }));
     }
 
-    const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` });
+    const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }));
     if (rtc.inputs.length > 1 || input.app) {
       const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: 'Remove input' });
       rm.onclick = () => changeInputs(() => { rtc.inputs.splice(i, 1); if (input.key) toneDb('readwrite', (s) => s.delete(input.key)).catch(() => {}); });
@@ -2397,7 +2426,7 @@ function renderMixer() {
       tape.append(...apps.map((a) => new Option(`♪ ${a.label}`, a.name, false, a.name === input.app)));
       tape.onchange = () => changeInputs(() => { input.app = tape.value; });
     } else {
-      tape.append(...mics.map((d) => new Option(`${input.type ? '🎸 ' : ''}${shortLabel(d.label || 'Unnamed device')}`, d.deviceId, false, d.deviceId === input.id)));
+      tape.append(...micOptions(input, mics));
       tape.onchange = () => changeInputs(() => { input.id = tape.value; });
     }
     strip.append(tape);
@@ -2411,11 +2440,13 @@ function renderMixer() {
     return mics.find((d) => !['default', 'communications'].includes(d.deviceId)
       && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId))?.deviceId ?? '';
   };
-  const add = el('button', { className: 'strip add', ariaLabel: 'Add an input to the mix' }, el('span', { textContent: '+' }), 'Add input');
+  const add = el('button', { className: 'strip add', ariaLabel: 'Add input to the mix' }, el('span', { textContent: '+' }), 'Add input');
   add.onclick = () => changeInputs(() => rtc.inputs.push({ id: unusedMic(), gain: 1, muted: false }));
-  const addGuitar = el('button', { className: 'strip add', ariaLabel: 'Add a guitar to the mix' }, el('span', { textContent: '🎸' }), 'Add guitar');
-  addGuitar.onclick = () => changeInputs(() => rtc.inputs.push({ id: unusedMic(), type: 'guitar', channel: 0, key: crypto.randomUUID(), gain: 1, muted: false }));
-  const addApp = el('button', { className: 'strip add', ariaLabel: 'Add an app\'s sound to the mix' }, el('span', { textContent: '♪' }), 'Add app');
+  const addGuitar = el('button', { className: 'strip add', ariaLabel: 'Add guitar to the mix' }, el('span', {}, iconOf('guitar')), 'Add guitar');
+  // its setup is in its row under the console, off screen at 150% zoom: show it
+  addGuitar.onclick = () => changeInputs(() => rtc.inputs.push(asGuitar({ id: unusedMic(), gain: 1, muted: false })))
+    .then(() => [...$('noise').querySelectorAll('.guitar-row')].at(-1)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  const addApp = el('button', { className: 'strip add', ariaLabel: 'Add app to the mix' }, el('span', { textContent: '♪' }), 'Add app');
   addApp.onclick = async () => {
     try { state.apps = await window.pingFloyd.listApps(); } catch (e) { return alert(e.message); }
     const unused = state.apps.find((a) => !rtc.inputs.some((x) => x.app === a.name));
@@ -2428,7 +2459,12 @@ function renderMixer() {
   if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88 });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
+  const stereoLamp = $('stereo').parentElement;
+  stereoLamp.dataset.title ??= stereoLamp.title;
+  stereoLamp.title = (rtc.guitarStereo ? 'On because a Guitar input is in the mix. ' : '') + stereoLamp.dataset.title;
   renderNoise();
+  announce([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent).join(' '));
+  if (at >= 0 && !$('mixer').contains(document.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
 
 const meterBuf = new Float32Array(512);
@@ -2438,31 +2474,49 @@ function drawMeters() {
   const now = performance.now();
   for (const m of meters) {
     m.analyser.getFloatTimeDomainData(meterBuf);
+    if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
+      let sum = 0;
+      for (const v of meterBuf) sum += v * v;
+      const db = 10 * Math.log10(sum / meterBuf.length || 1e-12);
+      m.el.style.setProperty('--level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)).toFixed(3));
+      m.el.classList.toggle('open', db > +m.gate.value);
+      continue;
+    }
     let peak = 0;
     for (const v of meterBuf) peak = Math.max(peak, Math.abs(v));
     const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
     m.shown = Math.max(level, (m.shown ?? 0) - 0.025); // fast attack, slow fall, like a real meter
     if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= (m.clip ?? 0.99)) m.clipAt = now; // at full scale: the clip LED holds 1 s
+    if (peak >= (m.clip ?? 0.99)) {
+      if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
+      m.clipAt = now; // at full scale: the clip LED holds 1 s
+    }
     m.el.style.setProperty('--level', m.shown.toFixed(3));
     m.el.style.setProperty('--peak', m.hold.toFixed(3));
     m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
   }
   // The audio thread falling behind (an A1 "standard" amp costs ~6x an A2) crackles everything we send. A model load
   // stalls it once (≤ 2 underruns), so it takes 3 in a second; the warning stays 10 s.
+  // A rebuild (two amps picked in a row) stalls it more: count only from 2 s after the last one.
   const stats = rtc.actx?.playbackStats;
   if (stats && now - cpu.at > 1000) {
     // only back-to-back samples: after the mixer was closed or the window hidden (no frames) the count spans minutes
-    if (now - cpu.at < 2000 && stats.underrunEvents - cpu.underruns >= 3 && rtc.inputs.some((x) => x.type)) cpu.warnUntil = now + 10000;
+    if (now - cpu.at < 2000 && now - rtc.rebuiltAt > 2000 && stats.underrunEvents - cpu.underruns >= 3 && rtc.inputs.some((x) => x.type)) cpu.warnUntil = now + 10000;
     Object.assign(cpu, { at: now, underruns: stats.underrunEvents });
+    lateLines.forEach((show) => show()); // outputLatency is known only once audio has played
   }
-  $('noise').querySelectorAll('.cpu-warn').forEach((p) => { p.hidden = now > cpu.warnUntil; });
+  for (const p of cpuWarns) {
+    const hide = now > cpu.warnUntil;
+    if (p.hidden && !hide) announce(p.textContent);
+    p.hidden = hide;
+  }
   requestAnimationFrame(drawMeters);
 }
+let clipSaid = 0;
 
 $('mixer-btn').onclick = async () => {
   $('mixer').showModal();
-  await fillDevices(); // renders the mixer
+  await navigator.mediaDevices.ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
   requestAnimationFrame(drawMeters);
 };
 $('mixer-close').onclick = () => $('mixer').close();
@@ -2485,10 +2539,11 @@ function noiseSaved(i) {
   return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined };
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
-let gates = []; // [{ el, analyser, slider }] while the mixer is open
+let cpuWarns = [], lateLines = []; // the guitar rows' CPU warnings and latency lines, refreshed by drawMeters
 
 function renderNoise() {
-  gates = [];
+  cpuWarns = [];
+  lateLines = [];
   const rows = rtc.inputs.map((input, i) => {
     if (input.app) return null;
     const n = i + 1;
@@ -2497,8 +2552,8 @@ function renderNoise() {
       const type = el('select', { ariaLabel: `Input ${n} type`, title: 'Voice, or a guitar played through an amp model' }, new Option('Voice', 'voice'), new Option('Guitar', 'guitar'));
       type.value = input.type ?? 'voice';
       type.onchange = () => changeInputs(() => {
-        if (type.value === 'guitar') Object.assign(input, { type: 'guitar', channel: input.channel ?? 0, key: input.key ?? crypto.randomUUID() });
-        else { delete input.type; Object.assign(input, { gain: Math.min(input.gain, 2), channel: null }); } // keeps its key: back to Guitar finds its tone; a voice fader stops at +6 dB; a voice's channel pick is opt-in
+        if (type.value === 'guitar') asGuitar(input);
+        else { delete input.type; input.channel = null; } // keeps its key: back to Guitar finds its tone; a voice's channel pick is opt-in
       });
       head.push(type);
     }
@@ -2508,17 +2563,19 @@ function renderNoise() {
       new Option('Off', 'off'), new Option('Standard', 'standard'), new Option('Strong (RNNoise)', 'strong'));
     pick.value = input[key] ?? (rtc.stereo ? 'off' : 'standard');
     pick.onchange = () => changeInputs(() => { input[key] = pick.value; });
-    // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too
-    if (rtc.stereo) head.push(channelPick(input, n, 'In 1 + 2 (stereo)'));
+    // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
+    // (a laptop mic) has no inputs to pick.
+    const mono = rtc.part(input)?.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 && input.channel !== 1;
+    if (rtc.stereo && !mono) head.push(channelPick(input, n, 'In 1 + 2 (stereo)'));
     return el('div', { className: 'noise-row' }, ...head, el('label', {}, 'Noise suppression ', pick), ...gateControls(input, i, n));
   }).filter(Boolean);
   const note = rtc.noiseError ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
     : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
   // a guitar turns music mode on for every input: say what that does to a voice mic (it used to happen silently)
   const voiceToo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app)
-    ? 'A Guitar input put you in music mode, so voice inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one). Use headphones. ' : '';
-  $('noise').replaceChildren(...rows, el('p', { className: 'hint', textContent: voiceToo + note }));
-  drawGates();
+    && el('p', { className: 'hint', textContent: 'Guitar mode turns off echo cancellation on voice mics: use headphones.',
+      title: 'A Guitar input put you in music mode, so voice inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
+  $('noise').replaceChildren(...rows, ...(voiceToo ? [voiceToo] : []), el('p', { className: 'hint', textContent: note }));
 }
 
 // The gate's checkbox, and while on, its threshold slider over the live level (rtc.denoise; a guitar's sits before the amp).
@@ -2528,11 +2585,11 @@ function gateControls(input, i, n) {
   const parts = [el('label', { className: 'gate-toggle' }, gate, ' Noise gate')];
   if (input.gate) {
     const db = input.threshold ?? -50;
-    const out = el('output', { value: `${db} dB` });
-    const slider = el('input', { type: 'range', min: GATE_MIN, max: 0, step: 1, value: db, ariaLabel: `Input ${n} gate threshold`, title: 'Below this level friends hear silence' });
-    slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = `${slider.value} dB`; saveInputs(); };
+    const out = el('output', { value: `${db} dB`, ariaHidden: 'true' });
+    const slider = el('input', { type: 'range', min: GATE_MIN, max: 0, step: 1, value: db, ariaLabel: `Input ${n} gate threshold`, ariaValueText: `${db} dB`, title: 'Below this level friends hear silence' });
+    slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = slider.ariaValueText = `${slider.value} dB`; saveInputs(); };
     const bar = el('div', { className: 'gate-level' }, el('i'), slider); // the level under the slider; its thumb marks the threshold
-    if (rtc.part(input)?.level) gates.push({ el: bar, analyser: rtc.part(input).level, slider });
+    if (rtc.part(input)?.level) meters.push({ el: bar, analyser: rtc.part(input).level, gate: slider }); // drawn by drawMeters
     parts.push(el('div', { className: 'gate' }, bar, out));
   }
   return parts;
@@ -2547,28 +2604,12 @@ function channelPick(input, n, both) {
   return channel;
 }
 
-const gateBuf = new Float32Array(512);
-let gateFrame = 0;
-function drawGates() {
-  cancelAnimationFrame(gateFrame);
-  if (!$('mixer').open || !gates.length) return;
-  for (const g of gates) {
-    g.analyser.getFloatTimeDomainData(gateBuf);
-    let sum = 0;
-    for (const v of gateBuf) sum += v * v;
-    const db = 10 * Math.log10(sum / gateBuf.length || 1e-12); // RMS, as the gate measures
-    g.el.style.setProperty('--level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)).toFixed(3));
-    g.el.classList.toggle('open', db > +g.slider.value);
-  }
-  gateFrame = requestAnimationFrame(drawGates);
-}
-
 // ---------- guitar input
 // A Guitar strip (desktop only; rtc.js guitar input): which interface input, an amp (.nam) and cab (.wav) from files or
 // TONE3000 (window.tone3000.pick, from tone3000.js), its tone card, and how late you hear yourself. A tone is saved in
 // IndexedDB under the input's key (localStorage.inputs keeps the key, not the tone: a model can be megabytes).
 function guitarSaved(i) {
-  if (!desktop || i?.type !== 'guitar') return {};
+  if (!desktop || i?.type !== 'guitar') return typeof i?.key === 'string' ? { key: i.key } : {}; // a guitar made Voice keeps its tone's key
   const db = (v) => (Number.isFinite(+v) && v !== null ? Math.min(20, Math.max(-20, +v)) : undefined);
   return { type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(), drive: db(i.drive), level: db(i.level) };
 }
@@ -2591,11 +2632,10 @@ function toneDb(mode, use) {
 rtc.loadTone = (input) => toneDb('readonly', (s) => s.get(input.key));
 
 // The API for TONE3000 and the file buttons. tone: { model: .nam text, ir: WAV ArrayBuffer | null, meta: { title,
-// creator, license, cab, source: 'tone3000' } } or null to clear (dry). Rebuilds the mix. which: the input (or its index):
-// by object, since strips may be removed while a tone downloads.
+// creator, license, cab, source: 'tone3000' } } or null to clear (dry). Rebuilds the mix. By the input object, since
+// strips may be removed while a tone downloads.
 const toneErrors = new WeakMap(); // input -> why its last load failed (a bad file, TONE3000), until the next tone
-async function guitarTone(which, tone) {
-  const input = typeof which === 'number' ? rtc.inputs[which] : which;
+async function guitarTone(input, tone) {
   if (!rtc.inputs.includes(input) || input.type !== 'guitar') return; // removed (or made Voice) meanwhile
   toneErrors.delete(input);
   const model = typeof tone?.model === 'string' ? tone.model : null;
@@ -2605,62 +2645,93 @@ async function guitarTone(which, tone) {
   input.tone = model || ir ? { model, ir, meta: tone.meta ?? {} } : null;
   await toneDb('readwrite', (s) => (input.tone ? s.put(input.tone, input.key) : s.delete(input.key)))
     .catch((e) => toneErrors.set(input, `Not saved, so gone after a restart: ${e.message}`));
-  renderMixer();
-  return swapMic(() => rtc.restartMic()).then(renderMixer);
+  return changeInputs(() => {});
 }
 
+const os = navigator.userAgent.includes('Mac') ? 'mac' : navigator.userAgent.includes('Linux') ? 'linux' : 'win';
 let t3kBusy = null; // the input whose TONE3000 pick (sign-in, choice, download, amp load) is running: one at a time
 function guitarRow(input, i, head) {
   const n = i + 1;
   // the same devices as the strip's tape, where a guitarist looks for it
   const device = el('select', { ariaLabel: `Input ${n} interface`, title: 'The audio interface your guitar is plugged into' },
-    ...state.devices.filter((d) => d.kind === 'audioinput').map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === (input.id || 'default'))));
+    ...micOptions(input, state.devices.filter((d) => d.kind === 'audioinput')));
   device.onchange = () => changeInputs(() => { input.id = device.value; });
   // Listen, by its plain name: the amp is only heard through it
   const hear = el('button', { type: 'button', className: 'file-btn hear', textContent: 'Hear yourself', title: 'Your amp in your headphones (this strip\'s Listen). Not sent to friends.' });
   hear.setAttribute('aria-pressed', !!input.listen);
   hear.onclick = () => { rtc.setListen(i, !input.listen); renderMixer(); };
+  // How late you hear yourself through Listen: the browser's own figures plus one 128-frame Web Audio hop, so an
+  // estimate; nothing until the output's latency is known (it reads 0 until audio has played: a too-low "OK").
+  // shortcut: reported latencies, not measured; measure with a loopback cable (headphone out -> interface in) later.
+  const track = rtc.part(input)?.stream?.getAudioTracks()[0];
+  const late = el('p', { className: 'hint', hidden: true });
+  const tip = el('p', { className: 'hint' });
+  const showLate = () => {
+    const s = track && rtc.selfLatency(track);
+    const ms = s && (s + 128 / rtc.actx.sampleRate) * 1000;
+    late.hidden = !ms;
+    if (ms) late.textContent = `You hear yourself ≈ ${Math.round(ms)} ms late (estimate): ${ms < 15 ? 'playable' : ms < 25 ? 'OK' : 'laggy'}. Playable < 15 ms, OK < 25, laggy above.`;
+    tip.textContent = ms >= 25 ? 'Too late to play to? Use your interface\'s direct monitor, or an amp pedal, and use the app amp for what friends hear.'
+      : 'Use wired headphones on your audio interface, not Bluetooth. On the thin input meter, aim for peaks around −12 dB.';
+  };
+  showLate();
+  lateLines.push(showLate);
+  // Chromium resamples a 44.1 kHz interface to our 48 kHz engine: more buffering than the estimate counts
+  const rate = track?.getSettings().sampleRate;
+  const setup = [rate && rate !== 48000 && `Your interface runs at ${rate / 1000} kHz: set it to 48 kHz (${{ mac: 'Audio MIDI Setup', linux: 'PipeWire\'s default.clock.rate', win: 'Sound settings › your interface › Properties › Advanced' }[os]}).`,
+    os === 'linux' && 'Linux: use your interface\'s Analog Stereo profile (pavucontrol › Configuration), not Pro Audio.'].filter(Boolean).join(' ');
 
   // An amp (a file or TONE3000) replaces the amp and its credits and keeps your cab: TONE3000 gives no IR (amp+cab
   // captures include the cab; amp-only ones need one of yours). A cab keeps the amp and its credits.
   const { model, ir, meta = {} } = input.tone ?? {};
   const failed = (e) => { toneErrors.set(input, e.message); renderMixer(); };
-  const pickFile = (label, accept, use) => {
-    const file = el('input', { type: 'file', accept, hidden: true, ariaLabel: `Input ${n} ${label}` });
+  // a visually hidden file input inside its label: Tab reaches it, and Enter or Space opens the file chooser
+  const pickFile = (label, accept, title, use) => {
+    const file = el('input', { type: 'file', accept, ariaLabel: `Input ${n} ${label}` });
     file.onchange = async () => {
       const [f] = file.files;
       // the size is checked before reading: an 80 MB file froze the window while it was parsed
       if (f) await (f.size > 10e6 ? Promise.reject(new Error('over 10 MB')) : use(f, f.name.replace(/\.[^.]+$/, '')))
         .catch((e) => failed(new Error(`${f.name}: ${e.message}`)));
     };
-    return el('label', { className: 'file-btn' }, label, file);
+    return el('label', { className: 'file-btn', title }, label, file);
   };
-  const amp = pickFile('Load amp (.nam)', '.nam', async (f, title) => {
+  const amp = pickFile('Load amp (.nam)', '.nam', 'A Neural Amp Modeler capture file (.nam)', async (f, title) => {
     const text = await f.text();
-    const json = JSON.parse(text);
-    if (!json?.architecture || !json.weights) throw new Error('not a NAM model');
+    let json;
+    try { json = JSON.parse(text); } catch { throw new Error('not a NAM amp model (.nam)'); }
+    if (!json?.architecture || !json.weights) throw new Error('not a NAM amp model (.nam)');
     return guitarTone(input, { model: text, ir, meta: { title, cab: meta.cab } });
   });
-  const cab = pickFile('Load cab (.wav)', '.wav,audio/wav', async (f, name) => {
+  const cab = pickFile('Load cab (.wav)', '.wav,audio/wav', 'A speaker cabinet impulse response (.wav, under 2 s)', async (f, name) => {
     const bytes = await f.arrayBuffer();
     // throws if it isn't audio. A long one (a song) would freeze the window on every rebuild and load the audio thread.
     if ((await rtc.audio().decodeAudioData(bytes.slice(0))).duration > 2) throw new Error('a cab IR is a short click, under 2 s (is this a song?)');
     return guitarTone(input, { model, ir: bytes, meta: { ...meta, cab: name } });
   });
+  // in signal-chain order: interface, then the gate (before the amp), then the amp
   const row = el('div', { className: 'noise-row guitar-row' }, ...head, el('label', {}, 'Interface ', device), channelPick(input, n, 'In 1 + 2'), hear,
-    el('div', { className: 'row-break' }), amp, cab);
+    late, tip, ...(setup ? [el('p', { className: 'hint', textContent: setup })] : []), ...gateControls(input, i, n), el('div', { className: 'row-break' }));
+  // TONE3000 first, as the main button: the free, easy way to an amp
   if (window.tone3000) {
-    const browse = el('button', { type: 'button', className: 'file-btn', textContent: t3kBusy === input ? 'Loading tone…' : 'Browse TONE3000', disabled: !!t3kBusy });
+    const browse = el('button', { type: 'button', className: 'file-btn primary', textContent: t3kBusy === input ? 'Waiting for TONE3000…' : 'Browse TONE3000',
+      disabled: !!t3kBusy, ariaLabel: `Input ${n} Browse TONE3000`, title: 'Free amp tones from tone3000.com (sign in with your own free account)' });
     browse.onclick = async () => {
       t3kBusy = input;
       renderMixer();
       try {
         const t = await window.tone3000.pick();
         if (t) await guitarTone(input, { ...t, ir: t.ir ?? ir, meta: { cab: meta.cab, ...t.meta } });
-      } catch (e) { failed(e); } finally { t3kBusy = null; renderMixer(); }
+      } catch (e) { failed(e); } finally {
+        t3kBusy = null;
+        renderMixer();
+        // the button was re-made while the splash or the window had focus: give it back
+        if (!$('mixer').contains(document.activeElement)) $('noise').querySelector(`[aria-label="Input ${rtc.inputs.indexOf(input) + 1} Browse TONE3000"]`)?.focus();
+      }
     };
     row.append(browse);
   }
+  row.append(amp, cab);
   // TONE3000 says a tone's gear (amp, amp-cab, pedal…); a file doesn't, so it may be amp-only
   if (model && !ir && (meta.gear ?? 'amp') === 'amp') row.append(el('span', { textContent: 'Amp-only captures need a cab' }));
 
@@ -2672,29 +2743,23 @@ function guitarRow(input, i, head) {
     clear.onclick = () => guitarTone(input, null);
     card.append(el('b', { textContent: model ? text(meta.title) || 'Amp' : 'No amp' }), el('span', { textContent: credits }), clear);
     if (meta.source === 'tone3000') card.append(el('span', { className: 'powered', textContent: 'Powered by TONE3000' }));
-  } else card.append(el('span', { textContent: 'No amp loaded: friends hear your dry guitar.' }));
+  } else card.append(el('span', { textContent: `No amp yet: ${window.tone3000 ? 'browse TONE3000 for a free one, or ' : ''}load a .nam file. Friends hear your dry guitar.` }));
   row.append(card);
   // Drive: how hard the amp is hit (NAM's inputGain); Level: after it (outputGain). Only an amp has them.
   const knob = (key, label, title) => {
-    const out = el('output', { value: dbText(input[key] ?? 0) });
-    const slider = el('input', { type: 'range', min: -20, max: 20, step: 0.5, value: input[key] ?? 0, ariaLabel: `Input ${n} ${label.toLowerCase()}`, title });
-    slider.oninput = () => { rtc.setAmpGain(i, key, +slider.value); out.value = dbText(+slider.value); saveInputs(); };
+    const out = el('output', { value: dbText(input[key] ?? 0), ariaHidden: 'true' });
+    const slider = el('input', { type: 'range', min: -20, max: 20, step: 0.5, value: input[key] ?? 0, ariaLabel: `Input ${n} amp ${label.toLowerCase()}`, ariaValueText: dbText(input[key] ?? 0), title });
+    slider.oninput = () => { rtc.setAmpGain(i, key, +slider.value); out.value = slider.ariaValueText = dbText(+slider.value); saveInputs(); };
     slider.ondblclick = () => { slider.value = 0; slider.oninput(); };
     return el('label', { className: 'amp-knob' }, label, slider, out);
   };
   if (model) row.append(knob('drive', 'Drive', 'How hard your guitar hits the amp: more is more distortion. Double-click: 0'), knob('level', 'Level', 'The amp\'s output. Double-click: 0'));
-  row.append(...gateControls(input, i, n));
 
   const error = toneErrors.get(input) ?? rtc.part(input)?.error;
   if (error) row.append(el('p', { className: 'strip-error', textContent: error }));
-  row.append(el('p', { className: 'cpu-warn', hidden: true, textContent: 'Your computer can\'t keep up (friends hear crackles): try a lighter amp (A2 or lite).' }));
-  // How late you hear yourself through Listen. The browser's own figures plus one 128-frame Web Audio hop, so an estimate.
-  // shortcut: reported latencies, not measured; measure with a loopback cable (headphone out -> interface in) later.
-  const track = rtc.part(input)?.stream?.getAudioTracks()[0];
-  const ms = track && ((track.getSettings().latency ?? 0) + rtc.actx.baseLatency + rtc.actx.outputLatency + 128 / rtc.actx.sampleRate) * 1000;
-  if (ms) row.append(el('p', { className: 'hint', textContent: `You hear yourself ≈ ${Math.round(ms)} ms late (estimate): ${ms < 15 ? 'playable' : ms < 25 ? 'OK' : 'laggy'}. Playable < 15 ms, OK < 25, laggy above.` }));
-  row.append(el('p', { className: 'hint', textContent: ms >= 25 ? 'Too late to play to? Use your interface\'s direct monitor, or an amp pedal, and use the app amp for what friends hear.'
-    : 'Use wired headphones on your audio interface, not Bluetooth.' }));
+  const cpuWarn = el('p', { className: 'cpu-warn', hidden: true, textContent: 'Your computer can\'t keep up (friends hear crackles): try a lighter amp (A2 or lite).' });
+  cpuWarns.push(cpuWarn);
+  row.append(cpuWarn);
   return row;
 }
 
