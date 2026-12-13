@@ -574,6 +574,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`); await sleep(3000);
     const movedA = await where(A);
     check('phone: Join another room lands joined in it', movedA.joined && movedA.room === 'webtest2' && movedA.rooms === 'webtest,webtest2*', JSON.stringify(movedA));
+    check('web: no TONE3000 (desktop only)', await A.run('return typeof tone3000') === 'undefined');
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {

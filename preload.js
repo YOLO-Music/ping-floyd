@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
   onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
   installUpdate: () => ipcRenderer.invoke('install-update'),
+  // TONE3000's sign-in window (main.js): { code, state, tone_id } | { canceled } | { error }
+  tone3000SignIn: (authorizeUrl) => ipcRenderer.invoke('tone3000-sign-in', authorizeUrl),
+  tone3000SignOut: () => ipcRenderer.invoke('tone3000-sign-out'), // forgets TONE3000's own sign-in cookie
   // onChunk gets 16-bit stereo 48 kHz PCM; resolves to a function that stops the capture
   startAppAudio: async (key, name, onChunk) => {
     const listener = (_e, k, chunk) => { if (k === key) onChunk(chunk); };
