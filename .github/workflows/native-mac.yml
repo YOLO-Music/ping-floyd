@@ -83,6 +83,17 @@ jobs:
           name: mac-dmgs
           path: dist/*.dmg
           if-no-files-found: error
+      # The in-app updater (mac-update.js): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
+      # code (and its latest-mac.yml) on a local feed; download, stage, swap, relaunch, and a rollback
+      - name: In-app update (local feed, installed copy, swap and rollback)
+        if: ${{ !cancelled() }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: |
+          test "$(uname -m)" = arm64
+          npx electron-builder --mac dmg --arm64 --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=dist-next
+          cat dist-next/latest-mac.yml
+          perl -e 'alarm 900; exec @ARGV' node scripts/mac-update-e2e.js dist/PingFloyd-*-mac-arm64.dmg dist-next
       # The native checks (guitar, rack, backing track) must pass and the run must finish (its camera checks skip on a
       # CI Mac: nobody answers the camera prompt); other FAILs on this slow runner (voice connect time, share fps) are logged.
       - name: Desktop e2e (pf-host's null device, muted copies)
