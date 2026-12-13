@@ -243,6 +243,7 @@ function handle(msg) {
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      gotProfiles(msg.profiles);
       if (JSON.parse(sessionStorage.retry ?? '{}').voice) setTimeout(() => $('voice-channel').click()); // after the roster
       stopRetry();
       return;
@@ -264,6 +265,8 @@ function handle(msg) {
       renderMembers();
       renderVoice();
       return;
+    case 'profile':
+      return gotProfile(msg);
     case 'chat':
       state.history[msg.msg.channel].push(msg.msg);
       if (msg.msg.channel === state.channel) appendMessage(msg.msg);
@@ -306,6 +309,7 @@ function appendMessage(m) {
   const li = document.createElement('li');
   const who = document.createElement('strong');
   who.textContent = m.name;
+  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
   const time = document.createElement('time');
   time.textContent = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const text = document.createElement('p');
@@ -758,12 +762,14 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
-      m.name + (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
-    if (m.id !== state.me) { li.className = 'tappable'; li.onclick = () => openPerson(m.id); } // volume; kick for admins
+      styleName(el('span', { textContent: m.name }), m.id, m.name), (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
+    li.className = 'tappable';
+    li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
     return li;
   }));
   $('add-channel').hidden = !amAdmin();
   if ($('person-dialog').open) showPerson();
+  restyleNames(); // older messages find their sender by name once the roster is here
 }
 
 // Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
@@ -806,15 +812,16 @@ function paintOwnAvatar() {
   const name = $('name').value.trim() || '?';
   paintAvatar($('pic-btn'), name, localStorage.pic);
   paintAvatar($('me-pic'), name, localStorage.pic);
-  $('pic-remove').hidden = !localStorage.pic;
+  paintAvatar($('profile-pic'), name, localStorage.pic);
+  $('pic-remove').hidden = $('profile-pic-remove').hidden = !localStorage.pic;
 }
 function setAvatar(pic) {
   if (pic) localStorage.pic = pic; else delete localStorage.pic;
   paintOwnAvatar();
   if (state.joined) send({ t: 'avatar', pic: pic ?? null });
 }
-$('pic-btn').onclick = $('me-pic').onclick = () => $('pic-file').click();
-$('pic-remove').onclick = () => setAvatar(null);
+$('pic-btn').onclick = $('profile-pic').onclick = () => $('pic-file').click();
+$('pic-remove').onclick = $('profile-pic-remove').onclick = () => setAvatar(null);
 $('pic-file').onchange = async () => {
   const file = $('pic-file').files[0];
   $('pic-file').value = ''; // the same file again still fires
@@ -824,10 +831,129 @@ $('pic-file').onchange = async () => {
 $('name').addEventListener('input', paintOwnAvatar);
 paintOwnAvatar();
 
+// ---------- profiles: name color and font, about me (everyone sees them); your chat font (only you)
+// Each name color has contrast >= 4.5:1 (WCAG AA) on both --bg #313338 and --bg-2 #2b2d31; host.test.js checks that,
+// and that these are the keys the room servers take (rules.js).
+const NAME_COLORS = { red: '#ff7b7b', orange: '#ff9f43', gold: '#f5c542', lime: '#a3e635', green: '#4ade80', teal: '#2dd4bf', sky: '#38bdf8', blue: '#7fa7ff', violet: '#b69bff', purple: '#d68cff', pink: '#ff7eb6', silver: '#c7ccd4' };
+// Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
+// the last is a generic every system has.
+const NAME_FONTS = {
+  serif: 'Georgia, Cambria, "Times New Roman", "Noto Serif", "DejaVu Serif", serif',
+  mono: 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", monospace',
+  rounded: 'ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Varela Round", Nunito, system-ui, sans-serif',
+  hand: '"Segoe Print", "Bradley Hand", "Comic Sans MS", "Comic Neue", cursive',
+  narrow: '"Arial Narrow", "Avenir Next Condensed", "Roboto Condensed", "sans-serif-condensed", "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif',
+};
+const CHAT_FONTS = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
+const profiles = new Map(); // member id -> { color, font, about }
+const myProfile = () => { try { return JSON.parse(localStorage.profile ?? '{}'); } catch { return {}; } };
+// ids change every join: an older message's sender is whoever has that id now, else someone with that name
+const whoIs = (id, name) => (state.members.find((m) => m.id === id) ?? state.members.find((m) => m.name === name))?.id ?? id;
+function paintName(node, p) {
+  node.style.setProperty('color', NAME_COLORS[p.color] ?? '');
+  node.style.setProperty('font-family', NAME_FONTS[p.font] ?? '');
+  node.style.setProperty('font-size-adjust', NAME_FONTS[p.font] ? '0.5' : ''); // the default font's x-height: no font looks bigger or smaller
+}
+const restyleName = (n) => paintName(n, profiles.get(whoIs(n.who.id, n.who.name)) ?? {});
+const restyleAvatar = (av) => paintAvatar(av, av.who.name, state.pics.get(whoIs(av.who.id, av.who.name)));
+// A name drawn anywhere (chat, members, voice, the person card), kept in its owner's color and font as profiles change.
+function styleName(node, id, name) {
+  node.classList.add('styled-name');
+  node.who = { id, name };
+  restyleName(node);
+  return node;
+}
+function restyleNames() {
+  document.querySelectorAll('.styled-name').forEach(restyleName);
+  document.querySelectorAll('.msg-avatar').forEach(restyleAvatar);
+}
+// A chat message's sender, like Discord: their picture and name (click either for their card, or your own profile).
+// A message from the same person within 5 minutes of the last one goes under it without them (.cont).
+function byline(li, who, m, prev) {
+  const av = el('span', { className: 'avatar msg-avatar' });
+  av.who = { id: m.from, name: m.name };
+  av.setAttribute('aria-hidden', 'true'); // the name says who
+  restyleAvatar(av);
+  styleName(who, m.from, m.name);
+  who.tabIndex = 0;
+  who.setAttribute('role', 'button');
+  const open = () => { const id = whoIs(m.from, m.name); if (id === state.me) openProfile(); else openPerson(id); };
+  av.onclick = who.onclick = open;
+  who.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+  const p = prev?.sender;
+  li.sender = { from: m.from, name: m.name, ts: m.ts };
+  li.classList.toggle('cont', !!p && p.from === m.from && p.name === m.name && m.ts - p.ts < 5 * 60000);
+  li.append(av);
+}
+function showProfileOf(m) { // in the person card, under their name
+  styleName($('person-name'), m.id, m.name);
+  $('person-about').textContent = profiles.get(m.id)?.about ?? '';
+  $('person-about').hidden = !$('person-about').textContent;
+}
+function gotProfiles(all) { // welcome
+  profiles.clear();
+  for (const [id, p] of Object.entries(all ?? {})) profiles.set(Number(id), p);
+  styleName($('me-name'), state.me, $('me-name').textContent);
+  restyleNames(); // the chat was drawn before the pictures and profiles came
+  sentProfile = '{}'; // a new connection: the room has nothing of ours yet
+  sendProfile();
+}
+function gotProfile(msg) {
+  profiles.set(msg.id, msg.profile);
+  restyleNames();
+  if ($('person-dialog').open) showPerson();
+}
+let sentProfile = '{}', profileAt = 0, profileTimer = null;
+function sendProfile() {
+  clearTimeout(profileTimer);
+  const p = localStorage.profile ?? '{}';
+  if (!state.joined || p === sentProfile) return;
+  // the room server takes one change per 2 s
+  profileTimer = setTimeout(() => { sentProfile = p; profileAt = Date.now(); send({ t: 'profile', profile: JSON.parse(p) }); },
+    Math.max(0, profileAt + 2100 - Date.now()));
+}
+function applyChatFont() {
+  const f = CHAT_FONTS[localStorage.chatFont];
+  if (f) document.documentElement.style.setProperty('--chat-font', f); else document.documentElement.style.removeProperty('--chat-font');
+}
+applyChatFont();
+const capital = (s) => s[0].toUpperCase() + s.slice(1);
+$('profile-colors').append(...['', ...Object.keys(NAME_COLORS)].map((key) => {
+  const radio = el('input', { type: 'radio', name: 'name-color', value: key });
+  radio.setAttribute('aria-label', key ? capital(key) : 'Default');
+  const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Default' }, radio);
+  swatch.style.setProperty('--swatch', NAME_COLORS[key] ?? 'var(--text)');
+  return swatch;
+}));
+function previewProfile() {
+  $('profile-preview').textContent = $('me-name').textContent || $('name').value.trim() || 'You';
+  paintName($('profile-preview'), myProfile());
+}
+function openProfile() {
+  const p = myProfile();
+  for (const r of document.getElementsByName('name-color')) r.checked = r.value === (p.color ?? '');
+  $('profile-font').value = p.font ?? '';
+  $('profile-about').value = p.about ?? '';
+  $('chat-font').value = localStorage.chatFont ?? '';
+  previewProfile();
+  $('profile-dialog').showModal();
+}
+$('me-pic').onclick = openProfile;
+$('profile-dialog').oninput = () => { // kept as you go; sent when the dialog closes
+  const color = document.querySelector('input[name="name-color"]:checked')?.value;
+  const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
+  localStorage.profile = JSON.stringify(p);
+  if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
+  applyChatFont();
+  previewProfile();
+  if (state.joined) { profiles.set(state.me, p); restyleNames(); }
+};
+$('profile-dialog').addEventListener('close', sendProfile);
+
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
   const muted = mutedBadge();
-  const li = el('li', {}, el('span', { textContent: m.name }), muted, latency);
+  const li = el('li', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), muted, latency);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openPerson(m.id); }
   return { li, latency, muted };
 }
@@ -838,7 +964,7 @@ function voiceTile(m) {
   const latency = el('span', { className: 'latency' });
   const muted = mutedBadge();
   const tile = el('figure', { className: 'ptile' }, av, video,
-    el('figcaption', {}, el('span', { textContent: me ? `${m.name} (you)` : m.name }), muted, latency));
+    el('figcaption', {}, styleName(el('span', { textContent: me ? `${m.name} (you)` : m.name }), m.id, m.name), muted, latency));
   let flip = null;
   if (me) {
     flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
@@ -943,6 +1069,7 @@ function showPerson() {
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
   $('person-name').textContent = m.name;
+  showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   const ms = state.latency.get(m.id);
   $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;

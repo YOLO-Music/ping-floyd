@@ -6,6 +6,7 @@ const path = require('path');
 const WebSocket = require('ws');
 const { startHost } = require('./host');
 const { mungeOpus } = require('./renderer/sdp');
+const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 
 const PORT = 17777;
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
@@ -252,5 +253,53 @@ test('profile pictures go to the room and later joiners; null removes one; junk 
   assert.deepEqual(await b.next('avatar'), { t: 'avatar', id: wa.id, pic: null });
   a.ws.close();
   b.ws.close();
+  await host.close();
+});
+
+test('profileOf keeps known name colors and fonts and plain, capped text; drops the rest', () => {
+  assert.equal(profileOf('teal'), undefined);
+  assert.equal(profileOf(null), undefined);
+  assert.equal(profileOf([]), undefined);
+  assert.deepEqual(profileOf({}), {});
+  assert.deepEqual(profileOf({ color: 'teal', font: 'mono', about: '  hi\nthere\u202e!  ', pronouns: 'x', css: 'red' }), { color: 'teal', font: 'mono', about: 'hi there !' });
+  assert.deepEqual(profileOf({ color: '#f00', font: 'Comic Sans; color: red', about: 5 }), {});
+  assert.deepEqual(profileOf({ color: 'constructor', font: '__proto__', about: '\u0000\u0007' }), {});
+  assert.equal(profileOf({ about: '🎸'.repeat(300) }).about, '🎸'.repeat(190)); // by characters: no broken emoji
+});
+
+test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark theme (4.5:1)", () => {
+  const app = fs.readFileSync(path.join(__dirname, 'renderer/app.js'), 'utf8');
+  const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
+  const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
+  assert.deepEqual(Object.keys(colors), NAME_COLORS);
+  assert.deepEqual(Object.keys(fonts), NAME_FONTS);
+  const lum = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  for (const [name, hex] of Object.entries(colors)) for (const bg of ['#313338', '#2b2d31']) {
+    assert.ok((lum(hex) + 0.05) / (lum(bg) + 0.05) >= 4.5, `${name} on ${bg}`);
+  }
+});
+
+test('profiles go to the room and later joiners, and leave with their owner; junk is ignored', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.profiles, {});
+  a.send({ t: 'profile', profile: 'teal' });
+  a.send({ t: 'profile', profile: { color: 'teal', font: 'nope', about: ' bass ', x: 1 } });
+  assert.deepEqual(await a.next('profile'), { t: 'profile', id: wa.id, profile: { color: 'teal', about: 'bass' } });
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.deepEqual(wb.profiles, { [wa.id]: { color: 'teal', about: 'bass' } });
+  a.ws.close();
+  await b.next('members');
+  const c = client();
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).profiles, {});
+  b.ws.close();
+  c.ws.close();
   await host.close();
 });

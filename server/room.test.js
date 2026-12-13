@@ -400,3 +400,30 @@ test('profile pictures go to the room and later joiners, and go when their owner
   b.ws.close();
   c.ws.close();
 });
+
+test('profiles are checked, go to the room and later joiners, go when their owner leaves, one change per 2 s per address', async () => {
+  const a = client('profiles');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.profiles, {});
+  a.send({ t: 'profile', profile: 'teal' }); // not an object: ignored, and not counted against the rate
+  a.send({ t: 'profile', profile: { color: 'teal', font: 'comic', about: ' bass\u0000 ', pronouns: 'x' } });
+  const profile = { color: 'teal', about: 'bass' };
+  assert.deepEqual(await a.next('profile'), { t: 'profile', id: wa.id, profile });
+
+  const b = client('profiles');
+  await b.join('bob', 'pw');
+  assert.deepEqual((await b.next('welcome')).profiles, { [wa.id]: profile });
+  a.send({ t: 'profile', profile: { color: 'red' } }); // within 2 s of the last: dropped
+  a.send({ t: 'chat', channel: 'general', text: 'after' });
+  await b.next('chat');
+  assert.equal(await Promise.race([b.next('profile'), sleep(300).then(() => 'none')]), 'none');
+
+  a.ws.close();
+  await b.next('members');
+  const c = client('profiles');
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).profiles, {});
+  b.ws.close();
+  c.ws.close();
+});

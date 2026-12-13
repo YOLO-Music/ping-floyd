@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-import { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange } from '../rules.js';
+import { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -93,6 +93,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS bans (ip TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS admins (hash TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS pics (id INTEGER PRIMARY KEY, pic TEXT);
+      CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, profile TEXT);
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
@@ -161,6 +162,14 @@ export class Room extends DurableObject {
       if (pic) this.sql('INSERT OR REPLACE INTO pics VALUES (?, ?)', me.id, pic);
       else this.sql('DELETE FROM pics WHERE id = ?', me.id);
       this.members().forEach((m) => this.send(m.ws, { t: 'avatar', id: me.id, pic }));
+    } else if (msg.t === 'profile') {
+      const profile = profileOf(msg.profile);
+      const now = Date.now();
+      this.profileTimes ??= new Map();
+      if (!profile || now - (this.profileTimes.get(me.ip) ?? 0) < 2000) return; // each change is a write
+      this.profileTimes.set(me.ip, now);
+      this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
+      this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
     } else if (msg.t === 'signal') {
       const to = this.members().find((m) => m.id === msg.to);
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
@@ -226,9 +235,12 @@ export class Room extends DurableObject {
       'SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) ORDER BY n', c, SEND,
     ).map((r) => JSON.parse(r.msg))]));
     // pictures of members who left without a close (e.g. a deploy) go now
-    this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', JSON.stringify(this.members().map((m) => m.id)));
+    const here = JSON.stringify(this.members().map((m) => m.id));
+    this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', here);
+    this.sql('DELETE FROM profiles WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
-    this.send(ws, { t: 'welcome', id, channels, history, iceServers, pics, ...(key && { key }) });
+    const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
+    this.send(ws, { t: 'welcome', id, channels, history, iceServers, pics, profiles, ...(key && { key }) });
     this.pushRoster();
   }
 
@@ -308,6 +320,7 @@ export class Room extends DurableObject {
     const { id } = ws.deserializeAttachment() ?? {};
     if (!id) return;
     this.sql('DELETE FROM pics WHERE id = ?', id);
+    this.sql('DELETE FROM profiles WHERE id = ?', id);
     this.pushRoster(ws);
   }
 

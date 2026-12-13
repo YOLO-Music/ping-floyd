@@ -361,3 +361,32 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-foot label { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
 .mixer-foot select { width: auto; flex: 1; max-width: 340px; }
 
+
+/* ---------- profiles: a picture beside each message (Discord-style), name colors and fonts, the profile dialog */
+.messages { font-family: var(--chat-font); } /* your own chat font; unset: the app's */
+.messages li:has(> .msg-avatar) { position: relative; padding-left: 52px; }
+.messages li:has(> .msg-avatar):not(.cont) { margin-top: 10px; }
+.msg-avatar { position: absolute; left: 0; top: 6px; width: 40px; font-size: 16px; cursor: pointer; }
+.messages li.cont > :is(.msg-avatar, strong, time) { display: none; }
+.messages li.cont > p { margin-top: 0; }
+.messages strong[role="button"] { cursor: pointer; }
+.messages strong[role="button"]:hover { text-decoration: underline; }
+.person-about { margin: -4px 0 12px; font-size: 14px; overflow-wrap: anywhere; }
+.profile-dialog { width: min(400px, 94vw); padding: 24px; }
+#profile-title { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 16px; }
+.profile-dialog .person-head h3 { margin-bottom: 2px; }
+.profile-dialog .person-head button.avatar { width: 56px; font-size: 22px; flex: none; }
+.profile-dialog label, .profile-dialog legend { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 12px; }
+.profile-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.profile-dialog legend { padding: 0; margin-bottom: 6px; }
+.profile-dialog textarea { background: var(--bg-3); border: 0; border-radius: 4px; padding: 10px; width: 100%; font: inherit; color: var(--text); resize: vertical; }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.profile-dialog .swatch { display: block; width: 28px; height: 28px; margin: 0; border-radius: 50%; background: var(--swatch); }
+.swatch input { appearance: none; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
+.swatch input:checked { outline: 2px solid #fff; outline-offset: 2px; }
+.swatch input:focus-visible { outline-color: #00a8fc; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .messages li:has(> .msg-avatar) { padding-left: 42px; }
+  .msg-avatar { width: 32px; font-size: 13px; }
+  .profile-dialog textarea { font-size: 16px; } /* iPhones zoom in on smaller text */
+}
