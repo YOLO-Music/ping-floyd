@@ -101,13 +101,18 @@ $('share-btn').hidden = !desktop && !(navigator.mediaDevices?.getDisplayMedia &&
 $('connect-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('address').value.trim();
-  if (!address) return showConnectError('Enter a room name or the host\'s address, or host a server yourself.');
-  if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return showConnectError('Room names use letters, numbers and dashes (up to 40).');
-  // an https page may not open ws://, so a friend's hosted server is out of reach here
-  if (!desktop && !isRoom(address)) return showConnectError('In the browser, join by room name. A server on someone\'s computer needs the desktop app.');
+  const bad = addressError(address);
+  if (bad) return showConnectError(bad);
   stopRetry();
   connect(address);
 };
+function addressError(address) { // also for the room switcher's Join another room
+  if (!address) return 'Enter a room name or the host\'s address, or host a server yourself.';
+  if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return 'Room names use letters, numbers and dashes (up to 40).';
+  // an https page may not open ws://, so a friend's hosted server is out of reach here
+  if (!desktop && !isRoom(address)) return 'In the browser, join by room name. A server on someone\'s computer needs the desktop app.';
+  return '';
+}
 
 $('host-btn').onclick = async () => {
   if (!$('name').reportValidity()) return;
@@ -187,7 +192,8 @@ function connect(address) {
       sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.inVoice, n: 0 });
       return location.reload();
     }
-    const retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    let retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    if (retry?.switch) { stopRetry(); retry = null; } // a failed switch to another room: the join screen, no retrying
     if (retry) {
       const wait = Math.min(60, 2 ** retry.n); // 1, 2, 4 … 60 s, so a server that's down isn't hammered
       sessionStorage.retry = JSON.stringify({ ...retry, n: retry.n + 1 });
@@ -239,6 +245,7 @@ function handle(msg) {
       $('me-name').textContent = $('name').value.trim();
       renderChannels();
       renderMessages();
+      renderRail();
       $('chat-input').focus();
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
@@ -278,6 +285,41 @@ function handle(msg) {
 }
 
 rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
+
+// ---------- room switcher: your rooms in a rail like Discord's servers (computers), a row on the People tab (phones) ----------
+// Switching reloads into the other room through the reconnect path (sessionStorage.retry), so nothing of this room
+// (call, peers, media) is torn down by hand. A failed switch lands on the join screen with that room filled in.
+// Sorted by name, not newest first like the join screen: the rail would reshuffle on every switch.
+function renderRail() {
+  const here = roomId(state.address);
+  $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
+    const initials = address.split(/[-.]/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
+    const av = el('span', { className: 'avatar' }, initials);
+    av.style.setProperty('--color', colorOf(address));
+    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av, el('span', { className: 'rail-name' }, address));
+    b.setAttribute('aria-label', address);
+    b.setAttribute('aria-current', address === here);
+    b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
+    return el('li', {}, b);
+  }));
+}
+function switchRoom(address, password) {
+  if (state.inVoice && !confirm(`You'll leave the call in ${roomId(state.address)}.`)) return;
+  localStorage.address = address; // the join screen shows this room if the switch fails
+  sessionStorage.retry = JSON.stringify({ address, password, voice: false, n: 0, switch: true });
+  state.ws = null; // so this room's socket closing during the reload doesn't rejoin it (ws.onclose)
+  location.reload();
+}
+$('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
+$('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
+$('room-form').onsubmit = (e) => {
+  if (e.submitter?.value === 'cancel') return;
+  e.preventDefault();
+  const address = $('room-address').value.trim();
+  const bad = addressError(address) || (roomId(address) === roomId(state.address) ? 'You\'re in this room already.' : '');
+  if (bad) $('room-error').textContent = bad;
+  else switchRoom(address, $('room-password').value);
+};
 
 // ---------- text chat ----------
 function renderChannels() {

@@ -303,6 +303,36 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, 'ann')));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
+
+    // room switcher: B (a computer, still in voice) has a rail of its rooms; "+" joins another without the join screen.
+    // Switching reloads the page, so the clicks run in a setTimeout (the evaluate returns first).
+    const where = (t) => t.run(`return { joined: !$('app').hidden, room: state.address, voice: state.inVoice, rail: getComputedStyle($('rail')).display !== 'none',
+      rooms: [...document.querySelectorAll('#rail-rooms button')].map((b) => b.getAttribute('aria-label') + (b.getAttribute('aria-current') === 'true' ? '*' : '')).join() }`);
+    const railB = await where(B);
+    const asked = await B.run(`let q = ''; window.confirm = (m) => { q = m; return false; }; $('rail-add').click();
+      $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); return { q, room: state.address, open: $('room-dialog').open }`);
+    check('computer: a rail of your rooms (this one current); joining another during a call asks first', railB.rail && railB.rooms === 'webtest*' && /leave the call in webtest/.test(asked.q) && asked.room === 'webtest' && asked.open,
+      JSON.stringify({ railB, asked }));
+    await B.run(`window.confirm = () => true; setTimeout(() => $('room-form').requestSubmit())`); await sleep(3000);
+    const movedB = await where(B);
+    check('Join another room: lands joined in it, out of the call, both rooms in the rail', movedB.joined && movedB.room === 'webtest2' && !movedB.voice && movedB.rooms === 'webtest,webtest2*', JSON.stringify(movedB));
+    await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`); await sleep(3000);
+    const backB = await where(B);
+    check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
+    await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
+      setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`); await sleep(3000);
+    const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
+    check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
+    // phones: no rail, but the same rooms as a row on the People tab
+    const rowA = await A.run(`const hiddenOnChat = getComputedStyle($('rail')).display === 'none'; document.querySelector('.tabs [data-tab="people"]').click();
+      const b = document.querySelector('#rail-rooms [aria-current="true"]'), r = $('rail').getBoundingClientRect();
+      return { hiddenOnChat, current: b?.getAttribute('aria-label'), name: !!b && getComputedStyle(b.querySelector('.rail-name')).display !== 'none',
+        onScreen: r.height > 0 && r.bottom <= innerHeight, add: getComputedStyle($('rail-add')).display !== 'none', overflow: document.documentElement.scrollWidth }`);
+    await shot(A, 'web-9-rooms-phone.png');
+    check('phone: your rooms (named) and "+" on the People tab only', rowA.hiddenOnChat && rowA.current === 'webtest' && rowA.name && rowA.onScreen && rowA.add && rowA.overflow <= 390, JSON.stringify(rowA));
+    await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`); await sleep(3000);
+    const movedA = await where(A);
+    check('phone: Join another room lands joined in it', movedA.joined && movedA.room === 'webtest2' && movedA.rooms === 'webtest,webtest2*', JSON.stringify(movedA));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {

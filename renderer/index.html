@@ -60,6 +60,10 @@
   </main>
 
   <div id="app" class="app" hidden>
+    <nav id="rail" class="rail" aria-label="Your rooms">
+      <ul id="rail-rooms"></ul>
+      <button id="rail-add" type="button" class="rail-add" title="Join another room" aria-label="Join another room" aria-haspopup="dialog">+</button>
+    </nav>
     <nav class="sidebar" aria-label="Channels">
       <header class="server-name">Ping Floyd</header>
       <div id="host-info" class="host-info" hidden>
@@ -125,6 +129,19 @@
   </div>
 
   <div id="audio-sink" hidden></div>
+
+  <dialog id="room-dialog" class="card room-dialog" aria-labelledby="room-title">
+    <form id="room-form" method="dialog">
+      <h2 id="room-title">Join another room</h2>
+      <label>Room <input id="room-address" autocomplete="off" autocapitalize="none" placeholder="a room name"></label>
+      <label>Room password <input id="room-password" type="password"></label>
+      <p id="room-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button value="cancel" class="secondary">Cancel</button>
+        <button value="join">Join</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="mixer" class="mixer" aria-labelledby="mixer-title">
     <header class="mixer-head">
