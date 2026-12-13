@@ -177,7 +177,11 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('amp', { on: false })).ok);
     assert.strictEqual((await h.send('rack')).ampOn, false);
     assert.strictEqual(hz(side(await h.feed(500), 0)), 110, 'amp off: the dry input again');
+    // a bigger buffer while the amp is off (it used to keep its 64-frame buffers: heap corruption, pf-host crashed at quit)
+    assert.ok((await h.send('open', { type: 'null', buffer: 256 })).ok);
     assert.ok((await h.send('amp', { on: true })).ok);
+    assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM flows through the amp at 256');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   });
 
   // pf-host --scan, as main.js runs it: its own process
@@ -221,7 +225,11 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.strictEqual((await h.send('rack')).pre.length, 6, '6 per side at most');
   });
 
-  await t.test('closing stdin quits cleanly', async () => {
+  await t.test('closing stdin quits cleanly, also with a backing track playing (Electron quitting mid-song)', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-quit-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 'q.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('track', { load: path.join(dir, 'q.wav'), play: true })).ok);
     const exited = new Promise((r) => h.p.once('exit', r));
     h.p.stdin.end();
     assert.strictEqual(await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 10000))]), 0);

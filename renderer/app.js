@@ -2076,6 +2076,8 @@ try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
     rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, channel: [0, 1].includes(i?.channel) ? i.channel : null, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
+    // 0.2.32 allowed several In-app guitars; one native one now (one interface): the others would get the same feed twice
+    rtc.inputs.filter((x) => x.type).slice(1).forEach((x) => { delete x.type; x.channel = null; });
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
@@ -2356,12 +2358,10 @@ function lamp(kind, label, title, pressed, toggle) {
   return b;
 }
 
-// The devices to pick for an input. A guitar's missing interface reads "Not connected" (it is silent, not on another device).
+// The devices to pick for a voice input (a guitar's tape lists ASIO drivers: nativeOptions)
 function micOptions(input, mics) {
   const id = input.id || 'default';
-  const options = mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === id));
-  if (input.type && input.id && !mics.some((d) => d.deviceId === id)) options.unshift(new Option('Not connected', input.id, true, true));
-  return options;
+  return mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === id));
 }
 
 // One live region for the mixer (the error lines are re-made on every render, so they can't be their own)
@@ -2823,9 +2823,9 @@ function nativeTop(input, n) {
       [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
       ['Remove', `Remove ${s.name}`, () => rackDo(input, 'remove', { slot: s.slot })],
     ];
-    const pop = el('div', { className: 'slot-pop', popover: 'auto', role: 'menu' }, ...items.map(([text, ariaLabel, onclick, disabled]) =>
-      button({ role: 'menuitem', ariaLabel, disabled: !!disabled, onclick: () => { pop.hidePopover(); onclick(); } }, text)));
-    const menu = button({ className: 'slot-menu', ariaLabel: `${s.name} options`, ariaHasPopup: 'menu', title: 'Replace, move, remove' }, '▾');
+    const pop = el('div', { className: 'slot-pop', popover: 'auto' }, ...items.map(([text, ariaLabel, onclick, disabled]) =>
+      button({ ariaLabel, disabled: !!disabled, onclick: () => { pop.hidePopover(); onclick(); } }, text)));
+    const menu = button({ className: 'slot-menu', ariaLabel: `${s.name} options`, title: 'Replace, move, remove' }, '▾');
     menu.popoverTargetElement = pop;
     pop.ontoggle = (e) => {
       menu.ariaExpanded = e.newState === 'open';
@@ -2921,6 +2921,7 @@ async function rackDo(input, cmd, args) {
     nativeState.note = '';
   } catch (e) { nativeState.note = e.message; }
   renderMixer();
+  return !nativeState.note;
 }
 
 function openFx(input, side, replace = null) {
@@ -2938,13 +2939,14 @@ async function loadFx(rescan) {
   }
   drawFx();
 }
-// a pick: added at the end of its side, or in the replaced insert's place
+// a pick: added at the end of its side, or in the replaced insert's place. The old one goes only once the new one
+// loaded (a plug-in that fails to load lost it and its settings), unless the side is full.
 async function pickFx(p) {
   $('fx-dialog').close();
   const { input, side, replace } = fx, rack = rtc.part(input)?.native?.rack;
-  const index = replace ? rack?.[side].findIndex((s) => s.slot === replace.slot) : 6;
-  if (replace) await rackDo(input, 'remove', { slot: replace.slot });
-  rackDo(input, 'add', { side, index, uid: p.uid });
+  const index = replace ? rack?.[side].findIndex((s) => s.slot === replace.slot) : 6, full = rack?.[side].length >= 6;
+  if (replace && full && !await rackDo(input, 'remove', { slot: replace.slot })) return;
+  if (await rackDo(input, 'add', { side, index, uid: p.uid }) && replace && !full) rackDo(input, 'remove', { slot: replace.slot });
 }
 // the scanned effects, grouped by their VST3 category, filtered by the search
 function drawFx() {

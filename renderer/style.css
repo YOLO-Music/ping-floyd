@@ -576,7 +576,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .free-fx a { color: #00a8fc; }
 .fx-dialog { width: min(520px, 94vw); }
 .fx-dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
-.fx-list { max-height: 55vh; overflow-y: auto; display: grid; gap: 10px; margin-bottom: 12px; }
+.fx-list { max-height: min(55vh, 100vh - 290px); overflow-y: auto; display: grid; gap: 10px; margin-bottom: 12px; } /* 290: the dialog itself never scrolls too (150% zoom) */
 .fx-list h3 { margin: 0 0 4px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .fx-pick { display: flex; width: 100%; align-items: baseline; gap: 8px; padding: 6px 10px; margin-bottom: 2px; border-radius: 6px; text-align: left; background: var(--bg-2); color: var(--text); cursor: pointer; }
 .fx-pick:hover { background: #35373c; }

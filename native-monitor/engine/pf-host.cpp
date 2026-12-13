@@ -90,7 +90,7 @@ struct Slot
 class Engine final : public AudioIODeviceCallback, private Thread
 {
 public:
-    explicit Engine (FILE* pcmOut) : Thread ("pf-feed"), out (pcmOut) { startThread (Thread::Priority::high); readAhead.startThread(); }
+    explicit Engine (FILE* pcmOut) : Thread ("pf-feed"), out (pcmOut) { startThread (Thread::Priority::high); readAhead.startThread (Thread::Priority::high); }
     ~Engine() override { stopClock(); transport.setSource (nullptr); stopThread (2000); }
 
     // A new chain (built and prepared on the message thread) goes on air under the lock; the audio thread skips one
@@ -107,12 +107,11 @@ public:
     void prepareSlot (Slot& s)
     {
         s.plugin->enableAllBuses();
-        s.plugin->setRateAndBufferSizeDetails (rate, jmax (block, 64));
+        // (no setRateAndBufferSizeDetails first: JUCE's VST3 prepareToPlay then thinks it already runs at that size and skips)
         s.plugin->prepareToPlay (rate, jmax (block, 64));
     }
-    int latencySamples()
+    int latencySamples() // message thread, which alone writes the chain: no lock (holding it costs the audio thread a block)
     {
-        const ScopedLock sl (lock);
         int n = 0;
         for (auto* s : chain) n += s->plugin->getLatencySamples();
         return n;
@@ -185,13 +184,19 @@ public:
             midi.clear();
             if (p.getTotalNumOutputChannels() == 1) buf.copyFrom (1, 0, buf, 0, 0, n); // a mono plug-in: both sides
         }
-        // a plug-in's NaN or Inf never reaches the headphones (a float driver takes it raw) or the call
-        for (int c = 0; c < 2; ++c)
-            for (auto* x = buf.getWritePointer (c), * e = x + n; x < e; ++x) *x = std::isfinite (*x) ? jlimit (-1.0f, 1.0f, *x) : 0.0f;
+        // a plug-in's (or a float track file's) NaN or Inf never reaches the headphones (a float driver takes it raw) or
+        // the call: jlimit lets NaN through
+        const auto finite = [n] (AudioBuffer<float>& b)
+        {
+            for (int c = 0; c < 2; ++c)
+                for (auto* x = b.getWritePointer (c), * e = x + n; x < e; ++x) *x = std::isfinite (*x) ? jlimit (-1.0f, 1.0f, *x) : 0.0f;
+        };
+        finite (buf);
 
         // The backing track, after the rack, at its own volume (transport.setGain); resampled to the device rate.
         AudioSourceChannelInfo info (&trackBuf, 0, n);
         transport.getNextAudioBlock (info);
+        finite (trackBuf);
 
         // Hearing yourself: the guitar and the track on the chosen output pair, each ramped to its new gain over one
         // block (no clicks). Every other output is silent.
@@ -291,7 +296,10 @@ public:
 
     static constexpr int NULL_CH = 4;
     AudioTransportSource transport; // the backing track (App sets its source)
-    TimeSliceThread readAhead { "pf-track" }; // reads the track file ahead of the audio thread
+    // reads the track file ahead of the audio thread. High priority: it decodes each chunk under a lock the audio thread
+    // also takes (BufferingAudioSource), so it must not be preempted holding it.
+    // shortcut: a slow disk read under that lock still stalls one callback; a lock-free reader if dropouts show with a track
+    TimeSliceThread readAhead { "pf-track" };
 
 private:
     // RT side of the feed: stereo float into a lock-free FIFO; the feed thread converts and writes stdout.
@@ -414,6 +422,7 @@ public:
         editors.clear();
         engine->setChain ({});
         engine->transport.setSource (nullptr);
+        trackBuffer = nullptr; trackSource = nullptr; // before the engine's read-ahead thread they're registered with
         engine = nullptr; // stops the feed thread
         amp = nullptr; pre.clear(); post.clear(); // the plug-ins, after the engine stopped using them
     }
@@ -444,7 +453,14 @@ public:
             s = nullptr; // the old one, after the swap
             return reply (slotInfo (*amp));
         }
-        if (cmd == "amp") { ampOn = (bool) msg["on"]; rebuild(); return reply (object ({ { "latencySamples", engine->latencySamples() } })); }
+        if (cmd == "amp")
+        {
+            // an amp off the chain missed every device reopen: prepare it for the current buffer before it plays again
+            if (amp && ! ampOn && (bool) msg["on"]) engine->prepareSlot (*amp);
+            ampOn = (bool) msg["on"];
+            rebuild();
+            return reply (object ({ { "latencySamples", engine->latencySamples() } }));
+        }
         if (cmd == "add")
         {
             auto* side = msg["side"] == var ("pre") ? &pre : msg["side"] == var ("post") ? &post : nullptr;
