@@ -4,6 +4,7 @@ const { pathToFileURL } = require('url');
 const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
+const { driveUpload } = require('./drive-upload');
 const { execFile, spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
@@ -508,9 +509,9 @@ async function nativeRun(cmd, args = {}) {
 // so the room hears it with you) and records takes. The page names clips by blob id and takes by take id, never a path:
 // main keeps the files, downloads and uploaded takes in userData/jam-cache/<blob>.<ext>, takes not uploaded yet in
 // userData/takes/<take>.flac. shortcut: neither folder is ever pruned; delete by the room's songs if they grow.
-const JAM_ID = /^[\w-]{1,40}$/;
+const JAM_ID = /^[\w-]{1,100}$/; // the room's blob ids, or Google Drive file ids
 const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS: what pf-host reads (by extension)
-const JAM_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
+const JAM_MAX = 2 ** 30; // server/drive.js DRIVE.FILE_MAX (the room's own storage stops at 50 MB)
 const jamPath = (dir, id, ext) => {
   if (!JAM_ID.test(String(id)) || !JAM_EXTS.includes(ext)) throw new Error('No such clip.');
   return path.join(app.getPath('userData'), dir, `${id}.${ext}`);
@@ -538,6 +539,11 @@ async function jamFiles(cmd, a) {
     return fs.promises.rename(takeFile(a.take), f);
   }
   if (cmd === 'drop') return fs.promises.rm(takeFile(a.take), { force: true });
+  if (cmd === 'drive') { // to the room's Google Drive: only a session URL Google's upload API made (the room got it)
+    if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
+    if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM_MAX) throw new Error('That file is too big.');
+    return driveUpload(a.url, a.bytes);
+  }
   throw new Error(`Unknown jam file command: ${cmd}`);
 }
 // A take pf-host finished: the page gets its take id, not its file

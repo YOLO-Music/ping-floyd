@@ -901,3 +901,25 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     await host.close();
   }
 });
+
+test('jam: a take goes to Google Drive in 5 MiB pieces with Content-Range, resuming from what Google says it has', async () => {
+  const { driveUpload, PIECE } = require('./drive-upload');
+  const bytes = new Uint8Array(PIECE * 2 + 1000).map((_, i) => i & 255);
+  const got = new Uint8Array(bytes.length), seen = [];
+  let have = -1;
+  const fake = async (url, { method, body, headers }) => { // Google: keeps only half of the first piece
+    seen.push([method, url, headers['Content-Range']]);
+    const [, from, to, total] = headers['Content-Range'].match(/bytes (\d+)-(\d+)\/(\d+)/).map(Number);
+    assert.equal(to - from + 1, body.length);
+    const keep = from === 0 ? body.length / 2 : body.length;
+    got.set(body.subarray(0, keep), from);
+    have = from + keep - 1;
+    if (have + 1 < total) return new Response(null, { status: 308, headers: { Range: `bytes=0-${have}` } });
+    return Response.json({ id: 'file-id-123456' });
+  };
+  assert.equal(await driveUpload('https://x/session', bytes, { fetch: fake }), 'file-id-123456');
+  assert.deepEqual(got, bytes);
+  assert.deepEqual(seen.map((s) => s[2]), [`bytes 0-${PIECE - 1}/${bytes.length}`, `bytes ${PIECE / 2}-${PIECE * 1.5 - 1}/${bytes.length}`,
+    `bytes ${PIECE * 1.5}-${bytes.length - 1}/${bytes.length}`]);
+  await assert.rejects(driveUpload('https://x/session', bytes, { fetch: async () => Response.json({ error: 'no' }, { status: 403 }) }), /refused the upload \(403\)/);
+});

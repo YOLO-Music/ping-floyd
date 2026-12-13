@@ -411,31 +411,44 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await B.run(`$('sound-dialog').close()`);
     check('soundboard: anyone can remove a sound with Edit (bob removes ann\'s)', edit.tab === 'true' && edit.shown && edit.label === 'Done' && after.board === 0 && after.buttons === 0 && after.add === '+ Add', JSON.stringify({ edit, after }));
     check('soundboard: MyInstants was asked once per search', instantsCalls.join() === '/en/index/us/,/en/search/?name=bruh', instantsCalls.join());
-    // jam room (experimental), web side: listening only. A song with a backing track is made through the protocol (the
-    // web app has no record/upload controls; the desktop e2e records); the phone opens it, sees the waveform and plays it.
+    // jam room, web side: view and listen only. A song with an imported track is made through the protocol (the web app
+    // has no record/import controls; the desktop e2e records); the phone opens it, sees the waveform and plays it.
     const jamMade = await B.run(`send({ t: 'jam', do: 'new', name: 'Web jam', bpm: 100 });
       for (let i = 0; i < 40 && !jam.song; i++) await new Promise((r) => setTimeout(r, 100));
-      const rate = 48000, tone = new Float32Array(rate * 2).map((_, i) => Math.sin(i / 20) * 0.5);
-      const blob = await upload('backing', JamAudio.wav([tone], rate), { label: 'Drone', dur: 2 });
-      for (let i = 0; i < 40 && !jam.song.backing; i++) await new Promise((r) => setTimeout(r, 100));
-      return { open: $('jam-dialog').open, blob: jam.song.backing?.blob === blob, rec: getComputedStyle($('jam-rec')).display, note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+      const rate = 48000, n = rate * 2, wav = new DataView(new ArrayBuffer(44 + n * 2)); // a 2 s 16-bit mono WAV drone
+      [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => wav.setUint8(o + k, ch.charCodeAt(0))));
+      [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, w]) => (w === 4 ? wav.setUint32(o, v, true) : wav.setUint16(o, v, true)));
+      for (let i = 0; i < n; i++) wav.setInt16(44 + i * 2, Math.sin(i / 20) * 16000, true);
+      const bytes = new Uint8Array(wav.buffer);
+      const blob = await upload(jam.song.id, { name: 'Drone', ext: 'wav', size: bytes.length, start: 0, in: 0, length: n }, bytes);
+      for (let i = 0; i < 40 && !jam.song.tracks.length; i++) await new Promise((r) => setTimeout(r, 100));
+      return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: getComputedStyle($('jam-rec')).display, imp: $('jam-import').closest('label').checkVisibility(), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
     await shot(B, 'web-10-jam-computer.png');
-    check('jam (web): a browser on a computer has no Record or upload controls, only "Record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.note !== 'none', JSON.stringify(jamMade));
+    check('jam (web): a browser on a computer has no Record or import controls, only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.note !== 'none', JSON.stringify(jamMade));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
-      Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly,
-        dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('Record in the desktop app'),
-        controls: [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility()).map((e) => e.getAttribute('aria-label') ?? e.textContent).join() });
+      const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
+      Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-beats').readOnly,
+        dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('record in the desktop app'),
+        controls: shown.map((e) => e.getAttribute('aria-label') ?? e.textContent).join(), mixLocked: shown.filter((e) => /^(Volume|Pan|Mono|Mute) /.test(e.getAttribute('aria-label'))).every((e) => e.disabled) });
       const head = document.querySelector('#jam-rows .jam-head-cell').getBoundingClientRect(), play = $('jam-play').getBoundingClientRect();
       r.fits = document.documentElement.scrollWidth <= 390 && head.right <= 391 && play.bottom < innerHeight && $('jam-dialog').getBoundingClientRect().width <= 390;
       $('jam-play').click(); await new Promise((res) => setTimeout(res, 800));
-      r.playing = !!jam.playing && jam.playing.sources.length >= 1 && jam.ctx.state === 'running' && nowPos() > 0.3; r.label = $('jam-play').getAttribute('aria-label');
+      r.playing = !!jam.playing && jam.playing.sources.length >= 1 && jam.ctx.state === 'running' && nowPos() > 0.3 * 48000; r.label = $('jam-play').getAttribute('aria-label');
       return r`);
     await shot(A, 'web-10-jam-phone.png');
     const paused = await A.run(`$('jam-play').click(); const r = { stopped: !jam.playing, at: jam.pos }; $('jam-close').click(); r.closed = !$('jam-dialog').open; return r`);
-    check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only, fitting 390 px, with its waveform; Play plays the mix, Pause stops',
+    check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
       jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
-        && !/Record|Delete|Calibrate|Volume|Mute/.test(jamA.controls) && jamA.fits && jamA.playing && jamA.label === 'Pause' && paused.stopped && paused.at > 0.3 && paused.closed, JSON.stringify({ jamA, paused }));
+        && !/Record|Delete|Import|\+ Track/.test(jamA.controls) && jamA.mixLocked && jamA.fits && jamA.playing && jamA.label === 'Stop' && paused.stopped && paused.at > 0.3 * 48000 && paused.closed, JSON.stringify({ jamA, paused }));
+    // the record lock reaches the web app: a banner, and Record stays off
+    const lockSeen = await A.run(`$('jams').querySelector('.jam-song').click(); await new Promise((r) => setTimeout(r, 300)); return true`)
+      && await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id }); await new Promise((r) => setTimeout(r, 500)); return true`)
+      && await A.run(`return { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent, lock: lockOf(), open: jam.openId, list: jam.list.map((s) => s.id) }`);
+    await B.run(`send({ t: 'jam', do: 'unlock' }); await new Promise((r) => setTimeout(r, 400))`);
+    const unlocked = await A.run(`const r = { banner: $('jam-lock').textContent }; $('jam-close').click(); return r`);
+    check('jam (phone): while someone records, the song shows "<name> is recording" and the list a REC mark; it goes when they stop',
+      /is recording/.test(lockSeen.banner) && lockSeen.rec === 'REC' && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));

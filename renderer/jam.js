@@ -62,7 +62,7 @@ function renderJams() {
   $('jams').replaceChildren(...jam.list.map((s) => {
     const b = el('button', { type: 'button', className: 'channel jam-song', title: `${s.bpm} BPM · ${s.trackCount} track${s.trackCount === 1 ? '' : 's'} · by ${s.by}` },
       el('span', { className: 'jam-song-name', textContent: `♫ ${s.name}` }));
-    if (rec?.song === s.id) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec.name} is recording` }));
+    if (rec?.rec === s.id) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec.name} is recording` }));
     b.append(el('span', { className: 'jam-count', textContent: String(s.trackCount) }));
     b.classList.toggle('unread', (seen[s.id] ?? 0) < s.changed);
     b.setAttribute('aria-current', s.id === jam.openId);
@@ -185,8 +185,8 @@ function renderSong() {
   paintHead();
 }
 function paintLock() {
-  const l = lockOf(), song = l && jam.list.find((x) => x.id === l.song);
-  const where = l && l.song !== jam.openId ? ` in “${song?.name ?? 'another song'}”` : '';
+  const l = lockOf(), song = l && jam.list.find((x) => x.id === l.rec);
+  const where = l && l.rec !== jam.openId ? ` in “${song?.name ?? 'another song'}”` : '';
   $('jam-lock').textContent = !l ? '' : l.id === state.me ? 'You are recording: the room hears you in voice. Nothing can change until you stop.'
     : `${l.name} is recording${where}. Nothing can change until they stop; join their voice channel to hear them live.`;
   $('jam-dialog').classList.toggle('locked', !!l);
@@ -370,10 +370,10 @@ function nowPos() {
   if (engHas() && !jam.playing) return jam.eng.pos;
   return jam.playing ? (jam.playing.from + Math.max(0, jam.ctx.currentTime - jam.playing.t0)) * RATE : jam.pos;
 }
-const playing = () => !!jam.playing || engPlaying();
+const jamPlaying = () => !!jam.playing || engPlaying();
 function togglePlay() {
   if (jam.rec) return stopRecording();
-  if (playing()) return stopPlayback();
+  if (jamPlaying()) return stopPlayback();
   play();
 }
 async function play(from = nowPos()) {
@@ -429,18 +429,18 @@ function frame() {
   jam.raf = 0;
   paintHead();
   // the transport stops at the end of the last clip (not while looping or recording)
-  if (playing() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) { stopPlayback(); seek(0); }
-  if ((playing() || jam.rec) && $('jam-dialog').open) jam.raf = requestAnimationFrame(frame);
+  if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) { stopPlayback(); seek(0); }
+  if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = requestAnimationFrame(frame);
 }
-const clock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 function paintHead() {
   const pos = Math.max(0, nowPos());
   $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
-  $('jam-time').textContent = clock(pos / RATE);
+  $('jam-time').textContent = jamClock(pos / RATE);
   $('jam-bar').textContent = engPlaying() && jam.eng.counting ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
 }
 function paintTransport() {
-  const on = playing() || !!jam.rec;
+  const on = jamPlaying() || !!jam.rec;
   setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
   $('jam-click').setAttribute('aria-pressed', jam.click);
   $('jam-snap').setAttribute('aria-pressed', jam.snap);
