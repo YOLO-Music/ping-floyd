@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; connect-src ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream:">
+        content="default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream:">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1e1f22">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="build" content="dev"> <!-- the web deploy stamps it and the file links below (?v=) -->
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -29,6 +30,7 @@
     <symbol id="i-sliders-vertical" viewBox="0 0 24 24"><path d="M10 8h4"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M17 16h4"/><path d="M19 12V3"/><path d="M19 21v-5"/><path d="M3 14h4"/><path d="M5 10V3"/><path d="M5 21v-7"/></symbol>
     <symbol id="i-switch-camera" viewBox="0 0 24 24"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></symbol>
   </svg>
+  <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
   <main id="connect" class="connect">
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>

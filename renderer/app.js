@@ -60,6 +60,30 @@ function renderUpdate(u) {
 }
 window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
 
+// The web app stays on the deployed version: phones keep tabs for days and can restore one with old files. The deploy
+// stamps <meta name="build"> (and ?v= on the script and style links, so a page always gets its own files). When the tab
+// comes back (or every 5 min) it checks the live page; on a new build it reloads, rejoining the room, unless that would
+// interrupt a call or a half-typed password: then a "tap to reload" button.
+async function checkBuild() {
+  const mine = document.querySelector('meta[name="build"]')?.content;
+  if (desktop || !mine || mine === 'dev' || !$('web-update').hidden) return;
+  let live;
+  try { live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1]; } catch { return; }
+  if (!live || live === mine) return;
+  if (state.inVoice || (!state.joined && $('password').value)) $('web-update').hidden = false;
+  else reloadForUpdate();
+}
+function reloadForUpdate() {
+  if (state.joined) sessionStorage.retry = JSON.stringify({ address: state.address, password: $('password').value, voice: state.inVoice, n: 0 });
+  location.reload();
+}
+$('web-update').onclick = reloadForUpdate;
+if (!desktop) {
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && checkBuild());
+  addEventListener('pageshow', (e) => e.persisted && checkBuild()); // restored from the back/forward cache
+  setInterval(checkBuild, 5 * 60 * 1000);
+}
+
 // ---------- connect ----------
 // The room server (server/), on Cloudflare. The web app uses the server that served it (also wrangler dev).
 const SERVER = desktop ? 'wss://ping.shittydev.com' : location.origin.replace(/^http/, 'ws');
@@ -109,6 +133,7 @@ function connect(address) {
   localStorage.name = $('name').value.trim();
   if (address !== '127.0.0.1') localStorage.address = address;
   showConnectError('Connecting…');
+  state.address = address;
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
@@ -237,7 +262,7 @@ function appendMessage(m) {
 // Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
 // that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
 // (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
-// which becomes its GIF), or any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif. Not http (and the CSP
+// which becomes its GIF), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
 // allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= (the GIF picker adds them).
 const MAX_PICS = 4;
 function imageOf(link) {
@@ -250,13 +275,20 @@ function imageOf(link) {
   else if (/^(www\.)?giphy\.com$/.test(host)) {
     const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
     if (id) { src = `https://media.giphy.com/media/${id}/giphy.gif`; gif = true; }
-  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname)) {
+  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
     src = u.href;
     gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
   }
   if (!src) return null;
   const size = (k) => { const n = Number(u.searchParams.get(k)); return n > 0 && n < 5000 ? n : 0; };
   return { link, src, gif, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
+}
+// Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
+function imageHost(u) {
+  return (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images')
+    || /^lh\d\.googleusercontent\.com$/.test(u.hostname)
+    || (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/'))
+    || (u.hostname === 'images.unsplash.com' && u.pathname.length > 1);
 }
 function imagesIn(text) {
   const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."

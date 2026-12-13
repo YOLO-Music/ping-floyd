@@ -51,7 +51,7 @@ async function tab(port) {
           return m.result?.result?.value;
         };
         await cdp('Runtime.enable');
-        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }] });
+        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }] });
         return { cdp, run, errors };
       }
     } catch {}
@@ -133,6 +133,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('an image link from any https site shows the image, captioned with the site', photo.text === null && photo.imgs[0] === 'https://example.com/photo.jpg?size=large' && photo.loaded && photo.caption === 'example.com', JSON.stringify(photo));
     const two = await say('look (https://example.com/a.png) and https://example.com/b.webp!');
     check('text with two image links: the text, then both in a grid', two.text?.startsWith('look') && two.imgs.join() === 'https://example.com/a.png,https://example.com/b.webp' && two.grid && !two.caption, JSON.stringify(two));
+    const google = await say('https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTpp8&s=10');
+    check('a Google image-result link (no file extension) shows too', google.imgs.length === 1 && google.loaded && google.caption === 'encrypted-tbn0.gstatic.com', JSON.stringify(google));
     const page = await say('https://example.com/page');
     const plain = await say('http://example.com/x.png');
     const svg = await say('https://example.com/x.svg');
@@ -150,6 +152,11 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const t0 = Date.now(); let st = '';
     while (Date.now() - t0 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
     check('voice connects', st === 'connected', `${Date.now() - t0} ms`);
+    // a newer deploy while in a call: a "tap to reload" button, not a reload (the served page says build "dev")
+    const stale = await A.run(`document.querySelector('meta[name="build"]').content = 'old1'; await checkBuild();
+      const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };
+      $('web-update').hidden = true; document.querySelector('meta[name="build"]').content = 'dev'; return r`);
+    check('web app: a new deploy during a call shows "tap to reload" (no reload mid-call)', stale.shown && stale.inCall && stale.box > 0 && stale.box <= 390, JSON.stringify(stale));
     await A.run(TONE);
     await sleep(3000);
     const energy = await B.run(`let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`);
