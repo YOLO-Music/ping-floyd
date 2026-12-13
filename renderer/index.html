@@ -44,6 +44,7 @@
     <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
     <symbol id="i-skip-back" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04z"/><path d="M20.7 3.3 9.34 14.66"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
@@ -121,6 +122,7 @@
           <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
           <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
           <span class="version"></span>
+          <button id="mixer-open" type="button" class="me-mixer desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
           <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
         </div>
       </div>
@@ -189,7 +191,7 @@
     <header class="mixer-head">
       <div>
         <h2 id="mixer-title">Mixer</h2>
-        <p>Every input here is mixed into what your friends hear.</p>
+        <p>Inputs with Send on go to what friends hear in voice. Turn Send off to practise privately.</p>
       </div>
       <button id="mixer-close" class="mixer-close" aria-label="Close mixer">×</button>
     </header>

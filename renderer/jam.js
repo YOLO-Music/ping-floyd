@@ -5,7 +5,8 @@
 // then POST …/jam/<ticket>; GET …/jam/blob/<id>?key=<welcome.jamKey>).
 // Two players: pf-host (desktop, while a Guitar strip has the interface open: rtc.nativeUsers) plays the timeline on its
 // track bus, so you hear it on your interface and the call carries it like the backing track (listen-along), and it
-// records takes from the strip's rack; otherwise Web Audio plays it (the web app, or the desktop app outside voice).
+// records takes from the strip's rack; otherwise Web Audio plays it (the web app, or no Guitar strip). The open song holds
+// the mix (rtc.hold('jam')) when you have a Guitar strip, so the interface opens without voice or the mixer.
 // Positions are 48 kHz samples, as in pf-host. main.js keeps the files (jamFile: by blob or take id, never a path).
 const RATE = 48000;
 const TRACKS = 16, CLIPS = 128; // rules.js JAM: a song's tracks (pf-host's) and takes
@@ -87,7 +88,14 @@ function openSong(id, song = null) {
   jam.openId = id;
   jam.song = song;
   openDrawer(false); // phones: the list was in the drawer
-  if (!$('jam-dialog').open) { $('jam-dialog').showModal(); $('jam-play').focus(); } // not the name: it would stop updating
+  if (!$('jam-dialog').open) {
+    $('jam-dialog').showModal();
+    $('jam-play').focus(); // not the name: it would stop updating
+    if (desktop && rtc.nativeOk && rtc.inputs.some((i) => i.type === 'guitar')) {
+      rtc.audio().resume(); // inside the tap
+      rtc.hold('jam').then(paintTransport, (e) => jamStatus(`Your interface didn't open: ${e.message}`));
+    }
+  }
   jamStatus('');
   if (song) { markSeen(song); renderSong(); } else {
     $('jam-name').value = jam.list.find((s) => s.id === id)?.name ?? '';
@@ -106,6 +114,7 @@ $('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); closeSon
 $('jam-dialog').addEventListener('close', () => {
   if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile
   stopPlayback();
+  rtc.release('jam'); // the interface closes unless voice or the mixer still holds the mix
   const id = jam.openId;
   jam.openId = jam.song = null;
   renderJams();
@@ -453,7 +462,7 @@ function peaksOf(buf) {
 }
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
-// pf-host has the open song (and is still there: leaving voice closes the interface)
+// pf-host has the open song (and is still there: the interface closes when nothing holds the mix)
 const engHas = () => engineOn() && !!jam.eng?.loaded && jam.eng.loaded === jam.openId;
 const engPlaying = () => engHas() && (jam.eng.playing || jam.eng.recording);
 function nowPos() {
@@ -562,7 +571,7 @@ function paintTransport() {
   recBtn.setAttribute('aria-pressed', !!jam.rec);
   recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
   recBtn.disabled = !jam.rec && (!engineOn() || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
-  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Guitar strip in voice' : lockedOut() ? `${lockOf().name} is recording` : '';
+  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Guitar strip (Mixer → Add guitar)' : lockedOut() ? `${lockOf().name} is recording` : '';
   $('jam-rec-why').textContent = why;
   recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Guitar strip');
   paintHow();
@@ -573,8 +582,8 @@ function paintHow() {
   const onto = jam.song.tracks.find((t) => t.id === jam.armed);
   if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
   $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs the guitar engine (the Windows or macOS app).'
-    : !engineOn() ? 'To record: join voice with a Guitar strip (Mixer → Add guitar). The song then plays through your interface, and the room hears it in voice.'
-      : `Record takes your Guitar strip (its rack) onto ${onto ? `“${onto.name}”` : 'a new track'}; the room hears the song and you in voice.${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
+    : !engineOn() ? 'To record: add a Guitar strip (Mixer → Add guitar), then open the song again. It then plays through your interface, and in voice the room hears it too.'
+      : `Record takes your Guitar strip (its rack) onto ${onto ? `“${onto.name}”` : 'a new track'}; in voice the room hears the song and you (unless the strip's Send is off).${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache
@@ -637,7 +646,7 @@ function gotJamEngine(ev) {
   }
 }
 
-// ---------- Web Audio (the web app; the desktop app outside voice): one AudioContext at 48 kHz on your chosen output
+// ---------- Web Audio (the web app; the desktop app without a Guitar strip): one AudioContext at 48 kHz on your chosen output
 function ctxOf() {
   if (!jam.ctx) {
     jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });

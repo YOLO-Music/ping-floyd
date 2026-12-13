@@ -1931,9 +1931,10 @@ async function joinVoice(channel) {
     // macOS: with the app's mic access off (or stale after an update: it's ad-hoc signed), Electron records silence
     // ask(), not alert(): alert() stops the page (the room socket, a reconnect's rejoin, a test driving it) until clicked
     if (await window.pingFloyd?.micAccess() === false) ask('Ping Floyd may not use your microphone, so friends will hear silence. Allow it in System Settings › Privacy & Security › Microphone, then join again.', 'OK');
-    const mic = await rtc.startMic();
+    const mic = await rtc.hold('voice'); // the mixer's running mix if it's open: no rebuild, the interface stays open
     state.stopMicLevel = watchLevel(mic, state.me);
   } catch (e) {
+    rtc.release('voice');
     return alert(`Could not use your microphone: ${e.message}`);
   } finally {
     state.joiningVoice = false;
@@ -2092,7 +2093,7 @@ $('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicStat
 async function swapMic(change) {
   try {
     const mic = await change();
-    if (mic) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); }
+    if (mic && state.inVoice) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); } // your speaking light
   } catch (err) {
     alert(`Could not update your inputs: ${err.message}`);
   }
@@ -2105,7 +2106,7 @@ $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).the
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
-    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, channel: [0, 1].includes(i?.channel) ? i.channel : null, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, send: i?.send !== false, channel: [0, 1].includes(i?.channel) ? i.channel : null, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
     // 0.2.32 allowed several In-app guitars; one native one now (one interface): the others would get the same feed twice
     rtc.inputs.filter((x) => x.type).slice(1).forEach((x) => { delete x.type; x.channel = null; });
   }
@@ -2413,7 +2414,7 @@ function renderMixer() {
   const strips = rtc.inputs.map((input, i) => {
     const n = i + 1;
     const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
-    const analyser = mixing ? rtc.part(input)?.meter : rtc.mic && tap(rtc.mic);
+    const analyser = rtc.direct() ? rtc.mic && tap(rtc.mic) : rtc.part(input)?.meter; // post-fader: Send off still shows
     if (analyser) meters.push({ el: meter, analyser });
 
     const body = el('div', { className: 'strip-body' }, meter);
@@ -2434,7 +2435,8 @@ function renderMixer() {
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
       body.append(el('div', { className: 'fader-slot' }, fader));
     } else {
-      body.append(el('p', { className: 'direct', textContent: rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).` }));
+      body.append(el('p', { className: 'direct', textContent: rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.' : input.send === false ? 'Send is off: only you hear it.'
+        : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).` }));
     }
 
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }));
@@ -2447,8 +2449,14 @@ function renderMixer() {
     }
     strip.append(...(top ? [top] : []), body);
     if (readout) strip.append(readout);
-    // Listen and Solo change only what you hear yourself; Mute changes what friends hear
+    // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
+    // what you hear yourself; Mute changes what friends hear
+    const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
+      () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer));
+    send.replaceChildren(iconOf('send'));
+    send.setAttribute('aria-label', `Input ${n} send to voice`);
     strip.append(
+      send,
       lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
         : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen)),
       lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before fader and mute. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo)),
@@ -2541,13 +2549,18 @@ function drawMeters() {
 }
 let clipSaid = 0;
 
-$('mixer-btn').onclick = async () => {
+// Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
+// meters, Listen and the guitar's interface work without voice (rtc.hold)
+$('mixer-btn').onclick = $('mixer-open').onclick = async () => {
+  rtc.audio().resume(); // inside the tap: Listen must be heard
   $('mixer').showModal();
   await navigator.mediaDevices.ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
+  if ($('mixer').open) await swapMic(() => rtc.hold('mixer')); // after the devices: a guitar picks its interface first
+  renderMixer();
   requestAnimationFrame(drawMeters);
 };
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; };
+$('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); };
 $('master-mute').onclick = () => { state.muted = !state.muted; applyMicState(); };
 
 $('output-device').onchange = (e) => {
@@ -2769,7 +2782,7 @@ function nativeRow(input, i, head) {
     row.append(el('a', { className: 'file-btn primary big', href: T3K_PLUGIN, target: '_blank', textContent: 'Install the TONE3000 plug-in (free)' }), check,
       el('span', { textContent: 'Friends hear your dry guitar until it\'s installed.' }), el('div', { className: 'row-break' }));
   } else if (part?.native && rack?.ampOn !== false) row.append(el('span', { className: 'powered', textContent: 'Powered by TONE3000' }));
-  if (!part?.native) row.append(el('p', { className: 'hint', textContent: 'Your effects and backing track show on the strip once you\'re in voice.' }));
+  if (!part?.native) row.append(el('p', { className: 'hint', textContent: 'Your effects and backing track show on the strip once your interface opens.' }));
 
   // the driver's own figures (in + out + the plug-ins), not a cable measurement
   const late = el('p', { className: 'hint late' });
