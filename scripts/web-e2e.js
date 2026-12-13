@@ -97,6 +97,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
       await sleep(1000);
     }
+    const roomTitle = await B.run(`return [$('room-name').textContent, document.title]`);
+    check('the sidebar header and window title show the room name', roomTitle[0] === 'webtest' && roomTitle[1] === 'webtest · Ping Floyd', JSON.stringify(roomTitle));
     check('both joined the room through the same server', (await A.run(`return !$('app').hidden`)) && (await B.run(`return !$('app').hidden`)));
     await A.run(`$('chat-input').value = 'hello from a phone'; $('chat-form').requestSubmit();`);
     await sleep(700);

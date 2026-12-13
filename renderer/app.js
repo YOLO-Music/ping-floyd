@@ -237,6 +237,8 @@ function handle(msg) {
       $('connect').hidden = true;
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
+      $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
+      document.title = `${$('room-name').textContent} · Ping Floyd`;
       renderChannels();
       renderMessages();
       $('chat-input').focus();

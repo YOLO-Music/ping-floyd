@@ -93,6 +93,7 @@ if (require.main !== module) return;
       $('confirm-yes').click(); await wait(500);
       r.deleted = !state.channels.includes('jam-night') && !document.querySelector('[aria-label="Delete #jam-night"]');
       r.self = [...document.querySelectorAll('#set-members button')].filter((b) => /alice/.test(b.getAttribute('aria-label'))).map((b) => b.getAttribute('aria-label')).join();
+      document.querySelector('[aria-label="Remove admin from bob"]')?.click(); await wait(500); // both copies connect from this computer, and the host makes local sockets admin
       document.querySelector('[aria-label="Make bob admin"]').click(); await wait(500);
       r.op = state.members.find((m) => m.name === 'bob').admin && !document.querySelector('[aria-label="Kick bob"]');
       r.status = $('settings-status').textContent; return r`);
