@@ -103,6 +103,22 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
 
+    // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
+    const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
+    await B.run(`const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
+      const dt = new DataTransfer(); dt.items.add(new File([bytes], 'demo take.wav', { type: 'audio/wav' }));
+      $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
+    await sleep(700);
+    const offer = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop();
+      window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { href: this.href, name: this.download }; };
+      li.querySelector('.file-get')?.click(); return li.querySelector('p').textContent`);
+    let saved = null;
+    for (let i = 0; i < 30 && !saved; i++) { await sleep(300); saved = await A.run('return window.saved'); }
+    const same = saved && await A.run(`const b = new Uint8Array(await window.blob.arrayBuffer()); // (the CSP blocks fetching blob: links)
+      return b.length === ${FILE_BYTES} && b.every((v, i) => v === ((i * 31 + 7) & 255))`);
+    check('a file shared in chat downloads straight from the sender, byte for byte', offer.startsWith('📎 demo take.wav (308 KB)') && saved?.name === 'demo take.wav' && same,
+      JSON.stringify({ offer, saved: saved?.name, same }));
+
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
     const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 30 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
       const trending = document.querySelectorAll('.gif-pick').length;

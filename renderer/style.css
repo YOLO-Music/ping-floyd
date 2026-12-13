@@ -123,6 +123,8 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-form { padding: 0 16px 20px; display: flex; gap: 8px; }
 .chat-form input { background: #383a40; padding: 12px; flex: 1; min-width: 0; }
+.file-get { margin-left: 8px; padding: 3px 10px; font-size: 13px; }
+.file-note { margin-left: 8px; font-size: 12px; color: var(--muted); }
 .gif-btn { padding: 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .5px; background: #383a40; color: var(--muted); }
 .pics { margin-top: 4px; }
 .pics.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 160px)); gap: 4px; }

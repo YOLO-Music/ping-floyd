@@ -194,7 +194,7 @@ function handle(msg) {
       if (msg.msg.channel === state.channel) appendMessage(msg.msg);
       return;
     case 'signal':
-      return rtc.handleSignal(msg.from, msg.data);
+      return msg.data?.file ? fileSignal(msg.from, msg.data.file) : rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
   }
@@ -234,6 +234,8 @@ function appendMessage(m) {
   const text = document.createElement('p');
   text.textContent = m.text; // never innerHTML: text comes from other people
   li.append(who, time);
+  const fileId = m.text.match(FILE_TAG)?.[1];
+  if (fileId) { text.textContent = m.text.replace(FILE_TAG, ''); text.append(fileButton(m, fileId)); }
   const images = imagesIn(m.text);
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const onlyLinks = images.length && !m.text.replace(/https:\/\/\S+/g, '').trim();
@@ -369,6 +371,132 @@ $('chat-form').onsubmit = (e) => {
   send({ t: 'chat', channel: state.channel, text });
   $('chat-input').value = '';
 };
+
+// ---------- files: drop one in chat; friends download it straight from you ----------
+// The chat message only names it ("[file:<id>]" on its last line); the bytes go over a data channel of their own (one
+// RTCPeerConnection per download, signalled through the room like calls), so the room server stores nothing and anyone
+// in the room can fetch it, in voice or not. 16 KiB messages work in every browser's data channel.
+// shortcut: the sender must stay in the room, and the receiver holds the file in memory (1 GB cap); store files on
+// Cloudflare R2 if people need them later (R2 needs a card on the Cloudflare account).
+const FILE_MAX = 1024 ** 3, CHUNK = 16 * 1024, FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
+const sharedFiles = new Map(); // id -> File: ours, while we're in the room
+const downloads = new Map(); // transfer id -> { pc, fail }
+const fileSize = (n) => (n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
+// whole offers and answers, network candidates included: no trickling for a one-off transfer
+const gathered = (pc) => new Promise((r) => {
+  if (pc.iceGatheringState === 'complete') return r();
+  pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
+  setTimeout(r, 3000);
+});
+
+setIcon($('file-btn'), 'paperclip', 'Send a file');
+$('file-btn').onclick = () => $('file-input').click();
+$('file-input').onchange = () => {
+  const file = $('file-input').files[0];
+  $('file-input').value = '';
+  if (!file) return;
+  if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
+  const id = crypto.randomUUID();
+  sharedFiles.set(id, file);
+  send({ t: 'chat', channel: state.channel, text: `📎 ${file.name} (${fileSize(file.size)})\n[file:${id}]` });
+};
+
+function fileButton(m, id) {
+  if (m.from === state.me) return el('span', { className: 'file-note', textContent: sharedFiles.has(id) ? 'Friends download it from you while you stay in the room.' : '' });
+  const b = el('button', { type: 'button', className: 'secondary file-get', textContent: 'Download' });
+  b.onclick = () => downloadFile(m.from, id, b);
+  return b;
+}
+
+async function downloadFile(from, id, b) {
+  if (!state.members.some((x) => x.id === from)) { b.textContent = 'They left: ask them to send it again'; return; }
+  b.disabled = true;
+  b.textContent = 'Connecting…';
+  const xfer = crypto.randomUUID();
+  const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
+  const dc = pc.createDataChannel('file');
+  dc.binaryType = 'arraybuffer';
+  let meta = null, got = 0;
+  const parts = [];
+  const fail = (why) => {
+    if (!downloads.delete(xfer)) return;
+    pc.close();
+    b.disabled = false;
+    b.textContent = `${why}. Try again`;
+  };
+  const finish = () => {
+    downloads.delete(xfer);
+    pc.close();
+    const url = URL.createObjectURL(new Blob(parts, { type: meta.type }));
+    el('a', { href: url, download: meta.name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    b.disabled = false;
+    b.textContent = 'Download again';
+  };
+  downloads.set(xfer, { pc, fail });
+  dc.onmessage = ({ data }) => {
+    if (!downloads.has(xfer)) return;
+    if (typeof data === 'string') {
+      try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
+      if (!(meta.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string') return fail('Download went wrong');
+      return meta.size === 0 && finish();
+    }
+    if (!meta) return fail('Download went wrong');
+    parts.push(data);
+    got += data.byteLength;
+    if (got > meta.size) return fail('Download went wrong');
+    b.textContent = `Downloading ${Math.floor((got / meta.size) * 100)}%`;
+    if (got === meta.size) finish();
+  };
+  dc.onclose = () => fail('Connection lost');
+  pc.onconnectionstatechange = () => pc.connectionState === 'failed' && fail("Couldn't connect");
+  await pc.setLocalDescription();
+  await gathered(pc);
+  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription } });
+}
+
+// Signals for files: a friend asks for one of ours (want), or the sender answers our ask.
+async function fileSignal(from, f) {
+  if (typeof f.xfer !== 'string') return;
+  if (typeof f.want === 'string') return serveFile(from, f);
+  const d = downloads.get(f.xfer);
+  if (!d) return;
+  if (f.error) return d.fail(f.error === 'gone' ? 'No longer shared' : 'Download went wrong');
+  try { await d.pc.setRemoteDescription(f.description); } catch { d.fail("Couldn't connect"); }
+}
+
+async function serveFile(from, { want, xfer, description }) {
+  const file = sharedFiles.get(want);
+  if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
+  const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
+  pc.ondatachannel = ({ channel: dc }) => {
+    dc.bufferedAmountLowThreshold = 1 << 20;
+    dc.onclose = () => pc.close(); // they have it all, or gave up
+    const go = async () => {
+      try {
+        dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
+        for (let off = 0; off < file.size; off += 1 << 20) {
+          const buf = await file.slice(off, off + (1 << 20)).arrayBuffer();
+          for (let i = 0; i < buf.byteLength; i += CHUNK) {
+            if (dc.bufferedAmount > 8 << 20) await new Promise((r) => { dc.onbufferedamountlow = r; });
+            dc.send(buf.slice(i, i + CHUNK));
+          }
+        }
+      } catch { pc.close(); } // the channel closed under us
+    };
+    if (dc.readyState === 'open') go(); else dc.onopen = go;
+  };
+  pc.onconnectionstatechange = () => pc.connectionState === 'failed' && pc.close();
+  try {
+    await pc.setRemoteDescription(description);
+    await pc.setLocalDescription();
+    await gathered(pc);
+    rtc.sendSignal(from, { file: { xfer, description: pc.localDescription } });
+  } catch {
+    pc.close();
+    rtc.sendSignal(from, { file: { xfer, error: 'failed' } });
+  }
+}
 
 // ---------- members ----------
 function renderMembers() {
