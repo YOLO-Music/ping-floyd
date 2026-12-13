@@ -83,6 +83,33 @@ if (require.main !== module) return;
     await sleep(400);
     check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
 
+    // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
+    const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
+    const set = await A(`${WAIT} const r = { gear: !$('settings-btn').hidden };
+      $('settings-btn').click(); r.open = $('settings-dialog').open;
+      $('set-channel-name').value = 'Jam Night'; $('set-channel-form').requestSubmit(); await wait(500);
+      r.added = state.channels.includes('jam-night') && !!document.querySelector('[aria-label="Delete #jam-night"]');
+      document.querySelector('[aria-label="Delete #jam-night"]').click(); r.asked = $('confirm-dialog').open && /messages/.test($('confirm-text').textContent);
+      $('confirm-yes').click();
+      for (let i = 0; i < 30 && state.channels.includes('jam-night'); i++) await wait(100);
+      r.deleted = !state.channels.includes('jam-night') && !document.querySelector('[aria-label="Delete #jam-night"]'); r.ch = state.channels.join(); r.btn = !!document.querySelector('[aria-label="Delete #jam-night"]'); r.cd = $('confirm-dialog').open; r.st1 = $('settings-status').textContent; r.rv = $('confirm-dialog').returnValue;
+      r.self = [...document.querySelectorAll('#set-members button')].filter((b) => /alice/.test(b.getAttribute('aria-label'))).map((b) => b.getAttribute('aria-label')).join();
+      document.querySelector('[aria-label="Remove admin from bob"]')?.click(); await wait(500); // both copies connect from this computer, and the host makes local sockets admin
+      document.querySelector('[aria-label="Make bob admin"]').click(); await wait(500);
+      r.op = state.members.find((m) => m.name === 'bob').admin && !document.querySelector('[aria-label="Kick bob"]');
+      r.status = $('settings-status').textContent; return r`);
+    check('room settings: add and delete a text channel (asks first), make someone admin, status line',
+      set.gear && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status), JSON.stringify(set));
+    const bobSet = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+    await A(`${WAIT} document.querySelector('[aria-label="Remove admin from bob"]').click(); await wait(500); $('settings-dialog').close();`);
+    const bobAfter = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+    check('a new admin gets the gear and the / button; removed, they go', bobSet.gear && bobSet.cmds && !bobAfter.gear && !bobAfter.cmds, JSON.stringify([bobSet, bobAfter]));
+    const cmds = await A(`$('cmd-btn').click(); const items = [...$('suggest').children].map((li) => li.textContent);
+      $('suggest').children[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); const filled = $('chat-input').value;
+      $('chat-input').value = ''; $('suggest').hidden = true; return { items, filled }`);
+    check('the / button lists your commands with their help; picking one fills the message box',
+      cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
+
     const dpr = await A(`return devicePixelRatio`);
     await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
     await sleep(300);
@@ -128,6 +155,33 @@ if (require.main !== module) return;
     await sleep(2500);
     const [audio] = await B(INBOUND('audio'));
     check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
+    // Noise processing on A's mic, through the mixer's controls. A speech-like signal (140 Hz sawtooth, 4 Hz syllables)
+    // stands in for the nearly silent fake mic; RNNoise lets it through. Stereo is on here, so Strong is picked explicitly.
+    const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+    const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
+    const noisePick = (value) => `const pick = $('noise').querySelector('[aria-label="Input 1 noise suppression"]');
+      pick.value = '${value}'; pick.dispatchEvent(new Event('change')); await rtc.rebuilding; await new Promise((r) => setTimeout(r, 100));`;
+    const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
+    const strong = await A(`window.realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { type: 'sawtooth', frequency: 140 });
+      const am = new GainNode(c, { gain: 0 }); const lfo = new OscillatorNode(c, { frequency: 4 }); lfo.connect(am.gain); const d = c.createMediaStreamDestination();
+      o.connect(am).connect(new GainNode(c, { gain: 0.5 })).connect(d); o.start(); lfo.start(); window.speech = d.stream;
+      rtc.openInput = async () => new MediaStream([speech.getAudioTracks()[0].clone()]);
+      $('mixer').showModal(); await fillDevices(); ${noisePick('strong')}
+      return { error: rtc.noiseError, rnnoise: rtc.mixParts[0]?.rnnoise instanceof AudioWorkletNode, sent: ${sentIsMic} }`);
+    const strongEnergy = await gained();
+    check('Strong noise suppression: the mic goes through RNNoise and audio still arrives', !strong.error && strong.rnnoise && strong.sent && strongEnergy > 0.005,
+      `${JSON.stringify(strong)} energy +${strongEnergy.toFixed(4)}`);
+    const gated = await A(`$('noise').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await new Promise((r) => setTimeout(r, 100));
+      const slider = $('noise').querySelector('[aria-label="Input 1 gate threshold"]'); slider.value = 0; slider.dispatchEvent(new Event('input'));
+      return { gate: rtc.mixParts[0]?.gate?.parameters.get('threshold').value, sent: ${sentIsMic} }`);
+    await sleep(500);
+    const gatedEnergy = await gained();
+    check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.0005, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
+    const direct = await A(`rtc.openInput = realOpen; $('noise').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}
+      const t = rtc.mic.getAudioTracks()[0]; $('mixer').close();
+      return { sent: ${sentIsMic}, label: t.label, webAudio: !!rtc.mixParts[0].meter, ns: t.getSettings().noiseSuppression, saved: JSON.parse(localStorage.inputs)[0] }`);
+    check('both off: the mic track itself is sent (direct, no Web Audio)', direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false
+      && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
 
     // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
     const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');

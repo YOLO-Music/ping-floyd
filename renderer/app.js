@@ -102,13 +102,18 @@ $('share-btn').hidden = !desktop && !(navigator.mediaDevices?.getDisplayMedia &&
 $('connect-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('address').value.trim();
-  if (!address) return showConnectError('Enter a room name or the host\'s address, or host a server yourself.');
-  if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return showConnectError('Room names use letters, numbers and dashes (up to 40).');
-  // an https page may not open ws://, so a friend's hosted server is out of reach here
-  if (!desktop && !isRoom(address)) return showConnectError('In the browser, join by room name. A server on someone\'s computer needs the desktop app.');
+  const bad = addressError(address);
+  if (bad) return showConnectError(bad);
   stopRetry();
   connect(address);
 };
+function addressError(address) { // also for the room switcher's Join another room
+  if (!address) return 'Enter a room name or the host\'s address, or host a server yourself.';
+  if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return 'Room names use letters, numbers and dashes (up to 40).';
+  // an https page may not open ws://, so a friend's hosted server is out of reach here
+  if (!desktop && !isRoom(address)) return 'In the browser, join by room name. A server on someone\'s computer needs the desktop app.';
+  return '';
+}
 
 $('host-btn').onclick = async () => {
   if (!$('name').reportValidity()) return;
@@ -179,7 +184,7 @@ function connect(address) {
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)] }));
-  ws.onmessage = (e) => state.ws === ws && e.data !== 'pong' && handle(JSON.parse(e.data));
+  ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);
     if (state.ws !== ws) return; // replaced by a newer attempt
@@ -188,7 +193,8 @@ function connect(address) {
       sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.voice, n: 0 });
       return location.reload();
     }
-    const retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    let retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    if (retry?.switch) { stopRetry(); retry = null; } // a failed switch to another room: the join screen, no retrying
     if (retry) {
       const wait = Math.min(60, 2 ** retry.n); // 1, 2, 4 … 60 s, so a server that's down isn't hammered
       sessionStorage.retry = JSON.stringify({ ...retry, n: retry.n + 1 });
@@ -238,8 +244,11 @@ function handle(msg) {
       $('connect').hidden = true;
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
+      $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
+      document.title = `${$('room-name').textContent} · Ping Floyd`;
       renderChannels();
       renderMessages();
+      renderRail();
       $('chat-input').focus();
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
@@ -298,6 +307,44 @@ function handle(msg) {
 }
 
 rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
+
+// ---------- room switcher: your rooms in a rail like Discord's servers (computers), a row on the People tab (phones) ----------
+// Switching reloads into the other room through the reconnect path (sessionStorage.retry), so nothing of this room
+// (call, peers, media) is torn down by hand. A failed switch lands on the join screen with that room filled in.
+// Sorted by name, not newest first like the join screen: the rail would reshuffle on every switch.
+function renderRail() {
+  const here = roomId(state.address);
+  $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
+    const initials = address.split(/[-.]/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
+    const av = el('span', { className: 'avatar' }, initials);
+    av.style.setProperty('--color', colorOf(address));
+    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av, el('span', { className: 'rail-name' }, address));
+    b.setAttribute('aria-label', address);
+    b.setAttribute('aria-current', address === here);
+    b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
+    return el('li', {}, b);
+  }));
+}
+function switchRoom(address, password) {
+  const go = () => {
+    localStorage.address = address; // the join screen shows this room if the switch fails
+    sessionStorage.retry = JSON.stringify({ address, password, voice: false, n: 0, switch: true });
+    state.ws = null; // so this room's socket closing during the reload doesn't rejoin it (ws.onclose)
+    location.reload();
+  };
+  if (state.inVoice) askLeaveCall(roomId(state.address), go); else go();
+}
+const askLeaveCall = (room, then) => ask(`You'll leave the call in ${room}.`, 'Leave call', then);
+$('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
+$('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
+$('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
+$('room-form').onsubmit = (e) => {
+  e.preventDefault();
+  const address = $('room-address').value.trim();
+  const bad = addressError(address) || (roomId(address) === roomId(state.address) ? 'You\'re in this room already.' : '');
+  if (bad) $('room-error').textContent = bad;
+  else switchRoom(address, $('room-password').value);
+};
 
 // ---------- text chat ----------
 function renderChannels() {
@@ -510,6 +557,7 @@ const myCommands = () => COMMANDS.filter((c) => (c.anyone ? !state.members.some(
 const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
 function notice(text) {
   const li = el('li', { className: 'notice', textContent: text });
+  if ($('settings-dialog').open) $('settings-status').textContent = text; // e.g. "Admins can't be removed", seen where you clicked
   $('messages').append(li);
   li.scrollIntoView({ block: 'end' });
 }
@@ -540,11 +588,29 @@ function runCommand(text) {
   else if (cmd.arg === 'person') {
     const who = state.members.find((m) => m.name.toLowerCase() === arg.toLowerCase());
     if (who) admin(cmd.name, { id: who.id }); else notice(`Nobody called "${arg}" is in the room.`);
-  } else if (cmd.name === 'password') {
-    admin('password', { password: arg });
-    if (amAdmin()) { $('password').value = arg; saveRoom(state.address, arg); } // our own reconnects need the new one
-  } else admin(cmd.name, { name: arg });
+  } else if (cmd.name === 'password') changePassword(arg);
+  else admin(cmd.name, { name: arg });
   return true;
+}
+function changePassword(password) {
+  admin('password', { password });
+  if (amAdmin()) { $('password').value = password; saveRoom(state.address, password); } // our own reconnects need the new one
+}
+// kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a ban or dropping your own admin
+function act(what, m, done) {
+  if (!m) return;
+  const go = () => { admin(what, { id: m.id }); done?.(); };
+  if (what === 'ban') ask(`Ban ${m.name}? Nobody on their internet connection can join until you let everyone banned back in.`, 'Ban', go);
+  else if (what === 'unadmin' && m.id === state.me) ask("Remove your own admin? You'll lose admin in this room.", 'Remove my admin', go);
+  else go();
+}
+// The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button.
+function ask(text, yes, then) {
+  const d = $('confirm-dialog');
+  $('confirm-text').textContent = text;
+  $('confirm-yes').textContent = yes;
+  $('confirm-yes').onclick = then; // on the click itself (the close event was sometimes missed); the form then closes the dialog
+  d.showModal();
 }
 
 let pick = 0;
@@ -586,9 +652,74 @@ $('add-channel').onclick = () => {
   $('chat-input').focus();
   showSuggest();
 };
-$('person-kick').onclick = () => { admin('kick', { id: personId }); $('person-dialog').close(); };
-$('person-ban').onclick = () => { admin('ban', { id: personId }); $('person-dialog').close(); };
-$('person-op').onclick = () => admin(state.members.find((m) => m.id === personId)?.admin ? 'unadmin' : 'admin', { id: personId });
+const personMember = () => state.members.find((m) => m.id === personId);
+$('person-kick').onclick = () => act('kick', personMember(), () => $('person-dialog').close());
+$('person-ban').onclick = () => act('ban', personMember(), () => $('person-dialog').close());
+$('person-op').onclick = () => act(personMember()?.admin ? 'unadmin' : 'admin', personMember());
+
+// ---------- room settings: what the admin commands do, as a dialog (the gear by the room name), like Discord's ----------
+// renderAdmin runs after every message from the room (signals and chat too, several a second in a call), so the open
+// dialog is rebuilt only when what it shows changed: a rebuild between press and release would swallow the click.
+let adminShown = '';
+function renderAdmin() {
+  $('settings-btn').hidden = !amAdmin();
+  $('cmd-btn').hidden = !myCommands().length;
+  if (!$('settings-dialog').open) return;
+  if (!amAdmin()) return $('settings-dialog').close();
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin])]);
+  if (shown === adminShown) return;
+  adminShown = shown;
+  const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
+  const row = (name, ...buttons) => el('li', {}, el('span', { className: 'set-name', textContent: name }), ...buttons);
+  const button = (key, text, label, onclick, className = 'secondary') => {
+    const b = el('button', { type: 'button', className, textContent: text, title: label, onclick });
+    b.setAttribute('aria-label', label);
+    b.dataset.key = key;
+    return b;
+  };
+  const trash = (key, label, question, then) =>
+    setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'link set-del'), 'trash-2', label);
+  $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
+    trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
+  // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
+  $('set-voice-section').hidden = !Array.isArray(state.voiceChannels);
+  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row(`🔊 ${v}`,
+    trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
+  $('set-members').replaceChildren(...state.members.map((m) => {
+    const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m))
+      : button(`${m.id}:admin`, 'Make admin', `Make ${m.name} admin`, () => act('admin', m));
+    // admins can't be kicked or banned (take their admin first); you can only drop your own admin
+    return row(`${m.name}${m.id === state.me ? ' (you)' : ''}${m.admin ? ' 👑' : ''}`, op, ...(m.admin ? [] : [
+      button(`${m.id}:kick`, 'Kick', `Kick ${m.name}`, () => act('kick', m)),
+      button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
+  }));
+  $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
+  if (focused) $('settings-dialog').querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+}
+$('settings-btn').onclick = () => {
+  $('settings-status').textContent = '';
+  adminShown = '';
+  $('settings-dialog').showModal();
+  renderAdmin();
+};
+$('settings-close').onclick = () => $('settings-dialog').close();
+const addFrom = (input, what) => (e) => { e.preventDefault(); admin(what, { name: $(input).value }); $(input).value = ''; };
+$('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
+$('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');
+$('set-password-form').onsubmit = (e) => {
+  e.preventDefault();
+  if ($('set-password').value !== $('set-password2').value) return ($('settings-status').textContent = "The passwords don't match.");
+  changePassword($('set-password').value);
+  $('set-password-form').reset();
+};
+$('set-unban').onclick = () => admin('unban');
+// the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
+$('cmd-btn').onclick = () => {
+  setView('chat');
+  $('chat-input').value = '/';
+  $('chat-input').focus();
+  showSuggest();
+};
 
 // ---------- files: drop one in chat; friends download it straight from you ----------
 // The chat message only names it ("[file:<id>]" on its last line); the bytes go over a data channel of their own (one
@@ -621,6 +752,14 @@ addEventListener('drop', (e) => {
   e.preventDefault();
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
+});
+// Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
+$('chat-input').addEventListener('paste', (e) => {
+  const file = e.clipboardData?.files[0];
+  // plain text pastes as usual; Excel and Word copy a picture of the text alongside it, and the text is what's meant
+  if (!file || e.clipboardData.getData('text/plain')) return;
+  e.preventDefault();
+  sendFile(file);
 });
 async function sendFile(file) {
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
@@ -1208,7 +1347,7 @@ $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).the
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
-    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, ...noiseSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
@@ -1343,7 +1482,7 @@ function renderMixer() {
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
       body.append(el('div', { className: 'fader-slot' }, fader));
     } else {
-      body.append(el('p', { className: 'direct', textContent: 'Sent direct, no mixing delay. Add an input to mix.' }));
+      body.append(el('p', { className: 'direct', textContent: rtc.processed(input) ? 'Through Web Audio for noise processing (a little delay).' : 'Sent direct, no mixing delay. Add an input to mix.' }));
     }
 
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` });
@@ -1397,6 +1536,7 @@ function renderMixer() {
   if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
+  renderNoise();
 }
 
 const meterBuf = new Float32Array(512);
@@ -1426,6 +1566,65 @@ $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
   state.media.forEach(({ el }) => el && routeOutput(el));
 };
+
+// ---------- noise suppression
+// A row per mic input under the mixer's console: suppression Off / Standard / Strong, and the gate with its threshold
+// over a live level, like Discord's input sensitivity. Saved on the input (localStorage.inputs); music mode keeps its
+// own suppression choice (rtc.noise). Changes rebuild the mic through the queue; the threshold applies live.
+function noiseSaved(i) {
+  const ns = (v) => (['off', 'standard', 'strong'].includes(v) ? v : undefined);
+  const db = i?.threshold == null ? NaN : Number(i.threshold);
+  return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined };
+}
+const GATE_MIN = -80; // dB at the threshold slider's left end
+let gates = []; // [{ el, analyser, slider }] while the mixer is open
+
+function renderNoise() {
+  gates = [];
+  const rows = rtc.inputs.map((input, i) => {
+    if (input.app) return null;
+    const n = i + 1;
+    const key = rtc.stereo ? 'nsMusic' : 'ns';
+    const pick = el('select', { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
+      new Option('Off', 'off'), new Option('Standard', 'standard'), new Option('Strong (RNNoise)', 'strong'));
+    pick.value = input[key] ?? (rtc.stereo ? 'off' : 'standard');
+    pick.onchange = () => changeInputs(() => { input[key] = pick.value; });
+    const gate = el('input', { type: 'checkbox', checked: !!input.gate, ariaLabel: `Input ${n} noise gate` });
+    gate.onchange = () => changeInputs(() => { input.gate = gate.checked; });
+    const row = el('div', { className: 'noise-row' }, el('span', { className: 'noise-name', textContent: `Input ${n}` }),
+      el('label', {}, 'Noise suppression ', pick), el('label', { className: 'gate-toggle' }, gate, ' Noise gate'));
+    if (input.gate) {
+      const db = input.threshold ?? -50;
+      const out = el('output', { value: `${db} dB` });
+      const slider = el('input', { type: 'range', min: GATE_MIN, max: 0, step: 1, value: db, ariaLabel: `Input ${n} gate threshold`, title: 'Below this level friends hear silence' });
+      slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = `${slider.value} dB`; saveInputs(); };
+      const bar = el('div', { className: 'gate-level' }, el('i'), slider); // the level under the slider; its thumb marks the threshold
+      if (rtc.mixParts[i]?.level) gates.push({ el: bar, analyser: rtc.mixParts[i].level, slider });
+      row.append(el('div', { className: 'gate' }, bar, out));
+    }
+    return row;
+  }).filter(Boolean);
+  const note = rtc.noiseError ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
+    : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
+  $('noise').replaceChildren(...rows, el('p', { className: 'hint', textContent: note }));
+  drawGates();
+}
+
+const gateBuf = new Float32Array(512);
+let gateFrame = 0;
+function drawGates() {
+  cancelAnimationFrame(gateFrame);
+  if (!$('mixer').open || !gates.length) return;
+  for (const g of gates) {
+    g.analyser.getFloatTimeDomainData(gateBuf);
+    let sum = 0;
+    for (const v of gateBuf) sum += v * v;
+    const db = 10 * Math.log10(sum / gateBuf.length || 1e-12); // RMS, as the gate measures
+    g.el.style.setProperty('--level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)).toFixed(3));
+    g.el.classList.toggle('open', db > +g.slider.value);
+  }
+  gateFrame = requestAnimationFrame(drawGates);
+}
 
 // ---------- remote media ----------
 rtc.onRemoteStream = (peerId, stream) => {

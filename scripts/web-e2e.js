@@ -97,11 +97,29 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
       await sleep(1000);
     }
+    const roomTitle = await B.run(`return [$('room-name').textContent, document.title]`);
+    check('the sidebar header and window title show the room name', roomTitle[0] === 'webtest' && roomTitle[1] === 'webtest · Ping Floyd', JSON.stringify(roomTitle));
     check('both joined the room through the same server', (await A.run(`return !$('app').hidden`)) && (await B.run(`return !$('app').hidden`)));
     await A.run(`$('chat-input').value = 'hello from a phone'; $('chat-form').requestSubmit();`);
     await sleep(700);
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
+
+    // Room settings on the phone: ann made the room, so she's its admin; the gear is on the People tab (no header on Chat)
+    const setA = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const r = {};
+      const tab = (t) => document.querySelector('.tabs [data-tab="' + t + '"]').click();
+      r.chatTab = !$('settings-btn').checkVisibility(); tab('people'); r.peopleTab = $('settings-btn').checkVisibility();
+      $('settings-btn').click(); const box = $('settings-dialog').getBoundingClientRect(); r.fits = box.left >= 0 && box.right <= 390;
+      $('set-password').value = 'pw2'; $('set-password2').value = 'pw3'; $('set-password-form').requestSubmit(); r.mismatch = $('settings-status').textContent;
+      $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await wait(700);
+      r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
+      $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit(); await wait(700);
+      r.back = savedRoom('webtest')?.password; $('set-unban').click(); await wait(500); r.unban = $('settings-status').textContent;
+      r.voice = $('set-voice-section').hidden === !Array.isArray(state.voiceChannels);
+      $('settings-dialog').close(); tab('chat'); return r`);
+    check('phone room settings: gear on the People tab, fits, password changed (confirm field) and saved, unban, replies shown',
+      setA.chatTab && setA.peopleTab && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
+    check('a member who is not admin sees no gear', await B.run(`return $('settings-btn').hidden`));
 
     // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
     const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
@@ -118,6 +136,15 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       return b.length === ${FILE_BYTES} && b.every((v, i) => v === ((i * 31 + 7) & 255))`);
     check('a file shared in chat downloads straight from the sender, byte for byte', offer.startsWith('📎 demo take.wav (308 KB)') && saved?.name === 'demo take.wav' && same,
       JSON.stringify({ offer, saved: saved?.name, same }));
+    // pasting a picture into the message box sends it like the paperclip; pasting text stays text
+    const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
+      const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
+      const ev = new ClipboardEvent('paste', { clipboardData: dt, cancelable: true }); $('chat-input').dispatchEvent(ev);
+      const t = new DataTransfer(); t.setData('text/plain', 'hi'); t.items.add(new File([png], 'cells.png', { type: 'image/png' })); const plain = $('chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, cancelable: true }));
+      return { cancelled: ev.defaultPrevented, plain }`);
+    await sleep(1000);
+    const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('p')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
+    check('pasting a picture sends it with a preview; pasted text stays text', pasteIn.cancelled && pasteIn.plain && pastedSeen.text.startsWith('📎 image.png') && pastedSeen.pic, JSON.stringify({ pasteIn, pastedSeen }));
 
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
     const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 30 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
@@ -316,8 +343,38 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const t2 = Date.now(); st = '';
     while (Date.now() - t2 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
     check('switching into the same channel connects', st === 'connected', `${Date.now() - t2} ms`);
-    await A.run(`$('leave-btn').click()`); await B.run(`$('leave-btn').click()`);
+    await A.run(`$('leave-btn').click()`); // B stays in the call: the room switcher below asks before leaving it
 
+
+    // room switcher: B (a computer, still in voice) has a rail of its rooms; "+" joins another without the join screen.
+    // Switching reloads the page, so the clicks run in a setTimeout (the evaluate returns first).
+    const where = (t) => t.run(`return { joined: !$('app').hidden, room: state.address, voice: state.inVoice, rail: getComputedStyle($('rail')).display !== 'none',
+      rooms: [...document.querySelectorAll('#rail-rooms button')].map((b) => b.getAttribute('aria-label') + (b.getAttribute('aria-current') === 'true' ? '*' : '')).join() }`);
+    const railB = await where(B);
+    const asked = await B.run(`$('rail-add').click();
+      $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); const q = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return { q, room: state.address, open: $('room-dialog').open, enterJoins: $('room-form').querySelector('button:not([type="button"])')?.value === 'join' }`);
+    check('computer: a rail of your rooms (this one current); joining another during a call asks first; Enter means Join', railB.rail && railB.rooms === 'webtest*' && /leave the call in webtest/.test(asked.q) && asked.room === 'webtest' && asked.open && asked.enterJoins,
+      JSON.stringify({ railB, asked }));
+    await B.run(`setTimeout(() => { $('room-form').requestSubmit(); $('confirm-yes').click(); })`); await sleep(3000);
+    const movedB = await where(B);
+    check('Join another room: lands joined in it, out of the call, both rooms in the rail', movedB.joined && movedB.room === 'webtest2' && !movedB.voice && movedB.rooms === 'webtest,webtest2*', JSON.stringify(movedB));
+    await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`); await sleep(3000);
+    const backB = await where(B);
+    check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
+    await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
+      setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`); await sleep(3000);
+    const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
+    check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
+    // phones: no rail, but the same rooms as a row on the People tab
+    const rowA = await A.run(`const hiddenOnChat = getComputedStyle($('rail')).display === 'none'; document.querySelector('.tabs [data-tab="people"]').click();
+      const b = document.querySelector('#rail-rooms [aria-current="true"]'), r = $('rail').getBoundingClientRect();
+      return { hiddenOnChat, current: b?.getAttribute('aria-label'), name: !!b && getComputedStyle(b.querySelector('.rail-name')).display !== 'none',
+        onScreen: r.height > 0 && r.bottom <= innerHeight, add: getComputedStyle($('rail-add')).display !== 'none', overflow: document.documentElement.scrollWidth }`);
+    await shot(A, 'web-9-rooms-phone.png');
+    check('phone: your rooms (named) and "+" on the People tab only', rowA.hiddenOnChat && rowA.current === 'webtest' && rowA.name && rowA.onScreen && rowA.add && rowA.overflow <= 390, JSON.stringify(rowA));
+    await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`); await sleep(3000);
+    const movedA = await where(A);
+    check('phone: Join another room lands joined in it', movedA.joined && movedA.room === 'webtest2' && movedA.rooms === 'webtest,webtest2*', JSON.stringify(movedA));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
