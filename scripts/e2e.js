@@ -139,6 +139,12 @@ if (require.main !== module) return;
     await sleep(300);
     const zoomed = (await A(`return devicePixelRatio`)) / dpr;
     check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
+    // the footer at 150%: the version and Zoom go on a second line, so the name keeps the row's width (it was squeezed to "Mr A…")
+    await A(`setZoom(1.5)`);
+    await sleep(300);
+    const meRow = await A(`const n = $('me-name').getBoundingClientRect(), v = document.querySelector('.me-row .version').getBoundingClientRect(), z = document.querySelector('.me-row .zoom').getBoundingClientRect();
+      return { below: v.top >= n.bottom - 1 && z.top >= n.bottom - 4, name: Math.round(n.width), row: Math.round(document.querySelector('.me-row').getBoundingClientRect().width) }`);
+    check('the footer at 150%: version and Zoom under your name, which gets the row', meRow.below && meRow.name >= meRow.row - 40, JSON.stringify(meRow));
     await A(`setZoom(1)`);
 
     // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).

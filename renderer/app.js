@@ -12,8 +12,29 @@ document.querySelectorAll('.tabs button').forEach((b) => {
   b.onclick = () => {
     document.body.dataset.tab = b.dataset.tab;
     document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-current', x === b));
+    openDrawer(false);
   };
 });
+const showTab = (tab) => document.querySelector(`.tabs [data-tab="${tab}"]`).click(); // phones; it also closes the drawer
+// Phones, like Discord's app: a drawer with your rooms (the rail) and the channel list (style.css, body.drawer-open).
+// ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
+function openDrawer(open) {
+  document.body.classList.toggle('drawer-open', open);
+  $('menu-btn').setAttribute('aria-expanded', open);
+}
+$('menu-btn').onclick = $('voice-pick').onclick = () => openDrawer(true);
+$('scrim').onclick = () => openDrawer(false);
+let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
+document.addEventListener('touchstart', (e) => {
+  const { clientX: x, clientY: y } = e.touches[0];
+  swipe = e.touches.length === 1 && (x < 24 || document.body.classList.contains('drawer-open')) ? { x, y } : null;
+}, { passive: true });
+document.addEventListener('touchend', (e) => {
+  const { clientX: x, clientY: y } = e.changedTouches[0];
+  const dx = swipe ? x - swipe.x : 0;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(y - swipe.y)) openDrawer(dx > 0); // sideways, not a scroll
+  swipe = null;
+}, { passive: true });
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
 document.addEventListener('pointerdown', () => rtc.actx?.resume());
 
@@ -332,23 +353,25 @@ function handle(msg) {
 
 rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
 
-// ---------- room switcher: your rooms in a rail like Discord's servers (computers), a row on the People tab (phones) ----------
+// ---------- room switcher: your rooms in a rail like Discord's servers (computers), in the drawer (phones) ----------
 // Switching reloads into the other room through the reconnect path (sessionStorage.retry), so nothing of this room
 // (call, peers, media) is torn down by hand. A failed switch lands on the join screen with that room filled in.
 // Sorted by name, not newest first like the join screen: the rail would reshuffle on every switch.
 function renderRail() {
   const here = roomId(state.address);
   $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
-    const initials = address.split(/[-.]/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
-    const av = el('span', { className: 'avatar' }, initials);
+    const av = el('span', { className: 'avatar' }, railLabel(address));
     av.style.setProperty('--color', colorOf(address));
-    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av, el('span', { className: 'rail-name' }, address));
+    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av);
     b.setAttribute('aria-label', address);
     b.setAttribute('aria-current', address === here);
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     return el('li', {}, b);
   }));
 }
+// up to 2 words' first letters and the last digits, so "band" and "band2" differ: "B", "B2"; "movie-night-3": "MN3"
+const railLabel = (address) => address.split(/[-._\s]+/).filter((w) => /\D/.test(w)).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
+  + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
 function switchRoom(address, password) {
   const go = () => {
     localStorage.address = address; // the join screen shows this room if the switch fails
@@ -379,7 +402,7 @@ function renderChannels() {
     b.textContent = `# ${c}`;
     unreadBadge(b, c);
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
-    b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); };
+    b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
     li.append(b);
     return li;
   }));
@@ -678,6 +701,7 @@ $('chat-input').addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape') $('suggest').hidden = true;
 });
 $('add-channel').onclick = () => {
+  showTab('chat');
   setView('chat');
   $('chat-input').value = '/newchannel ';
   $('chat-input').focus();
@@ -932,7 +956,7 @@ function paintTyping() {
   $('typing').textContent = names.length > 2 ? 'Several people are typing…'
     : names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} typing…` : '';
 }
-const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; };
+const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
 $('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
 $('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
@@ -1730,7 +1754,7 @@ function gotDm(m) {
   if (!dmVisible(peer) && m.from === peer) c.unread = true;
   renderDms();
 }
-// The list (sidebar; a row of pills on the Chat tab on phones), and the title and message box while one is open.
+// The list (sidebar; the drawer on phones), and the title and message box while one is open.
 let shownDm = null;
 function renderDms() {
   if (shownDm !== state.dm && shownDm !== null) $('chat-input').value = ''; // a half-typed DM must not go to a channel or someone else
@@ -1904,7 +1928,7 @@ function renderVoiceChannels() {
   const lis = state.voiceChannels.map((c, i) => {
     if (!voiceLis.has(c)) {
       const btn = el('button', { type: 'button', className: 'channel voice-channel', textContent: `🔊 ${voiceTitle(c)}` });
-      btn.onclick = () => joinVoice(c);
+      btn.onclick = () => { showTab('voice'); joinVoice(c); };
       voiceLis.set(c, { li: el('li', {}, btn), btn, names: el('ul', { className: 'voice-members' }) });
     }
     const { li, btn, names } = voiceLis.get(c);
@@ -1929,6 +1953,7 @@ function switchVoice(channel) {
   setView('call');
 }
 $('add-voice').onclick = () => {
+  showTab('chat');
   setView('chat');
   $('chat-input').value = '/newvoice ';
   $('chat-input').focus();
