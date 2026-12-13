@@ -296,6 +296,7 @@ function nativeStart() {
     rest = all.subarray(n);
     if (n && native.owner && !native.owner.isDestroyed()) native.owner.send('native-pcm', all.subarray(0, n));
   });
+  proc.stderr.setEncoding('utf8'); // a UTF-8 character split across two chunks stays whole
   proc.stderr.on('data', (d) => {
     text += d;
     for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) nativeLine(text.slice(0, i));
@@ -368,7 +369,7 @@ async function nativeRun(cmd, args = {}) {
     native.state = args.state;
     return nativeCmd('setState', { state: args.state });
   }
-  if (cmd === 'monitor') return nativeCmd('monitor', native.monitor = { on: !!args.on, gain: 1 });
+  if (cmd === 'monitor') return nativeCmd('monitor', native.monitor = { on: !!args.on });
   if (cmd === 'editor') return nativeCmd('editor', { show: !!args.show });
   if (cmd === 'stats') return nativeCmd('stats');
   throw new Error(`Unknown guitar engine command: ${cmd}`);

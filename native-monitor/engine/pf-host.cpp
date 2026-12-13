@@ -10,7 +10,7 @@
 //           events    {"event": "ready" | "stats" | "editor" | "closed" | "error", ...}
 //   stdout  PCM only: the processed stereo, 16-bit 48 kHz interleaved, 10 ms chunks (renderer/app-audio.js's format)
 // Commands: list; open {type, device, output?, rate, buffer, inputs: [0] | [1] | [0, 1], tone?}; close;
-//   load {path?}; editor {show}; monitor {on, gain}; getState; setState {state}; stats; quit.
+//   load {path?}; editor {show}; monitor {on}; getState; setState {state}; stats; quit.
 // Device type "null" has no audio I/O: an internal clock and a quiet 110 Hz test tone as the input (tests, CI).
 // Licence: AGPLv3 (see ../LICENSE.md): JUCE under its AGPLv3 option, the ASIO SDK under GPLv3.
 #define _CRT_SECURE_NO_WARNINGS // _open for NUL below
@@ -80,7 +80,7 @@ public:
     }
     AudioPluginInstance* getPlugin() const { return plugin.get(); }
 
-    void setMonitor (bool on, float level) { monitorGain = on ? jlimit (0.0f, 4.0f, level) : 0.0f; }
+    void setMonitor (bool on) { monitorGain = on ? 1.0f : 0.0f; } // unity: no gain stage between the plug-in and your ears
     void setTone (bool on) { tone = on; }
 
     void prepare (double r, int b) { const ScopedLock sl (lock); rate = r; block = b; prepareLocked(); }
@@ -331,7 +331,7 @@ public:
         if (cmd == "editor") { const auto err = showEditor ((bool) msg["show"]); return err.isEmpty() ? reply (object ({ { "visible", editor && editor->isVisible() } })) : refuse (err); }
         if (cmd == "monitor")
         {
-            engine->setMonitor ((bool) msg["on"], msg.hasProperty ("gain") ? (float) msg["gain"] : 1.0f);
+            engine->setMonitor ((bool) msg["on"]);
             return reply (object ({}));
         }
         if (cmd == "getState" || cmd == "setState")
@@ -401,7 +401,7 @@ private:
     {
         stopTimer();
         engine->stopClock();
-        engine->setMonitor (false, 0); // a reopened device starts silent: the app turns it on again
+        engine->setMonitor (false); // a reopened device starts silent: the app turns it on again
         nullOpen = false;
         devices.removeAudioCallback (engine.get());
         devices.closeAudioDevice();

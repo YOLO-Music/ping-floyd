@@ -70,7 +70,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   });
 
   await t.test('monitor and bad input', async () => {
-    assert.ok((await h.send('monitor', { on: true, gain: 0 })).ok);
+    assert.ok((await h.send('monitor', { on: true })).ok);
     assert.ok((await h.send('monitor', { on: false })).ok);
     const bad = await h.send('nope');
     assert.strictEqual(bad.ok, false);
