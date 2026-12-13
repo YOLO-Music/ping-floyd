@@ -20,6 +20,7 @@ document.addEventListener('pointerdown', () => rtc.actx?.resume());
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
   members: [], inVoice: false, muted: false, deafened: false,
+  voiceChannels: [], voice: false, // the room's voice channels; the one we're in (false: none)
   speaking: new Set(),
   pics: new Map(), // member id -> profile picture (data: URL)
   latency: new Map(), // peerId -> one-way ms
@@ -79,7 +80,7 @@ async function checkBuild() {
   else reloadForUpdate();
 }
 function reloadForUpdate() {
-  if (state.joined) sessionStorage.retry = JSON.stringify({ address: state.address, password: $('password').value, voice: state.inVoice, n: 0 });
+  if (state.joined) sessionStorage.retry = JSON.stringify({ address: state.address, password: $('password').value, voice: state.voice, n: 0 });
   location.reload();
 }
 $('web-update').onclick = reloadForUpdate;
@@ -101,13 +102,18 @@ $('share-btn').hidden = !desktop && !(navigator.mediaDevices?.getDisplayMedia &&
 $('connect-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('address').value.trim();
-  if (!address) return showConnectError('Enter a room name or the host\'s address, or host a server yourself.');
-  if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return showConnectError('Room names use letters, numbers and dashes (up to 40).');
-  // an https page may not open ws://, so a friend's hosted server is out of reach here
-  if (!desktop && !isRoom(address)) return showConnectError('In the browser, join by room name. A server on someone\'s computer needs the desktop app.');
+  const bad = addressError(address);
+  if (bad) return showConnectError(bad);
   stopRetry();
   connect(address);
 };
+function addressError(address) { // also for the room switcher's Join another room
+  if (!address) return 'Enter a room name or the host\'s address, or host a server yourself.';
+  if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return 'Room names use letters, numbers and dashes (up to 40).';
+  // an https page may not open ws://, so a friend's hosted server is out of reach here
+  if (!desktop && !isRoom(address)) return 'In the browser, join by room name. A server on someone\'s computer needs the desktop app.';
+  return '';
+}
 
 $('host-btn').onclick = async () => {
   if (!$('name').reportValidity()) return;
@@ -178,16 +184,17 @@ function connect(address) {
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)] }));
-  ws.onmessage = (e) => state.ws === ws && e.data !== 'pong' && handle(JSON.parse(e.data));
+  ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);
     if (state.ws !== ws) return; // replaced by a newer attempt
     if (state.joined) {
       // Start clean: reload, then join again (and rejoin voice) from sessionStorage, which lasts until the app closes.
-      sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.inVoice, n: 0 });
+      sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.voice, n: 0 });
       return location.reload();
     }
-    const retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    let retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    if (retry?.switch) { stopRetry(); retry = null; } // a failed switch to another room: the join screen, no retrying
     if (retry) {
       const wait = Math.min(60, 2 ** retry.n); // 1, 2, 4 … 60 s, so a server that's down isn't hammered
       sessionStorage.retry = JSON.stringify({ ...retry, n: retry.n + 1 });
@@ -234,22 +241,35 @@ function handle(msg) {
       state.channels = msg.channels;
       state.history = msg.history;
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
+      loadUnread();
       $('connect').hidden = true;
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
+      $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
+      document.title = `${$('room-name').textContent} · Ping Floyd`;
       renderChannels();
       renderMessages();
+      renderRail();
       $('chat-input').focus();
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
-      if (JSON.parse(sessionStorage.retry ?? '{}').voice) setTimeout(() => $('voice-channel').click()); // after the roster
+      gotProfiles(msg.profiles);
+      state.board = msg.board ?? []; // the soundboard
+      state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
+      renderVoiceChannels();
+      { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster
+        const v = JSON.parse(sessionStorage.retry ?? '{}').voice;
+        if (v) setTimeout(() => joinVoice(state.voiceChannels.includes(v) ? v : state.voiceChannels[0]));
+      }
       stopRetry();
       return;
     case 'members': {
+      for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
       rosterChanged(msg.members);
-      const was = new Set(state.members.filter((m) => m.voice && m.id !== state.me).map((m) => m.id));
-      const now = new Set(msg.members.filter((m) => m.voice && m.id !== state.me).map((m) => m.id));
+      // cues and calls: only people in our own voice channel
+      const was = new Set(state.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
+      const now = new Set(msg.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
       if (state.inVoice && !state.deafened) {
         if ([...now].some((id) => !was.has(id))) playCue('join');
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
@@ -257,7 +277,10 @@ function handle(msg) {
       state.members = msg.members;
       renderMembers();
       renderVoice();
-      if (state.inVoice) rtc.syncPeers(msg.members.filter((m) => m.voice).map((m) => m.id));
+      // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
+      // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
+      // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
+      if (state.inVoice) rtc.syncPeers(sameVoice(msg.members.find((m) => m.id === state.me)) ? [...now] : []);
       return;
     }
     case 'avatar':
@@ -265,22 +288,87 @@ function handle(msg) {
       renderMembers();
       renderVoice();
       return;
+    case 'profile':
+      return gotProfile(msg);
     case 'chat':
       state.history[msg.msg.channel].push(msg.msg);
       if (msg.msg.channel === state.channel && !state.dm) appendMessage(msg.msg);
+      noteChat(msg.msg);
       return;
     case 'signal':
       if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
-      // calls only with people in voice: a member outside it must not get our mic by sending an offer
-      return state.members.some((m) => m.id === msg.from && m.voice) && rtc.handleSignal(msg.from, msg.data);
+      // calls only with people in our voice channel: anyone else must not get our mic by sending an offer. The room must
+      // have us there too: until it does, an offer is a late one from before our switch
+      return [msg.from, state.me].every((id) => sameVoice(state.members.find((m) => m.id === id))) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
     case 'dm':
       return gotDm(msg.msg);
+    case 'typing':
+      return gotTyping(msg);
+    case 'search':
+      return gotSearch(msg);
+    case 'update':
+      return messageUpdate(msg.msg);
+    case 'pins':
+      return showPins(msg);
+    case 'sounds':
+      return gotSounds(msg);
+    case 'board':
+      state.board = msg.sounds;
+      return renderBoard();
+    case 'sound':
+      return gotSound(msg);
+    case 'voiceChannels':
+      state.voiceChannels = msg.voiceChannels;
+      if (state.voice && !msg.voiceChannels.includes(state.voice)) { // ours was deleted: the room has us out of voice
+        $('leave-btn').click();
+        notice('Your voice channel was deleted, so you left voice.');
+      }
+      renderVoiceChannels();
+      return;
   }
 }
 
 rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
+
+// ---------- room switcher: your rooms in a rail like Discord's servers (computers), a row on the People tab (phones) ----------
+// Switching reloads into the other room through the reconnect path (sessionStorage.retry), so nothing of this room
+// (call, peers, media) is torn down by hand. A failed switch lands on the join screen with that room filled in.
+// Sorted by name, not newest first like the join screen: the rail would reshuffle on every switch.
+function renderRail() {
+  const here = roomId(state.address);
+  $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
+    const initials = address.split(/[-.]/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
+    const av = el('span', { className: 'avatar' }, initials);
+    av.style.setProperty('--color', colorOf(address));
+    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av, el('span', { className: 'rail-name' }, address));
+    b.setAttribute('aria-label', address);
+    b.setAttribute('aria-current', address === here);
+    b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
+    return el('li', {}, b);
+  }));
+}
+function switchRoom(address, password) {
+  const go = () => {
+    localStorage.address = address; // the join screen shows this room if the switch fails
+    sessionStorage.retry = JSON.stringify({ address, password, voice: false, n: 0, switch: true });
+    state.ws = null; // so this room's socket closing during the reload doesn't rejoin it (ws.onclose)
+    location.reload();
+  };
+  if (state.inVoice) askLeaveCall(roomId(state.address), go); else go();
+}
+const askLeaveCall = (room, then) => ask(`You'll leave the call in ${room}.`, 'Leave call', then);
+$('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
+$('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
+$('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
+$('room-form').onsubmit = (e) => {
+  e.preventDefault();
+  const address = $('room-address').value.trim();
+  const bad = addressError(address) || (roomId(address) === roomId(state.address) ? 'You\'re in this room already.' : '');
+  if (bad) $('room-error').textContent = bad;
+  else switchRoom(address, $('room-password').value);
+};
 
 // ---------- text chat ----------
 function renderChannels() {
@@ -289,6 +377,7 @@ function renderChannels() {
     const b = document.createElement('button');
     b.className = 'channel';
     b.textContent = `# ${c}`;
+    unreadBadge(b, c);
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); };
     li.append(b);
@@ -303,21 +392,24 @@ function renderMessages() {
   if (state.dm) return renderDm();
   $('messages').replaceChildren();
   state.history[state.channel].forEach(appendMessage);
+  chatShown();
 }
 
 function appendMessage(m) {
   const box = $('messages');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const li = document.createElement('li');
+  markMessage(li, m);
   const who = document.createElement('strong');
   who.textContent = m.name;
+  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
   const time = document.createElement('time');
   time.textContent = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const text = document.createElement('p');
-  text.textContent = m.text; // never innerHTML: text comes from other people
+  text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
   const fileId = m.text.match(FILE_TAG)?.[1];
-  if (fileId) { text.textContent = m.text.replace(FILE_TAG, ''); text.append(fileButton(m, fileId)); }
+  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')), fileButton(m, fileId));
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
   const linked = imagesIn(m.text);
   const images = [...sent, ...linked].slice(0, MAX_PICS);
@@ -344,6 +436,7 @@ function appendMessage(m) {
     }
     li.append(wrap);
   }
+  messageTools(li, m);
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
@@ -471,7 +564,7 @@ $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
-  if (!runCommand(text.trim())) send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text });
+  if (!runCommand(text.trim())) send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
   $('chat-input').value = '';
   $('suggest').hidden = true;
 };
@@ -485,6 +578,8 @@ const COMMANDS = [
   { name: 'unadmin', arg: 'person', help: 'Take away an admin' },
   { name: 'newchannel', arg: 'name', help: 'Add a text channel' },
   { name: 'deletechannel', arg: 'channel', help: 'Delete a text channel and its messages' },
+  { name: 'newvoice', arg: 'name', help: 'Add a voice channel' },
+  { name: 'deletevoice', arg: 'voice channel', help: 'Delete a voice channel (its people leave voice)' },
   { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
   { name: 'claim', help: 'Become the admin of a room that has none', anyone: true },
 ];
@@ -493,6 +588,7 @@ const myCommands = () => COMMANDS.filter((c) => (c.anyone ? !state.members.some(
 const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
 function notice(text) {
   const li = el('li', { className: 'notice', textContent: text });
+  if ($('settings-dialog').open) $('settings-status').textContent = text; // e.g. "Admins can't be removed", seen where you clicked
   $('messages').append(li);
   li.scrollIntoView({ block: 'end' });
 }
@@ -500,7 +596,7 @@ function notice(text) {
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
 function suggestions(text) {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
-  if (!m) return [];
+  if (!m) return mentionSuggestions(text) ?? [];
   const [, word, rest] = m;
   if (rest === undefined) {
     return myCommands().filter((c) => c.name.startsWith(word.toLowerCase()))
@@ -509,7 +605,7 @@ function suggestions(text) {
   }
   const cmd = myCommands().find((c) => c.name === word.toLowerCase());
   const pool = cmd?.arg === 'person' ? state.members.filter((x) => x.id !== state.me || cmd.name === 'unadmin').map((x) => x.name)
-    : cmd?.arg === 'channel' ? state.channels : [];
+    : cmd?.arg === 'channel' ? state.channels : cmd?.arg === 'voice channel' ? state.voiceChannels : [];
   return pool.filter((s) => s.toLowerCase().startsWith(rest.toLowerCase()) && s !== rest)
     .map((s) => ({ text: `/${cmd.name} ${s}`, label: s, help: '' }));
 }
@@ -523,11 +619,29 @@ function runCommand(text) {
   else if (cmd.arg === 'person') {
     const who = state.members.find((m) => m.name.toLowerCase() === arg.toLowerCase());
     if (who) admin(cmd.name, { id: who.id }); else notice(`Nobody called "${arg}" is in the room.`);
-  } else if (cmd.name === 'password') {
-    admin('password', { password: arg });
-    if (amAdmin()) { $('password').value = arg; saveRoom(state.address, arg); } // our own reconnects need the new one
-  } else admin(cmd.name, { name: arg });
+  } else if (cmd.name === 'password') changePassword(arg);
+  else admin(cmd.name, { name: arg });
   return true;
+}
+function changePassword(password) {
+  admin('password', { password });
+  if (amAdmin()) { $('password').value = password; saveRoom(state.address, password); } // our own reconnects need the new one
+}
+// kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a ban or dropping your own admin
+function act(what, m, done) {
+  if (!m) return;
+  const go = () => { admin(what, { id: m.id }); done?.(); };
+  if (what === 'ban') ask(`Ban ${m.name}? Nobody on their internet connection can join until you let everyone banned back in.`, 'Ban', go);
+  else if (what === 'unadmin' && m.id === state.me) ask("Remove your own admin? You'll lose admin in this room.", 'Remove my admin', go);
+  else go();
+}
+// The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button.
+function ask(text, yes, then) {
+  const d = $('confirm-dialog');
+  $('confirm-text').textContent = text;
+  $('confirm-yes').textContent = yes;
+  $('confirm-yes').onclick = then; // on the click itself (the close event was sometimes missed); the form then closes the dialog
+  d.showModal();
 }
 
 let pick = 0;
@@ -569,9 +683,297 @@ $('add-channel').onclick = () => {
   $('chat-input').focus();
   showSuggest();
 };
-$('person-kick').onclick = () => { admin('kick', { id: personId }); $('person-dialog').close(); };
-$('person-ban').onclick = () => { admin('ban', { id: personId }); $('person-dialog').close(); };
-$('person-op').onclick = () => admin(state.members.find((m) => m.id === personId)?.admin ? 'unadmin' : 'admin', { id: personId });
+const personMember = () => state.members.find((m) => m.id === personId);
+$('person-kick').onclick = () => act('kick', personMember(), () => $('person-dialog').close());
+$('person-ban').onclick = () => act('ban', personMember(), () => $('person-dialog').close());
+$('person-op').onclick = () => act(personMember()?.admin ? 'unadmin' : 'admin', personMember());
+
+// ---------- room settings: what the admin commands do, as a dialog (the gear by the room name), like Discord's ----------
+// renderAdmin runs after every message from the room (signals and chat too, several a second in a call), so the open
+// dialog is rebuilt only when what it shows changed: a rebuild between press and release would swallow the click.
+let adminShown = '';
+function renderAdmin() {
+  $('settings-btn').hidden = !amAdmin();
+  $('cmd-btn').hidden = !myCommands().length;
+  if (!$('settings-dialog').open) return;
+  if (!amAdmin()) return $('settings-dialog').close();
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin])]);
+  if (shown === adminShown) return;
+  adminShown = shown;
+  const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
+  const row = (name, ...buttons) => el('li', {}, el('span', { className: 'set-name', textContent: name }), ...buttons);
+  const button = (key, text, label, onclick, className = 'secondary') => {
+    const b = el('button', { type: 'button', className, textContent: text, title: label, onclick });
+    b.setAttribute('aria-label', label);
+    b.dataset.key = key;
+    return b;
+  };
+  const trash = (key, label, question, then) =>
+    setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'link set-del'), 'trash-2', label);
+  $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
+    trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
+  // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
+  $('set-voice-section').hidden = !Array.isArray(state.voiceChannels);
+  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row(`🔊 ${v}`,
+    trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
+  $('set-members').replaceChildren(...state.members.map((m) => {
+    const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m))
+      : button(`${m.id}:admin`, 'Make admin', `Make ${m.name} admin`, () => act('admin', m));
+    // admins can't be kicked or banned (take their admin first); you can only drop your own admin
+    return row(`${m.name}${m.id === state.me ? ' (you)' : ''}${m.admin ? ' 👑' : ''}`, op, ...(m.admin ? [] : [
+      button(`${m.id}:kick`, 'Kick', `Kick ${m.name}`, () => act('kick', m)),
+      button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
+  }));
+  $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
+  if (focused) $('settings-dialog').querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+}
+$('settings-btn').onclick = () => {
+  $('settings-status').textContent = '';
+  adminShown = '';
+  $('settings-dialog').showModal();
+  renderAdmin();
+};
+$('settings-close').onclick = () => $('settings-dialog').close();
+const addFrom = (input, what) => (e) => { e.preventDefault(); admin(what, { name: $(input).value }); $(input).value = ''; };
+$('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
+$('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');
+$('set-password-form').onsubmit = (e) => {
+  e.preventDefault();
+  if ($('set-password').value !== $('set-password2').value) return ($('settings-status').textContent = "The passwords don't match.");
+  changePassword($('set-password').value);
+  $('set-password-form').reset();
+};
+$('set-unban').onclick = () => admin('unban');
+// the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
+$('cmd-btn').onclick = () => {
+  setView('chat');
+  $('chat-input').value = '/';
+  $('chat-input').focus();
+  showSuggest();
+};
+
+// ---------- chat extras: formatting, mentions, unread, typing, search ----------
+// Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
+// wins, and at the same spot the earlier alternative: code first (nothing inside is formatted), then links (so * and _
+// in a URL stay), then spoiler, bold, strike, italic, which are formatted inside too. \x60 is the backquote.
+const FORMAT = new RegExp([
+  String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
+  String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
+  String.raw`(https?:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
+  String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
+  String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
+  String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
+  String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
+  String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
+].join('|'), 'g');
+function formatText(text) {
+  const out = document.createDocumentFragment();
+  let last = 0;
+  for (const m of text.matchAll(FORMAT)) {
+    out.append(mentionsIn(text.slice(last, m.index)));
+    last = m.index + m[0].length;
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2] = m;
+    if (block !== undefined) out.append(codeBlock(block, lang));
+    else if (code !== undefined) out.append(el('code', { textContent: code }));
+    // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
+    else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
+    else if (spoiler !== undefined) {
+      const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, formatText(spoiler));
+      s.setAttribute('role', 'button');
+      const show = () => { s.classList.add('shown'); s.removeAttribute('role'); s.removeAttribute('tabindex'); s.removeAttribute('title'); };
+      s.onclick = (e) => { if (!s.classList.contains('shown')) { e.stopPropagation(); show(); } };
+      s.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && !s.classList.contains('shown')) { e.preventDefault(); show(); } };
+      out.append(s);
+    } else out.append(el(bold !== undefined ? 'b' : strike !== undefined ? 's' : 'i', {}, formatText(bold ?? strike ?? i1 ?? i2)));
+  }
+  out.append(mentionsIn(text.slice(last)));
+  return out;
+}
+// ```lang blocks: colored by Highlight (highlight.js), the language in the corner, a Copy button
+function codeBlock(code, lang = '') {
+  const copy = el('button', { type: 'button', className: 'code-copy', textContent: 'Copy' });
+  copy.setAttribute('aria-label', 'Copy code');
+  copy.onclick = () => navigator.clipboard.writeText(code).then(() => {
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+  }, () => {});
+  return el('div', { className: 'code-block' }, el('div', { className: 'code-head' }, el('span', { textContent: lang.toLowerCase() }), copy),
+    el('pre', {}, el('code', {}, Highlight.highlight(code, lang))));
+}
+
+// @mentions: @name of someone here (names may have spaces), or @everyone. Yours are highlighted and notify you.
+const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
+const mentionsMe = (m) => m.from !== state.me && mentionOf(['everyone', myName()]).test(m.text);
+let mentionCache = { key: null };
+function mentionsIn(s) {
+  const names = [...new Set(['everyone', myName(), ...state.members.map((m) => m.name)])].sort((a, b) => b.length - a.length); // longest first
+  if (mentionCache.key !== names.join('\n')) mentionCache = { key: names.join('\n'), re: mentionOf(names) };
+  const out = document.createDocumentFragment();
+  let last = 0;
+  for (const m of s.matchAll(mentionCache.re)) {
+    const me = /^(everyone)$/i.test(m[1]) || m[1].toLowerCase() === myName().toLowerCase();
+    out.append(s.slice(last, m.index), el('span', { className: me ? 'mention me' : 'mention', textContent: m[0] }));
+    last = m.index + m[0].length;
+  }
+  out.append(s.slice(last));
+  return out;
+}
+// in the suggestion list: @ then the start of a name (called by suggestions())
+function mentionSuggestions(text) {
+  const typed = /(?:^|\s)@([^\s@]*)$/.exec(text)?.[1];
+  if (typed === undefined) return null;
+  return ['everyone', ...state.members.filter((m) => m.id !== state.me).map((m) => m.name)]
+    .filter((n) => n.toLowerCase().startsWith(typed.toLowerCase()))
+    .map((n) => ({ text: `${text.slice(0, text.length - typed.length)}${n} `, label: `@${n}`, help: n === 'everyone' ? 'Notify everyone here' : '' }));
+}
+function markMessage(li, m) {
+  li.dataset.ts = m.ts; // search results find their message by time
+  if (mentionsMe(m)) li.classList.add('mentioned');
+}
+
+// Unread: per channel, messages newer than the last one seen (by ts, saved per room), and how many mention you.
+const unread = new Map(); // channel -> { n, mentions }
+let seen = {}; // channel -> ts of the newest message seen
+const seenKey = () => `seen:${urlFor(state.address)}`;
+const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
+const chatInView = () => !state.dm && document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+function loadUnread() { // on welcome
+  try { seen = JSON.parse(localStorage[seenKey()]); } catch { seen = null; }
+  seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  unread.clear();
+  for (const c of state.channels) for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
+  chatShown();
+  paintUnread();
+  askToNotify();
+}
+function countUnread(c, m) {
+  const u = unread.get(c) ?? { n: 0, mentions: 0 };
+  u.n++;
+  if (mentionsMe(m)) u.mentions++;
+  unread.set(c, u);
+}
+function chatShown() { // the open channel counts as seen while it's on screen
+  paintTyping();
+  if (!state.joined || !chatInView()) return;
+  seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
+  localStorage[seenKey()] = JSON.stringify(seen);
+  if (unread.delete(state.channel)) { renderChannels(); paintUnread(); }
+}
+function unreadBadge(b, c) { // called by renderChannels
+  const u = unread.get(c);
+  b.classList.toggle('unread', !!u);
+  if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
+}
+function paintUnread() {
+  const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
+  document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
+  document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0); // phones
+}
+function noteChat(m) { // every chat message that arrives
+  typing.delete(m.from);
+  if (m.channel === state.channel && chatInView()) chatShown();
+  else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
+  notify(m);
+}
+document.addEventListener('visibilitychange', chatShown);
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', chatShown));
+
+// Desktop notifications while the window is hidden or in the background: mentions, or every message (the bell).
+// The web app asks for permission once, on the first click after joining (browsers want a click for it).
+function notify(m) {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || m.from === state.me) return;
+  if (!document.hidden && document.hasFocus()) return;
+  if (localStorage.notify !== 'all' && !mentionsMe(m)) return;
+  let n;
+  try { n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` }); }
+  catch { return; } // Android Chrome throws: it shows notifications only from a service worker
+  n.onclick = () => { window.focus(); openChannel(m.channel, m.ts); n.close(); };
+}
+function askToNotify() {
+  if (desktop || !('Notification' in window) || Notification.permission !== 'default' || localStorage.notifyAsked) return;
+  addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
+}
+const paintNotify = () => { setIcon($('notify-btn'), localStorage.notify === 'all' ? 'bell-ring' : 'bell', 'Notify me of every message'); setPressed($('notify-btn'), localStorage.notify === 'all'); };
+paintNotify();
+$('notify-btn').onclick = () => {
+  localStorage.notify = localStorage.notify === 'all' ? 'mentions' : 'all';
+  paintNotify();
+  notice(localStorage.notify === 'all' ? 'Notifications for every message while Ping Floyd is in the background.' : 'Notifications only when someone mentions you.');
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
+};
+// Opens a channel (from a notification or a search result) and shows that message if it is loaded.
+function openChannel(c, ts) {
+  if (!state.channels.includes(c)) return;
+  if ($('search-dialog').open) $('search-dialog').close();
+  state.channel = c;
+  document.querySelector('.tabs [data-tab="chat"]').click(); // phones
+  setView('chat');
+  renderMessages();
+  const li = [...$('messages').children].find((x) => x.dataset.ts === String(ts));
+  if (!li) return;
+  li.scrollIntoView({ block: 'center' });
+  li.classList.add('flash');
+  setTimeout(() => li.classList.remove('flash'), 2000);
+}
+
+// Typing: a note to the room at most every 3 s while typing; others show it for 5 s or until that person's message.
+const typing = new Map(); // member id -> { channel, until }
+let typingSent = 0;
+function gotTyping(msg) {
+  typing.set(msg.id, { channel: msg.channel, until: Date.now() + 5000 });
+  setTimeout(paintTyping, 5100);
+  paintTyping();
+}
+function paintTyping() {
+  for (const [id, t] of typing) if (t.until <= Date.now() || !state.members.some((m) => m.id === id)) typing.delete(id);
+  const names = [...typing].filter(([, t]) => t.channel === state.channel).map(([id]) => nameOf(id));
+  $('typing').textContent = names.length > 2 ? 'Several people are typing…'
+    : names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} typing…` : '';
+}
+const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; };
+$('chat-input').addEventListener('input', () => {
+  fitInput();
+  const text = $('chat-input').value;
+  if (!text.trim() || text.startsWith('/') || Date.now() - typingSent < 3000) return;
+  typingSent = Date.now();
+  if (!state.dm) send({ t: 'typing', channel: state.channel }); // DMs show no typing (the channel would see it)
+});
+// Enter sends; Shift+Enter, or Enter inside an unclosed ``` block, is a new line, like Discord
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return; // defaultPrevented: a suggestion was picked
+  if ((($('chat-input').value.slice(0, $('chat-input').selectionStart)).match(/```/g) ?? []).length % 2) return;
+  e.preventDefault();
+  $('chat-form').requestSubmit();
+});
+$('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); });
+
+// Search: all channels on the server (stored chat, not only what's loaded), newest first.
+let searchTimer = 0;
+$('search-btn').onclick = () => { $('search-dialog').showModal(); $('search-input').select(); };
+function runSearch() {
+  clearTimeout(searchTimer);
+  const q = $('search-input').value.trim();
+  $('search-error').textContent = '';
+  if (q.length >= 2) send({ t: 'search', q }); else $('search-results').replaceChildren();
+}
+$('search-input').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 400); };
+$('search-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }; // the dialog form would close
+function gotSearch(msg) {
+  if (msg.q !== $('search-input').value.trim().slice(0, 100)) return; // an older search
+  if (msg.error) { $('search-error').textContent = msg.error; return; }
+  if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: 'No messages found.' }));
+  $('search-results').replaceChildren(...msg.results.map((r) => {
+    const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const go = el('button', { type: 'button', className: 'link search-go', textContent: `# ${r.channel} · ${r.name} · ${when}` });
+    go.setAttribute('aria-label', `Go to ${r.name}'s message in #${r.channel}, ${when}`);
+    go.onclick = () => openChannel(r.channel, r.ts);
+    const li = el('li', {}, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
+    li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); };
+    return li;
+  }));
+}
 
 // ---------- files: drop one in chat; friends download it straight from you ----------
 // The chat message only names it ("[file:<id>]" on its last line); the bytes go over a data channel of their own (one
@@ -604,6 +1006,14 @@ addEventListener('drop', (e) => {
   e.preventDefault();
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
+});
+// Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
+$('chat-input').addEventListener('paste', (e) => {
+  const file = e.clipboardData?.files[0];
+  // plain text pastes as usual; Excel and Word copy a picture of the text alongside it, and the text is what's meant
+  if (!file || e.clipboardData.getData('text/plain')) return;
+  e.preventDefault();
+  sendFile(file);
 });
 async function sendFile(file) {
   if (state.dm) return notice('Files go in a text channel: direct messages are text only.');
@@ -760,16 +1170,174 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
   }
 }
 
+// ---------- messages: reactions, replies, edits, pins ----------
+// Each message has an id from its server (older stored ones have none and get no controls). Changes come back to
+// everyone as {t:'update', msg}: the message as it is now (or deleted), redrawn in place. Hover a message for its tools;
+// touch screens have a ⋯ button instead.
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
+let replyTo = null; // { id, name, text, channel }
+
+function messageTools(li, m) {
+  if (!m.id) return;
+  li.dataset.id = m.id;
+  const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
+  const tool = (label, text, onclick) => {
+    const b = el('button', { type: 'button', textContent: text, title: label, onclick });
+    b.setAttribute('aria-label', label);
+    return b;
+  };
+  const time = li.querySelector('time');
+  if (m.edited) time.after(el('span', { className: 'edited', textContent: '(edited)' }));
+  if (m.pinned) time.after(el('span', { className: 'pinned-mark', textContent: '📌', title: 'Pinned' }));
+  if (m.reply) {
+    // the quoted message as it is now when loaded here; missing but newer than the oldest loaded means deleted (ids only grow)
+    const h = state.history[m.channel] ?? [];
+    const now = h.find((x) => x.id === m.reply.id);
+    const gone = !now && m.reply.id > (h.find((x) => x.id)?.id ?? Infinity);
+    const text = now ? now.text.replace(FILE_TAG, '').trim().slice(0, 100) : gone ? 'Original message was deleted' : m.reply.text;
+    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => jumpTo(m.reply.id) },
+      el('strong', { textContent: m.reply.name }), text);
+    li.prepend(quote);
+  }
+  // the history is drawn before the roster arrives: then our name is the one we joined with (as the server trims it)
+  const me = state.members.find((x) => x.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon');
+  const reacted = Object.entries(m.reactions ?? {});
+  if (reacted.length) {
+    li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
+      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => change('react', { emoji }));
+      chip.className = 'reaction';
+      chip.title = names.join(', ');
+      chip.setAttribute('aria-pressed', names.includes(me));
+      return chip;
+    })));
+  }
+  const mine = m.from === state.me; // ids change every join: "mine" is what you sent this visit
+  const tools = el('div', { className: 'msg-tools' });
+  // built when shown, not drawn: whether we're an admin is known only once the roster is in
+  const fill = () => tools.replaceChildren(
+    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
+    tool('Reply', '↩', () => startReply(m)),
+    tool(m.pinned ? 'Unpin' : 'Pin', '📌', () => change('pin', { pinned: !m.pinned })),
+    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '✏️', () => startEdit(li, m))] : []),
+    ...(mine || amAdmin() ? [tool('Delete', '🗑', () => askDelete(() => change('delete')))] : []));
+  li.addEventListener('pointerenter', fill);
+  li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
+  // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
+  const more = tool('Message actions', '⋯', () => { fill(); li.classList.toggle('tools-open'); });
+  more.className = 'tools-toggle';
+  li.append(more, tools);
+}
+
+const askDelete = (then) => ask('Delete this message?', 'Delete', then);
+
+function messageUpdate(m) {
+  // only changes that can touch the list: a reaction burst must not resend it (each costs reads and the change ration)
+  if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
+  const h = state.history[m.channel] ?? [];
+  const i = h.findIndex((x) => x.id === m.id);
+  if (i < 0) return; // not loaded here
+  if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
+  if (m.deleted) h.splice(i, 1); else h[i] = m;
+  if (m.channel !== state.channel) return;
+  redraw(m);
+  h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
+}
+
+// A message drawn again in its place (or removed), keeping the scroll. Not while it's being edited: that redraws when it ends.
+function redraw(m) {
+  const box = $('messages');
+  const old = box.querySelector(`li[data-id="${m.id}"]`);
+  if (!old || m.deleted) return old?.remove();
+  if (old.querySelector('.edit-box')) return;
+  const top = box.scrollTop;
+  appendMessage(m); // drawn like any message, then moved into the old one's place
+  const li = box.lastElementChild;
+  li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
+  old.replaceWith(li);
+  box.scrollTop = top;
+}
+
+function jumpTo(id) {
+  const li = $('messages').querySelector(`li[data-id="${Number(id)}"]`);
+  if (!li) return; // deleted, or older than the history loaded
+  li.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  li.classList.add('flash');
+  setTimeout(() => li.classList.remove('flash'), 1500);
+}
+
+function startReply(m) {
+  replyTo = { id: m.id, name: m.name, text: m.text.replace(FILE_TAG, '').trim().slice(0, 100), channel: m.channel };
+  $('reply-name').textContent = m.name;
+  $('reply-bar').hidden = false;
+  $('chat-input').focus();
+}
+function cancelReply() { replyTo = null; $('reply-bar').hidden = true; }
+// the reply for the message being sent ({} if none), and the reply bar goes
+function takeReply() {
+  const r = replyTo?.channel === state.channel && replyTo;
+  cancelReply();
+  return r ? { reply: { id: r.id, name: r.name, text: r.text } } : {};
+}
+$('reply-cancel').onclick = cancelReply;
+$('channels').addEventListener('click', cancelReply); // a reply belongs to its channel
+$('chat-input').addEventListener('keydown', (e) => { if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply(); });
+
+// Inline: Enter saves, Shift+Enter is a new line, Esc cancels. The server's update redraws the message.
+function startEdit(li, m) {
+  li.classList.remove('tools-open');
+  if (li.querySelector('.edit-box')) return;
+  const text = li.querySelector(':scope > p');
+  const box = el('textarea', { className: 'edit-box', value: m.text, rows: Math.min(8, m.text.split('\n').length) });
+  box.setAttribute('aria-label', 'Edit message');
+  const done = () => {
+    box.remove();
+    if (text) text.hidden = false;
+    const now = state.history[m.channel]?.find((x) => x.id === m.id);
+    if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
+  };
+  box.onkeydown = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); done(); }
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (box.value.trim() && box.value !== m.text) send({ t: 'edit', channel: m.channel, id: m.id, text: box.value });
+    done();
+  };
+  if (text) { text.hidden = true; text.after(box); } else li.querySelector('time').after(box);
+  box.focus();
+}
+
+$('pins-btn').onclick = () => {
+  $('pins-title').textContent = `Pinned in #${state.channel}`;
+  $('pins-list').replaceChildren(el('li', { className: 'hint', textContent: 'Loading…' }));
+  $('pins-dialog').showModal();
+  send({ t: 'pins', channel: state.channel });
+};
+function showPins(msg) {
+  if (!$('pins-dialog').open || msg.channel !== state.channel) return;
+  $('pins-list').replaceChildren(...msg.msgs.map((m) => {
+    const when = new Date(m.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    const b = el('button', { type: 'button', className: 'pin-item', title: 'Show it in the chat' },
+      el('strong', { textContent: m.name }), el('time', { textContent: when }), el('span', { textContent: m.text.replace(FILE_TAG, '') }));
+    b.onclick = () => { $('pins-dialog').close(); jumpTo(m.id); };
+    return el('li', {}, b);
+  }));
+  if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its 📌 button.' }));
+}
+
 // ---------- members ----------
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
-      m.name + (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
-    if (m.id !== state.me) { li.className = 'tappable'; li.onclick = () => openPerson(m.id); } // volume; kick for admins
+      styleName(el('span', { textContent: m.name }), m.id, m.name), (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
+    if (m.voice) li.title = `In 🔊 ${voiceTitle(m.voice)}`;
+    li.className = 'tappable';
+    li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
     return li;
   }));
-  $('add-channel').hidden = !amAdmin();
+  $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
+  renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();
+  restyleNames(); // older messages find their sender by name once the roster is here
 }
 
 // Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
@@ -812,15 +1380,16 @@ function paintOwnAvatar() {
   const name = $('name').value.trim() || '?';
   paintAvatar($('pic-btn'), name, localStorage.pic);
   paintAvatar($('me-pic'), name, localStorage.pic);
-  $('pic-remove').hidden = !localStorage.pic;
+  paintAvatar($('profile-pic'), name, localStorage.pic);
+  $('pic-remove').hidden = $('profile-pic-remove').hidden = !localStorage.pic;
 }
 function setAvatar(pic) {
   if (pic) localStorage.pic = pic; else delete localStorage.pic;
   paintOwnAvatar();
   if (state.joined) send({ t: 'avatar', pic: pic ?? null });
 }
-$('pic-btn').onclick = $('me-pic').onclick = () => $('pic-file').click();
-$('pic-remove').onclick = () => setAvatar(null);
+$('pic-btn').onclick = $('profile-pic').onclick = () => $('pic-file').click();
+$('pic-remove').onclick = $('profile-pic-remove').onclick = () => setAvatar(null);
 $('pic-file').onchange = async () => {
   const file = $('pic-file').files[0];
   $('pic-file').value = ''; // the same file again still fires
@@ -830,12 +1399,133 @@ $('pic-file').onchange = async () => {
 $('name').addEventListener('input', paintOwnAvatar);
 paintOwnAvatar();
 
+// ---------- profiles: name color and font, about me (everyone sees them); your chat font (only you)
+// Each name color has contrast >= 4.5:1 (WCAG AA) on both --bg #313338 and --bg-2 #2b2d31; host.test.js checks that,
+// and that these are the keys the room servers take (rules.js).
+const NAME_COLORS = { red: '#ff7b7b', orange: '#ff9f43', gold: '#f5c542', lime: '#a3e635', green: '#4ade80', teal: '#2dd4bf', sky: '#38bdf8', blue: '#7fa7ff', violet: '#b69bff', purple: '#d68cff', pink: '#ff7eb6', silver: '#c7ccd4' };
+// Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
+// the last is a generic every system has.
+const NAME_FONTS = {
+  serif: 'Georgia, Cambria, "Times New Roman", "Noto Serif", "DejaVu Serif", serif',
+  mono: 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", monospace',
+  rounded: 'ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Varela Round", Nunito, system-ui, sans-serif',
+  hand: '"Segoe Print", "Bradley Hand", "Comic Sans MS", "Comic Neue", cursive',
+  narrow: '"Arial Narrow", "Avenir Next Condensed", "Roboto Condensed", "sans-serif-condensed", "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif',
+};
+const CHAT_FONTS = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
+const profiles = new Map(); // member id -> { color, font, about }
+const myProfile = () => { try { return JSON.parse(localStorage.profile ?? '{}'); } catch { return {}; } };
+// ids change every join (and host.js counts from 1 again after a restart, keeping the chat): an older message's sender
+// is the member with that id and name, else someone with that name, else nobody (never whoever has that id now)
+const whoIs = (id, name) => (state.members.find((m) => m.id === id && m.name === name) ?? state.members.find((m) => m.name === name))?.id;
+function paintName(node, p) {
+  node.style.setProperty('color', NAME_COLORS[p.color] ?? '');
+  node.style.setProperty('font-family', NAME_FONTS[p.font] ?? '');
+  node.style.setProperty('font-size-adjust', NAME_FONTS[p.font] ? '0.5' : ''); // the default font's x-height: no font looks bigger or smaller
+}
+const restyleName = (n) => paintName(n, profiles.get(whoIs(n.who.id, n.who.name)) ?? {});
+const restyleAvatar = (av) => paintAvatar(av, av.who.name, state.pics.get(whoIs(av.who.id, av.who.name)));
+// A name drawn anywhere (chat, members, voice, the person card), kept in its owner's color and font as profiles change.
+function styleName(node, id, name) {
+  node.classList.add('styled-name');
+  node.who = { id, name };
+  restyleName(node);
+  return node;
+}
+function restyleNames() {
+  document.querySelectorAll('.styled-name').forEach(restyleName);
+  document.querySelectorAll('.msg-avatar').forEach(restyleAvatar);
+}
+// A chat message's sender, like Discord: their picture and name (click either for their card, or your own profile).
+// A message from the same person within 5 minutes of the last one goes under it without them (.cont).
+function byline(li, who, m, prev) {
+  const av = el('span', { className: 'avatar msg-avatar' });
+  av.who = { id: m.from, name: m.name };
+  av.setAttribute('aria-hidden', 'true'); // the name says who
+  restyleAvatar(av);
+  styleName(who, m.from, m.name);
+  who.tabIndex = 0;
+  who.setAttribute('role', 'button');
+  const open = () => { const id = whoIs(m.from, m.name); if (id === state.me) openProfile(); else openPerson(id); };
+  av.onclick = who.onclick = open;
+  who.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+  const p = prev?.sender;
+  li.sender = { from: m.from, name: m.name, ts: m.ts };
+  li.classList.toggle('cont', !!p && p.from === m.from && p.name === m.name && m.ts - p.ts < 5 * 60000);
+  li.append(av);
+}
+function showProfileOf(m) { // in the person card, under their name
+  styleName($('person-name'), m.id, m.name);
+  $('person-about').textContent = profiles.get(m.id)?.about ?? '';
+  $('person-about').hidden = !$('person-about').textContent;
+}
+function gotProfiles(all) { // welcome
+  profiles.clear();
+  for (const [id, p] of Object.entries(all ?? {})) profiles.set(Number(id), p);
+  styleName($('me-name'), state.me, $('me-name').textContent);
+  restyleNames(); // the chat was drawn before the pictures and profiles came
+  sentProfile = '{}'; // a new connection: the room has nothing of ours yet
+  sendProfile();
+}
+function gotProfile(msg) {
+  profiles.set(msg.id, msg.profile);
+  restyleNames();
+  if ($('person-dialog').open) showPerson();
+}
+let sentProfile = '{}', profileAt = 0, profileTimer = null;
+function sendProfile() {
+  clearTimeout(profileTimer);
+  const p = localStorage.profile ?? '{}';
+  if (!state.joined || p === sentProfile) return;
+  // the room server takes one change per 2 s
+  profileTimer = setTimeout(() => { sentProfile = p; profileAt = Date.now(); send({ t: 'profile', profile: JSON.parse(p) }); },
+    Math.max(0, profileAt + 2100 - Date.now()));
+}
+function applyChatFont() {
+  const f = CHAT_FONTS[localStorage.chatFont];
+  if (f) document.documentElement.style.setProperty('--chat-font', f); else document.documentElement.style.removeProperty('--chat-font');
+}
+applyChatFont();
+const capital = (s) => s[0].toUpperCase() + s.slice(1);
+$('profile-colors').append(...['', ...Object.keys(NAME_COLORS)].map((key) => {
+  const radio = el('input', { type: 'radio', name: 'name-color', value: key });
+  radio.setAttribute('aria-label', key ? capital(key) : 'Default');
+  const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Default' }, radio);
+  swatch.style.setProperty('--swatch', NAME_COLORS[key] ?? 'var(--text)');
+  return swatch;
+}));
+function previewProfile() {
+  $('profile-preview').textContent = $('me-name').textContent || $('name').value.trim() || 'You';
+  paintName($('profile-preview'), myProfile());
+}
+function openProfile() {
+  const p = myProfile();
+  for (const r of document.getElementsByName('name-color')) r.checked = r.value === (p.color ?? '');
+  $('profile-font').value = p.font ?? '';
+  $('profile-about').value = p.about ?? '';
+  $('chat-font').value = localStorage.chatFont ?? '';
+  previewProfile();
+  $('profile-dialog').showModal();
+}
+$('me-pic').onclick = openProfile;
+$('profile-dialog').oninput = () => { // kept as you go; sent when the dialog closes
+  const color = document.querySelector('input[name="name-color"]:checked')?.value;
+  const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
+  localStorage.profile = JSON.stringify(p);
+  if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
+  applyChatFont();
+  previewProfile();
+  if (state.joined) { profiles.set(state.me, p); restyleNames(); }
+};
+$('profile-dialog').addEventListener('close', sendProfile);
+
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
   const muted = mutedBadge();
-  const li = el('li', {}, el('span', { textContent: m.name }), muted, latency);
+  const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
+  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), muted, latency);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openPerson(m.id); }
-  return { li, latency, muted };
+  return { li, av, latency, muted };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
@@ -844,7 +1534,7 @@ function voiceTile(m) {
   const latency = el('span', { className: 'latency' });
   const muted = mutedBadge();
   const tile = el('figure', { className: 'ptile' }, av, video,
-    el('figcaption', {}, el('span', { textContent: me ? `${m.name} (you)` : m.name }), muted, latency));
+    el('figcaption', {}, styleName(el('span', { textContent: me ? `${m.name} (you)` : m.name }), m.id, m.name), muted, latency));
   let flip = null;
   if (me) {
     flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
@@ -869,7 +1559,7 @@ function cameraStreams() {
 const sameChildren = (box, kids) => kids.length === box.children.length && kids.every((k, i) => box.children[i] === k);
 
 function renderVoice() {
-  const inVoice = state.members.filter((m) => m.voice);
+  const inVoice = state.members.filter(sameVoice); // our channel only; renderVoiceChannels lists the others
   const here = new Set(inVoice.map((m) => m.id));
   for (const map of [voiceRows, voiceTiles]) for (const id of map.keys()) if (!here.has(id)) map.delete(id);
   const cams = cameraStreams();
@@ -883,6 +1573,7 @@ function renderVoice() {
     const mutedForMe = m.id !== state.me && person(m.name).muted;
     row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
     paintAvatar(t.av, m.name, state.pics.get(m.id));
+    paintAvatar(row.av, m.name, state.pics.get(m.id));
     row.li.classList.toggle('speaking', speaking);
     t.tile.classList.toggle('speaking', speaking);
     row.muted.hidden = t.muted.hidden = !mutedForMe;
@@ -894,7 +1585,7 @@ function renderVoice() {
     rows.push(row.li);
     tiles.push(t.tile);
   }
-  if (!sameChildren($('voice-members'), rows)) $('voice-members').replaceChildren(...rows);
+  if (!sameChildren(voiceMembers, rows)) voiceMembers.replaceChildren(...rows);
   $('call-grid').hidden = !tiles.length || !(phoneLayout.matches || state.inVoice);
   if (!sameChildren($('call-grid'), tiles)) { $('call-grid').replaceChildren(...tiles); fitGrid(); }
   showCall();
@@ -921,11 +1612,11 @@ function fitGrid() {
   g.style.setProperty('--tile-w', `${Math.floor(Math.max(best, 120))}px`);
 }
 new ResizeObserver(fitGrid).observe($('call-grid'));
-// Computers, like Discord: in voice, the main column shows the call (Lounge) or a text channel's chat, not both stacked
+// Computers, like Discord: in voice, the main column shows the call (your voice channel) or a text channel's chat, not both stacked
 // (style.css). Joining voice shows the call; a text channel shows its chat. Phones switch with their tabs instead.
 function setView(view) {
   document.body.dataset.view = view;
-  $('voice-channel').setAttribute('aria-current', view === 'call');
+  renderVoiceChannels();
   renderChannels();
 }
 // iPhone Safari can put only a video itself in full screen (webkitEnterFullscreen), not an element
@@ -949,6 +1640,7 @@ function showPerson() {
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
   $('person-name').textContent = m.name;
+  showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   const ms = state.latency.get(m.id);
   $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
@@ -1010,6 +1702,7 @@ const dmVisible = (id) => state.dm === id && (phoneLayout.matches ? document.bod
 function openDm(id) {
   dmOf(id);
   state.dm = id;
+  cancelReply(); // a reply is to a channel message
   if (phoneLayout.matches) chatTab.click();
   setView('chat'); // also draws the list (renderChannels)
   renderMessages();
@@ -1066,9 +1759,11 @@ function renderDm() {
 function appendDm(m) {
   const box = $('messages');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  box.append(el('li', {}, el('strong', { textContent: m.name }),
-    el('time', { textContent: new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }),
-    el('p', { textContent: m.text }))); // never innerHTML
+  const li = el('li'), who = el('strong', { textContent: m.name });
+  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
+  li.append(who, el('time', { textContent: new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }),
+    el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
 // A text channel closes the conversation: capture runs before the channel button's own click
@@ -1143,8 +1838,9 @@ function watchLevel(stream, id) {
   return () => { clearInterval(timer); src.disconnect(); state.speaking.delete(id); renderVoice(); };
 }
 
-$('voice-channel').onclick = async () => {
-  if (state.inVoice) return setView('call');
+async function joinVoice(channel) {
+  if (state.voice === channel) return setView('call');
+  if (state.inVoice) return switchVoice(channel);
   if (state.joiningVoice) return; // a double tap would open a second mic that is never stopped
   rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
   state.joiningVoice = true;
@@ -1156,13 +1852,18 @@ $('voice-channel').onclick = async () => {
   } finally {
     state.joiningVoice = false;
   }
+  if (!state.voiceChannels.includes(channel)) { // deleted while the mic was opening: the room ignores a join to it
+    $('leave-btn').click();
+    return notice('That voice channel was deleted.');
+  }
   state.inVoice = true;
+  state.voice = channel;
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
-  send({ t: 'voice', joined: true });
+  send({ t: 'voice', joined: true, channel });
   setView('call');
   keepAwake();
-};
+}
 
 // Web app on a phone: keep the screen on during a call, since a phone browser may cut the mic when it sleeps.
 // The lock ends when the page is hidden, so take it again when it comes back.
@@ -1177,12 +1878,55 @@ $('leave-btn').onclick = () => {
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
+  state.voice = false;
   document.body.classList.remove('in-voice');
   wakeLock?.release();
   wakeLock = null;
   $('voice-bar').hidden = true;
   send({ t: 'voice', joined: false });
   setView('chat');
+};
+
+// ---------- voice channels: a room has several (state.voiceChannels, default ['lounge']); calls only within one
+const voiceTitle = (c) => c[0].toUpperCase() + c.slice(1).replace(/[-_]/g, ' '); // "movie-night" -> "Movie night"
+const sameVoice = (m) => !!m && !!state.voice && m.voice === state.voice; // in our voice channel (us too)
+const voiceMembers = $('voice-members'); // our channel's rows (renderVoice); moved under our channel's button
+const voiceLis = new Map(); // channel -> { li, btn, names }, kept so a roster change doesn't steal focus
+// The sidebar list (the Voice tab on phones): each channel, and who's in it. Ours shows the rich rows (delay, muted).
+function renderVoiceChannels() {
+  for (const c of voiceLis.keys()) if (!state.voiceChannels.includes(c)) voiceLis.delete(c);
+  const lis = state.voiceChannels.map((c, i) => {
+    if (!voiceLis.has(c)) {
+      const btn = el('button', { type: 'button', className: 'channel voice-channel', textContent: `🔊 ${voiceTitle(c)}` });
+      btn.onclick = () => joinVoice(c);
+      voiceLis.set(c, { li: el('li', {}, btn), btn, names: el('ul', { className: 'voice-members' }) });
+    }
+    const { li, btn, names } = voiceLis.get(c);
+    if (i === 0) btn.id = 'voice-channel'; else btn.removeAttribute('id'); // tests know the first one by this id
+    btn.classList.toggle('mine', c === state.voice);
+    btn.setAttribute('aria-current', c === state.voice && document.body.dataset.view === 'call');
+    if (c !== state.voice) names.replaceChildren(...state.members.filter((m) => m.voice === c)
+      .map((m) => el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)), m.name)));
+    const list = c === state.voice ? voiceMembers : names;
+    if (li.lastChild !== list) li.replaceChildren(btn, list);
+    return li;
+  });
+  if (!sameChildren($('voice-channels'), lis)) $('voice-channels').replaceChildren(...lis);
+  $('call-title').textContent = state.voice ? `🔊 ${voiceTitle(state.voice)}` : '';
+}
+// Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
+function switchVoice(channel) {
+  rtc.syncPeers([]);
+  state.voice = channel;
+  send({ t: 'voice', joined: true, channel });
+  renderVoice();
+  setView('call');
+}
+$('add-voice').onclick = () => {
+  setView('chat');
+  $('chat-input').value = '/newvoice ';
+  $('chat-input').focus();
+  showSuggest();
 };
 
 function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }
@@ -1269,7 +2013,7 @@ $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).the
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
-    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, ...noiseSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
@@ -1335,6 +2079,111 @@ function noiseOf(ctx) {
   }
   return noises.get(ctx);
 }
+
+// ---------- soundboard: the room's shared board of MyInstants sounds (rules.js) ----------
+// A tap sends {t:'sound'}; the room server relays it to everyone in your voice channel (you too), and each app plays
+// the MP3 straight from myinstants.com in an <audio> (the site sends no CORS headers, so Web Audio would hear silence),
+// routed to your chosen output like friends' voices. Search results can be previewed (only you hear them) and added.
+const SOUND_MAX = 3; // playing at once; the oldest stops for a new one
+const SOUND_MS = 15000; // longer sounds are cut
+const playing = new Set();
+let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 0.5;
+function playSound(url, name) {
+  if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
+  const audio = new Audio(url);
+  audio.volume = soundVolume;
+  routeOutput(audio);
+  audio.onended = () => stopSound(audio);
+  audio.onerror = () => { if (playing.has(audio)) notice(`Couldn't play ${name}.`); stopSound(audio); };
+  audio.timer = setTimeout(() => stopSound(audio), SOUND_MS);
+  playing.add(audio);
+  audio.play().catch(() => {}); // a failed load also fires onerror
+}
+function stopSound(audio) {
+  playing.delete(audio);
+  clearTimeout(audio.timer);
+  audio.pause();
+}
+const stopSounds = () => playing.forEach(stopSound);
+function gotSound(msg) {
+  if (!state.inVoice || state.deafened || person(nameOf(msg.from)).muted) return; // Mute for me covers their sounds too
+  notice(`🔊 ${nameOf(msg.from)} played ${msg.name}`);
+  playSound(msg.url, msg.name);
+}
+$('leave-btn').addEventListener('click', stopSounds);
+$('deafen-btn').addEventListener('click', () => state.deafened && stopSounds()); // after its own handler flipped it
+
+function renderBoard() {
+  $('sound-board').replaceChildren(...state.board.map((s) => {
+    const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
+    play.onclick = () => send({ t: 'sound', url: s.url, name: s.name });
+    const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
+    remove.setAttribute('aria-label', remove.title);
+    remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
+    return el('div', { className: 'sound' }, play, remove);
+  }));
+  if (!state.board.length) $('sound-board').append(el('p', { className: 'hint', textContent: 'No sounds yet. Search MyInstants below and add some.' }));
+  if (shownSounds) showSounds(shownSounds); // Add / Added
+}
+
+const soundCache = new Map(); // search -> results, for this session
+let soundQuery = null;
+let soundTimer = 0;
+let shownSounds = null; // the results on screen
+function findSounds(q) {
+  soundQuery = q;
+  $('sound-error').textContent = '';
+  if (soundCache.has(q)) return showSounds(soundCache.get(q));
+  shownSounds = null;
+  $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'Searching…' }));
+  send({ t: 'sounds', q });
+}
+function gotSounds(msg) {
+  if (msg.results) soundCache.set(msg.q, msg.results);
+  if (msg.q !== soundQuery || !$('sound-dialog').open) return;
+  if (!msg.results) { shownSounds = null; $('sound-results').replaceChildren(); $('sound-error').textContent = msg.error; return; }
+  showSounds(msg.results);
+}
+function showSounds(results) {
+  shownSounds = results;
+  if (!results.length) return $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'No sounds found.' }));
+  $('sound-results').replaceChildren(...results.map((s) => {
+    const added = state.board.some((b) => b.url === s.url);
+    const preview = el('button', { type: 'button', className: 'secondary', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+    preview.setAttribute('aria-label', preview.title);
+    preview.onclick = () => playSound(s.url, s.name);
+    const add = el('button', { type: 'button', textContent: added ? 'Added' : 'Add', disabled: added, title: `Add ${s.name} to the board` });
+    add.setAttribute('aria-label', add.title);
+    add.onclick = () => { add.disabled = true; send({ t: 'board', do: 'add', ...s }); };
+    return el('li', {}, el('span', { textContent: s.name, title: s.name }), preview, add);
+  }));
+}
+$('sound-btn').onclick = () => {
+  $('sound-search').value = '';
+  $('sound-volume').value = Math.round(soundVolume * 100);
+  renderBoard();
+  $('sound-dialog').showModal();
+  findSounds(''); // MyInstants' top list
+};
+$('sound-volume').oninput = () => {
+  soundVolume = $('sound-volume').value / 100;
+  localStorage.soundVolume = soundVolume;
+  playing.forEach((a) => { a.volume = soundVolume; });
+};
+$('sound-stop').onclick = stopSounds;
+// wait for a pause in typing: searches are rationed on the room server
+$('sound-search').oninput = () => {
+  clearTimeout(soundTimer);
+  const q = $('sound-search').value.trim().toLowerCase();
+  soundTimer = setTimeout(() => findSounds(q.length >= 2 ? q : ''), 600);
+};
+$('sound-search').onkeydown = (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); // the dialog form would close
+  clearTimeout(soundTimer);
+  const q = $('sound-search').value.trim().toLowerCase();
+  findSounds(q.length >= 2 ? q : '');
+};
 
 function changeInputs(edit) {
   edit();
@@ -1404,7 +2253,7 @@ function renderMixer() {
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
       body.append(el('div', { className: 'fader-slot' }, fader));
     } else {
-      body.append(el('p', { className: 'direct', textContent: 'Sent direct, no mixing delay. Add an input to mix.' }));
+      body.append(el('p', { className: 'direct', textContent: rtc.processed(input) ? 'Through Web Audio for noise processing (a little delay).' : 'Sent direct, no mixing delay. Add an input to mix.' }));
     }
 
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` });
@@ -1458,6 +2307,7 @@ function renderMixer() {
   if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
+  renderNoise();
 }
 
 const meterBuf = new Float32Array(512);
@@ -1487,6 +2337,65 @@ $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
   state.media.forEach(({ el }) => el && routeOutput(el));
 };
+
+// ---------- noise suppression
+// A row per mic input under the mixer's console: suppression Off / Standard / Strong, and the gate with its threshold
+// over a live level, like Discord's input sensitivity. Saved on the input (localStorage.inputs); music mode keeps its
+// own suppression choice (rtc.noise). Changes rebuild the mic through the queue; the threshold applies live.
+function noiseSaved(i) {
+  const ns = (v) => (['off', 'standard', 'strong'].includes(v) ? v : undefined);
+  const db = i?.threshold == null ? NaN : Number(i.threshold);
+  return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined };
+}
+const GATE_MIN = -80; // dB at the threshold slider's left end
+let gates = []; // [{ el, analyser, slider }] while the mixer is open
+
+function renderNoise() {
+  gates = [];
+  const rows = rtc.inputs.map((input, i) => {
+    if (input.app) return null;
+    const n = i + 1;
+    const key = rtc.stereo ? 'nsMusic' : 'ns';
+    const pick = el('select', { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
+      new Option('Off', 'off'), new Option('Standard', 'standard'), new Option('Strong (RNNoise)', 'strong'));
+    pick.value = input[key] ?? (rtc.stereo ? 'off' : 'standard');
+    pick.onchange = () => changeInputs(() => { input[key] = pick.value; });
+    const gate = el('input', { type: 'checkbox', checked: !!input.gate, ariaLabel: `Input ${n} noise gate` });
+    gate.onchange = () => changeInputs(() => { input.gate = gate.checked; });
+    const row = el('div', { className: 'noise-row' }, el('span', { className: 'noise-name', textContent: `Input ${n}` }),
+      el('label', {}, 'Noise suppression ', pick), el('label', { className: 'gate-toggle' }, gate, ' Noise gate'));
+    if (input.gate) {
+      const db = input.threshold ?? -50;
+      const out = el('output', { value: `${db} dB` });
+      const slider = el('input', { type: 'range', min: GATE_MIN, max: 0, step: 1, value: db, ariaLabel: `Input ${n} gate threshold`, title: 'Below this level friends hear silence' });
+      slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = `${slider.value} dB`; saveInputs(); };
+      const bar = el('div', { className: 'gate-level' }, el('i'), slider); // the level under the slider; its thumb marks the threshold
+      if (rtc.mixParts[i]?.level) gates.push({ el: bar, analyser: rtc.mixParts[i].level, slider });
+      row.append(el('div', { className: 'gate' }, bar, out));
+    }
+    return row;
+  }).filter(Boolean);
+  const note = rtc.noiseError ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
+    : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
+  $('noise').replaceChildren(...rows, el('p', { className: 'hint', textContent: note }));
+  drawGates();
+}
+
+const gateBuf = new Float32Array(512);
+let gateFrame = 0;
+function drawGates() {
+  cancelAnimationFrame(gateFrame);
+  if (!$('mixer').open || !gates.length) return;
+  for (const g of gates) {
+    g.analyser.getFloatTimeDomainData(gateBuf);
+    let sum = 0;
+    for (const v of gateBuf) sum += v * v;
+    const db = 10 * Math.log10(sum / gateBuf.length || 1e-12); // RMS, as the gate measures
+    g.el.style.setProperty('--level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)).toFixed(3));
+    g.el.classList.toggle('open', db > +g.slider.value);
+  }
+  gateFrame = requestAnimationFrame(drawGates);
+}
 
 // ---------- remote media ----------
 rtc.onRemoteStream = (peerId, stream) => {

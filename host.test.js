@@ -6,6 +6,7 @@ const path = require('path');
 const WebSocket = require('ws');
 const { startHost } = require('./host');
 const { mungeOpus } = require('./renderer/sdp');
+const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 
 const PORT = 17777;
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
@@ -116,6 +117,60 @@ test('the host is the admin: kick, admin, channels (kept with the chat); a non-a
   const c = client();
   await c.join('carol', 'pw');
   assert.deepEqual((await c.next('welcome')).channels, ['random', 'games']);
+  c.ws.close();
+  await host.close();
+});
+
+test('voice channels: join one (older apps: the first), add/delete (admins), kept in chat.json next to an old-format history', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  fs.writeFileSync(df, JSON.stringify({ general: [{ text: 'old', name: 'x', ts: 1 }] })); // a file from before voice channels
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('host', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual([wa.channels, wa.voiceChannels, wa.history.general[0].text], [['general'], ['lounge'], 'old']);
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  const said = async (c, re) => { let t; do t = (await c.next('notice')).text; while (!re.test(t)); return t; }; // skips other notices
+  const voiceOf = async (id) => { let r; do r = (await a.next('members')).members; while (!r.find((m) => m.id === id)); return r.find((m) => m.id === id).voice; };
+  await voiceOf(wb.id);
+  b.send({ t: 'voice', joined: true }); // an older app: the first channel
+  assert.equal(await voiceOf(wb.id), 'lounge');
+  b.send({ t: 'voice', joined: true, channel: 'nope' }); // not a channel: ignored (no roster), so the next one shows
+  b.send({ t: 'voice', joined: false });
+  assert.equal(await voiceOf(wb.id), false);
+  a.send({ t: 'admin', do: 'newvoice', name: 'Movie Night' });
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge', 'movie-night']);
+  await said(b, /host added 🔊 movie-night/);
+  b.send({ t: 'voice', joined: true, channel: 'movie-night' });
+  assert.equal(await voiceOf(wb.id), 'movie-night');
+  a.send({ t: 'admin', do: 'newvoice', name: 'movie-night' });
+  await said(a, /^🔊 movie-night already exists\.$/);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'movie-night' }); // bob is in it: out of voice
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge']);
+  assert.equal(await voiceOf(wb.id), false);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
+  await said(a, /^A room needs at least one voice channel\.$/);
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both are on this machine, so both start as admins
+  await said(b, /no longer an admin/);
+  b.send({ t: 'admin', do: 'newvoice', name: 'mine' });
+  await said(b, /^Only room admins can do that\.$/);
+  for (let i = 0; i < 9; i++) a.send({ t: 'admin', do: 'newvoice', name: `v${i}` });
+  let n;
+  do n = (await a.next('voiceChannels')).voiceChannels.length; while (n < 10);
+  a.send({ t: 'admin', do: 'newvoice', name: 'one-more' });
+  await said(a, /^A room can have 10 voice channels\.$/);
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual([wc.channels, wc.voiceChannels.length], [['general'], 10]); // "!voice" is no text channel
   c.ws.close();
   await host.close();
 });
@@ -236,6 +291,156 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });
 
+test('message ids, reactions, replies, edits, deletes and pins; kept across a restart', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  // an old message without an id: nothing can be done to it
+  fs.writeFileSync(df, JSON.stringify({ general: [{ channel: 'general', from: 7, name: 'old', text: 'before ids', ts: 1 }], random: [] }));
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.ok(wa.id > 7, 'member ids start after the stored ones, so nobody owns an older visit\'s messages');
+  const b = client();
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const update = async () => (await Promise.all([a.next('update'), b.next('update')]))[0].msg; // both see each change
+
+  a.send({ t: 'chat', channel: 'general', text: 'one' });
+  const one = (await b.next('chat')).msg;
+  await a.next('chat');
+  assert.equal(one.id, 1);
+  b.send({ t: 'chat', channel: 'general', text: 'reply', reply: { id: one.id, name: 'alice', text: 'x'.repeat(500) } });
+  const reply = (await a.next('chat')).msg;
+  assert.deepEqual([reply.id, reply.reply.id, reply.reply.text.length], [2, 1, 100]);
+  b.send({ t: 'chat', channel: 'general', text: 'junk reply', reply: { id: 'x' } });
+  assert.equal((await a.next('chat')).msg.reply, undefined);
+
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' });
+  assert.deepEqual((await update()).reactions, { '👍': ['bob'] });
+  a.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' });
+  assert.deepEqual((await update()).reactions, { '👍': ['bob', 'alice'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' }); // again: takes it back
+  assert.deepEqual((await update()).reactions, { '👍': ['alice'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '💩' });
+  assert.equal((await b.next('notice')).text, 'Unknown reaction.');
+
+  b.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack' });
+  assert.match((await b.next('notice')).text, /only edit your own/);
+  a.send({ t: 'edit', channel: 'general', id: one.id, text: 'one!' });
+  assert.deepEqual([(await update())].map((m) => [m.text, m.edited, m.reactions['👍']]), [['one!', true, ['alice']]]);
+  a.send({ t: 'edit', channel: 'general', id: 999, text: 'nope' });
+  assert.equal((await a.next('notice')).text, 'That message is gone.');
+  a.send({ t: 'react', channel: 'general', id: undefined, emoji: '👍' }); // the old message has no id: ignored
+
+  b.send({ t: 'pin', channel: 'general', id: one.id, pinned: true });
+  assert.equal((await update()).pinned, true);
+  b.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await b.next('pins')).msgs.map((m) => m.text), ['one!']);
+
+  a.send({ t: 'delete', channel: 'general', id: reply.id }); // bob's, and alice is admin here (loopback)
+  assert.deepEqual(await update(), { id: reply.id, channel: 'general', deleted: true });
+  a.send({ t: 'react', channel: 'general', id: reply.id, emoji: '👍' });
+  assert.equal((await a.next('notice')).text, 'That message is gone.');
+  a.ws.close(); b.ws.close();
+  await host.close();
+
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual(wc.history.general.map((m) => [m.id, m.text, !!m.pinned]), [[undefined, 'before ids', false], [1, 'one!', true], [3, 'junk reply', false]]);
+  c.send({ t: 'chat', channel: 'general', text: 'after restart' });
+  assert.equal((await c.next('chat')).msg.id, 4); // ids carry on, the deleted one's included
+  c.send({ t: 'edit', channel: 'general', id: 1, text: 'mine now?' }); // an earlier visit's message
+  assert.match((await c.next('notice')).text, /only edit your own/);
+  c.ws.close();
+  await host.close();
+});
+
+test('a pinned message outlives the history trim; an unpinned one does not', async () => {
+  const { KEEP } = require('./rules');
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (const text of ['pinned', 'unpinned']) a.send({ t: 'chat', channel: 'general', text });
+  const [p, u] = [(await a.next('chat')).msg, (await a.next('chat')).msg];
+  a.send({ t: 'pin', channel: 'general', id: p.id, pinned: true });
+  a.send({ t: 'pin', channel: 'general', id: u.id, pinned: true });
+  a.send({ t: 'pin', channel: 'general', id: u.id, pinned: false });
+  for (let i = 0; i < 3; i++) await a.next('update');
+  for (let i = 0; i < KEEP; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
+  for (let i = 0; i < KEEP; i++) await a.next('chat');
+  a.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await a.next('pins')).msgs.map((m) => m.text), ['pinned']);
+  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general;
+  assert.deepEqual([stored.length, stored[0].text, stored[1].text], [KEEP + 1, 'pinned', 'm0']);
+  a.ws.close();
+  await host.close();
+});
+
+test('pins are capped per channel; unpinning always works', () => {
+  const { messageChange } = require('./rules');
+  const m = { id: 1, channel: 'general', from: 2, name: 'a', text: 'hi' };
+  const pin = (pinned, n, msg = m) => messageChange(msg, { t: 'pin', channel: 'general', id: 1, pinned }, { id: 3 }, () => n);
+  assert.equal(pin(true, 49).entry.pinned, true);
+  assert.match(pin(true, 50).error, /50 pinned/);
+  assert.equal(pin(false, 50).entry.pinned, false);
+});
+
+test('noise gate worklet: shut when quiet, opens at once, holds through gaps, then fades out', () => {
+  let Proc;
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/noise-gate.js'), 'utf8'), {
+    AudioWorkletProcessor: class { constructor() { this.port = {}; } },
+    registerProcessor: (_name, cls) => { Proc = cls; },
+    sampleRate: 48000, Float32Array,
+  });
+  const p = new Proc();
+  const block = (amp) => { const out = [new Float32Array(128)]; p.process([[new Float32Array(128).fill(amp)]], [out], { threshold: [-30] }); return out[0]; };
+  assert.equal(block(0.01).at(-1), 0); // -40 dB: shut
+  assert.equal(block(0.1).at(-1), Math.fround(0.1)); // -20 dB: open, fully within one block (2 ms attack)
+  assert.equal(block(0.025).at(-1), Math.fround(0.025)); // -32 dB: under the line but within 6 dB of it, stays open
+  for (let i = 0; i < 90; i++) block(0); // ~240 ms of silence: still held
+  assert.equal(block(0.001).at(-1), Math.fround(0.001));
+  for (let i = 0; i < 10; i++) block(0.001);
+  const fading = block(0.001).at(-1);
+  assert.ok(fading > 0 && fading < Math.fround(0.001), 'fades, no click');
+  for (let i = 0; i < 40; i++) block(0.001);
+  assert.equal(block(0.001).at(-1), 0); // shut after the 80 ms release
+  p.port.onmessage({ data: 'destroy' });
+  assert.equal(p.process([[new Float32Array(128)]], [[new Float32Array(128)]], { threshold: [-30] }), false);
+});
+
+test('noise settings pick the chain: lone input direct unless Strong or the gate; music mode has its own choice', () => {
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const mic = {};
+  const ns = () => rtc.micConstraints(mic).audio.noiseSuppression;
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]); // as before
+  rtc.stereo = true;
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'off', gate: false }, false, false]);
+  mic.ns = 'strong'; // picked in voice mode only
+  assert.equal(rtc.processed(mic), false);
+  rtc.stereo = false;
+  assert.deepEqual([rtc.processed(mic), ns()], [true, false]); // RNNoise instead of the browser's, not both
+  Object.assign(mic, { ns: 'off', gate: true });
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'off', gate: true }, true, false]);
+  assert.equal(rtc.processed({ app: 'Music.exe', gate: true, ns: 'strong' }), false); // apps are never processed
+  rtc.noiseError = 'no AudioWorklet'; // failed to load: Strong becomes Standard, the gate is skipped, the mic still works
+  Object.assign(mic, { ns: 'strong' });
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]);
+});
+
+test('vendored noise suppressor files are the installed package\'s', () => {
+  const dist = path.join(__dirname, 'node_modules/@sapphi-red/web-noise-suppressor/dist');
+  const read = (f) => fs.readFileSync(f).toString('latin1').replace(/\r\n/g, '\n'); // git may check text out with CRLF
+  assert.equal(read(path.join(__dirname, 'renderer/vendor/noise/rnnoise.js')), read(path.join(dist, 'rnnoise/workletProcessor.js')));
+  assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
+});
+
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
@@ -311,4 +516,193 @@ test('rename: trimmed, unique (case aside), rate limited; the roster and a notic
   assert.match(await noticeLike(a, /Wait/), /Wait a few seconds/);
   a.ws.close(); b.ws.close();
   await host.close();
+});
+test('profileOf keeps known name colors and fonts and plain, capped text; drops the rest', () => {
+  assert.equal(profileOf('teal'), undefined);
+  assert.equal(profileOf(null), undefined);
+  assert.equal(profileOf([]), undefined);
+  assert.deepEqual(profileOf({}), {});
+  assert.deepEqual(profileOf({ color: 'teal', font: 'mono', about: '  hi\nthere\u202e!  ', pronouns: 'x', css: 'red' }), { color: 'teal', font: 'mono', about: 'hi there !' });
+  assert.deepEqual(profileOf({ color: '#f00', font: 'Comic Sans; color: red', about: 5 }), {});
+  assert.deepEqual(profileOf({ color: 'constructor', font: '__proto__', about: '\u0000\u0007' }), {});
+  assert.equal(profileOf({ about: '🎸'.repeat(300) }).about, '🎸'.repeat(190)); // by characters: no broken emoji
+});
+
+test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark theme (4.5:1)", () => {
+  const app = fs.readFileSync(path.join(__dirname, 'renderer/app.js'), 'utf8');
+  const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
+  const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
+  assert.deepEqual(Object.keys(colors), NAME_COLORS);
+  assert.deepEqual(Object.keys(fonts), NAME_FONTS);
+  const lum = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  for (const [name, hex] of Object.entries(colors)) for (const bg of ['#313338', '#2b2d31']) {
+    assert.ok((lum(hex) + 0.05) / (lum(bg) + 0.05) >= 4.5, `${name} on ${bg}`);
+  }
+});
+
+test('profiles go to the room and later joiners, and leave with their owner; junk is ignored', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.profiles, {});
+  a.send({ t: 'profile', profile: 'teal' });
+  a.send({ t: 'profile', profile: { color: 'teal', font: 'nope', about: ' bass ', x: 1 } });
+  assert.deepEqual(await a.next('profile'), { t: 'profile', id: wa.id, profile: { color: 'teal', about: 'bass' } });
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.deepEqual(wb.profiles, { [wa.id]: { color: 'teal', about: 'bass' } });
+  a.ws.close();
+  await b.next('members');
+  const c = client();
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).profiles, {});
+  b.ws.close();
+  c.ws.close();
+  await host.close();
+});
+test('typing is relayed to the others (one per member per 2 s, known channels only); search finds chat in every channel', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const quiet = (c, t) => Promise.race([c.next(t).then(() => t), new Promise((r) => setTimeout(() => r('none'), 300))]);
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client();
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'typing', channel: 'general' });
+  assert.deepEqual(await b.next('typing'), { t: 'typing', id: wa.id, channel: 'general' });
+  a.send({ t: 'typing', channel: 'general' }); // too soon
+  a.send({ t: 'typing', channel: 'nope' });
+  assert.equal(await quiet(b, 'typing'), 'none');
+  assert.equal(await quiet(a, 'typing'), 'none'); // not back to the typer
+
+  for (const [channel, text] of [['general', 'Hello World'], ['random', 'hello again'], ['general', '100% sure'], ['general', 'bye']]) {
+    a.send({ t: 'chat', channel, text });
+    await a.next('chat');
+    await new Promise((r) => setTimeout(r, 5)); // distinct times, for the order
+  }
+  b.send({ t: 'search', q: ' HELLO ' });
+  const found = await b.next('search');
+  assert.equal(found.q, 'HELLO');
+  assert.deepEqual(found.results.map((r) => [r.channel, r.name, r.text]), [['random', 'alice', 'hello again'], ['general', 'alice', 'Hello World']]);
+  assert.ok(found.results.every((r) => r.ts > 0));
+  b.send({ t: 'search', q: '0%' });
+  assert.deepEqual((await b.next('search')).results.map((r) => r.text), ['100% sure']);
+  b.send({ t: 'search', q: 'x' }); // too short: no answer
+  assert.equal(await quiet(b, 'search'), 'none');
+  a.ws.close(); b.ws.close();
+  await host.close();
+});
+
+test('code highlighting: comments, strings, keywords, numbers, names per language; unknown languages stay plain', () => {
+  const Highlight = require('./renderer/highlight');
+  const marked = (code, lang) => Highlight.tokens(code, lang).filter(([cls]) => cls).map(([cls, text]) => `${cls}:${text}`);
+  const whole = (code, lang) => Highlight.tokens(code, lang).map(([, text]) => text).join('');
+  const js = 'const s = "a // not a comment"; // yes\nfoo(0x1F, `t`)';
+  assert.deepEqual(marked(js, 'javascript'), ['keyword:const', 'string:"a // not a comment"', 'comment:// yes', 'fn:foo', 'number:0x1F', 'string:`t`']);
+  assert.equal(whole(js, 'js'), js); // every character comes back, in order
+  assert.deepEqual(marked('def f(x):\n    """doc"""\n    return None  # c', 'py'), ['keyword:def', 'fn:f', 'string:"""doc"""', 'keyword:return', 'keyword:None', 'comment:# c']);
+  assert.deepEqual(marked('{"a": [1.5, true, "b"]}', 'json'), ['attr:"a"', 'number:1.5', 'keyword:true', 'string:"b"']);
+  assert.deepEqual(marked("select name from t where x = 'it''s' -- c", 'SQL'), ['keyword:select', 'keyword:from', 'keyword:where', "string:'it'", "string:'s'", 'comment:-- c']);
+  assert.deepEqual(marked('echo "$HOME" $PATH # c', 'bash'), ['keyword:echo', 'string:"$HOME"', 'attr:$PATH', 'comment:# c']);
+  assert.deepEqual(marked('Get-ChildItem $env:TEMP <# c #>', 'powershell'), ['fn:Get-ChildItem', 'attr:$env:TEMP', 'comment:<# c #>']);
+  assert.deepEqual(marked('fn main() { let v: Vec<u8> = vec![]; }', 'rs'), ['keyword:fn', 'fn:main', 'keyword:let', 'type:Vec', 'keyword:u8']);
+  assert.deepEqual(marked('<a href="x">hi</a><!-- c -->', 'html'), ['keyword:<a', 'attr:href', 'string:"x"', 'keyword:>', 'keyword:</a', 'keyword:>', 'comment:<!-- c -->']);
+  assert.deepEqual(marked('a { color: #fff; margin: 2px; } /* c */', 'css'), ['attr:color', 'number:#fff', 'attr:margin', 'number:2px', 'comment:/* c */']);
+  assert.deepEqual(marked('key: yes # c\n- item: 2', 'yml'), ['attr:key', 'keyword:yes', 'comment:# c', 'attr:item', 'number:2']);
+  assert.deepEqual(marked('local x = [[s]] -- c', 'lua'), ['keyword:local', 'string:[[s]]', 'comment:-- c']);
+  assert.deepEqual(marked('@@ -1 +1 @@\n-old\n+new\n same', 'diff'), ['meta:@@ -1 +1 @@', 'del:-old', 'add:+new']);
+  for (const lang of ['ts', 'c', 'cpp', 'c++', 'cs', 'java', 'go', 'kotlin', 'swift']) assert.deepEqual(marked('return x; // c', lang), ['keyword:return', 'comment:// c'], lang);
+  assert.deepEqual(Highlight.tokens('<b>x</b>', 'nope'), [[null, '<b>x</b>']]);
+  assert.deepEqual(Highlight.tokens('x', undefined), [[null, 'x']]);
+  // a hostile 4000-character message must not freeze everyone's app (a css number rule once took 16 s on this)
+  const start = Date.now();
+  for (const lang of ['css', 'html', 'js', 'py', 'yaml']) for (const s of ['1'.repeat(3999) + 'x', 'a'.repeat(3999) + '(', ' '.repeat(3990) + 'a: x']) Highlight.tokens(s, lang);
+  assert.ok(Date.now() - start < 1000, `${Date.now() - start} ms`);
+});
+
+// A MyInstants search page as the site writes it (trimmed): one good result, then ones the parser must drop.
+const INSTANTS = `<div class="instants result-page">
+<div class="instant"><button class="small-button" onclick="play('/media/sounds/bruh.mp3', 'loader-1', 'bruh')" type="button"></button>
+<a href="/en/instant/bruh/" class="instant-link link-secondary">  BRUH &amp; co&#39;s  </a></div>
+<div class="instant"><button onclick="play('https://evil.example/x.mp3', 'loader-2', 'x')"></button><a class="instant-link link-secondary">Elsewhere</a></div>
+<div class="instant"><button onclick="play('/media/sounds/../../x.mp3', 'loader-3', 'x')"></button><a class="instant-link link-secondary">Up</a></div>
+<div class="instant"><button onclick="play('/media/sounds/untitled.mp3', 'loader-4', 'x')"></button></div>
+<div class="instant"><a class="instant-link link-secondary">No button</a></div>
+</div>`;
+const BRUH = { name: "BRUH & co's", url: 'https://www.myinstants.com/media/sounds/bruh.mp3' };
+
+test('soundboard: search (a fake MyInstants), anyone edits the board (kept in chat.json), plays go to the same voice channel', async () => {
+  const { parseSounds, soundOf } = require('./rules');
+  assert.deepEqual(parseSounds(INSTANTS), [BRUH]);
+  assert.equal(soundOf({ ...BRUH, url: BRUH.url.replace('bruh', 'b'.repeat(201)) }), null); // every welcome carries the board
+  assert.equal(parseSounds(INSTANTS.repeat(50).replace(/bruh\.mp3/g, () => `s${Math.random()}.mp3`)).length, 36); // one page at most
+  const calls = [];
+  const fake = require('http').createServer((req, res) => { calls.push(`${req.url} ${/Mozilla/.test(req.headers['user-agent'])}`); res.end(INSTANTS); });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  process.env.MYINSTANTS = `http://127.0.0.1:${fake.address().port}`;
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  try {
+    const a = client();
+    await a.join('alice', 'pw');
+    assert.deepEqual((await a.next('welcome')).board, []);
+    a.send({ t: 'sounds', q: ' Bruh Moment ' });
+    assert.deepEqual(await a.next('sounds'), { t: 'sounds', q: 'bruh moment', results: [BRUH] });
+    assert.deepEqual(calls, ['/en/search/?name=bruh%20moment true']);
+    a.send({ t: 'sounds', q: '\ud800' }); // a lone surrogate (only a hand-made client sends one): answered, not a crash
+    assert.deepEqual((await a.next('sounds')).results, [BRUH]);
+
+    const b = client();
+    await b.join('bob', 'pw');
+    await b.next('welcome');
+    a.send({ t: 'board', do: 'add', name: 'x', url: 'https://evil.example/media/sounds/x.mp3' });
+    assert.equal((await a.next('notice')).text, "That isn't a MyInstants sound.");
+    a.send({ t: 'board', do: 'add', ...BRUH });
+    assert.deepEqual((await b.next('board')).sounds, [BRUH]);
+    const vine = { name: 'vine', url: 'https://www.myinstants.com/media/sounds/vine-boom.mp3' };
+    a.send({ t: 'board', do: 'add', ...vine });
+    assert.deepEqual((await b.next('board')).sounds, [BRUH, vine]);
+    b.send({ t: 'board', do: 'remove', ...BRUH }); // bob removes alice's sound: anyone may
+    const seen = [];
+    for (let i = 0; i < 3; i++) seen.push((await a.next('board')).sounds.map((s) => s.name));
+    assert.deepEqual(seen, [[BRUH.name], [BRUH.name, 'vine'], ['vine']]);
+
+    a.send({ t: 'sound', url: vine.url }); // not in voice: ignored
+    a.send({ t: 'voice', joined: true });
+    b.send({ t: 'voice', joined: true });
+    let roster;
+    do roster = (await a.next('members')).members; while (!roster.every((m) => m.voice));
+    a.send({ t: 'sound', url: BRUH.url }); // not on the board: ignored
+    a.send({ t: 'sound', url: vine.url });
+    const wa = (await b.next('sound'));
+    assert.deepEqual([wa.name, wa.url], [vine.name, vine.url]);
+    assert.equal((await a.next('sound')).url, vine.url); // the sender hears it too
+    a.send({ t: 'sound', url: vine.url });
+    assert.equal((await a.next('notice')).text, 'Wait a moment between sounds.');
+    a.ws.close(); b.ws.close();
+    await host.close();
+
+    // the board survives a restart; chat.json keeps its channels as before
+    const saved = JSON.parse(fs.readFileSync(df, 'utf8'));
+    assert.deepEqual(saved['!board'], [vine]);
+    host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+    await host.ready;
+    const c = client();
+    await c.join('carol', 'pw');
+    const wc = await c.next('welcome');
+    assert.deepEqual([wc.board, wc.channels], [[vine], ['general', 'random']]);
+    c.ws.close();
+  } finally {
+    await host.close();
+    fake.close();
+    delete process.env.MYINSTANTS;
+  }
 });

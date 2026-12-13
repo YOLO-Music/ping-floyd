@@ -3,7 +3,8 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, KEEP, SEND, PIC_KEEP, LIMITS, avatarOf, isChat, chatEntry, adminError, channelChange, nameFrom, renameError, dmEntry, limited } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
+const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -13,12 +14,16 @@ const requirePassword = (p) => {
   return String(p);
 };
 
+const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
+
 // host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
 function startHost({ port = 7777, host, password, dataFile }) {
   password = requirePassword(password);
   let history = Object.fromEntries(CHANNELS.map((c) => [c, []])); // its keys are the channels, in order
+  // The voice channels go in the same file under "!voice", a key no text channel can have (files from before have none).
+  let voiceChannels = VOICE_CHANNELS;
   try {
-    history = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+    ({ '!voice': voiceChannels = VOICE_CHANNELS, ...history } = JSON.parse(fs.readFileSync(dataFile, 'utf8')));
   } catch (e) {
     if (e.code !== 'ENOENT') {
       // unreadable (e.g. a crash mid-write): keep it aside instead of overwriting it with the next message
@@ -26,10 +31,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
       try { fs.renameSync(dataFile, `${dataFile}.bad`); } catch {}
     }
   }
+  let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
+  delete history[BOARD];
   const save = () => {
     // shortcut: rewrites the whole file per message, fine for a few friends; move to sqlite if it gets busy
     try {
-      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify(history));
+      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }) }));
       fs.renameSync(`${dataFile}.tmp`, dataFile); // all-or-nothing, so a crash never leaves a half-written file
     } catch (e) {
       console.error('chat save failed', e);
@@ -38,11 +45,15 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
   const wss = new WebSocketServer({ host, port, maxPayload: 256 * 1024 });
   const members = new Map(); // id -> { id, ws, name, voice, admin, ip }
-  let nextId = 1;
+  // ids after any in the chat: after a restart, a new member must not own (edit) an older visit's messages
+  const stored = Object.values(history).flat();
+  let nextId = 1 + Math.max(0, ...stored.map((m) => m.from ?? 0));
+  let nextMsg = 1 + Math.max(0, ...stored.map((m) => m.id ?? 0)); // message ids (deletes leave a tombstone: never reused)
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
   const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
+  const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
   const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin }));
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
@@ -51,6 +62,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
   const dmTimes = new Map(), renameTimes = new Map(); // ip -> recent times (LIMITS)
+  const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
 
   // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
   function admin(me, msg) {
@@ -78,6 +90,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       save();
       broadcast({ t: 'channels', channels: change.channels });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
+    }
+    if (msg.do === 'newvoice' || msg.do === 'deletevoice') {
+      const change = channelChange(voiceChannels, msg);
+      if (change.error) return notice(me.ws, change.error);
+      voiceChannels = change.channels;
+      save();
+      members.forEach((m) => { if (m.voice === change.name) m.voice = false; }); // their apps leave on voiceChannels
+      broadcast({ t: 'voiceChannels', voiceChannels });
+      if (msg.do === 'deletevoice') pushRoster();
+      return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
     }
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
   }
@@ -111,8 +133,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
         id = nextId++;
         members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
-          t: 'welcome', id, channels: Object.keys(history),
-          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.slice(-SEND)])), pics: pics(),
+          t: 'welcome', id, channels: Object.keys(history), voiceChannels,
+          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)])), pics: pics(), profiles: profiles(), board,
         });
         return pushRoster();
       }
@@ -120,17 +142,20 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const me = members.get(id);
       if (!me) return; // removed by an admin; its socket is closing
       if (isChat(msg, Object.keys(history))) {
-        const entry = chatEntry(msg, { id, name: me.name });
-        const h = history[msg.channel] = [...history[msg.channel], entry].slice(-KEEP);
+        const entry = { ...chatEntry(msg, { id, name: me.name }), id: nextMsg++ };
+        const h = history[msg.channel] = [...history[msg.channel], entry].filter((m, i, all) => i >= all.length - KEEP || m.pinned); // pins stay
         for (let i = h.length - 1, pics = 0; i >= 0; i--) if (h[i].image && ++pics > PIC_KEEP) { const { image, w, h: hh, ...rest } = h[i]; h[i] = rest; }
         save();
         broadcast({ t: 'chat', msg: entry });
       } else if (msg.t === 'voice') {
-        me.voice = !!msg.joined;
-        pushRoster();
+        const voice = voiceOf(msg, voiceChannels);
+        if (voice !== undefined) { me.voice = voice; pushRoster(); }
       } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {
         me.pic = msg.pic;
         broadcast({ t: 'avatar', id, pic: msg.pic });
+      } else if (msg.t === 'profile' && profileOf(msg.profile)) {
+        me.profile = profileOf(msg.profile);
+        broadcast({ t: 'profile', id, profile: me.profile });
       } else if (msg.t === 'signal' && members.has(msg.to)) {
         send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
       } else if (msg.t === 'admin') {
@@ -138,6 +163,39 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+      } else if (isTyping(msg, Object.keys(history))) {
+        if (Date.now() - (me.typedAt ?? 0) < TYPING_GAP) return;
+        me.typedAt = Date.now();
+        members.forEach((m) => m.id !== id && send(m.ws, { t: 'typing', id, channel: msg.channel }));
+      } else if (msg.t === 'search' && searchQuery(msg.q)) {
+        const q = searchQuery(msg.q).toLowerCase();
+        const found = Object.values(history).flat().filter((e) => !e.deleted && e.text?.toLowerCase().includes(q));
+        send(ws, { t: 'search', q: searchQuery(msg.q), results: found.sort((a, b) => b.ts - a.ts).slice(0, SEARCH_MAX).map(searchHit) });
+      } else if (isMessageChange(msg, Object.keys(history))) {
+        const h = history[msg.channel];
+        const i = h.findIndex((m) => m.id === msg.id);
+        const change = messageChange(h[i], msg, me, () => h.filter((m) => m.pinned).length);
+        if (change.error) return notice(ws, change.error);
+        h[i] = change.entry;
+        save();
+        broadcast({ t: 'update', msg: change.entry });
+      } else if (msg.t === 'pins' && Object.keys(history).includes(msg.channel)) {
+        send(ws, { t: 'pins', channel: msg.channel, msgs: history[msg.channel].filter((m) => m.pinned).map(({ image, w, h, ...m }) => m) }); // the list shows no pictures
+      } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
+        const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
+        searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake
+      } else if (msg.t === 'board') { // anyone may edit the board
+        const change = boardChange(board, msg);
+        if (change.error) return notice(ws, change.error);
+        board = change.board;
+        save();
+        broadcast({ t: 'board', sounds: board });
+      } else if (msg.t === 'sound') { // to the sender's voice channel, one per 2 s per address
+        const sound = me.voice && board.find((s) => s.url === msg.url);
+        if (!sound) return;
+        if (Date.now() - (soundAt.get(ip) ?? 0) < 2000) return notice(ws, 'Wait a moment between sounds.');
+        soundAt.set(ip, Date.now());
+        members.forEach((m) => m.voice === me.voice && send(m.ws, { t: 'sound', from: id, ...sound }));
       } else if (msg.t === 'dm') {
         const to = members.get(msg.to);
         if (!to) return notice(ws, "They aren't in the room anymore.");

@@ -197,6 +197,64 @@ test('ban keeps that address out until unban; not yourself or your own connectio
   a.ws.close(); housemate.ws.close(); back.ws.close();
 });
 
+test('message ids, reactions, replies, edits, deletes (own, or an admin), pins', async () => {
+  const a = client('msgs'); // the room's maker: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('msgs');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const chat = async () => (await Promise.all([a.next('chat'), b.next('chat')]))[0].msg;
+  const update = async () => (await Promise.all([a.next('update'), b.next('update')]))[0].msg; // both see each change
+
+  a.send({ t: 'chat', channel: 'general', text: 'one' });
+  const one = await chat();
+  b.send({ t: 'chat', channel: 'general', text: 'two', reply: { id: one.id, name: 'alice', text: 'x'.repeat(500) } });
+  const two = await chat();
+  assert.deepEqual([two.id - one.id, two.reply.id, two.reply.name, two.reply.text.length], [1, one.id, 'alice', 100]);
+
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '🔥' });
+  assert.deepEqual((await update()).reactions, { '🔥': ['bob'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '🔥' });
+  assert.deepEqual((await update()).reactions, {});
+  b.send({ t: 'react', channel: 'random', id: one.id, emoji: '🔥' }); // the wrong channel
+  assert.equal((await b.next('notice')).text, 'That message is gone.');
+
+  b.send({ t: 'edit', channel: 'general', id: one.id, text: 'mine' });
+  assert.match((await b.next('notice')).text, /only edit your own/);
+  b.send({ t: 'delete', channel: 'general', id: one.id });
+  assert.match((await b.next('notice')).text, /only delete your own/);
+  b.send({ t: 'edit', channel: 'general', id: two.id, text: 'two!' });
+  assert.deepEqual([await update()].map((m) => [m.text, m.edited, m.reply.id]), [['two!', true, one.id]]);
+
+  b.send({ t: 'pin', channel: 'general', id: one.id, pinned: true });
+  assert.equal((await update()).pinned, true);
+  a.send({ t: 'delete', channel: 'general', id: two.id }); // bob's: alice is an admin
+  assert.deepEqual(await update(), { id: two.id, channel: 'general', deleted: true });
+
+  // a later join gets the edits but not the deleted message; the pins come on request
+  const c = client('msgs');
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual(wc.history.general.map((m) => [m.id, m.text, !!m.pinned]), [[one.id, 'one', true]]);
+  c.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await c.next('pins')).msgs.map((m) => m.id), [one.id]);
+  a.send({ t: 'chat', channel: 'general', text: 'three' });
+  assert.equal((await chat()).id, two.id + 1); // the deleted id isn't reused
+  c.ws.close(); a.ws.close(); b.ws.close();
+});
+
+test('message changes are rate limited per address', async () => {
+  const a = client('slow');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  a.send({ t: 'chat', channel: 'general', text: 'hi' });
+  const { id } = (await a.next('chat')).msg;
+  for (let i = 0; i < 11; i++) a.send({ t: 'react', channel: 'general', id, emoji: '👍' });
+  assert.equal((await a.next('notice')).text, 'Slow down: too many changes at once.');
+  a.ws.close();
+});
+
 test('chat is rate limited per address', async () => {
   const a = client('flood');
   await a.join('alice', 'pw');
@@ -462,4 +520,190 @@ test('rename: trimmed, unique (case aside), rate limited per address; the roster
   c.send({ t: 'rename', name: 'Cee' });
   assert.match(await noticeLike(c, /Wait/), /Wait a few seconds/);
   a.ws.close(); b.ws.close(); c.ws.close();
+});
+
+test('profiles are checked, go to the room and later joiners, go when their owner leaves, one change per 2 s per address', async () => {
+  const a = client('profiles');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.profiles, {});
+  a.send({ t: 'profile', profile: 'teal' }); // not an object: ignored, and not counted against the rate
+  a.send({ t: 'profile', profile: { color: 'teal', font: 'comic', about: ' bass\u0000 ', pronouns: 'x' } });
+  const profile = { color: 'teal', about: 'bass' };
+  assert.deepEqual(await a.next('profile'), { t: 'profile', id: wa.id, profile });
+
+  const b = client('profiles');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.deepEqual(wb.profiles, { [wa.id]: profile });
+  b.send({ t: 'profile', profile: { color: 'gold' } }); // same address within 2 s, but bob's first: taken
+  assert.deepEqual(await a.next('profile'), { t: 'profile', id: wb.id, profile: { color: 'gold' } });
+  await b.next('profile');
+  a.send({ t: 'profile', profile: { color: 'red' } }); // within 2 s of the last: dropped
+  a.send({ t: 'chat', channel: 'general', text: 'after' });
+  await b.next('chat');
+  assert.equal(await Promise.race([b.next('profile'), sleep(300).then(() => 'none')]), 'none');
+
+  a.ws.close();
+  await b.next('members');
+  const c = client('profiles');
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).profiles, { [wb.id]: { color: 'gold' } }); // alice's went with her
+  b.ws.close();
+  c.ws.close();
+});
+
+test('typing is relayed to the others (one per member per 2 s, known channels only); search: every channel, newest first, escaped, rationed', async () => {
+  const quiet = (c, t) => Promise.race([c.next(t).then(() => t), sleep(300).then(() => 'none')]);
+  const a = client('finder', { ip: '203.0.113.50' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client('finder', { ip: '203.0.113.51' });
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'typing', channel: 'general' });
+  assert.deepEqual(await b.next('typing'), { t: 'typing', id: wa.id, channel: 'general' });
+  a.send({ t: 'typing', channel: 'general' }); // too soon
+  a.send({ t: 'typing', channel: 'nope' });
+  assert.equal(await quiet(b, 'typing'), 'none');
+  assert.equal(await quiet(a, 'typing'), 'none'); // not back to the typer
+
+  for (const [channel, text] of [['general', 'Hello World'], ['random', 'hello again'], ['general', '100% sure'], ['general', 'a_b'], ['general', 'axb']]) {
+    a.send({ t: 'chat', channel, text, image: 'data:image/jpeg;base64,/9j/' });
+    await a.next('chat');
+  }
+  b.send({ t: 'search', q: ' HELLO ' });
+  const found = await b.next('search');
+  assert.equal(found.q, 'HELLO');
+  assert.deepEqual(found.results.map((r) => [r.channel, r.name, r.text]), [['random', 'alice', 'hello again'], ['general', 'alice', 'Hello World']]);
+  assert.ok(found.results.every((r) => r.ts > 0 && !('image' in r)));
+  b.send({ t: 'search', q: '0%' }); // % and _ are text, not LIKE wildcards
+  assert.deepEqual((await b.next('search')).results.map((r) => r.text), ['100% sure']);
+  b.send({ t: 'search', q: 'a_b' });
+  assert.deepEqual((await b.next('search')).results.map((r) => r.text), ['a_b']);
+  const answers = [];
+  for (let i = 0; i < 8; i++) { b.send({ t: 'search', q: 'hello' }); answers.push(await b.next('search')); }
+  assert.match(answers.at(-1).error ?? '', /Slow down/); // 10 a minute per address
+  assert.ok(answers.slice(0, 7).every((m) => m.results));
+  b.send({ t: 'search', q: 'x' }); // too short: no answer (last: quiet() leaves a waiter)
+  assert.equal(await quiet(b, 'search'), 'none');
+  a.ws.close(); b.ws.close();
+});
+
+test('soundboard: MyInstants search through a fake (parsed, cached, rationed); anyone edits the board (rationed); plays reach the same voice channel only', async () => {
+  const http = require('node:http');
+  const calls = [];
+  const page = (title, file) => `<div class="instant"><button class="small-button" onclick="play('/media/sounds/${file}', 'loader-1', 'x')"></button>
+    <a href="/en/instant/x/" class="instant-link link-secondary">${title}</a></div>`;
+  const fake = http.createServer((req, res) => {
+    calls.push(`${req.url} ${/Mozilla/.test(req.headers['user-agent'])}`);
+    if (req.url.includes('nothing')) { res.statusCode = 404; return res.end('no results'); } // MyInstants' "no results"
+    res.end(req.url.startsWith('/en/index/') ? page('VINE BOOM', 'vine-boom.mp3')
+      : page('BRUH &amp; co', 'bruh.mp3') + page('Elsewhere', '../x.mp3') + `<div class="instant"><button onclick="play('https://evil.example/a.mp3', 'l', 'x')"></button><a class="instant-link">Evil</a></div>`);
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const dev = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { MYINSTANTS: `http://127.0.0.1:${fake.address().port}` },
+    experimental: { disableExperimentalWarning: true },
+  });
+  const vine = { name: 'VINE BOOM', url: 'https://www.myinstants.com/media/sounds/vine-boom.mp3' };
+  const bruh = { name: 'BRUH & co', url: 'https://www.myinstants.com/media/sounds/bruh.mp3' };
+  try {
+    const a = client('sb', { port: dev.port });
+    await a.join('alice', 'pw');
+    assert.deepEqual((await a.next('welcome')).board, []);
+    a.send({ t: 'sounds', q: '' });
+    assert.deepEqual(await a.next('sounds'), { t: 'sounds', q: '', results: [vine] }); // the top list
+    a.send({ t: 'sounds', q: ' Bruh ' });
+    assert.deepEqual(await a.next('sounds'), { t: 'sounds', q: 'bruh', results: [bruh] }); // only real sound paths, our URL
+    a.send({ t: 'sounds', q: 'bruh' }); // cached
+    await a.next('sounds');
+    a.send({ t: 'sounds', q: 'nothing' });
+    assert.deepEqual((await a.next('sounds')).results, []);
+    assert.deepEqual(calls, ['/en/index/us/ true', '/en/search/?name=bruh true', '/en/search/?name=nothing true']);
+    for (let i = 0; i < 10; i++) a.send({ t: 'sounds', q: `q${i}` });
+    const answers = [];
+    for (let i = 0; i < 10; i++) answers.push(await a.next('sounds'));
+    assert.ok(answers.some((m) => /Slow down/.test(m.error ?? '')), 'rationed per address');
+
+    const b = client('sb', { port: dev.port });
+    await b.join('bob', 'pw');
+    await b.next('welcome');
+    a.send({ t: 'board', do: 'add', ...vine });
+    assert.deepEqual((await b.next('board')).sounds, [vine]);
+    a.send({ t: 'board', do: 'add', name: 'evil', url: 'https://evil.example/media/sounds/a.mp3' });
+    assert.equal(await noticeLike(a, /MyInstants/), "That isn't a MyInstants sound.");
+    a.send({ t: 'board', do: 'add', ...vine });
+    assert.match(await noticeLike(a, /already/), /already on the board/);
+    b.send({ t: 'board', do: 'add', ...bruh });
+    assert.deepEqual((await b.next('board')).sounds, [vine, bruh]);
+    b.send({ t: 'board', do: 'remove', ...vine }); // bob removes alice's sound: anyone may
+    assert.deepEqual((await b.next('board')).sounds, [bruh]);
+    a.send({ t: 'board', do: 'add', ...vine }); // the 6th change in 10 s from one address
+    assert.match(await noticeLike(a, /Slow down/), /soundboard/);
+
+    const c = client('sb', { port: dev.port }); // in the room, not in voice
+    await c.join('carol', 'pw');
+    assert.deepEqual((await c.next('welcome')).board, [bruh]);
+    a.send({ t: 'voice', joined: true });
+    b.send({ t: 'voice', joined: true });
+    let roster;
+    do roster = (await c.next('members')).members; while (roster.filter((m) => m.voice).length < 2);
+    a.send({ t: 'sound', url: vine.url }); // not on the board (any more): ignored
+    a.send({ t: 'sound', url: bruh.url, name: 'ignored: the board has the name' });
+    const got = await b.next('sound');
+    assert.deepEqual(got, { t: 'sound', from: got.from, ...bruh });
+    assert.equal((await a.next('sound')).url, bruh.url); // the sender hears it too
+    a.send({ t: 'sound', url: bruh.url });
+    assert.equal(await noticeLike(a, /moment/), 'Wait a moment between sounds.');
+    c.send({ t: 'sound', url: bruh.url }); // not in voice: ignored
+    assert.equal(await Promise.race([c.next('sound'), sleep(500).then(() => null)]), null); // and carol hears nothing
+    a.ws.close(); b.ws.close(); c.ws.close();
+  } finally {
+    await dev.stop();
+    fake.close();
+  }
+});
+
+test('voice channels: join one (older apps: the first), admins add/delete (members move out), /busy counts every channel', async () => {
+  const busy = async () => (await (await fetch(`http://127.0.0.1:${worker.port}/busy`)).json()).inVoice;
+  const until = async (ok) => { for (let i = 0; i < 50; i++) { if (await ok()) return; await sleep(100); } assert.fail('timed out'); };
+  const before = await busy();
+  const a = client('vc');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.voiceChannels, ['lounge']);
+  const b = client('vc');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  const voiceOf = async (id, want) => { let r; do r = (await a.next('members')).members; while (r.find((m) => m.id === id)?.voice !== want); };
+
+  b.send({ t: 'admin', do: 'newvoice', name: 'mine' });
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  a.send({ t: 'admin', do: 'newvoice', name: 'Jam Room' });
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge', 'jam-room']);
+  a.send({ t: 'voice', joined: true }); // an older app: the first channel
+  await voiceOf(wa.id, 'lounge');
+  b.send({ t: 'voice', joined: true, channel: 'nope' }); // no such channel: ignored
+  b.send({ t: 'voice', joined: true, channel: 'jam-room' });
+  await voiceOf(wb.id, 'jam-room');
+  await until(async () => (await busy()) === before + 2); // both, in different channels
+
+  a.send({ t: 'admin', do: 'deletevoice', name: 'jam-room' });
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge']);
+  await voiceOf(wb.id, false);
+  await until(async () => (await busy()) === before + 1);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
+  assert.equal(await noticeLike(a, /at least one/), 'A room needs at least one voice channel.');
+  a.send({ t: 'admin', do: 'newvoice', name: 'late' });
+  await b.next('voiceChannels');
+
+  a.ws.close();
+  b.ws.close();
+  const c = client('vc');
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).voiceChannels, ['lounge', 'late']); // kept in storage
+  c.ws.close();
+  await until(async () => (await busy()) === before);
 });
