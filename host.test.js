@@ -312,4 +312,8 @@ test('code highlighting: comments, strings, keywords, numbers, names per languag
   for (const lang of ['ts', 'c', 'cpp', 'c++', 'cs', 'java', 'go', 'kotlin', 'swift']) assert.deepEqual(marked('return x; // c', lang), ['keyword:return', 'comment:// c'], lang);
   assert.deepEqual(Highlight.tokens('<b>x</b>', 'nope'), [[null, '<b>x</b>']]);
   assert.deepEqual(Highlight.tokens('x', undefined), [[null, 'x']]);
+  // a hostile 4000-character message must not freeze everyone's app (a css number rule once took 16 s on this)
+  const start = Date.now();
+  for (const lang of ['css', 'html', 'js', 'py', 'yaml']) for (const s of ['1'.repeat(3999) + 'x', 'a'.repeat(3999) + '(', ' '.repeat(3990) + 'a: x']) Highlight.tokens(s, lang);
+  assert.ok(Date.now() - start < 1000, `${Date.now() - start} ms`);
 });

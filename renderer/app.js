@@ -693,7 +693,7 @@ function unreadBadge(b, c) { // called by renderChannels
 }
 function paintUnread() {
   const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
-  document.title = n ? `(${n}) Ping Floyd` : 'Ping Floyd';
+  document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
   document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0); // phones
 }
 function noteChat(m) { // every chat message that arrives
@@ -711,7 +711,9 @@ function notify(m) {
   if (!('Notification' in window) || Notification.permission !== 'granted' || m.from === state.me) return;
   if (!document.hidden && document.hasFocus()) return;
   if (localStorage.notify !== 'all' && !mentionsMe(m)) return;
-  const n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` });
+  let n;
+  try { n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` }); }
+  catch { return; } // Android Chrome throws: it shows notifications only from a service worker
   n.onclick = () => { window.focus(); openChannel(m.channel, m.ts); n.close(); };
 }
 function askToNotify() {

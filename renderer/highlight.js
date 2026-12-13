@@ -21,8 +21,8 @@ const Highlight = (() => {
     py: { c: HASH, s: String.raw`"""[\s\S]*?"""|'''[\s\S]*?'''|[rbf]?${DQ}|[rbf]?${SQ}`, x: [['attr', String.raw`@[\w.]+`]],
       k: 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return self True try while with yield print', code: true },
     json: { s: DQ, x: [['attr', String.raw`${DQ}(?=\s*:)`]], k: 'true false null' },
-    html: { c: String.raw`<!--[\s\S]*?-->`, s: `${DQ}|${SQ}`, x: [['keyword', String.raw`<\/?[\w:-]+|\/?>`], ['attr', String.raw`[\w:-]+(?==)`]], n: false },
-    css: { c: BLOCK, x: [['keyword', String.raw`@[\w-]+|!important`], ['attr', String.raw`[\w-]+(?=\s*:[^:])`], ['number', String.raw`#[\dA-Fa-f]{3,8}\b|-?\d*\.?\d+(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b`]] },
+    html: { c: String.raw`<!--[\s\S]*?-->`, s: `${DQ}|${SQ}`, x: [['keyword', String.raw`<\/?[\w:-]+|\/?>`], ['attr', String.raw`(?<![\w:-])[\w:-]+(?==)`]], n: false },
+    css: { c: BLOCK, x: [['keyword', String.raw`@[\w-]+|!important`], ['attr', String.raw`(?<![\w-])[\w-]+(?=\s*:[^:])`], ['number', String.raw`#[\dA-Fa-f]{3,8}\b|(?<![\w.])-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b`]] },
     sh: { c: String.raw`(?<![\w$])#[^\n]*`, x: [['attr', String.raw`\$\{[^}\n]*\}|\$\w+|\$[@#?*!$-]`]], k: 'if then else elif fi for while until do done case esac function in return export local echo exit source cd set unset read shift sudo' },
     ps: { c: String.raw`<#[\s\S]*?#>|#[^\n]*`, x: [['attr', String.raw`\$[\w:]+`], ['fn', String.raw`\b[a-z]+-[a-z]\w*`]], f: 'i',
       k: 'function param if else elseif foreach for while do switch return try catch finally throw begin process end in' },
@@ -80,7 +80,7 @@ const Highlight = (() => {
     return f;
   }
 
-  return { tokens, highlight, known: (lang) => !!grammar(lang) };
+  return { tokens, highlight };
 })();
 
 if (typeof module !== 'undefined') module.exports = Highlight;
