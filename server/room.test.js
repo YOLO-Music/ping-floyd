@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { unstable_dev } = require('wrangler');
-const WS = require('../node_modules/ws'); // the built-in WebSocket can't set headers
+const WS = require('ws'); // the built-in WebSocket can't set headers
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // the next notice matching re (others, e.g. "alice added #x", are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
