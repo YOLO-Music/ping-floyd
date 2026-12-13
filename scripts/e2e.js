@@ -196,7 +196,7 @@ if (require.main !== module) return;
     check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
     await A(`$('camera-btn').click()`);
     await sleep(1500);
-    check('stop camera: back to her initial, and the grid hides (no cameras)', await B(`return !$('call-grid').querySelector('.has-video') && $('call-grid').hidden`));
+    check('stop camera: back to her initial; the grid stays while in voice, like Discord', await B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`));
 
     await B(`$('leave-btn').click()`);
     await sleep(800);
