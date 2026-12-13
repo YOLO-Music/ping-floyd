@@ -2942,8 +2942,28 @@ const FREE_EFFECTS = [ // official download pages, for the empty rack
   ['Valhalla Supermassive', 'https://valhalladsp.com/shop/reverb/valhalla-supermassive/'],
   ['Kilohearts Essentials', 'https://kilohearts.com/products/kilohearts_essentials'],
 ];
-const freeEffects = () => el('details', { className: 'free-fx' }, el('summary', { textContent: 'Get free effects' }),
+// Install free effects: main.js downloads its own pinned list (fx-install.js) into the per-user VST3 folder, then a rescan
+const FX_INSTALLS = DRIVER === 'CoreAudio' ? 'BYOD (amps and pedals), ChowTapeModel, Dragonfly Reverb and Surge XT Effects'
+  : 'Dragonfly Reverb and Surge XT Effects';
+const fxGet = { busy: false, text: '' }; // its progress or result, on every free-effects box
+const freeEffects = () => el('details', { className: 'free-fx', open: fxGet.busy || !!fxGet.text }, el('summary', { textContent: 'Get free effects' }),
+  el('p', {}, el('button', { type: 'button', className: 'file-btn', textContent: 'Install free effects', disabled: fxGet.busy, onclick: installFx }),
+    ` ${FX_INSTALLS} (chorus, phaser, flanger, delay, reverb…), from their makers, for you only.`),
+  el('p', { className: 'fx-status', role: 'status', textContent: fxGet.text }), el('p', { textContent: 'More from their sites:' }),
   el('ul', {}, ...FREE_EFFECTS.map(([name, href]) => el('li', {}, el('a', { href, target: '_blank', textContent: name })))));
+async function installFx() {
+  const show = (text) => { fxGet.text = text; document.querySelectorAll('.fx-status').forEach((s) => { s.textContent = text; }); };
+  fxGet.busy = true;
+  document.querySelectorAll('.free-fx button').forEach((b) => { b.disabled = true; });
+  try {
+    const r = await window.pingFloyd.native.installFx(show);
+    show([r.installed.length && `Installed ${r.installed.join(', ')}: pick one with +.`, r.skipped.length && `Already there: ${r.skipped.join(', ')}.`,
+      ...r.failed.map((f) => `Couldn't install ${f}.`)].filter(Boolean).join(' '));
+    if (r.installed.length) await loadFx(true); // the rescan, so + lists them
+  } catch (e) { show(e.message); }
+  fxGet.busy = false;
+  renderMixer();
+}
 const fx = { input: null, side: 'pre', replace: null, list: null }; // the effects dialog: for which strip, side and insert; list: the scanned effects
 
 async function rackDo(input, cmd, args) {

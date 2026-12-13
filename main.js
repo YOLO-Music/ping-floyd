@@ -8,6 +8,7 @@ const { driveUpload } = require('./drive-upload');
 const { execFile, spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
+const fxInstall = require('./fx-install');
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -114,6 +115,12 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('jam-file', (_e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}));
+  // Install free effects (fx-install.js: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page
+  let fxBusy = null;
+  ipcMain.handle('fx-install', (e) => {
+    if (!NATIVE_EXE) throw new Error('The native guitar engine isn\'t in this build.');
+    return fxBusy ??= fxInstall.install({ progress: (text) => e.sender.send('fx-progress', text) }).finally(() => { fxBusy = null; });
+  });
 
   ipcMain.handle('update-state', () => update);
   // Restart now (silent install, then relaunch), or on mac open the new dmg. The URL is ours, never the page's.

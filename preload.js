@@ -20,6 +20,13 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   native: {
     available: () => ipcRenderer.invoke('native-available'),
     call: (cmd, args) => call('native-call', cmd, args),
+    // Install free effects (main's pinned list) into the per-user VST3 folder: progress(text) as it goes; resolves to
+    // { installed, skipped, failed }
+    installFx: (progress) => {
+      const listener = (_e, text) => progress(text);
+      ipcRenderer.on('fx-progress', listener);
+      return call('fx-install').finally(() => ipcRenderer.removeListener('fx-progress', listener));
+    },
     onEvent: (cb) => ipcRenderer.on('native-event', (_e, ev) => cb(ev)),
     onPcm: (cb) => {
       const listener = (_e, chunk) => cb(chunk);
