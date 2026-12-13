@@ -9,7 +9,8 @@
     "test": "node --test host.test.js",
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js",
-    "e2e:web": "node scripts/web-e2e.js"
+    "e2e:web": "node scripts/web-e2e.js",
+    "latency": "node scripts/latency.js"
   },
   "build": {
     "appId": "app.pingfloyd.desktop",

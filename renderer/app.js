@@ -1683,6 +1683,8 @@ function showPerson() {
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   const ms = state.latency.get(m.id);
   $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
+  // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter
+  $('person-tip').hidden = !(ms > 50);
   drawGraph();
   if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);
   $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;
