@@ -29,8 +29,10 @@ function client() {
   };
   const opened = new Promise((res) => ws.once('open', res));
   const join = async (name, password) => { await opened; ws.send(JSON.stringify({ t: 'join', name, password })); };
-  return { ws, next, join, send: (m) => ws.send(JSON.stringify(m)) };
+  return { ws, next, join, inbox, send: (m) => ws.send(JSON.stringify(m)) };
 }
+// the next notice matching re (others are skipped)
+const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
 
 test('join, password, signaling relay, chat history', async () => {
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
@@ -460,6 +462,61 @@ test('profile pictures go to the room and later joiners; null removes one; junk 
   await host.close();
 });
 
+test('direct messages reach only the two of them, are never stored; strangers and floods are refused', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const [a, b, c] = [client(), client(), client()];
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  await c.join('carol', 'pw');
+  await c.next('welcome');
+  a.send({ t: 'dm', to: wb.id, text: '  psst  ' });
+  const got = await b.next('dm');
+  assert.deepEqual(await a.next('dm'), got); // the sender gets the accepted copy
+  assert.deepEqual([got.msg.from, got.msg.to, got.msg.name, got.msg.text], [wa.id, wb.id, 'alice', 'psst']);
+  a.send({ t: 'dm', to: wa.id, text: 'to myself' }); // ignored
+  a.send({ t: 'dm', to: 999, text: 'hello?' });
+  assert.match((await a.next('notice')).text, /aren't in the room/);
+  a.send({ t: 'chat', channel: 'general', text: 'public' });
+  await c.next('chat');
+  assert.ok(!c.inbox.some((m) => m.t === 'dm'), 'carol saw no DM');
+  assert.ok(!a.inbox.some((m) => m.t === 'dm'), 'no DM to yourself');
+  const d = client();
+  await d.join('dave', 'pw');
+  assert.doesNotMatch(JSON.stringify(await d.next('welcome')), /psst/);
+  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
+  for (let i = 0; i < 10; i++) a.send({ t: 'dm', to: wb.id, text: `m${i}` });
+  assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many messages at once.');
+  [a, b, c, d].forEach((x) => x.ws.close());
+  await host.close();
+});
+
+test('rename: trimmed, unique (case aside), rate limited; the roster and a notice tell everyone', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'rename', name: '   ' });
+  assert.match(await noticeLike(a, /character/), /at least one character/);
+  a.send({ t: 'rename', name: 'BOB' });
+  assert.match(await noticeLike(a, /already/), /Someone here is already called BOB/);
+  a.send({ t: 'rename', name: ` Alicia ${'x'.repeat(40)}` });
+  const name = `Alicia ${'x'.repeat(25)}`; // cut to 32
+  let roster;
+  do roster = (await b.next('members')).members; while (roster[0].name === 'alice');
+  assert.deepEqual(roster.map((m) => m.name), [name, 'bob']);
+  assert.equal(await noticeLike(b, /is now/), `alice is now ${name}.`);
+  a.send({ t: 'rename', name: 'Al' });
+  assert.match(await noticeLike(a, /Wait/), /Wait a few seconds/);
+  a.ws.close(); b.ws.close();
+  await host.close();
+});
 test('profileOf keeps known name colors and fonts and plain, capped text; drops the rest', () => {
   assert.equal(profileOf('teal'), undefined);
   assert.equal(profileOf(null), undefined);

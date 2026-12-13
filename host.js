@@ -3,7 +3,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
@@ -61,6 +61,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
+  const dmTimes = new Map(), renameTimes = new Map(); // ip -> recent times (LIMITS)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
 
   // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
@@ -130,7 +131,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         }
         fails.delete(ip);
         id = nextId++;
-        members.set(id, { id, ws, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin: LOOPBACK.includes(ip), ip });
+        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
           t: 'welcome', id, channels: Object.keys(history), voiceChannels,
           history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)])), pics: pics(), profiles: profiles(), board,
@@ -195,6 +196,21 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (Date.now() - (soundAt.get(ip) ?? 0) < 2000) return notice(ws, 'Wait a moment between sounds.');
         soundAt.set(ip, Date.now());
         members.forEach((m) => m.voice === me.voice && send(m.ws, { t: 'sound', from: id, ...sound }));
+      } else if (msg.t === 'dm') {
+        const to = members.get(msg.to);
+        if (!to) return notice(ws, "They aren't in the room anymore.");
+        const entry = dmEntry(msg, me, to);
+        const error = entry && limited(dmTimes, ip, LIMITS.message);
+        if (error) return notice(ws, error);
+        if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry })); // never stored
+      } else if (msg.t === 'rename') {
+        const name = nameFrom(msg.name);
+        const error = renameError(me, name, [...members.values()]) ?? limited(renameTimes, ip, LIMITS.rename);
+        if (error) return notice(ws, error);
+        const old = me.name;
+        me.name = name;
+        pushRoster();
+        broadcast({ t: 'notice', text: `${old} is now ${name}.` });
       }
     });
     ws.on('close', () => {

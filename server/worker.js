@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
@@ -143,12 +143,9 @@ export class Room extends DurableObject {
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
 
     if (isChat(msg, await this.channels())) {
-      // 10 messages in 2 s per address: friends never hit it; a script would use up the free plan's daily writes
-      const now = Date.now();
-      this.chatTimes ??= new Map();
-      const times = (this.chatTimes.get(me.ip) ?? []).filter((t) => now - t < 2000);
-      if (times.length >= 10) return this.send(ws, { t: 'notice', text: 'Slow down: too many messages at once.' });
-      this.chatTimes.set(me.ip, [...times, now]);
+      // per address: friends never hit it; a script would use up the free plan's daily writes
+      const error = limited(this.chatTimes ??= new Map(), me.ip, LIMITS.message);
+      if (error) return this.send(ws, { t: 'notice', text: error });
       // the row's n is the message's id, stored in it too (deletes leave a tombstone row, so the newest n is never reused)
       const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
       const entry = { ...chatEntry(msg, me), id: n };
@@ -210,6 +207,20 @@ export class Room extends DurableObject {
       await this.editBoard(ws, me, msg);
     } else if (msg.t === 'sound') {
       await this.playSound(ws, me, msg);
+    } else if (msg.t === 'dm') {
+      const to = this.members().find((m) => m.id === msg.to);
+      if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore." });
+      const entry = dmEntry(msg, me, to);
+      const error = entry && limited(this.dmTimes ??= new Map(), me.ip, LIMITS.message);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
+    } else if (msg.t === 'rename') {
+      const name = nameFrom(msg.name);
+      const error = renameError(me, name, this.members()) ?? limited(this.renameTimes ??= new Map(), me.ip, LIMITS.rename);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      ws.serializeAttachment({ ...me, name });
+      this.pushRoster();
+      this.members().forEach((m) => this.send(m.ws, { t: 'notice', text: `${me.name} is now ${name}.` }));
     }
   }
 
@@ -331,7 +342,7 @@ export class Room extends DurableObject {
     // an admin's app keeps its key per room (localStorage) and sends it with every join
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
     const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
-    ws.serializeAttachment({ ...me, id, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin, keyHash: admin ? keyHash : null });
+    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = Object.fromEntries(channels.map((c) => [c, this.sql(

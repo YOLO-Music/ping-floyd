@@ -19,7 +19,8 @@ const check = (name, ok, detail = '') => {
 function launch(port, extraArgs = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-'));
   const proc = spawn(electron, [ROOT, `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
-    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio', ...extraArgs], { stdio: 'ignore' });
+    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio',
+    '--disable-backgrounding-occluded-windows', ...extraArgs], { stdio: 'ignore' });
   proc.dir = dir;
   return proc;
 }
@@ -123,7 +124,7 @@ if (require.main !== module) return;
     const fmt = await B(`const li = [...$('messages').children].at(-1); const p = li.querySelector('p');
       return { bold: p.querySelector('b')?.textContent, link: p.querySelector('a')?.target, links: [...p.querySelectorAll('a')].map((a) => a.href).join(), code: p.querySelector('code')?.textContent, chip: p.querySelector('.mention.me')?.textContent,
         mentioned: li.classList.contains('mentioned'), badge: document.querySelector('#channels .unread .badge')?.textContent, title: document.title, typing: $('typing').textContent }`);
-    const read = await B(`document.querySelector('#channels .channel').click(); return { title: document.title, unread: !!document.querySelector('#channels .unread') }`);
+    const read = await B(`document.querySelector('#channels .channel').click(); return { title: document.title, unread: !!document.querySelector('#channels .unread'), vis: document.visibilityState }`);
     check('typing shown; bold, link (new window), code, @mention chip; unread badge and title until the channel is opened',
       typed === 'alice is typing…' && fmt.bold === 'hey' && fmt.link === '_blank' && fmt.links === 'https://example.com/x,http://example.org/y' && fmt.code === 'code' && fmt.chip === '@Bob' && fmt.mentioned
         && fmt.badge === '1' && fmt.title === '(1) Your hosted room · Ping Floyd' && !fmt.typing && read.title === 'Your hosted room · Ping Floyd' && !read.unread, JSON.stringify({ typed, fmt, read }));

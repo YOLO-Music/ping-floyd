@@ -470,6 +470,24 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-foot select { width: auto; flex: 1; max-width: 340px; }
 
 
+/* ---------- direct messages (a list under the text channels; pills on the Chat tab on phones) and rename */
+.dm-row { display: flex; align-items: center; }
+.dm-row .channel { flex: 1; width: auto; min-width: 0; margin-right: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-row .link { color: var(--muted); font-size: 16px; margin: 0 8px 0 2px; }
+.dm.unread { color: var(--text); font-weight: 600; }
+.dm.unread::after, .tabs .unread span::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
+.person-dialog .dialog-buttons { flex-wrap: wrap; }
+button.me-name { background: none; color: var(--text); text-align: left; min-width: 0; }
+button.me-name:hover { background: var(--bg-3); }
+.rename-input { flex: 1; min-width: 0; padding: 4px 6px; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  #dms { order: 1; display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px; border-bottom: 1px solid var(--bg-3); }
+  body:not([data-tab="chat"]) #dms { display: none; }
+  .dm-row { flex: none; }
+  #dms .channel { margin: 0; padding: 8px 14px; border-radius: 18px; background: var(--bg-2); }
+  #dms .channel[aria-current="true"] { background: var(--accent); color: #fff; }
+}
+
 /* ---------- profiles: a picture beside each message (Discord-style), name colors and fonts, the profile dialog */
 .messages { font-family: var(--chat-font); } /* your own chat font; unset: the app's */
 .messages li:has(> .msg-avatar) { position: relative; padding-left: 52px; }

@@ -443,6 +443,25 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, 'ann')));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
+    // direct messages (live only): B opens one from ann's person card; ann, on the Voice tab, gets dots
+    const dmSent = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); $('person-dm').click();
+      $('chat-input').value = 'psst https://example.com/dm'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 700));
+      return { title: $('channel-title').textContent, texts: [...$('messages').children].map((li) => li.textContent), gif: $('gif-btn').hidden }`);
+    check('DM: Message on a person opens @ann, says DMs aren\'t saved, shows the sent copy', dmSent.title === '@ann' && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
+    const dmGot = await A.run(`const r = { tabDot: chatTab.classList.contains('unread'), pill: document.querySelector('#dms .dm.unread')?.textContent };
+      chatTab.click(); document.querySelector('#dms .dm').click(); const b = document.querySelector('#dms .dm').getBoundingClientRect();
+      return Object.assign(r, { title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,
+        read: !chatTab.classList.contains('unread') && !document.querySelector('#dms .unread'), onScreen: b.right <= 390 && b.bottom <= innerHeight })`);
+    await shot(A, 'web-9-dm-phone.png');
+    check('DM: the phone gets a dot on the Chat tab and on @bob; opening it shows the message and clears them', dmGot.tabDot && dmGot.pill === '@bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
+    // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
+    await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
+    await sleep(700);
+    const renamed = { B: await B.run(`return { me: $('me-name').textContent, field: $('name').value, saved: localStorage.name }`),
+      A: await A.run(`return { names: state.members.map((m) => m.name), title: $('channel-title').textContent, notice: $('messages').lastChild.textContent, people: Object.keys(JSON.parse(localStorage.people)) }`) };
+    check('rename: bob is bobby everywhere, kept for his reconnects; ann\'s volume for him follows', renamed.B.me === 'bobby' && renamed.B.field === 'bobby' && renamed.B.saved === 'bobby'
+      && renamed.A.names.includes('bobby') && renamed.A.title === '@bobby' && renamed.A.notice === 'bob is now bobby.' && renamed.A.people.includes('bobby') && !renamed.A.people.includes('bob'), JSON.stringify(renamed));
+
     // voice channels (bob is still in Lounge; ann made the room, so she's its admin): each is a "tap to join" button on
     // the phone's Voice tab; a different channel doesn't connect, the same one does
     await A.run(`admin('newvoice', { name: 'Jam' })`); await sleep(500);
@@ -471,6 +490,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await B.run(`setTimeout(() => { $('room-form').requestSubmit(); $('confirm-yes').click(); })`); await sleep(3000);
     const movedB = await where(B);
     check('Join another room: lands joined in it, out of the call, both rooms in the rail', movedB.joined && movedB.room === 'webtest2' && !movedB.voice && movedB.rooms === 'webtest,webtest2*', JSON.stringify(movedB));
+    const left = await A.run(`return { last: $('messages').lastChild.textContent, disabled: $('chat-input').disabled }`);
+    check('DM: when bobby leaves (for another room), the conversation says so and its message box is off', left.last === 'bobby left.' && left.disabled, JSON.stringify(left));
     await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`); await sleep(3000);
     const backB = await where(B);
     check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));

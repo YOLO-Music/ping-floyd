@@ -18,6 +18,7 @@ const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX
 const AVATAR_MAX = 40000;
 const avatarOf = (pic) => (pic === null ? null : typeof pic === 'string' && pic.length <= AVATAR_MAX && JPEG.test(pic) ? pic : undefined);
 
+const TEXT_MAX = 4000; // characters in a chat message or a direct message
 // A little profile ({ t: 'profile', profile }): name color and font (keys of the app's NAME_COLORS/NAME_FONTS), about me.
 // Unknown or invalid fields are dropped; undefined when it isn't an object (ignored).
 const NAME_COLORS = ['red', 'orange', 'gold', 'lime', 'green', 'teal', 'sky', 'blue', 'violet', 'purple', 'pink', 'silver'];
@@ -32,7 +33,7 @@ function profileOf(p) {
 }
 
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
+const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
 
 // ---------- messages: reactions, replies, edits, pins. A message's id is assigned by its server (worker: chat.n).
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // renderer/app.js has the same list
@@ -58,7 +59,7 @@ function messageChange(m, msg, me, pins) {
   if (msg.t === 'edit') {
     if (m.from !== me.id) return { error: 'You can only edit your own messages (from this visit).' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
-    return { entry: { ...m, text: msg.text.slice(0, 4000), edited: true } };
+    return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
   }
   if (msg.t === 'delete') {
     if (m.from !== me.id && !me.admin) return { error: 'You can only delete your own messages (from this visit).' };
@@ -102,12 +103,42 @@ function channelChange(channels, msg) {
   return { name, channels: channels.filter((c) => c !== name) };
 }
 
+// A name (join and rename): trimmed, up to 32 characters; '' when there's nothing left.
+const nameFrom = (s) => String(s ?? '').trim().slice(0, 32);
+// { t: 'rename', name } (name already through nameFrom): the error to send back, or null. A rename can't take the name of
+// someone here (case aside): apps save each person's volume by name, and /kick picks a person by name.
+// shortcut: joins don't check this (a reconnect can meet its own not-yet-closed socket); check there if duplicates bite.
+function renameError(me, name, members) {
+  if (!name) return 'A name needs at least one character.';
+  if (name === me.name) return "That's already your name.";
+  if (members.some((m) => m.id !== me.id && m.name.toLowerCase() === name.toLowerCase())) return `Someone here is already called ${name}.`;
+  return null;
+}
+
+// A direct message ({ t: 'dm', to, text }) to the member `to`: what both of them get, or null. Never stored.
+const dmEntry = (msg, me, to) => (to.id !== me.id && typeof msg.text === 'string' && msg.text.trim()
+  ? { from: me.id, to: to.id, name: me.name, text: msg.text.trim().slice(0, TEXT_MAX), ts: Date.now() } : null);
+
+// Per-address limits (a stranger can open many sockets): n per ms. limited() counts one and returns the error, or null.
+const LIMITS = {
+  message: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' }, // DMs; chat on the room server (each its own count)
+  rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
+};
+function limited(times, key, { n, ms, error }) {
+  const now = Date.now();
+  const recent = (times.get(key) ?? []).filter((t) => now - t < ms);
+  if (recent.length >= n) return error;
+  times.set(key, [...recent, now]);
+  return null;
+}
+
+
 // { t: 'voice', joined, channel }: the voice channel the member is in now, or false; undefined for one that doesn't
 // exist (ignored). Older apps send joined: true without a channel: the first one.
 const voiceOf = (msg, voiceChannels) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
   : voiceChannels.includes(msg.channel) ? msg.channel : undefined);
 
-module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange };
+module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, nameFrom, renameError, dmEntry, limited };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';

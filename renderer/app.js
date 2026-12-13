@@ -266,6 +266,7 @@ function handle(msg) {
       return;
     case 'members': {
       for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
+      rosterChanged(msg.members);
       // cues and calls: only people in our own voice channel
       const was = new Set(state.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
       const now = new Set(msg.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
@@ -291,7 +292,7 @@ function handle(msg) {
       return gotProfile(msg);
     case 'chat':
       state.history[msg.msg.channel].push(msg.msg);
-      if (msg.msg.channel === state.channel) appendMessage(msg.msg);
+      if (msg.msg.channel === state.channel && !state.dm) appendMessage(msg.msg);
       noteChat(msg.msg);
       return;
     case 'signal':
@@ -301,6 +302,8 @@ function handle(msg) {
       return [msg.from, state.me].every((id) => sameVoice(state.members.find((m) => m.id === id))) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'dm':
+      return gotDm(msg.msg);
     case 'typing':
       return gotTyping(msg);
     case 'search':
@@ -382,9 +385,11 @@ function renderChannels() {
   }));
   $('channel-title').textContent = `# ${state.channel}`;
   $('chat-input').placeholder = `Message #${state.channel}`;
+  renderDms();
 }
 
 function renderMessages() {
+  if (state.dm) return renderDm();
   $('messages').replaceChildren();
   state.history[state.channel].forEach(appendMessage);
   chatShown();
@@ -559,7 +564,7 @@ $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
-  if (!runCommand(text.trim())) send({ t: 'chat', channel: state.channel, text, ...takeReply() });
+  if (!runCommand(text.trim())) send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
   $('chat-input').value = '';
   $('suggest').hidden = true;
 };
@@ -833,7 +838,7 @@ const unread = new Map(); // channel -> { n, mentions }
 let seen = {}; // channel -> ts of the newest message seen
 const seenKey = () => `seen:${urlFor(state.address)}`;
 const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
-const chatInView = () => document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+const chatInView = () => !state.dm && document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
 function loadUnread() { // on welcome
   try { seen = JSON.parse(localStorage[seenKey()]); } catch { seen = null; }
   seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
@@ -933,7 +938,7 @@ $('chat-input').addEventListener('input', () => {
   const text = $('chat-input').value;
   if (!text.trim() || text.startsWith('/') || Date.now() - typingSent < 3000) return;
   typingSent = Date.now();
-  send({ t: 'typing', channel: state.channel });
+  if (!state.dm) send({ t: 'typing', channel: state.channel }); // DMs show no typing (the channel would see it)
 });
 // Enter sends; Shift+Enter, or Enter inside an unclosed ``` block, is a new line, like Discord
 $('chat-input').addEventListener('keydown', (e) => {
@@ -1011,6 +1016,7 @@ $('chat-input').addEventListener('paste', (e) => {
   sendFile(file);
 });
 async function sendFile(file) {
+  if (state.dm) return notice('Files go in a text channel: direct messages are text only.');
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
   const id = crypto.randomUUID();
   sharedFiles.set(id, file);
@@ -1680,6 +1686,139 @@ $('person-full').onclick = () => {
   $('person-dialog').close();
   if (v) fullScreen(v);
 };
+
+// ---------- direct messages: live only (the owner's choice). The room passes them on and stores nothing; each app keeps
+// them in memory per friend's member id, so they're gone when either side leaves or reloads (ids change every join).
+// Shown in the main column like a channel (state.dm = their id; null for channels), as plain text.
+const dms = new Map(); // member id -> { name, msgs, unread, left }
+state.dm = null;
+const chatTab = document.querySelector('.tabs [data-tab="chat"]');
+const dmOf = (id) => {
+  if (!dms.has(id)) dms.set(id, { name: nameOf(id), msgs: [], unread: false, left: false });
+  return dms.get(id);
+};
+// on screen now: the open conversation, in the chat view (computers) or on the Chat tab (phones)
+const dmVisible = (id) => state.dm === id && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+function openDm(id) {
+  dmOf(id);
+  state.dm = id;
+  cancelReply(); // a reply is to a channel message
+  if (phoneLayout.matches) chatTab.click();
+  setView('chat'); // also draws the list (renderChannels)
+  renderMessages();
+  $('chat-input').focus();
+}
+function closeDm(id) {
+  dms.delete(id);
+  if (state.dm !== id) return renderDms();
+  state.dm = null;
+  renderChannels();
+  renderMessages();
+}
+function gotDm(m) {
+  const peer = m.from === state.me ? m.to : m.from;
+  const c = dmOf(peer);
+  if (m.from === peer) c.name = m.name;
+  c.msgs.push(m);
+  if (state.dm === peer) appendDm(m);
+  if (!dmVisible(peer) && m.from === peer) c.unread = true;
+  renderDms();
+}
+// The list (sidebar; a row of pills on the Chat tab on phones), and the title and message box while one is open.
+let shownDm = null;
+function renderDms() {
+  if (shownDm !== state.dm && shownDm !== null) $('chat-input').value = ''; // a half-typed DM must not go to a channel or someone else
+  shownDm = state.dm;
+  const open = dms.get(state.dm);
+  if (open && dmVisible(state.dm)) open.unread = false;
+  $('dm-head').hidden = $('dms').hidden = !dms.size;
+  $('dms').replaceChildren(...[...dms].map(([id, c]) => {
+    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm', textContent: `@${c.name}` });
+    b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
+    b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
+    b.onclick = () => openDm(id);
+    const x = el('button', { type: 'button', className: 'link', textContent: '×' });
+    x.setAttribute('aria-label', `Close the conversation with ${c.name}`);
+    x.onclick = () => closeDm(id);
+    return el('li', { className: 'dm-row' }, b, x);
+  }));
+  chatTab.classList.toggle('unread', [...dms.values()].some((c) => c.unread));
+  $('chat-input').disabled = !!open?.left;
+  $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
+  if (!open) return;
+  $('channel-title').textContent = `@${open.name}`;
+  $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
+  $('channels').querySelectorAll('.channel').forEach((b) => b.setAttribute('aria-current', false));
+}
+function renderDm() {
+  const c = dms.get(state.dm);
+  $('messages').replaceChildren(el('li', { className: 'notice', textContent: "Direct messages aren't saved: they're gone when either of you leaves or reloads." }));
+  c.msgs.forEach(appendDm);
+  if (c.left) notice(`${c.name} left.`);
+}
+function appendDm(m) {
+  const box = $('messages');
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const li = el('li'), who = el('strong', { textContent: m.name });
+  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
+  li.append(who, el('time', { textContent: new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }),
+    el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  box.append(li);
+  if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+}
+// A text channel closes the conversation: capture runs before the channel button's own click
+$('channels').addEventListener('click', (e) => { if (e.target.closest('button')) state.dm = null; }, true);
+chatTab.addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
+$('person-dm').onclick = () => { const id = personId; $('person-dialog').close(); openDm(id); };
+
+// The roster changed: follow renames (your own name; the volume you saved for them by name; open conversations)
+// and mark conversations with people who left.
+function rosterChanged(members) {
+  const now = new Map(members.map((m) => [m.id, m]));
+  for (const old of state.members) {
+    const m = now.get(old.id);
+    if (!m || m.name === old.name) continue;
+    voiceRows.delete(m.id); // their name is drawn once per row and tile
+    voiceTiles.delete(m.id);
+    queueMicrotask(() => state.media.forEach(applyVolume)); // once state.members has the new name (handle stores it next)
+    if (m.id === state.me) { localStorage.name = $('name').value = $('me-name').textContent = m.name; paintOwnAvatar(); }
+    else if (people[old.name] && !people[m.name]) {
+      people[m.name] = people[old.name];
+      delete people[old.name];
+      localStorage.people = JSON.stringify(people);
+    }
+  }
+  let redraw = false;
+  for (const [id, c] of dms) {
+    const name = now.get(id)?.name ?? c.name;
+    if (name === c.name && (c.left || now.has(id))) continue;
+    Object.assign(c, { name, left: c.left || !now.has(id) });
+    redraw ||= id === state.dm;
+  }
+  renderDms();
+  if (redraw) renderMessages();
+}
+
+// ---------- rename: click your own name (sidebar; the People tab on phones) to change it in the room
+$('me-name').onclick = () => {
+  $('rename-input').value = $('me-name').textContent;
+  $('me-name').hidden = true;
+  $('rename-input').hidden = false;
+  $('rename-input').focus();
+  $('rename-input').select();
+};
+function endRename(save) {
+  if ($('rename-input').hidden) return;
+  const name = $('rename-input').value.trim();
+  $('rename-input').hidden = true;
+  $('me-name').hidden = false;
+  // the room answers with the roster (rosterChanged saves it for reconnects) or a notice why not
+  if (save && name && name !== $('me-name').textContent) send({ t: 'rename', name });
+}
+$('rename-input').onkeydown = (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); endRename(true); } else if (e.key === 'Escape') endRename(false);
+};
+$('rename-input').onblur = () => endRename(true);
 
 // ---------- voice ----------
 function watchLevel(stream, id) {

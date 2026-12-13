@@ -459,6 +459,69 @@ test('profile pictures go to the room and later joiners, and go when their owner
   c.ws.close();
 });
 
+test('direct messages reach only the two of them and are never stored; strangers and floods are refused', async () => {
+  const [a, b, c] = [client('dms'), client('dms'), client('dms')];
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  await c.join('carol', 'pw');
+  await c.next('welcome');
+  a.send({ t: 'dm', to: wb.id, text: '  psst  ' });
+  const got = await b.next('dm');
+  assert.deepEqual(await a.next('dm'), got); // the sender gets the accepted copy
+  assert.deepEqual([got.msg.from, got.msg.to, got.msg.name, got.msg.text], [wa.id, wb.id, 'alice', 'psst']);
+  a.send({ t: 'dm', to: wa.id, text: 'to myself' }); // ignored
+  a.send({ t: 'dm', to: 999, text: 'hello?' });
+  assert.match((await a.next('notice')).text, /aren't in the room/);
+  a.send({ t: 'chat', channel: 'general', text: 'public' });
+  await c.next('chat');
+  const d = client('dms');
+  await d.join('dave', 'pw');
+  const wd = await d.next('welcome');
+  assert.deepEqual(wd.history.general.map((m) => m.text), ['public']);
+  assert.doesNotMatch(JSON.stringify(wd), /psst/);
+  for (let i = 0; i < 10; i++) a.send({ t: 'dm', to: wb.id, text: `m${i}` });
+  assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many messages at once.');
+  const seen = [];
+  for (let i = 0; i < 9; i++) seen.push((await b.next('dm')).msg.text); // psst + 9 more fit in the 10 per 2 s
+  assert.deepEqual(seen, ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']);
+  c.send('ping');
+  await c.next('pong');
+  assert.equal((await Promise.race([c.next('dm'), sleep(300)])), undefined, 'carol saw no DM');
+  [a, b, c, d].forEach((x) => x.ws.close());
+});
+
+test('rename: trimmed, unique (case aside), rate limited per address; the roster and a notice tell everyone', async () => {
+  const a = client('names', { ip: '203.0.113.5' });
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('names', { ip: '198.51.100.9' });
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'rename', name: '   ' });
+  assert.match(await noticeLike(a, /character/), /at least one character/);
+  a.send({ t: 'rename', name: 'BOB' });
+  assert.match(await noticeLike(a, /already/), /Someone here is already called BOB/);
+  a.send({ t: 'rename', name: ' Alicia ' });
+  let roster;
+  do roster = (await b.next('members')).members; while (roster[0].name === 'alice');
+  assert.deepEqual(roster.map((m) => m.name), ['Alicia', 'bob']);
+  assert.equal(await noticeLike(b, /is now/), 'alice is now Alicia.');
+  a.send({ t: 'rename', name: 'Al' });
+  assert.match(await noticeLike(a, /Wait/), /Wait a few seconds/);
+  b.send({ t: 'rename', name: 'Bobby' }); // another address: its own limit
+  assert.equal(await noticeLike(a, /bob is now/), 'bob is now Bobby.');
+  // the new name is in the socket's attachment: it survives the room sleeping, and a later joiner sees it
+  const c = client('names', { ip: '203.0.113.5' }); // alice's address: a new socket shares her limit
+  await c.join('carol', 'pw');
+  await c.next('welcome');
+  assert.deepEqual((await c.next('members')).members.map((m) => m.name), ['Alicia', 'Bobby', 'carol']);
+  c.send({ t: 'rename', name: 'Cee' });
+  assert.match(await noticeLike(c, /Wait/), /Wait a few seconds/);
+  a.ws.close(); b.ws.close(); c.ws.close();
+});
+
 test('profiles are checked, go to the room and later joiners, go when their owner leaves, one change per 2 s per address', async () => {
   const a = client('profiles');
   await a.join('alice', 'pw');
