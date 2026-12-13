@@ -15,6 +15,11 @@
 //   close; load {path?} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
+// The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
+//   in?, length?}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
+//   mute?, solo?, stereo?}; jam.arm {file: .wav | .flac, dry?: file} (file null: disarm); jam.record {on}; jam.state.
+//   Each answers the state; events "jam" (4x a second) and "take.done" {file, start, offset, length, latencySamples,
+//   dropped, underruns, dry?: {...}}: the take as a clip, placed by the round trip (and the plug-ins', for the processed take).
 // pf-host --scan [--skip <file>]...: lists the VST3 effects in the standard folders as JSON lines on stdout
 //   ({"scanning": file}, then {"plugin": {...}} per effect, then {"done": true}) and quits. main.js runs it as its own
 //   process with a timeout, so a plug-in that crashes or hangs while scanned never takes down the engine or the call.
@@ -93,6 +98,273 @@ struct Slot
     std::atomic<bool> bypass { false };
 };
 
+// ---------- the jam room: a multitrack player and a take recorder
+// The timeline is tracks of clips, every position in 48 kHz samples: a clip plays its file from `in` for `length`
+// samples at timeline `start`. A streaming thread reads every clip ahead of the playhead (decoding, and resampling other
+// rates to 48 kHz) into one lock-free FIFO with a stereo pair per track; the audio thread only reads that FIFO and mixes
+// it (gain, pan, mute, solo are atomics: no reload). Both follow the same playhead (and loop), so if the disk falls
+// behind, the audio thread plays silence and later skips what it missed: the timeline never slips. Takes go from the
+// callback to disk through JUCE's ThreadedWriter (its own lock-free FIFO and writer thread).
+struct JamClip
+{
+    std::unique_ptr<AudioFormatReader> reader;
+    std::unique_ptr<AudioFormatReaderSource> source; // only for files not at 48 kHz: read through the resampler
+    std::unique_ptr<ResamplingAudioSource> resampler;
+    int64 start = 0, in = 0, length = 0, next = -1; // timeline start, offset into the file, length; where the resampler is
+};
+
+struct JamTrack
+{
+    std::vector<std::unique_ptr<JamClip>> clips;
+    std::atomic<float> gain { 1 }, pan { 0 };
+    std::atomic<bool> mute { false }, solo { false }, stereo { true };
+    float l = 1, r = 1; // the audio thread's gains in the last block (ramped to the new ones over a block)
+};
+
+class Jam final : private Thread
+{
+public:
+    static constexpr int MAX_TRACKS = 16, RING = 1 << 16, CHUNK = 1024; // RING: ~1.4 s read ahead
+    using Tracks = std::vector<std::unique_ptr<JamTrack>>;
+
+    explicit Jam (CriticalSection& l) : Thread ("pf-jam"), audioLock (l) { startThread (Thread::Priority::high); writerThread.startThread(); }
+    ~Jam() override { stopThread (2000); }
+
+    // ----- message thread. Lock order: the stream lock (held by the streaming thread while it reads a chunk), then the
+    // audio lock (the callback only try-locks it: a busy lock = one silent block).
+    Tracks setTracks (Tracks t) // returns the old ones, to free after both threads let go of them
+    {
+        const ScopedLock s (streamLock);
+        const ScopedLock a (audioLock);
+        std::swap (tracks, t);
+        playing = false;
+        resetAt (playhead);
+        return t;
+    }
+    void seek (int64 pos) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); resetAt (pos); }
+    void setLoop (int64 start, int64 end) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); loopStart = start; loopEnd = end; resetAt (playhead); }
+    void play()
+    {
+        if (playing) return;
+        prefill();
+        playing = true;
+    }
+    String arm (const File& file, const File& dry, int dryChannels)
+    {
+        if (recording) return "recording";
+        disarm();
+        take = writer (file, 2);
+        if (take == nullptr) return "can't write " + file.getFullPathName() + " (.wav: 32-bit float, .flac: 24-bit)";
+        takeFile = file;
+        if (dry != File())
+        {
+            dryTake = writer (dry, dryChannels);
+            if (dryTake == nullptr) { disarm(); return "can't write " + dry.getFullPathName(); }
+            dryFile = dry;
+        }
+        return {};
+    }
+    void disarm()
+    {
+        if (recording) return;
+        take = nullptr; dryTake = nullptr;
+        takeFile.deleteFile(); dryFile.deleteFile(); // armed, never recorded: empty files
+        takeFile = dryFile = File();
+    }
+    // Starts recording now (and playing, from the playhead, if stopped). latency: what the take's input lags the
+    // playhead by (driver in + out, plus the plug-ins' for the processed take).
+    String record (int latency, int dryLatency)
+    {
+        if (take == nullptr) return "arm a take first";
+        if (loopEnd > loopStart) return "turn the loop off to record";
+        if (recording) return {};
+        if (! playing) prefill();
+        const ScopedLock a (audioLock); // the first recorded block is the first played one (or the next one, punching in)
+        recStart = playhead; recorded = 0; dropped = 0; underrunsAtStart = underruns;
+        takeLatency = latency; dryTakeLatency = dryLatency;
+        playing = recording = true;
+        return {};
+    }
+    // Stops recording (playing on) and writes the files: the take as a clip for the timeline, or void if not recording.
+    var punchOut()
+    {
+        if (! recording) return {};
+        { const ScopedLock a (audioLock); recording = false; }
+        take = nullptr; dryTake = nullptr; // flush what's left and close the files
+        const auto clip = [this] (const File& f, int64 latency)
+        {
+            // input sample k was played to at the playhead recStart + k, so it belongs `latency` earlier on the timeline;
+            // anything before the timeline's start is skipped with the clip's offset
+            const int64 start = recStart - latency, offset = jmax<int64> (0, -start);
+            return object ({ { "file", f.getFullPathName() }, { "start", start + offset }, { "offset", offset },
+                             { "length", recorded - offset }, { "latencySamples", latency } });
+        };
+        auto v = clip (takeFile, takeLatency);
+        auto* o = v.getDynamicObject();
+        o->setProperty ("event", "take.done");
+        o->setProperty ("dropped", dropped.load()); // > 0: the disk fell behind and the take has gaps (not in time after them)
+        o->setProperty ("underruns", underruns - underrunsAtStart); // the timeline had gaps while recording (the take is still in place)
+        if (dryFile != File()) o->setProperty ("dry", clip (dryFile, dryTakeLatency));
+        takeFile = dryFile = File();
+        return v;
+    }
+    var stop() { auto v = punchOut(); playing = false; return v; }
+
+    bool loaded() const { return ! tracks.empty() || playing; }
+    bool isRecording() const { return recording; }
+    bool isArmed() const { return take != nullptr; }
+    int numTracks() const { return (int) tracks.size(); }
+    JamTrack* track (int i) { return i >= 0 && i < (int) tracks.size() ? tracks[(size_t) i].get() : nullptr; }
+    var info()
+    {
+        return object ({ { "pos", playhead.load() }, { "playing", playing.load() }, { "recording", recording.load() }, { "armed", isArmed() },
+                         { "tracks", numTracks() }, { "underruns", underruns.load() },
+                         { "loop", loopEnd > loopStart ? object ({ { "start", loopStart }, { "end", loopEnd } }) : var() } });
+    }
+
+    // ----- audio thread, under the engine's lock
+    // The timeline's next n samples, mixed and added into out (the track bus).
+    void play (AudioBuffer<float>& out, int n)
+    {
+        if (! playing) return;
+        if (! tracks.empty())
+        {
+            int s1, n1, s2, n2;
+            if (owed > 0) // missed earlier (the disk was late): skip it, so the timeline stays in place
+            {
+                fifo.prepareToRead ((int) jmin<int64> (owed, fifo.getNumReady()), s1, n1, s2, n2);
+                fifo.finishedRead (n1 + n2);
+                owed -= n1 + n2;
+            }
+            fifo.prepareToRead (n, s1, n1, s2, n2);
+            const int got = n1 + n2;
+            if (got < n) { owed += n - got; ++underruns; }
+            bool solo = false;
+            for (auto& t : tracks) solo = solo || t->solo;
+            auto* L = out.getWritePointer (0);
+            auto* R = out.getWritePointer (1);
+            for (size_t t = 0; t < tracks.size(); ++t)
+            {
+                auto& tr = *tracks[t];
+                // pan: a balance (centre: unity on both sides); a mono track is (L + R) / 2 first
+                const float g = tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), p = tr.pan, gl = g * jmin (1.0f, 1.0f - p), gr = g * jmin (1.0f, 1.0f + p);
+                const bool mono = ! tr.stereo;
+                const auto* a = ring.getReadPointer ((int) (2 * t));
+                const auto* b = ring.getReadPointer ((int) (2 * t + 1));
+                for (int i = 0; i < got; ++i)
+                {
+                    const int j = i < n1 ? s1 + i : s2 + i - n1;
+                    const float f = (float) i / (float) n;
+                    float x = a[j], y = b[j];
+                    if (mono) x = y = 0.5f * (x + y);
+                    L[i] += x * (tr.l + (gl - tr.l) * f);
+                    R[i] += y * (tr.r + (gr - tr.r) * f);
+                }
+                tr.l = gl; tr.r = gr;
+            }
+            fifo.finishedRead (got);
+        }
+        const int64 p = playhead + n;
+        playhead = loopEnd > loopStart && playhead < loopEnd && p >= loopEnd ? loopStart + (p - loopEnd) : p;
+    }
+    // The take: the processed stereo (post) and the dry input, while recording.
+    void capture (const AudioBuffer<float>& post, const AudioBuffer<float>& dry, int n)
+    {
+        if (! recording) return;
+        if (! take->write (post.getArrayOfReadPointers(), n)) dropped += n;
+        if (dryTake != nullptr && ! dryTake->write (dry.getArrayOfReadPointers(), n)) dropped += n;
+        recorded += n;
+    }
+
+private:
+    void resetAt (int64 pos) { fifo.reset(); fill = playhead = pos; owed = 0; } // under both locks
+
+    // From the playhead, with the read-ahead filled (up to 2 s): playing earlier would start with a gap
+    void prefill()
+    {
+        seek (playhead);
+        for (int i = 0; i < 400 && ! tracks.empty() && fifo.getNumReady() < RING / 4; ++i) Thread::sleep (5);
+    }
+
+    std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer (const File& f, int channels)
+    {
+        const bool flac = f.hasFileExtension ("flac");
+        if (! (flac || f.hasFileExtension ("wav")) || ! f.deleteFile()) return {};
+        std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (f);
+        if (static_cast<FileOutputStream&> (*os).failedToOpen()) return {};
+        const auto opts = AudioFormatWriterOptions{}.withSampleRate (48000).withNumChannels (channels).withBitsPerSample (flac ? 24 : 32)
+                              .withSampleFormat (flac ? AudioFormatWriterOptions::SampleFormat::integral : AudioFormatWriterOptions::SampleFormat::floatingPoint);
+        auto w = flac ? FlacAudioFormat().createWriterFor (os, opts) : WavAudioFormat().createWriterFor (os, opts);
+        if (w == nullptr) return {};
+        return std::make_unique<AudioFormatWriter::ThreadedWriter> (w.release(), writerThread, 2 * 48000); // 2 s of slack for the disk
+    }
+
+    // ----- the streaming thread: the next chunk of every track into the FIFO, in the playhead's order (loop included)
+    void run() override
+    {
+        AudioBuffer<float> mix (2 * MAX_TRACKS, CHUNK), tmp (2, CHUNK);
+        while (! threadShouldExit())
+        {
+            {
+                const ScopedLock s (streamLock);
+                if (! tracks.empty() && fifo.getFreeSpace() >= CHUNK) { render (mix, tmp); continue; }
+            }
+            wait (5);
+        }
+    }
+    void render (AudioBuffer<float>& mix, AudioBuffer<float>& tmp)
+    {
+        const int nt = (int) tracks.size();
+        const int64 pos = fill;
+        const int len = loopEnd > loopStart && pos < loopEnd ? (int) jmin<int64> (CHUNK, loopEnd - pos) : CHUNK;
+        mix.clear();
+        for (int t = 0; t < nt; ++t)
+            for (auto& c : tracks[(size_t) t]->clips)
+            {
+                const int64 a = jmax (pos, c->start), b = jmin (pos + len, c->start + c->length);
+                if (a >= b) continue;
+                const int k = (int) (b - a);
+                if (c->resampler == nullptr) c->reader->read (&tmp, 0, k, c->in + a - c->start, true, true); // a mono file on both sides
+                else
+                {
+                    if (c->next != a)
+                    {
+                        c->source->setNextReadPosition ((int64) std::llround ((double) (c->in + a - c->start) * c->reader->sampleRate / 48000.0));
+                        c->resampler->flushBuffers();
+                    }
+                    AudioSourceChannelInfo info (&tmp, 0, k);
+                    c->resampler->getNextAudioBlock (info);
+                    c->next = b;
+                }
+                for (int ch = 0; ch < 2; ++ch) mix.addFrom (2 * t + ch, (int) (a - pos), tmp, ch, 0, k);
+            }
+        int s1, n1, s2, n2;
+        fifo.prepareToWrite (len, s1, n1, s2, n2);
+        for (int ch = 0; ch < 2 * nt; ++ch)
+        {
+            ring.copyFrom (ch, s1, mix, ch, 0, n1);
+            if (n2 > 0) ring.copyFrom (ch, s2, mix, ch, n1, n2);
+        }
+        fifo.finishedWrite (n1 + n2);
+        fill = pos + len == loopEnd && loopEnd > loopStart ? loopStart : pos + len;
+    }
+
+    CriticalSection& audioLock;
+    CriticalSection streamLock;
+    Tracks tracks;
+    AbstractFifo fifo { RING };
+    AudioBuffer<float> ring { 2 * MAX_TRACKS, RING };
+    int64 fill = 0, owed = 0, loopStart = 0, loopEnd = 0;
+    std::atomic<int64> playhead { 0 };
+    std::atomic<bool> playing { false }, recording { false };
+    std::atomic<int> underruns { 0 }, dropped { 0 };
+    int underrunsAtStart = 0;
+    int64 recStart = 0, recorded = 0, takeLatency = 0, dryTakeLatency = 0;
+    TimeSliceThread writerThread { "pf-take" }; // before the writers: they flush into it as they go
+    std::unique_ptr<AudioFormatWriter::ThreadedWriter> take, dryTake;
+    File takeFile, dryFile;
+};
+
 class Engine final : public AudioIODeviceCallback, private Thread
 {
 public:
@@ -131,6 +403,8 @@ public:
     // itself). Unity: no gain stage between the rack and your ears.
     void setMonitor (bool on, bool guitar) { trackTarget = on ? 1.0f : 0.0f; guitarTarget = on && guitar ? 1.0f : 0.0f; }
     void setDeviceLatency (int samples) { deviceLatency = samples; } // the driver's input + output latency
+    int getDeviceLatency() const { return deviceLatency; }
+    int inputChannels() const { return in1 >= 0 ? 2 : 1; } // message thread (which alone routes)
     int trackDelay() const { return trackDelayNow; }
 
     void prepare (double r, int b)
@@ -139,6 +413,7 @@ public:
         rate = r; block = b;
         work.setSize (jmax (2, work.getNumChannels()), b);
         trackBuf.setSize (2, b);
+        dryBuf.setSize (2, b);
         for (auto* s : chain) prepareSlot (*s);
         transport.prepareToPlay (b, r);
         trackRing.clear();
@@ -165,7 +440,7 @@ public:
         const ScopedNoDenormals noDenormals; // the driver's thread may not flush them: a decaying tail would spike the CPU
         const auto t0 = Time::getHighResolutionTicks();
         const ScopedTryLock sl (lock);
-        if (! sl.isLocked() || n > work.getNumSamples() || n > trackBuf.getNumSamples()) // a chain swap, or a block bigger than prepared: never allocate here
+        if (! sl.isLocked() || n > work.getNumSamples() || n > trackBuf.getNumSamples() || n > dryBuf.getNumSamples()) // a chain swap, or a block bigger than prepared: never allocate here
         {
             for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr) FloatVectorOperations::clear (outs[c], n);
             return;
@@ -181,6 +456,7 @@ public:
         if (l != nullptr) buf.copyFrom (0, 0, l, n);
         if (r != nullptr) buf.copyFrom (1, 0, r, n);
         inPeak = jmax (inPeak.load(), buf.getMagnitude (0, n));
+        for (int c = 0; c < 2; ++c) dryBuf.copyFrom (c, 0, buf, c, 0, n); // for a dry take
 
         for (auto* s : chain) // PRE -> amp -> POST
         {
@@ -198,10 +474,12 @@ public:
                 for (auto* x = b.getWritePointer (c), * e = x + n; x < e; ++x) *x = std::isfinite (*x) ? jlimit (-1.0f, 1.0f, *x) : 0.0f;
         };
         finite (buf);
+        jam.capture (buf, dryBuf, n); // a take: what the rack made (and the dry input)
 
         // The backing track, after the rack, at its own volume (transport.setGain); resampled to the device rate.
         AudioSourceChannelInfo info (&trackBuf, 0, n);
         transport.getNextAudioBlock (info);
+        jam.play (trackBuf, n); // the jam timeline on the track bus: monitored, and delayed for the call, like the track
         finite (trackBuf);
 
         // Hearing yourself: the guitar and the track on the chosen output pair, each ramped to its new gain over one
@@ -358,7 +636,7 @@ private:
     int tw = 0;
     std::atomic<int> deviceLatency { 0 }, trackDelayNow { 0 };
     std::thread clock;
-    AudioBuffer<float> work { 2, 64 }, trackBuf { 2, 64 };
+    AudioBuffer<float> work { 2, 64 }, trackBuf { 2, 64 }, dryBuf { 2, 64 };
     MidiBuffer midi;
     double rate = 48000;
     int block = 0;
@@ -367,6 +645,9 @@ private:
     double gapMax = 0, workSum = 0, workMax = 0;
     std::atomic<float> inPeak { 0 }, outPeak { 0 };
     std::array<std::atomic<float>, 16> outPeaks {};
+
+public:
+    Jam jam { lock }; // after the lock it uses
 };
 
 class EditorWindow final : public DocumentWindow
@@ -528,6 +809,7 @@ public:
             return reply (object ({ { "state", Base64::toBase64 (mb.getData(), mb.getSize()) } }));
         }
         if (cmd == "track") { const auto err = track (msg); return err.isEmpty() ? reply (trackInfo()) : refuse (err); }
+        if (cmd.startsWith ("jam.")) { const auto err = jam (cmd.substring (4), msg); return err.isEmpty() ? reply (engine->jam.info()) : refuse (err); }
         if (cmd == "stats") return reply (stats());
         if (cmd == "quit") { reply (object ({})); return quit(); }
         refuse ("unknown command: " + cmd);
@@ -661,6 +943,105 @@ private:
                          { "syncMs", engine->trackDelay() / 48.0 } });
     }
 
+    // ---------- the jam room
+    String jam (const String& cmd, const var& msg)
+    {
+        auto& j = engine->jam;
+        const auto pos = [&] (const var& v, int64 fallback) { return v.isVoid() ? fallback : (int64) v; };
+        if (cmd == "state") return {};
+        if (cmd == "play") { j.play(); return {}; }
+        if (cmd == "stop") { takeDone (j.stop()); return {}; }
+        if (cmd == "mix")
+        {
+            auto* t = j.track ((int) msg["track"]);
+            if (t == nullptr) return "no such track";
+            if (msg.hasProperty ("gain")) t->gain = jlimit (0.0f, 8.0f, (float) msg["gain"]);
+            if (msg.hasProperty ("pan")) t->pan = jlimit (-1.0f, 1.0f, (float) msg["pan"]);
+            if (msg.hasProperty ("mute")) t->mute = (bool) msg["mute"];
+            if (msg.hasProperty ("solo")) t->solo = (bool) msg["solo"];
+            if (msg.hasProperty ("stereo")) t->stereo = (bool) msg["stereo"];
+            return {};
+        }
+        if (cmd == "arm")
+        {
+            if (! msg["file"].isString()) { j.disarm(); return j.isRecording() ? "recording" : String(); }
+            const auto file = msg["file"].toString(), dry = msg["dry"].toString();
+            if (! File::isAbsolutePath (file) || (dry.isNotEmpty() && ! File::isAbsolutePath (dry))) return "takes need absolute paths";
+            return j.arm (File (file), dry.isEmpty() ? File() : File (dry), engine->inputChannels());
+        }
+        if (cmd == "record")
+        {
+            if (! (bool) msg["on"]) { takeDone (j.punchOut()); return {}; }
+            if (! nullOpen && devices.getCurrentAudioDevice() == nullptr) return "no device open";
+            // the take lags the playhead by the round trip; the processed one also by the plug-ins
+            const int device = engine->getDeviceLatency();
+            return j.record (device + engine->latencySamples(), device);
+        }
+        if (j.isRecording()) return "recording"; // the timeline is locked while a take records
+        if (cmd == "seek")
+        {
+            const auto p = pos (msg["pos"], -1);
+            if (p < 0) return "pos must be a sample position (0 or more)";
+            j.seek (p);
+            return {};
+        }
+        if (cmd == "loop")
+        {
+            const auto s = pos (msg["start"], 0), e = pos (msg["end"], 0);
+            if (msg.hasProperty ("end") && (s < 0 || e - s < 4800)) return "a loop is at least 0.1 s (4800 samples)";
+            j.setLoop (s, msg.hasProperty ("end") ? e : 0); // no end: off
+            return {};
+        }
+        if (cmd == "load")
+        {
+            // {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start, in?, length?}]}]}, positions in 48 kHz samples
+            const auto* ts = msg["tracks"].getArray();
+            if (ts == nullptr) return "tracks must be a list";
+            if (ts->size() > Jam::MAX_TRACKS) return String (Jam::MAX_TRACKS) + " tracks at most";
+            Jam::Tracks tracks;
+            int clips = 0;
+            for (auto& tv : *ts)
+            {
+                auto t = std::make_unique<JamTrack>();
+                t->gain = jlimit (0.0f, 8.0f, tv.hasProperty ("gain") ? (float) tv["gain"] : 1.0f);
+                t->pan = jlimit (-1.0f, 1.0f, (float) tv["pan"]);
+                t->mute = (bool) tv["mute"]; t->solo = (bool) tv["solo"];
+                t->stereo = ! tv.hasProperty ("stereo") || (bool) tv["stereo"];
+                t->l = t->gain * jmin (1.0f, 1.0f - t->pan); t->r = t->gain * jmin (1.0f, 1.0f + t->pan); // no ramp in the first block
+                const auto* cs = tv["clips"].getArray();
+                for (int k = 0; cs != nullptr && k < cs->size(); ++k)
+                {
+                    const auto& cv = (*cs)[k];
+                    if (++clips > 512) return "512 clips at most";
+                    const auto path = cv["file"].toString();
+                    if (! File::isAbsolutePath (path)) return "clip files need absolute paths";
+                    auto c = std::make_unique<JamClip>();
+                    c->reader.reset (trackFormats.createReaderFor (File (path)));
+                    if (c->reader == nullptr || c->reader->sampleRate <= 0) return "can't read " + File (path).getFileName() + " (WAV, AIFF, FLAC, Ogg or MP3)";
+                    const auto rate = c->reader->sampleRate;
+                    const auto len = (int64) ((double) c->reader->lengthInSamples * 48000.0 / rate); // at 48 kHz
+                    c->start = pos (cv["start"], 0);
+                    c->in = pos (cv["in"], 0);
+                    c->length = jmin (pos (cv["length"], len), len - c->in);
+                    if (c->start < 0 || c->in < 0 || c->length <= 0) return File (path).getFileName() + ": start, in and length must fit the file";
+                    if (rate != 48000.0)
+                    {
+                        c->source = std::make_unique<AudioFormatReaderSource> (c->reader.get(), false);
+                        c->resampler = std::make_unique<ResamplingAudioSource> (c->source.get(), false, 2);
+                        c->resampler->setResamplingRatio (rate / 48000.0);
+                        c->resampler->prepareToPlay (Jam::CHUNK, 48000.0);
+                    }
+                    t->clips.push_back (std::move (c));
+                }
+                tracks.push_back (std::move (t));
+            }
+            j.setTracks (std::move (tracks)); // stops; the old ones are freed here
+            return {};
+        }
+        return "unknown command: jam." + cmd;
+    }
+    void takeDone (const var& v) { if (! v.isVoid()) emit (v); }
+
     // ---------- the device
     String open (const var& msg)
     {
@@ -718,6 +1099,7 @@ private:
         engine->stopClock();
         engine->setMonitor (false, false); // a reopened device starts silent: the app turns it on again
         engine->transport.stop();
+        takeDone (engine->jam.stop()); // a take under way is kept, up to here
         nullOpen = false;
         devices.removeAudioCallback (engine.get());
         devices.closeAudioDevice();
@@ -807,6 +1189,7 @@ private:
     void timerCallback() override
     {
         if (trackSource) { auto v = trackInfo(); v.getDynamicObject()->setProperty ("event", "track"); emit (v); } // 4x a second
+        if (engine->jam.loaded()) { auto v = engine->jam.info(); v.getDynamicObject()->setProperty ("event", "jam"); emit (v); }
         if (++ticks % 4) return;
         auto v = stats();
         v.getDynamicObject()->setProperty ("event", "stats");
@@ -819,6 +1202,7 @@ private:
         if (isTimerRunning() && ! nullOpen && devices.getCurrentAudioDevice() == nullptr)
         {
             stopTimer();
+            takeDone (engine->jam.stop());
             emit (object ({ { "event", "closed" } }));
         }
     }
