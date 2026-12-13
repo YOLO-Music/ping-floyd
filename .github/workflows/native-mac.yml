@@ -8,6 +8,9 @@ on:
   workflow_dispatch:
   push:
     branches: [mac-native]
+concurrency: # a newer push replaces a running build (macOS minutes cost 10x)
+  group: native-mac-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   mac:
@@ -64,6 +67,7 @@ jobs:
           npx electron-builder --mac --publish never
           for app in dist/mac*/*.app; do
             codesign --verify --deep --strict --verbose=2 "$app"
+            test -x "$app/Contents/Resources/pf-host"
             codesign -dv "$app/Contents/Resources/pf-host" 2>&1 | grep -E 'Signature|Identifier'
           done
         env:
@@ -74,16 +78,17 @@ jobs:
           name: mac-dmgs
           path: dist/*.dmg
           if-no-files-found: error
-      # The native checks (guitar, rack, backing track) must pass. Later the run waits forever on the camera permission (no one clicks macOS's prompt
-      # on a runner), so it is cut at 4 min; other FAILs on this slow runner (voice connect time, share fps) are logged.
+      # The native checks (guitar, rack, backing track) must pass and the run must finish (its camera checks skip on a
+      # CI Mac: nobody answers the camera prompt); other FAILs on this slow runner (voice connect time, share fps) are logged.
       - name: Desktop e2e (pf-host's null device, muted copies)
         if: ${{ !cancelled() }}
         env:
           PF_NATIVE_NULL: '1'
         run: |
-          perl -e 'alarm 240; exec @ARGV' node scripts/e2e.js > "$RUNNER_TEMP/e2e.log" 2>&1 || true # a file, not a pipe: Electron copies outlive the cut
+          perl -e 'alarm 600; exec @ARGV' node scripts/e2e.js > "$RUNNER_TEMP/e2e.log" 2>&1 || true # a file, not a pipe: Electron copies outlive a cut
           cat "$RUNNER_TEMP/e2e.log"
           grep -E '^(FAIL|SKIP)' "$RUNNER_TEMP/e2e.log" || true
+          grep -q -E 'check\(s\) failed$|^all checks passed$' "$RUNNER_TEMP/e2e.log"
           grep -q '^PASS  native guitar: Voice again closes the device' "$RUNNER_TEMP/e2e.log"
           ! grep -q -E '^FAIL  (native|backing)' "$RUNNER_TEMP/e2e.log"
 

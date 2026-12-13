@@ -461,20 +461,23 @@ if (require.main !== module) return;
     }
 
     // camera: the dialog (preview, device list) through main's camera-access, then B sees it labelled as a camera
-    const cam = await A(`const r = { access: await window.pingFloyd.cameraAccess() }; $('camera-btn').click();
-      for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((res) => setTimeout(res, 100));
-      r.devices = $('camera-device').options.length; r.error = $('camera-error').textContent; $('camera-start').click(); r.on = !!rtc.camera; return r`);
-    check('camera: allowed, dialog lists devices, goes live', cam.access === true && cam.devices >= 1 && !cam.error && cam.on, JSON.stringify(cam));
-    let camTile = null;
-    for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
-      await sleep(500);
-      camTile = await B(`const t = voiceTiles.get(state.members.find((x) => x.name === 'alice').id);
-        return t?.tile.classList.contains('has-video') && { frames: t.video.getVideoPlaybackQuality().totalVideoFrames, grid: !$('call-grid').hidden }`);
+    if (process.env.CI && process.platform === 'darwin') console.log('SKIP  camera (nobody answers macOS\'s camera prompt on a CI runner)');
+    else {
+      const cam = await A(`const r = { access: await window.pingFloyd.cameraAccess() }; $('camera-btn').click();
+        for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((res) => setTimeout(res, 100));
+        r.devices = $('camera-device').options.length; r.error = $('camera-error').textContent; $('camera-start').click(); r.on = !!rtc.camera; return r`);
+      check('camera: allowed, dialog lists devices, goes live', cam.access === true && cam.devices >= 1 && !cam.error && cam.on, JSON.stringify(cam));
+      let camTile = null;
+      for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
+        await sleep(500);
+        camTile = await B(`const t = voiceTiles.get(state.members.find((x) => x.name === 'alice').id);
+          return t?.tile.classList.contains('has-video') && { frames: t.video.getVideoPlaybackQuality().totalVideoFrames, grid: !$('call-grid').hidden }`);
+      }
+      check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
+      await A(`$('camera-btn').click()`);
+      await sleep(1500);
+      check('stop camera: back to her initial; the grid stays while in voice, like Discord', await B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`));
     }
-    check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
-    await A(`$('camera-btn').click()`);
-    await sleep(1500);
-    check('stop camera: back to her initial; the grid stays while in voice, like Discord', await B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`));
 
     // A dropped connection reloads and rejoins: Mute, Deafen and Listen stay as they were (friends must not suddenly hear
     // you). Deafen silences Listen too.
