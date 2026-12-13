@@ -1,4 +1,4 @@
-/* global rtc */
+/* global rtc, jam, openSong */
 const $ = (id) => document.getElementById(id);
 const PORT = 7777;
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
@@ -109,7 +109,7 @@ function reloadForUpdate() {
 // deafen and Listen (never restored at launch: Listen on speakers would feed back).
 function saveRetry(address) {
   sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.voice, muted: state.muted, deafened: state.deafened,
-    listen: rtc.inputs.flatMap((x, i) => (x.listen ? [i] : [])), n: 0 });
+    listen: rtc.inputs.flatMap((x, i) => (x.listen ? [i] : [])), mixer: $('mixer').open, song: $('jam-dialog').open ? jam.openId : null, n: 0 });
 }
 $('web-update').onclick = reloadForUpdate;
 if (!desktop) {
@@ -299,11 +299,14 @@ function handle(msg) {
       renderVoiceChannels();
       { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster, as muted, deafened
         // and listening as before (saveRetry)
-        const { voice: v, muted, deafened, listen = [] } = JSON.parse(sessionStorage.retry ?? '{}');
+        const { voice: v, muted, deafened, listen = [], mixer, song } = JSON.parse(sessionStorage.retry ?? '{}');
         Object.assign(state, { muted: !!muted, deafened: !!deafened });
         applyMicState();
         listen.forEach((i) => { if (rtc.inputs[i]) rtc.inputs[i].listen = true; });
         if (v) setTimeout(() => joinVoice(state.voiceChannels.includes(v) ? v : state.voiceChannels[0]));
+        // the mixer and an open song come back too (desktop: Electron resumes audio without a tap), so monitoring goes on
+        if (desktop && song && window.openSong && jam.list.some((s) => s.id === song)) openSong(song);
+        if (desktop && mixer) $('mixer-open').click();
       }
       stopRetry();
       return;

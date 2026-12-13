@@ -318,13 +318,17 @@ async function jamChecks(A, B, hostDir) {
     tempo.bpm === 120 && tempo.loop?.start === 0 && tempo.loop?.end === 96000 && JSON.stringify(tempo.loop) === JSON.stringify(tempo.want), JSON.stringify(tempo));
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
   const alone = await A(`${WAITJ} $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
-    const r = { closed: rtc.nativeUsers }; document.querySelector('#jams .jam-song').click(); await until(() => jam.song && rtc.nativeUsers && !$('jam-rec').disabled);
-    Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled });
+    const r = { closed: rtc.nativeUsers }; rtc.inputs.push({ id: '', gain: 1, muted: false }); // a voice mic too: the song mustn't open it
+    document.querySelector('#jams .jam-song').click(); await until(() => jam.song && rtc.nativeUsers && !$('jam-rec').disabled);
+    Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
+    $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
     $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing; $('jam-play').click(); await until(() => !jam.eng.playing);
-    $('jam-close').click(); await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers;
+    $('jam-close').click(); await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.inputs.pop();
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
   check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host; closing the song closes it',
     alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.after === 0, JSON.stringify(alone));
+  check('jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
+    alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1, JSON.stringify(alone));
   await shot(A, 'e2e-jam-alice.png');
   await shot(B, 'e2e-jam-bob.png');
 
@@ -360,6 +364,13 @@ async function anytimeChecks(A, B) {
   const connected = async () => { for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100); return A(STATE); };
   const native = await A('return rtc.nativeOk');
   await A(`$('leave-btn').click()`);
+  const early = await A(`${UNTIL} const g = rtc.inputs[0]; if (${native}) asGuitar(g);
+    const h = rtc.hold; rtc.hold = function (why) { rtc.hold = h; const p = h.call(this, why); $('mixer').close(); return p; }; // closed as its first build starts
+    $('mixer-open').click(); await until(() => rtc.hold === h && !rtc.starting); await rtc.rebuilding; await wait(300);
+    const r = { mic: !!rtc.mic, parts: rtc.mixParts.length, users: rtc.nativeUsers, device: ${native} ? await opened() : false, holds: [...rtc.holds].join() };
+    if (${native}) { delete g.type; g.channel = null; } return r`);
+  check('the mixer closed while its first build runs: nothing keeps running (no mix, the interface closed)',
+    !early.mic && early.parts === 0 && early.users === 0 && !early.device && early.holds === '', JSON.stringify(early));
   const out = await A(`${UNTIL} const real = window.realGetMic = rtc.getMic; window.builds = 0; rtc.getMic = function () { builds++; return real.call(this); };
     $('mixer-open').click(); await until(() => rtc.mic && rtc.mixParts.length);
     const r = { shown: getComputedStyle($('mixer-open')).display !== 'none', open: $('mixer').open, inVoice: state.inVoice, holds: [...rtc.holds].join(),
@@ -403,11 +414,21 @@ async function anytimeChecks(A, B) {
     o.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]); await rtc.restartMic(); await wait(300);
     return { direct: rtc.direct(), sent: ${sentIsMic}, users: rtc.nativeUsers }`);
   const voiceOn = await gained();
-  const hushed = await A(`${UNTIL} ${SEND} rtc.setListen(0, true); return { direct: rtc.direct(), send: rtc.inputs[0].send, listen: await heard() }`);
+  const hushed = await A(`${UNTIL} const t = rtc.mic.getAudioTracks()[0]; $('strips').querySelector('[aria-label="Input 1 send to voice"]').click();
+    const now = { enabled: t.enabled, onAir: rtc.mic.getAudioTracks()[0] === t }; await rtc.rebuilding; await wait(300);
+    rtc.setListen(0, true); return { now, direct: rtc.direct(), send: rtc.inputs[0].send, listen: await heard() }`);
   const voiceOff = await gained();
   check('Send off: a lone voice input leaves the direct path, B hears nothing of it, Listen still hears it',
-    direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff < 0.005,
+    direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && hushed.now.onAir && hushed.now.enabled === false && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff < 0.005,
     JSON.stringify({ direct, voiceOn, hushed, voiceOff }));
+  // (b) Send toggled while a mix is being built: the new mix gets it (two strips, the second muted: a Web Audio mix)
+  const race = await A(`${UNTIL} ${SEND} rtc.inputs.push({ id: '', gain: 1, muted: true }); await rtc.restartMic();
+    const real = rtc.getMic; rtc.getMic = async function () { const r = await real.call(this); rtc.getMic = real; $('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); return r; };
+    await rtc.restartMic(); await rtc.rebuilding; await wait(300);
+    return { send: rtc.inputs[0].send, gain: rtc.part(rtc.inputs[0])?.send?.gain.value, direct: rtc.direct() }`);
+  const raceOff = await gained();
+  await A(`${UNTIL} rtc.inputs.pop(); rtc.inputs[0].send = true; await rtc.restartMic(); renderMixer();`);
+  check('Send toggled during a rebuild: the new mix has it off and B hears nothing', race.send === false && race.gain === 0 && !race.direct && raceOff < 0.005, JSON.stringify({ race, raceOff }));
   const after = await A(`${UNTIL} const mic = rtc.mic; $('leave-btn').click(); await wait(300);
     const r = { inVoice: state.inVoice, peers: rtc.peers.size, same: rtc.mic === mic, holds: [...rtc.holds].join(), listen: await heard() };
     $('mixer').close(); await wait(200); Object.assign(r, { closed: [rtc.mic, [...rtc.holds].join(), rtc.mixParts.length].join() });
@@ -664,17 +685,17 @@ if (require.main !== module) return;
 
     // A dropped connection reloads and rejoins: Mute, Deafen and Listen stay as they were (friends must not suddenly hear
     // you). Deafen silences Listen too.
-    const deaf = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); return rtc.monitor.gain.value`);
+    const deaf = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click(); return rtc.monitor.gain.value`);
     await B(`state.ws.close()`);
     await sleep(2000);
     B = await page(9402);
     let back = null;
     for (let i = 0; i < 40 && !back; i++, await sleep(250)) {
-      back = await B(`return state.inVoice && rtc.mixParts.length > 0 && { muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
+      back = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && { mixer: $('mixer').open, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
         listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
     }
-    if (back) back.undeafened = await B(`$('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
-    check('a reconnect keeps Mute, Deafen and Listen; Deafen silences Listen', deaf === 0 && back?.muted && back.deafened && back.sending === false && back.listen
+    if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
+    check('a reconnect keeps Mute, Deafen, Listen and the open mixer (its audio running without a tap); Deafen silences Listen', deaf === 0 && back?.mixer && back.audio === 'running' && back.muted && back.deafened && back.sending === false && back.listen
       && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
 
     await B(`$('leave-btn').click()`);
