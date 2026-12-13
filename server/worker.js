@@ -3,15 +3,8 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-
-const CHANNELS = ['general', 'random'];
-const KEEP = 1000; // messages stored per channel
-const SEND = 200; // messages sent on join
-const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
-const PIC_KEEP = 20; // previews kept per channel (older pictures stay as text): joining stays quick
-const side = (n) => Math.min(800, Math.max(1, Math.round(Number(n)) || 1));
-const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(m.image)
-  ? { image: m.image, w: side(m.w), h: side(m.h) } : {});
+import { CHANNELS, KEEP, SEND, PIC_KEEP, isChat, chatEntry, adminError, channelChange } from '../rules.js';
+const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
 const REPO = 'awgibson/ping-floyd';
@@ -84,10 +77,22 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 export class Room extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS chat (n INTEGER PRIMARY KEY, channel TEXT, msg TEXT);
-      CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER);
-      CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
+    this.schema();
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+  schema() {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS chat (n INTEGER PRIMARY KEY, channel TEXT, msg TEXT);
+      CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER);
+      CREATE TABLE IF NOT EXISTS bans (ip TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS admins (hash TEXT PRIMARY KEY);
+      CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
+  }
+  async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
+
+  async alarm() {
+    if (this.ctx.getWebSockets().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
+    await this.ctx.storage.deleteAll();
+    this.schema(); // deleteAll drops the tables too; this object may get the next join
   }
 
   fetch(req) {
@@ -106,7 +111,7 @@ export class Room extends DurableObject {
   }
   pushRoster(except) {
     const members = this.members(except);
-    const msg = { t: 'members', members: members.map(({ id, name, voice }) => ({ id, name, voice })) };
+    const msg = { t: 'members', members: members.map(({ id, name, voice, admin }) => ({ id, name, voice, admin: !!admin })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -119,8 +124,14 @@ export class Room extends DurableObject {
     const me = ws.deserializeAttachment();
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
 
-    if (msg.t === 'chat' && CHANNELS.includes(msg.channel) && typeof msg.text === 'string' && msg.text.trim()) {
-      const entry = { channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg) };
+    if (isChat(msg, await this.channels())) {
+      // 10 messages in 2 s per address: friends never hit it; a script would use up the free plan's daily writes
+      const now = Date.now();
+      this.chatTimes ??= new Map();
+      const times = (this.chatTimes.get(me.ip) ?? []).filter((t) => now - t < 2000);
+      if (times.length >= 10) return this.send(ws, { t: 'notice', text: 'Slow down: too many messages at once.' });
+      this.chatTimes.set(me.ip, [...times, now]);
+      const entry = chatEntry(msg, me);
       const [{ n }] = this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?) RETURNING n', msg.channel, JSON.stringify(entry));
       if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
         AND n < (SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL ORDER BY n DESC LIMIT 1 OFFSET ?)`, msg.channel, msg.channel, PIC_KEEP - 1);
@@ -134,6 +145,8 @@ export class Room extends DurableObject {
     } else if (msg.t === 'signal') {
       const to = this.members().find((m) => m.id === msg.to);
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
+    } else if (msg.t === 'admin') {
+      await this.admin(ws, me, msg);
     } else if (msg.t === 'gifs') {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
@@ -162,15 +175,18 @@ export class Room extends DurableObject {
 
   async join(ws, me, msg) {
     const now = Date.now();
+    if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
     if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
     const password = String(msg.password ?? '');
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
+    let key = null;
     if (!stored) {
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
       await this.ctx.storage.put('password', (stored = hash));
+      key = await this.newAdmin(); // whoever makes the room is its admin
     }
     if (hash !== stored) {
       const n = fail.n + 1; // 5 tries, then 1 minute out
@@ -181,12 +197,72 @@ export class Room extends DurableObject {
     const iceServers = await this.ice(); // before taking an id, so no roster reaches this socket ahead of its welcome
     const id = ((await this.ctx.storage.get('nextId')) ?? 1);
     await this.ctx.storage.put('nextId', id + 1);
-    ws.serializeAttachment({ ...me, id, name: String(msg.name || 'anon').slice(0, 32), voice: false });
-    const history = Object.fromEntries(CHANNELS.map((c) => [c, this.sql(
+    // an admin's app keeps its key per room (localStorage) and sends it with every join
+    const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
+    const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
+    ws.serializeAttachment({ ...me, id, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin, keyHash: admin ? keyHash : null });
+    await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
+    const channels = await this.channels();
+    const history = Object.fromEntries(channels.map((c) => [c, this.sql(
       'SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) ORDER BY n', c, SEND,
     ).map((r) => JSON.parse(r.msg))]));
-    this.send(ws, { t: 'welcome', id, channels: CHANNELS, history, iceServers });
+    this.send(ws, { t: 'welcome', id, channels, history, iceServers, ...(key && { key }) });
     this.pushRoster();
+  }
+
+  async newAdmin() {
+    const key = crypto.randomUUID();
+    this.sql('INSERT INTO admins VALUES (?)', await sha(key));
+    return key;
+  }
+
+  async admin(ws, me, msg) {
+    const tell = (text) => this.send(ws, { t: 'notice', text });
+    const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
+    const target = this.members().find((m) => m.id === msg.id);
+    if (msg.do === 'claim') { // a room made before admins existed: its first claimer
+      if (this.sql('SELECT 1 FROM admins LIMIT 1').length) return tell('This room already has an admin.');
+      msg = { do: 'admin', id: me.id };
+      me = { ...me, admin: true };
+    }
+    const self = msg.do === 'admin' && msg.id === me.id; // only through claim
+    const error = self ? null : adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
+    if (error) return tell(error);
+    const { ws: tws, ...them } = target ?? {};
+    switch (msg.do) {
+      case 'kick': case 'ban':
+        if (msg.do === 'ban') this.sql('INSERT OR IGNORE INTO bans VALUES (?)', them.ip);
+        tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
+        this.reject(tws, `${me.name} removed you from the room.`);
+        this.pushRoster(tws);
+        return all({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${them.name}.` });
+      case 'unban':
+        this.sql('DELETE FROM bans');
+        return tell('Everyone banned can join again.');
+      case 'admin': case 'unadmin': {
+        if (them.keyHash) this.sql('DELETE FROM admins WHERE hash = ?', them.keyHash);
+        const key = msg.do === 'admin' ? await this.newAdmin() : null;
+        tws.serializeAttachment({ ...them, admin: !!key, keyHash: key && await sha(key) });
+        if (key) this.send(tws, { t: 'key', key });
+        this.pushRoster();
+        return all({ t: 'notice', text: `${them.name} ${key ? 'is now an admin' : 'is no longer an admin'}.` });
+      }
+      case 'newchannel': case 'deletechannel': {
+        const change = channelChange(await this.channels(), msg);
+        if (change.error) return tell(change.error);
+        await this.ctx.storage.put('channels', change.channels);
+        if (msg.do === 'deletechannel') this.sql('DELETE FROM chat WHERE channel = ?', change.name);
+        all({ t: 'channels', channels: change.channels });
+        return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
+      }
+      case 'password': {
+        const password = String(msg.password ?? '');
+        if (!password) return tell('The new password is empty.');
+        await this.ctx.storage.put('password', await sha(`${this.ctx.id}:${password}`));
+        return tell('Password changed. People here stay; new joins need the new one.');
+      }
+    }
+    tell('Unknown command.');
   }
 
   // Short-lived Cloudflare TURN logins, for calls that can't connect directly. Without the secrets, calls use STUN only.

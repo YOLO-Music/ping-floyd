@@ -3,15 +3,8 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-
-const CHANNELS = ['general', 'random'];
-const KEEP = 1000; // messages stored per channel
-const SEND = 200; // messages sent on join
-const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
-const PIC_KEEP = 20; // previews kept per channel (older pictures stay as text): joining stays quick
-const side = (n) => Math.min(800, Math.max(1, Math.round(Number(n)) || 1));
-const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(m.image)
-  ? { image: m.image, w: side(m.w), h: side(m.h) } : {});
+const { CHANNELS, KEEP, SEND, PIC_KEEP, isChat, chatEntry, adminError, channelChange } = require('./rules');
+const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const requirePassword = (p) => {
@@ -23,9 +16,9 @@ const requirePassword = (p) => {
 // host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
 function startHost({ port = 7777, host, password, dataFile }) {
   password = requirePassword(password);
-  let history = Object.fromEntries(CHANNELS.map((c) => [c, []]));
+  let history = Object.fromEntries(CHANNELS.map((c) => [c, []])); // its keys are the channels, in order
   try {
-    history = { ...history, ...JSON.parse(fs.readFileSync(dataFile, 'utf8')) };
+    history = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
   } catch (e) {
     if (e.code !== 'ENOENT') {
       // unreadable (e.g. a crash mid-write): keep it aside instead of overwriting it with the next message
@@ -44,16 +37,49 @@ function startHost({ port = 7777, host, password, dataFile }) {
   };
 
   const wss = new WebSocketServer({ host, port, maxPayload: 256 * 1024 });
-  const members = new Map(); // id -> { ws, name, voice }
+  const members = new Map(); // id -> { id, ws, name, voice, admin, ip }
   let nextId = 1;
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
   const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
-  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice }));
+  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin }));
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
   const fails = new Map(); // ip -> { n, until }
+  const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
+  const notice = (ws, text) => send(ws, { t: 'notice', text });
+
+  // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
+  function admin(me, msg) {
+    const target = members.get(msg.id);
+    const error = adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? "They share your internet connection: kick them instead." : null);
+    if (error) return notice(me.ws, error);
+    if (msg.do === 'kick' || msg.do === 'ban') {
+      if (msg.do === 'ban') bans.add(target.ip);
+      send(target.ws, { t: 'error', msg: `${me.name} removed you from the room.` });
+      target.ws.close();
+      members.delete(msg.id);
+      pushRoster();
+      return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${target.name}.` });
+    }
+    if (msg.do === 'unban') { bans.clear(); return notice(me.ws, 'Everyone banned can join again.'); }
+    if (msg.do === 'admin' || msg.do === 'unadmin') {
+      target.admin = msg.do === 'admin';
+      pushRoster();
+      return broadcast({ t: 'notice', text: `${target.name} ${target.admin ? 'is now an admin' : 'is no longer an admin'}.` });
+    }
+    if (msg.do === 'newchannel' || msg.do === 'deletechannel') {
+      const change = channelChange(Object.keys(history), msg);
+      if (change.error) return notice(me.ws, change.error);
+      if (msg.do === 'newchannel') history[change.name] = []; else delete history[change.name];
+      save();
+      broadcast({ t: 'channels', channels: change.channels });
+      return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
+    }
+    notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
+  }
+
   wss.on('connection', (ws, req) => {
     const ip = req.socket.remoteAddress;
     let id = null;
@@ -66,6 +92,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
       if (id === null) {
         if (msg.t !== 'join') return;
         const fail = fails.get(ip) ?? { n: 0, until: 0 };
+        if (bans.has(ip)) {
+          send(ws, { t: 'error', msg: 'You are banned from this room.' });
+          return ws.close();
+        }
         if (Date.now() < fail.until) {
           send(ws, { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
           return ws.close();
@@ -77,17 +107,18 @@ function startHost({ port = 7777, host, password, dataFile }) {
         }
         fails.delete(ip);
         id = nextId++;
-        members.set(id, { ws, name: String(msg.name || 'anon').slice(0, 32), voice: false });
+        members.set(id, { id, ws, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
-          t: 'welcome', id, channels: CHANNELS,
-          history: Object.fromEntries(CHANNELS.map((c) => [c, history[c].slice(-SEND)])),
+          t: 'welcome', id, channels: Object.keys(history),
+          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.slice(-SEND)])),
         });
         return pushRoster();
       }
 
       const me = members.get(id);
-      if (msg.t === 'chat' && CHANNELS.includes(msg.channel) && typeof msg.text === 'string' && msg.text.trim()) {
-        const entry = { channel: msg.channel, from: id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg) };
+      if (!me) return; // removed by an admin; its socket is closing
+      if (isChat(msg, Object.keys(history))) {
+        const entry = chatEntry(msg, { id, name: me.name });
         const h = history[msg.channel] = [...history[msg.channel], entry].slice(-KEEP);
         for (let i = h.length - 1, pics = 0; i >= 0; i--) if (h[i].image && ++pics > PIC_KEEP) { const { image, w, h: hh, ...rest } = h[i]; h[i] = rest; }
         save();
@@ -97,6 +128,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
         pushRoster();
       } else if (msg.t === 'signal' && members.has(msg.to)) {
         send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
+      } else if (msg.t === 'admin') {
+        admin(me, msg);
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });

@@ -2,6 +2,10 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { unstable_dev } = require('wrangler');
+const WS = require('../node_modules/ws'); // the built-in WebSocket can't set headers
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the next notice matching re (others, e.g. "alice added #x", are skipped)
+const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
 
 let worker;
 test.before(async () => {
@@ -13,8 +17,10 @@ test.before(async () => {
 test.after(() => worker?.stop());
 
 // A member of a room: next(type) resolves with the next message of that type.
-function client(room) {
-  const ws = new WebSocket(`ws://127.0.0.1:${worker.port}/room/${room}`);
+// ip: as if from that address (Cloudflare's CF-Connecting-IP), for bans
+function client(room, { ip, port = worker.port } = {}) {
+  const url = `ws://127.0.0.1:${port}/room/${room}`;
+  const ws = ip ? new WS(url, { headers: { 'CF-Connecting-IP': ip } }) : new WebSocket(url);
   const inbox = [];
   const waiters = [];
   ws.onmessage = ({ data }) => {
@@ -30,7 +36,7 @@ function client(room) {
   };
   const opened = new Promise((res) => { ws.onopen = res; });
   const send = async (m) => { await opened; ws.send(typeof m === 'string' ? m : JSON.stringify(m)); };
-  return { ws, next, closed, send, join: (name, password) => send({ t: 'join', name, password }) };
+  return { ws, next, closed, send, join: (name, password, key) => send({ t: 'join', name, password, key }) };
 }
 
 test('first join sets the password; members, signaling, chat history, roster on leave, ping', async () => {
@@ -87,7 +93,7 @@ test('a picture preview is kept with its message (valid JPEG data: URLs only), o
   assert.equal((await a.next('chat')).msg.image, undefined);
   a.send({ t: 'chat', channel: 'general', text: 'huge', image: jpeg + 'A'.repeat(100000) });
   assert.equal((await a.next('chat')).msg.image, undefined);
-  for (let i = 0; i < 21; i++) a.send({ t: 'chat', channel: 'general', text: `pic ${i}`, image: jpeg, w: 9999, h: 3 });
+  for (let i = 0; i < 21; i++) { a.send({ t: 'chat', channel: 'general', text: `pic ${i}`, image: jpeg, w: 9999, h: 3 }); await sleep(300); } // under the rate limit
   let last;
   for (let i = 0; i < 21; i++) last = (await a.next('chat')).msg;
   assert.deepEqual([last.image, last.w, last.h], [jpeg, 800, 3]);
@@ -106,6 +112,122 @@ test('the password lockout key: an IPv4 address, or an IPv6 /64', async () => {
   assert.equal(lockoutKey('2001:DB8::1'), '2001:db8:0:0::/64');
   assert.equal(lockoutKey('::1'), '0:0:0:0::/64');
   assert.equal(lockoutKey('local'), 'local');
+});
+
+test('admins: the maker of a room; kick, admin, channels, password, claim; others are refused', async () => {
+  const a = client('adm');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.match(wa.key, /^[0-9a-f-]{36}$/);
+  const b = client('adm');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.equal(wb.key, undefined);
+  let roster;
+  do roster = (await a.next('members')).members; while (roster.length < 2);
+  assert.deepEqual(roster.map((m) => [m.name, m.admin]), [['alice', true], ['bob', false]]);
+
+  b.send({ t: 'admin', do: 'kick', id: wa.id });
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  b.send({ t: 'admin', do: 'claim' });
+  assert.equal((await b.next('notice')).text, 'This room already has an admin.');
+
+  a.send({ t: 'admin', do: 'newchannel', name: '#Movie Night' });
+  assert.deepEqual((await b.next('channels')).channels, ['general', 'random', 'movie-night']);
+  b.send({ t: 'chat', channel: 'movie-night', text: 'popcorn' });
+  assert.equal((await a.next('chat')).msg.channel, 'movie-night');
+  a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
+  assert.deepEqual((await b.next('channels')).channels, ['general', 'movie-night']);
+
+  a.send({ t: 'admin', do: 'admin', id: wb.id });
+  const { key } = await b.next('key');
+  a.send({ t: 'admin', do: 'kick', id: wb.id });
+  await noticeLike(a, /bob is now an admin/);
+  await noticeLike(a, /Admins can't be removed/);
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id });
+  await noticeLike(a, /no longer an admin/);
+  a.send({ t: 'admin', do: 'kick', id: wb.id });
+  assert.equal((await b.next('error')).msg, 'alice removed you from the room.');
+  await b.closed;
+
+  // bob's old key no longer works; alice's does
+  const b2 = client('adm');
+  await b2.join('bob', 'pw', key);
+  await b2.next('welcome');
+  do roster = (await b2.next('members')).members; while (!roster.some((m) => m.name === 'bob'));
+  assert.equal(roster.find((m) => m.name === 'bob').admin, false);
+
+  a.send({ t: 'admin', do: 'password', password: 'new' });
+  await noticeLike(a, /Password changed/);
+  const old = client('adm');
+  await old.join('carol', 'pw');
+  assert.equal((await old.next('error')).msg, 'Wrong password');
+  a.ws.close(); b2.ws.close();
+  const a2 = client('adm');
+  await a2.join('alice', 'new', wa.key);
+  const back = await a2.next('welcome');
+  assert.deepEqual(back.channels, ['general', 'movie-night']);
+  do roster = (await a2.next('members')).members; while (!roster.some((m) => m.id === back.id));
+  assert.equal(roster.find((m) => m.id === back.id).admin, true);
+  a2.ws.close();
+});
+
+test('ban keeps that address out until unban; not yourself or your own connection', async () => {
+  const a = client('bans', { ip: '203.0.113.1' });
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const m = client('bans', { ip: '198.51.100.7' });
+  await m.join('mallory', 'pw');
+  const wm = await m.next('welcome');
+  const housemate = client('bans', { ip: '203.0.113.1' });
+  await housemate.join('hal', 'pw');
+  const wh = await housemate.next('welcome');
+  a.send({ t: 'admin', do: 'ban', id: wh.id });
+  assert.match((await a.next('notice')).text, /share your internet connection/);
+  a.send({ t: 'admin', do: 'ban', id: wm.id });
+  assert.equal((await m.next('error')).msg, 'alice removed you from the room.');
+  const again = client('bans', { ip: '198.51.100.7' });
+  await again.join('mallory', 'pw');
+  assert.equal((await again.next('error')).msg, 'You are banned from this room.');
+  a.send({ t: 'admin', do: 'unban' });
+  await noticeLike(a, /Everyone banned can join again/);
+  const back = client('bans', { ip: '198.51.100.7' });
+  await back.join('mallory', 'pw');
+  assert.equal((await back.next('welcome')).t, 'welcome');
+  a.ws.close(); housemate.ws.close(); back.ws.close();
+});
+
+test('chat is rate limited per address', async () => {
+  const a = client('flood');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (let i = 0; i < 11; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
+  assert.equal((await a.next('notice')).text, 'Slow down: too many messages at once.');
+  a.ws.close();
+});
+
+test('a room nobody joins for its idle time is deleted (chat and password)', async () => {
+  const idle = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { ROOM_IDLE_MS: '1000' },
+    experimental: { disableExperimentalWarning: true },
+  });
+  try {
+    const a = client('old', { port: idle.port });
+    await a.join('alice', 'pw');
+    await a.next('welcome');
+    a.send({ t: 'chat', channel: 'general', text: 'remember me' });
+    await a.next('chat');
+    a.ws.close();
+    await sleep(3000);
+    const b = client('old', { port: idle.port });
+    await b.join('bob', 'another'); // a new room again: the first join picks the password
+    const wb = await b.next('welcome');
+    assert.deepEqual(wb.history.general, []);
+    assert.ok(wb.key);
+    b.ws.close();
+  } finally {
+    await idle.stop();
+  }
 });
 
 test('rooms are separate', async () => {

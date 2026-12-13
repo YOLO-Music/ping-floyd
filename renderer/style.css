@@ -114,7 +114,17 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .messages strong { margin-right: 8px; }
 .messages time { color: var(--muted); font-size: 12px; }
 .messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-form { padding: 0 16px 20px; display: flex; gap: 8px; }
+.chat-form { padding: 0 16px 20px; display: flex; gap: 8px; position: relative; }
+/* / command suggestions, above the message box */
+.suggest { position: absolute; left: 16px; right: 16px; bottom: 100%; margin-bottom: 6px; max-height: 50vh; overflow-y: auto; background: var(--bg-2); border-radius: 6px; padding: 4px; box-shadow: 0 4px 16px rgba(0,0,0,.4); z-index: 5; }
+.suggest-item { display: flex; gap: 10px; align-items: baseline; padding: 8px 10px; border-radius: 4px; cursor: pointer; }
+.suggest-item span { color: var(--muted); font-size: 13px; }
+.suggest-item[aria-selected="true"], .suggest-item:hover { background: var(--bg-3); }
+.messages li.notice { color: var(--muted); font-style: italic; font-size: 13px; }
+.members li.tappable { cursor: pointer; border-radius: 4px; }
+.members li.tappable:hover { background: var(--bg-3); }
+h2.with-action { display: flex; justify-content: space-between; align-items: center; }
+h2.with-action .link { font-size: 18px; line-height: 1; }
 .chat-form input { background: #383a40; padding: 12px; flex: 1; min-width: 0; }
 .file-get { margin-left: 8px; padding: 3px 10px; font-size: 13px; }
 .file-note { margin-left: 8px; font-size: 12px; color: var(--muted); }

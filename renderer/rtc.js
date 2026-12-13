@@ -2,6 +2,10 @@
 // shortcut: mesh upload scales per viewer, switch to a LiveKit SFU past ~4 viewers.
 /* global mungeOpus */
 
+// Stop a share's or camera's slots, not just their tracks: removeTrack leaves an inactive slot in every later offer, so
+// each toggle grew the connection's description for good (11 slots after 10 shares vs 2; the room relay caps a message).
+const stopSenders = (pc, senders) => pc.getTransceivers().forEach((t) => senders.includes(t.sender) && t.stop());
+
 const rtc = {
   myId: null,
   // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
@@ -345,7 +349,7 @@ const rtc = {
   stopShare() {
     if (!this.share) return;
     for (const peer of this.peers.values()) {
-      peer.shareSenders.forEach((s) => peer.pc.removeTrack(s));
+      stopSenders(peer.pc, peer.shareSenders);
       peer.shareSenders = [];
     }
     this.share.stream.getTracks().forEach((t) => t.stop());
@@ -430,7 +434,7 @@ const rtc = {
   stopCamera() {
     if (!this.camera) return;
     for (const peer of this.peers.values()) {
-      peer.cameraSenders.forEach((s) => peer.pc.removeTrack(s));
+      stopSenders(peer.pc, peer.cameraSenders);
       peer.cameraSenders = [];
     }
     this.camera.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
