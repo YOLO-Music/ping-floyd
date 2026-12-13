@@ -85,7 +85,7 @@ if (require.main !== module) return;
 
     // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
     const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
-    const set = await A(`${WAIT} const r = { gear: !$('settings-btn').hidden, claim: $('claim-btn').hidden };
+    const set = await A(`${WAIT} const r = { gear: !$('settings-btn').hidden };
       $('settings-btn').click(); r.open = $('settings-dialog').open;
       $('set-channel-name').value = 'Jam Night'; $('set-channel-form').requestSubmit(); await wait(500);
       r.added = state.channels.includes('jam-night') && !!document.querySelector('[aria-label="Delete #jam-night"]');
@@ -97,7 +97,7 @@ if (require.main !== module) return;
       r.op = state.members.find((m) => m.name === 'bob').admin && !document.querySelector('[aria-label="Kick bob"]');
       r.status = $('settings-status').textContent; return r`);
     check('room settings: add and delete a text channel (asks first), make someone admin, status line',
-      set.gear && set.claim && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status), JSON.stringify(set));
+      set.gear && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status), JSON.stringify(set));
     const bobSet = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
     await A(`${WAIT} document.querySelector('[aria-label="Remove admin from bob"]').click(); await wait(500); $('settings-dialog').close();`);
     const bobAfter = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);

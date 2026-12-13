@@ -117,7 +117,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       $('settings-dialog').close(); tab('chat'); return r`);
     check('phone room settings: gear on the People tab, fits, password changed (confirm field) and saved, unban, replies shown',
       setA.chatTab && setA.peopleTab && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
-    check('a member who is not admin sees no gear and no claim (the room has an admin)', await B.run(`return $('settings-btn').hidden && $('claim-btn').hidden`));
+    check('a member who is not admin sees no gear', await B.run(`return $('settings-btn').hidden`));
 
     // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
     const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces

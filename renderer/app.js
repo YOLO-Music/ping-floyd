@@ -590,13 +590,17 @@ $('person-ban').onclick = () => act('ban', personMember(), () => $('person-dialo
 $('person-op').onclick = () => act(personMember()?.admin ? 'unadmin' : 'admin', personMember());
 
 // ---------- room settings: what the admin commands do, as a dialog (the gear by the room name), like Discord's ----------
-// renderAdmin runs after every message from the room, so the lists stay current while the dialog is open.
+// renderAdmin runs after every message from the room (signals and chat too, several a second in a call), so the open
+// dialog is rebuilt only when what it shows changed: a rebuild between press and release would swallow the click.
+let adminShown = '';
 function renderAdmin() {
   $('settings-btn').hidden = !amAdmin();
-  $('claim-btn').hidden = !state.members.length || state.members.some((m) => m.admin); // /claim works only while nobody is admin
   $('cmd-btn').hidden = !myCommands().length;
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin])]);
+  if (shown === adminShown) return;
+  adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
   const row = (name, ...buttons) => el('li', {}, el('span', { className: 'set-name', textContent: name }), ...buttons);
   const button = (key, text, label, onclick, className = 'secondary') => {
@@ -626,11 +630,11 @@ function renderAdmin() {
 }
 $('settings-btn').onclick = () => {
   $('settings-status').textContent = '';
+  adminShown = '';
   $('settings-dialog').showModal();
   renderAdmin();
 };
 $('settings-close').onclick = () => $('settings-dialog').close();
-$('claim-btn').onclick = () => admin('claim');
 const addFrom = (input, what) => (e) => { e.preventDefault(); admin(what, { name: $(input).value }); $(input).value = ''; };
 $('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
 $('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');
