@@ -64,7 +64,67 @@ const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (
 }); return out;`;
 const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
 
-module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
+// Guitar input on X (in voice, mixer closed). Its interface is a stereo tone on In 1 only, silence on In 2. The test amp
+// is a valid one-tap Linear .nam model: ×0.1, so the amp's strip reads 20 dB under dry.
+const TEST_AMP = JSON.stringify({ version: '0.5.4', architecture: 'Linear', config: { receptive_field: 1, bias: false }, weights: [0.1], sample_rate: 48000 });
+async function guitarChecks(X) {
+  const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
+  const RMS = `await rtc.rebuilding; await wait(400); const a = rtc.mixParts[0].meter, b = new Float32Array(512); let s = 0;
+    for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
+  const loaded = `for (let k = 0; k < 50 && !rtc.mixParts[0]?.nam; k++) await wait(100);`;
+  const dry = await X(`${WAIT} window.realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { frequency: 220 });
+    const m = new ChannelMergerNode(c, { numberOfInputs: 2 }); o.connect(m, 0, 0); const d = new MediaStreamAudioDestinationNode(c, { channelCount: 2 });
+    m.connect(d); o.start(); window.interfaceIn = d.stream;
+    rtc.openInput = async () => new MediaStream([interfaceIn.getAudioTracks()[0].clone()]);
+    $('mixer').showModal(); await fillDevices(); const type = $('noise').querySelector('[aria-label="Input 1 type"]');
+    type.value = 'guitar'; type.dispatchEvent(new Event('change')); await wait(100);
+    ${RMS} return { rms, stereo: rtc.stereo, input: rtc.inputs[0], card: $('noise').querySelector('.tone-card')?.textContent, hint: $('noise').querySelector('.guitar-row .hint')?.textContent }`);
+  check('guitar strip: In 1 through Web Audio with no tone is the dry guitar; music mode on; latency estimate and tip shown',
+    dry.rms > -20 && dry.stereo && dry.input.type === 'guitar' && dry.input.channel === 0 && /dry guitar/.test(dry.card) && /≈ \d+ ms \(estimate\).*wired headphones/.test(dry.hint), JSON.stringify(dry));
+  const amp = await X(`${WAIT} const file = $('noise').querySelector('[aria-label="Input 1 Load amp (.nam)"]'); const dt = new DataTransfer();
+    dt.items.add(new File([${JSON.stringify(TEST_AMP)}], 'Test Amp.nam')); file.files = dt.files; file.dispatchEvent(new Event('change'));
+    ${loaded} ${RMS} const saved = await toneDb('readonly', (s) => s.get(rtc.inputs[0].key));
+    return { rms, error: rtc.mixParts[0].error ?? rtc.namError, card: $('noise').querySelector('.tone-card b')?.textContent, saved: saved?.model?.length, ls: localStorage.inputs.includes('Linear') }`);
+  check('a .nam amp from a file changes the signal (the test model is 20 dB down), saved in IndexedDB, not localStorage',
+    Math.abs(dry.rms - amp.rms - 20) < 2 && !amp.error && amp.card === 'Test Amp' && amp.saved === TEST_AMP.length && !amp.ls, `${dry.rms.toFixed(1)} -> ${amp.rms.toFixed(1)} dB ${JSON.stringify(amp)}`);
+  // a cab: a one-sample impulse WAV (IrNode levels it to unity, so the amp's level stays)
+  const cab = await X(`${WAIT} const n = 4, v = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
+    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true); v.setInt16(44, 32767, true);
+    const file = $('noise').querySelector('[aria-label="Input 1 Load cab (.wav)"]'); const dt = new DataTransfer(); dt.items.add(new File([v.buffer], 'impulse.wav')); file.files = dt.files;
+    file.dispatchEvent(new Event('change')); for (let k = 0; k < 50 && !rtc.inputs[0].tone?.ir; k++) await wait(100);
+    ${RMS} return { rms, error: rtc.mixParts[0].error ?? null, card: $('noise').querySelector('.tone-card').textContent }`);
+  check('a .wav cab loads beside the amp (an impulse keeps its level)', Math.abs(cab.rms - amp.rms) < 2 && !cab.error && /Test Amp.*cab: impulse/.test(cab.card), JSON.stringify(cab));
+  const in2 = await X(`${WAIT} const ch = $('noise').querySelector('[aria-label="Input 1 channel"]'); ch.value = '1'; ch.dispatchEvent(new Event('change'));
+    ${loaded} ${RMS} ch.value = '0'; ch.dispatchEvent(new Event('change')); await rtc.rebuilding; return rms`);
+  check('In 2 picks the other interface input (silent here)', in2 < -80, `${in2.toFixed(1)} dB`);
+  // TONE3000 (stubbed): its amp and credits replace the amp; TONE3000 gives no IR, so your cab stays. A failed pick says why.
+  const t3k = await X(`${WAIT} window.tone3000 = { pick: async () => ({ model: ${JSON.stringify(TEST_AMP)}, ir: null, meta: { title: 'T', creator: 'someone', license: 'CC BY', source: 'tone3000' } }) };
+    renderMixer(); [...$('noise').querySelectorAll('button')].find((b) => b.textContent === 'Browse TONE3000').click();
+    for (let k = 0; k < 50 && rtc.inputs[0].tone?.meta?.title !== 'T'; k++) await wait(100); await rtc.rebuilding;
+    const r = { card: $('noise').querySelector('.tone-card').textContent, ir: !!rtc.inputs[0].tone.ir };
+    tone3000.pick = async () => { throw new Error('TONE3000 sign-in failed'); };
+    [...$('noise').querySelectorAll('button')].find((b) => b.textContent === 'Browse TONE3000').click(); await wait(100);
+    r.error = $('noise').querySelector('.guitar-row .strip-error')?.textContent; delete window.tone3000; return r`);
+  check('Browse TONE3000: title, creator, license, "Powered by TONE3000"; a loaded cab stays; a failed pick shows its error',
+    /^T\s*by someone · CC BY · cab: impulse/.test(t3k.card) && /Powered by TONE3000/.test(t3k.card) && t3k.ir && t3k.error === 'TONE3000 sign-in failed', JSON.stringify(t3k));
+  const clear = await X(`${WAIT} $('noise').querySelector('[aria-label="Input 1 clear tone"]').click(); for (let k = 0; k < 50 && rtc.mixParts[0]?.nam; k++) await wait(100);
+    ${RMS} return { rms, tone: rtc.inputs[0].tone, saved: await toneDb('readonly', (s) => s.get(rtc.inputs[0].key)) ?? null }`);
+  check('Clear restores the dry guitar and forgets the tone', Math.abs(clear.rms - dry.rms) < 1 && clear.tone === null && clear.saved === null, JSON.stringify(clear));
+  // the engine can't load (a missing file stands in): joining voice still works, the strip sends the dry guitar and says why
+  const failed = await X(`${WAIT} await guitarTone(0, { model: ${JSON.stringify(TEST_AMP)}, ir: null, meta: {} }); $('mixer').close(); $('leave-btn').click();
+    rtc.namLoad = null; rtc.namModule = './vendor/nam/missing.js'; $('voice-channel').click();
+    for (let k = 0; k < 80 && !state.inVoice; k++) await wait(100);
+    $('mixer').showModal(); await fillDevices(); ${RMS}
+    const r = { inVoice: state.inVoice, sent: !!rtc.mic, rms, error: $('noise').querySelector('.guitar-row .strip-error')?.textContent };
+    rtc.namLoad = null; rtc.namModule = './vendor/nam/index.js'; rtc.openInput = realOpen; await guitarTone(0, null);
+    const type = $('noise').querySelector('[aria-label="Input 1 type"]'); type.value = 'voice'; type.dispatchEvent(new Event('change')); await rtc.rebuilding;
+    $('mixer').close(); return r`);
+  check('with no amp engine, joining voice works and the strip sends the dry guitar, saying why',
+    failed.inVoice && failed.sent && Math.abs(failed.rms - dry.rms) < 1 && /dry guitar/.test(failed.error), JSON.stringify(failed));
+}
+
+module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, guitarChecks, failures: () => failed };
 if (require.main !== module) return;
 
 (async () => {
@@ -212,6 +272,9 @@ if (require.main !== module) return;
       return { sent: ${sentIsMic}, label: t.label, webAudio: !!rtc.mixParts[0].meter, ns: t.getSettings().noiseSuppression, saved: JSON.parse(localStorage.inputs)[0] }`);
     check('both off: the mic track itself is sent (direct, no Web Audio)', direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false
       && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
+
+    await guitarChecks(A); // ends back on a lone voice input, A rejoined
+    for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
 
     // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
     const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');

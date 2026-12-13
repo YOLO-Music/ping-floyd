@@ -441,6 +441,23 @@ test('vendored noise suppressor files are the installed package\'s', () => {
   assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
 });
 
+test('vendored NAM engine files are the installed package\'s', () => {
+  const pkg = path.join(__dirname, 'node_modules/neural-amp-modeler-wasm');
+  const read = (f) => fs.readFileSync(f).toString('latin1').replace(/\r\n/g, '\n');
+  for (const [mine, theirs] of [['index.js', 'dist/index.js'], ['nam-worklet.js', 'dist/nam-worklet.js'], ['LICENSE', 'LICENSE']]) {
+    assert.equal(read(path.join(__dirname, 'renderer/vendor/nam', mine)), read(path.join(pkg, theirs)), mine);
+  }
+  assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/nam/nam-engine.wasm')).equals(fs.readFileSync(path.join(pkg, 'dist/nam-engine.wasm'))));
+});
+
+test('a guitar input: no voice processing, both interface channels, never RNNoise or the gate', () => {
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
+  const { audio } = rtc.micConstraints(guitar);
+  assert.deepEqual([audio.echoCancellation, audio.noiseSuppression, audio.autoGainControl, audio.channelCount], [false, false, false, 2]);
+  assert.equal(rtc.processed(guitar), false);
+});
+
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
