@@ -38,6 +38,10 @@
       <h1>Ping Floyd</h1>
       <p class="tagline">Is there anybody out there?</p>
       <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
+      <section id="recent" class="recent" aria-labelledby="recent-title" hidden>
+        <h2 id="recent-title">Your rooms</h2>
+        <ul id="recent-list"></ul>
+      </section>
       <label>Room password <input id="password" type="password"></label>
       <label>Room <input id="address" placeholder="your room name, or a host's IP address"></label>
       <button type="submit">Join</button>
