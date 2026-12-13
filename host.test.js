@@ -459,6 +459,69 @@ test('profile pictures go to the room and later joiners; null removes one; junk 
   await host.close();
 });
 
+test('typing is relayed to the others (one per member per 2 s, known channels only); search finds chat in every channel', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const quiet = (c, t) => Promise.race([c.next(t).then(() => t), new Promise((r) => setTimeout(() => r('none'), 300))]);
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client();
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'typing', channel: 'general' });
+  assert.deepEqual(await b.next('typing'), { t: 'typing', id: wa.id, channel: 'general' });
+  a.send({ t: 'typing', channel: 'general' }); // too soon
+  a.send({ t: 'typing', channel: 'nope' });
+  assert.equal(await quiet(b, 'typing'), 'none');
+  assert.equal(await quiet(a, 'typing'), 'none'); // not back to the typer
+
+  for (const [channel, text] of [['general', 'Hello World'], ['random', 'hello again'], ['general', '100% sure'], ['general', 'bye']]) {
+    a.send({ t: 'chat', channel, text });
+    await a.next('chat');
+    await new Promise((r) => setTimeout(r, 5)); // distinct times, for the order
+  }
+  b.send({ t: 'search', q: ' HELLO ' });
+  const found = await b.next('search');
+  assert.equal(found.q, 'HELLO');
+  assert.deepEqual(found.results.map((r) => [r.channel, r.name, r.text]), [['random', 'alice', 'hello again'], ['general', 'alice', 'Hello World']]);
+  assert.ok(found.results.every((r) => r.ts > 0));
+  b.send({ t: 'search', q: '0%' });
+  assert.deepEqual((await b.next('search')).results.map((r) => r.text), ['100% sure']);
+  b.send({ t: 'search', q: 'x' }); // too short: no answer
+  assert.equal(await quiet(b, 'search'), 'none');
+  a.ws.close(); b.ws.close();
+  await host.close();
+});
+
+test('code highlighting: comments, strings, keywords, numbers, names per language; unknown languages stay plain', () => {
+  const Highlight = require('./renderer/highlight');
+  const marked = (code, lang) => Highlight.tokens(code, lang).filter(([cls]) => cls).map(([cls, text]) => `${cls}:${text}`);
+  const whole = (code, lang) => Highlight.tokens(code, lang).map(([, text]) => text).join('');
+  const js = 'const s = "a // not a comment"; // yes\nfoo(0x1F, `t`)';
+  assert.deepEqual(marked(js, 'javascript'), ['keyword:const', 'string:"a // not a comment"', 'comment:// yes', 'fn:foo', 'number:0x1F', 'string:`t`']);
+  assert.equal(whole(js, 'js'), js); // every character comes back, in order
+  assert.deepEqual(marked('def f(x):\n    """doc"""\n    return None  # c', 'py'), ['keyword:def', 'fn:f', 'string:"""doc"""', 'keyword:return', 'keyword:None', 'comment:# c']);
+  assert.deepEqual(marked('{"a": [1.5, true, "b"]}', 'json'), ['attr:"a"', 'number:1.5', 'keyword:true', 'string:"b"']);
+  assert.deepEqual(marked("select name from t where x = 'it''s' -- c", 'SQL'), ['keyword:select', 'keyword:from', 'keyword:where', "string:'it'", "string:'s'", 'comment:-- c']);
+  assert.deepEqual(marked('echo "$HOME" $PATH # c', 'bash'), ['keyword:echo', 'string:"$HOME"', 'attr:$PATH', 'comment:# c']);
+  assert.deepEqual(marked('Get-ChildItem $env:TEMP <# c #>', 'powershell'), ['fn:Get-ChildItem', 'attr:$env:TEMP', 'comment:<# c #>']);
+  assert.deepEqual(marked('fn main() { let v: Vec<u8> = vec![]; }', 'rs'), ['keyword:fn', 'fn:main', 'keyword:let', 'type:Vec', 'keyword:u8']);
+  assert.deepEqual(marked('<a href="x">hi</a><!-- c -->', 'html'), ['keyword:<a', 'attr:href', 'string:"x"', 'keyword:>', 'keyword:</a', 'keyword:>', 'comment:<!-- c -->']);
+  assert.deepEqual(marked('a { color: #fff; margin: 2px; } /* c */', 'css'), ['attr:color', 'number:#fff', 'attr:margin', 'number:2px', 'comment:/* c */']);
+  assert.deepEqual(marked('key: yes # c\n- item: 2', 'yml'), ['attr:key', 'keyword:yes', 'comment:# c', 'attr:item', 'number:2']);
+  assert.deepEqual(marked('local x = [[s]] -- c', 'lua'), ['keyword:local', 'string:[[s]]', 'comment:-- c']);
+  assert.deepEqual(marked('@@ -1 +1 @@\n-old\n+new\n same', 'diff'), ['meta:@@ -1 +1 @@', 'del:-old', 'add:+new']);
+  for (const lang of ['ts', 'c', 'cpp', 'c++', 'cs', 'java', 'go', 'kotlin', 'swift']) assert.deepEqual(marked('return x; // c', lang), ['keyword:return', 'comment:// c'], lang);
+  assert.deepEqual(Highlight.tokens('<b>x</b>', 'nope'), [[null, '<b>x</b>']]);
+  assert.deepEqual(Highlight.tokens('x', undefined), [[null, 'x']]);
+  // a hostile 4000-character message must not freeze everyone's app (a css number rule once took 16 s on this)
+  const start = Date.now();
+  for (const lang of ['css', 'html', 'js', 'py', 'yaml']) for (const s of ['1'.repeat(3999) + 'x', 'a'.repeat(3999) + '(', ' '.repeat(3990) + 'a: x']) Highlight.tokens(s, lang);
+  assert.ok(Date.now() - start < 1000, `${Date.now() - start} ms`);
+});
+
 // A MyInstants search page as the site writes it (trimmed): one good result, then ones the parser must drop.
 const INSTANTS = `<div class="instants result-page">
 <div class="instant"><button class="small-button" onclick="play('/media/sounds/bruh.mp3', 'loader-1', 'bruh')" type="button"></button>

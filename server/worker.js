@@ -4,6 +4,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds } from '../rules.js';
+import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -181,6 +182,14 @@ export class Room extends DurableObject {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
       this.send(ws, { t: 'gifs', q, pos, ...(await this.gifs(me.ip, q, pos)) }); // rationed per address: a stranger's many sockets share one ration
+    } else if (isTyping(msg, await this.channels())) {
+      // relayed, never stored: no writes. In memory per member; a sleeping room forgets, which only lets one more through
+      this.typedAt ??= new Map();
+      if (Date.now() - (this.typedAt.get(me.id) ?? 0) < TYPING_GAP) return;
+      this.typedAt.set(me.id, Date.now());
+      this.members(ws).forEach((m) => this.send(m.ws, { t: 'typing', id: me.id, channel: msg.channel }));
+    } else if (msg.t === 'search' && searchQuery(msg.q)) {
+      this.send(ws, { t: 'search', q: searchQuery(msg.q), ...this.search(me.ip, searchQuery(msg.q)) });
     } else if (isMessageChange(msg, await this.channels()) || (msg.t === 'pins' && (await this.channels()).includes(msg.channel))) {
       this.messageChange(ws, me, msg);
     } else if (msg.t === 'sounds') {
@@ -228,6 +237,20 @@ export class Room extends DurableObject {
       this.gifCache.set(key, { at: now, found });
     }
     return found;
+  }
+
+  // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
+  // at most every stored message (KEEP per channel). Rationed per address like GIF searches.
+  search(ip, q) {
+    const now = Date.now();
+    this.searchTimes ??= new Map();
+    const times = (this.searchTimes.get(ip) ?? []).filter((t) => now - t < 60000);
+    if (times.length >= SEARCH_PER_MINUTE) return { error: 'Slow down a little: too many searches this minute.' };
+    this.searchTimes.set(ip, [...times, now]);
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+    return { results: this.sql(`SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
+      json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
+      WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, like, SEARCH_MAX).map(searchHit) };
   }
 
   async sounds(member, q) {

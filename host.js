@@ -4,6 +4,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf } = require('./rules');
+const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -157,6 +158,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+      } else if (isTyping(msg, Object.keys(history))) {
+        if (Date.now() - (me.typedAt ?? 0) < TYPING_GAP) return;
+        me.typedAt = Date.now();
+        members.forEach((m) => m.id !== id && send(m.ws, { t: 'typing', id, channel: msg.channel }));
+      } else if (msg.t === 'search' && searchQuery(msg.q)) {
+        const q = searchQuery(msg.q).toLowerCase();
+        const found = Object.values(history).flat().filter((e) => !e.deleted && e.text?.toLowerCase().includes(q));
+        send(ws, { t: 'search', q: searchQuery(msg.q), results: found.sort((a, b) => b.ts - a.ts).slice(0, SEARCH_MAX).map(searchHit) });
       } else if (isMessageChange(msg, Object.keys(history))) {
         const h = history[msg.channel];
         const i = h.findIndex((m) => m.id === msg.id);

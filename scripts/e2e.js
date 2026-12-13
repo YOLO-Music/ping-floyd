@@ -114,6 +114,25 @@ if (require.main !== module) return;
     check('the / button lists your commands with their help; picking one fills the message box',
       cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
 
+    // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
+    await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
+    await sleep(400);
+    const typed = await B(`setView('call'); return $('typing').textContent`);
+    await A("$('chat-input').value = '**hey** @Bob see https://example.com/x or http://example.org/y. `code`'; $('chat-form').requestSubmit();");
+    await sleep(400);
+    const fmt = await B(`const li = [...$('messages').children].at(-1); const p = li.querySelector('p');
+      return { bold: p.querySelector('b')?.textContent, link: p.querySelector('a')?.target, links: [...p.querySelectorAll('a')].map((a) => a.href).join(), code: p.querySelector('code')?.textContent, chip: p.querySelector('.mention.me')?.textContent,
+        mentioned: li.classList.contains('mentioned'), badge: document.querySelector('#channels .unread .badge')?.textContent, title: document.title, typing: $('typing').textContent }`);
+    const read = await B(`document.querySelector('#channels .channel').click(); return { title: document.title, unread: !!document.querySelector('#channels .unread') }`);
+    check('typing shown; bold, link (new window), code, @mention chip; unread badge and title until the channel is opened',
+      typed === 'alice is typing…' && fmt.bold === 'hey' && fmt.link === '_blank' && fmt.links === 'https://example.com/x,http://example.org/y' && fmt.code === 'code' && fmt.chip === '@Bob' && fmt.mentioned
+        && fmt.badge === '1' && fmt.title === '(1) Your hosted room · Ping Floyd' && !fmt.typing && read.title === 'Your hosted room · Ping Floyd' && !read.unread, JSON.stringify({ typed, fmt, read }));
+    await B(`$('search-btn').click(); $('search-input').value = 'HEY'; $('search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
+    await sleep(400);
+    const found = await B(`const hits = [...$('search-results').children]; const r = { open: $('search-dialog').open, hits: hits.length, first: hits[0]?.querySelector('p').textContent };
+      hits[0]?.querySelector('.search-go').click(); r.closed = !$('search-dialog').open; r.flash = !!$('messages').querySelector('.flash'); return r`);
+    check('search finds the message; a result opens it highlighted', found.open && found.hits === 1 && found.first?.startsWith('hey @Bob') && found.closed && found.flash, JSON.stringify(found));
+
     const dpr = await A(`return devicePixelRatio`);
     await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
     await sleep(300);
@@ -122,7 +141,7 @@ if (require.main !== module) return;
     await A(`setZoom(1)`);
 
     // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).
-    await A(`setTimeout(() => { location.href = 'https://example.com/'; }, 0); window.open('https://example.com/?popup');`);
+    await A(`setTimeout(() => { location.href = 'https://example.com/'; }, 0); window.open('http://example.com/?popup');`); // (an https popup would open in the browser: that's how chat links open)
     await sleep(1500);
     const where = await A(`return location.protocol`);
     const pages = (await (await fetch('http://127.0.0.1:9401/json')).json()).filter((t) => t.type === 'page').length;

@@ -149,3 +149,17 @@ async function searchSounds(q, base = MYINSTANTS) {
   return { results: parseSounds(await res.text().catch(() => '')) };
 }
 Object.assign(module.exports, { soundOf, boardChange, parseSounds, searchSounds });
+
+// "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
+// The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.
+const TYPING_GAP = 2000;
+const isTyping = (msg, channels) => msg.t === 'typing' && channels.includes(msg.channel);
+
+// Message search ({ t: 'search', q }): the query to look for, or null (too short). Answered with
+// { t: 'search', q, results: [searchHit, ...] } (newest first, at most SEARCH_MAX) or { t: 'search', q, error }.
+const SEARCH_MAX = 50;
+const SEARCH_PER_MINUTE = 10; // per address, on the room server: each search reads rows
+const searchQuery = (q) => { const s = String(q ?? '').trim().slice(0, 100); return s.length >= 2 ? s : null; };
+const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts }); // no picture: results stay small
+
+Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit });

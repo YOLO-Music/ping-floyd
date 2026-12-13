@@ -174,7 +174,6 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 
 /* messages: reactions, replies, edits, pins. Hover a message for its tools; touch screens tap its ⋯ instead. */
 .main { position: relative; }
-.pins-btn { position: absolute; top: 6px; right: 10px; padding: 6px 8px; background: none; }
 .messages li[data-id] { position: relative; margin: 0 -8px; padding: 4px 8px; border-radius: 4px; transition: background .4s; }
 .messages li[data-id]:hover { background: var(--bg-2); }
 .messages li.flash { background: rgba(88, 101, 242, .3); }
@@ -209,12 +208,9 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 .pin-item time { margin-left: 8px; font-size: 12px; color: var(--muted); }
 .pin-item span { display: block; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
-  body[data-view="call"] .pins-btn { display: none; }
 }
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   /* phones: top right, beside the channel pills (the header is hidden there) */
-  .pins-btn { position: fixed; z-index: 3; top: calc(8px + env(safe-area-inset-top)); right: 6px; padding: 8px 10px; background: var(--bg); }
-  body:not([data-tab="chat"]) .pins-btn { display: none; }
   .app #channels { padding-right: 56px; } /* .app: wins over the phone block's padding below */
 }
 
@@ -473,6 +469,61 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-foot label { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
 .mixer-foot select { width: auto; flex: 1; max-width: 340px; }
 
+
+/* ---------- chat extras: formatting, mentions, unread, typing, search ---------- */
+.chat-head { display: flex; align-items: center; gap: 2px; padding-right: 8px; border-bottom: 1px solid var(--bg-3); }
+.chat-head .channel-title { flex: 1; min-width: 0; border-bottom: 0; }
+.head-btn { background: none; color: var(--muted); padding: 6px; }
+.head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); }
+#chat-input { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 12px; border: 0; border-radius: 4px; background: #383a40; color: inherit; font: inherit; }
+.typing { position: absolute; left: 16px; bottom: 100%; margin: 0 0 1px; padding: 0 4px; font-size: 12px; color: var(--muted); background: var(--bg); pointer-events: none; }
+.typing:empty { display: none; }
+.messages a, .search-results a { color: #00a8fc; }
+.messages li.mentioned { background: rgba(240, 178, 50, .08); box-shadow: inset 2px 0 #f0b232; margin: 0 -16px; padding: 4px 16px; }
+.mention { background: rgba(88, 101, 242, .3); color: #c9cdfb; border-radius: 3px; padding: 0 2px; font-weight: 600; }
+.messages li.flash { animation: flash 2s ease-out; }
+@keyframes flash { from { background: rgba(88, 101, 242, .35); } }
+:is(.messages, .search-results) code { font: .9em/1.4 ui-monospace, Consolas, Menlo, monospace; background: var(--bg-3); padding: 1px 4px; border-radius: 3px; }
+.spoiler { border-radius: 3px; background: rgba(255, 255, 255, .06); }
+.spoiler:not(.shown) { background: #4e5058; color: transparent; cursor: pointer; }
+.spoiler:not(.shown) * { color: transparent !important; background: transparent !important; border-color: transparent !important; pointer-events: none; }
+/* ```lang code blocks: a box that scrolls sideways (never wraps), the language and Copy on top */
+.code-block { margin: 4px 0; border: 1px solid #111214; border-radius: 6px; background: var(--bg-3); max-width: 100%; overflow: hidden; }
+.code-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 2px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid #111214; }
+.code-copy { padding: 2px 8px; font-size: 12px; background: #4e5058; }
+.code-block pre { margin: 0; padding: 8px 10px; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+.code-block code { padding: 0; background: none; font: 13px/1.45 ui-monospace, Consolas, Menlo, monospace; }
+/* token colors on the code box (#1e1f22), each checked ≥ 4.5:1 (WCAG AA): 6.5 to 10.7 */
+.tok-keyword { color: #ff7b72; }
+.tok-string { color: #a5d6ff; }
+.tok-number, .tok-meta { color: #79c0ff; }
+.tok-comment { color: #8b949e; font-style: italic; }
+.tok-fn { color: #d2a8ff; }
+.tok-type { color: #ffa657; }
+.tok-attr, .tok-add { color: #7ee787; }
+.tok-del { color: #ffa198; }
+.channel.unread { color: var(--text); font-weight: 700; }
+.channel .badge { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
+.tabs button.unread span::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 4px; border-radius: 50%; background: var(--red); vertical-align: middle; }
+.search-dialog { width: min(600px, 94vw); }
+.search-dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
+.search-results { max-height: 60vh; overflow-y: auto; display: grid; gap: 6px; }
+.search-results li { padding: 8px 10px; border-radius: 6px; background: var(--bg-2); cursor: pointer; min-width: 0; }
+.search-results li:hover { background: #35373c; }
+.search-results .search-go { padding: 0; font-size: 12px; color: var(--muted); text-align: left; }
+.search-results p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
+  body[data-view="call"] .chat-head { display: none; }
+}
+/* phones: the bell and search sit at the right end of the channel strip on the Chat tab */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  #chat-input { font-size: 16px; }
+  .app { position: relative; }
+  .chat-head { position: absolute; top: 10px; right: 6px; z-index: 2; padding: 0; border: 0; background: var(--bg); }
+  body:not([data-tab="chat"]) .chat-head { display: none; }
+  #channels { padding-right: 88px; }
+  .typing { left: 12px; }
+}
 
 /* ---------- room settings (admins: the gear by the room name) ---------- */
 .settings-btn { margin-left: auto; padding: 2px; color: var(--muted); }
