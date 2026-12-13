@@ -430,6 +430,11 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
           mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 4px);
 }
 .master .meter { width: 16px; }
+.meter.in { width: 5px; } /* a guitar's level before the amp */
+/* peak hold (1 s) as a bright line, and a clip LED on top that lights for 1 s at full scale */
+.meter::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; bottom: calc(var(--peak, 0) * 100% - 2px); background: rgba(255, 255, 255, .7); }
+.meter::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 4px; z-index: 1; background: #4a1d1d; }
+.meter.clip::before { background: var(--led-red); box-shadow: 0 0 6px var(--led-red); }
 
 /* vertical fader with a console-style cap */
 .fader-slot {
@@ -477,7 +482,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .tape:focus-visible { outline: 2px solid #00a8fc; outline-offset: 3px; }
 
 .strip.add {
-  background: none; border: 1.5px dashed #4e5058; color: var(--muted); box-shadow: none;
+  flex-basis: 80px; background: none; border: 1.5px dashed #4e5058; color: var(--muted); box-shadow: none;
   display: flex; flex-direction: column; justify-content: center; gap: 6px; font-size: 13px;
 }
 .strip.add span { font-size: 26px; line-height: 1; }
@@ -519,6 +524,12 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .tone-card .file-btn { margin-left: auto; }
 .tone-card .powered { flex-basis: 100%; font-size: 11px; opacity: .75; }
 .guitar-row .strip-error, .guitar-row .hint { flex-basis: 100%; width: auto; margin: 0; }
+.guitar-row .strip-error[hidden] { display: none; }
+.row-break { flex-basis: 100%; height: 0; }
+.file-btn:disabled { opacity: .6; cursor: default; }
+.file-btn.hear[aria-pressed="true"] { background: #00a8fc; color: #00222e; box-shadow: 0 0 12px rgba(0, 168, 252, .45); }
+.amp-knob output { font-variant-numeric: tabular-nums; min-width: 52px; }
+.amp-knob input { width: 96px; margin: 0; }
 
 .mixer-foot { padding: 12px 20px 16px; border-top: 1px solid #2f3136; }
 .mixer-foot label { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
