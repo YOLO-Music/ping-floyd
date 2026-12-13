@@ -138,8 +138,9 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .viewer-link { margin: 8px auto 0; max-width: 94vw; color: #c4c9ce; font-size: 12px; text-align: center; overflow-wrap: anywhere; user-select: text; cursor: text; }
 #gif-dialog { width: min(560px, 94vw); }
 #gif-search { width: 100%; padding: 10px 12px; background: #1e1f22; }
-.gif-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; max-height: 55vh; min-height: 120px; overflow-y: auto; margin: 8px 0; }
+.gif-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 6px; max-height: 55vh; min-height: 120px; overflow-y: auto; margin: 8px 0; }
 .gif-pick { padding: 0; background: #2b2d31; border-radius: 6px; overflow: hidden; aspect-ratio: 1; }
+.gif-more { grid-column: 1 / -1; padding: 10px; }
 .gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .powered { margin-right: auto; align-self: center; font-size: 12px; color: #949ba4; }
 
@@ -182,7 +183,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
   .members { padding: 8px 16px; }
   .members li { padding: 8px 0; font-size: 16px; }
   .chat-form { order: 4; padding: 8px 12px; }
-  .gif-results { grid-template-columns: repeat(3, 1fr); }
+  .gif-results { grid-template-columns: repeat(4, 1fr); }
   /* in a call, the controls stay at the bottom on every tab */
   #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: #232428; }
   .voice-bar .buttons { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); } /* one row: Mute, Deafen, Camera, (Speaker,) Mixer, Leave */
