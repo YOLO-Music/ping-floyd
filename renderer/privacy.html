@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Privacy · Ping Floyd</title>
+<style>
+  body { font: 16px/1.55 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; color: #dcddde; background: #313338; }
+  h1, h2 { color: #fff; } a { color: #00a8fc; }
+</style>
+</head>
+<body>
+<h1>Ping Floyd privacy</h1>
+<p>Ping Floyd is a small voice and chat app for a group of friends, run as a hobby. It has no ads, no analytics and no tracking, and sells nothing.</p>
+
+<h2>What the room server keeps</h2>
+<ul>
+  <li>Each room's chat messages, pinned messages, small picture previews, the room's channels and soundboard.</li>
+  <li>The name, profile picture, name style and about-me you choose, while you're in the room.</li>
+  <li>Hashes of the room password and admin keys (never the passwords themselves), and the network address of anyone who guesses a password wrong or is banned, to block them.</li>
+  <li>Jam room recordings you upload, when the room stores them itself.</li>
+</ul>
+<p>Voice, video and screen shares go directly between the people in a call and are not stored. Direct messages are not stored. A room nobody joins for 90 days deletes itself.</p>
+
+<h2>Google Drive</h2>
+<p>A room admin can link their own Google Drive so the room's jam recordings are kept there. Ping Floyd asks only for the <code>drive.file</code> permission: it can see and change only the files it creates (a folder named "Ping Floyd: &lt;room&gt;"), never anything else in that Drive. The room keeps an encrypted Google token for this and shows the linked account's email to the room. Other members never get the token. The admin can unlink at any time in the room's settings, or remove access completely at <a href="https://myaccount.google.com/connections">myaccount.google.com/connections</a>. Files already in the Drive stay there.</p>
+
+<h2>Other sites</h2>
+<p>GIF searches go to KLIPY through the room server. Pictures and GIFs linked in chat, and soundboard sounds, load straight from the sites they come from, which see your network address.</p>
+
+<h2>Contact</h2>
+<p>Questions or a request to delete something: open an issue at <a href="https://github.com/awgibson/ping-floyd/issues">github.com/awgibson/ping-floyd</a> or ask the room's admin.</p>
+</body>
+</html>
