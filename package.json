@@ -10,7 +10,8 @@
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js && node scripts/tone3000-e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
-    "latency": "node scripts/latency.js"
+    "latency": "node scripts/latency.js",
+    "monitor-latency": "node scripts/monitor-latency.js"
   },
   "build": {
     "appId": "app.pingfloyd.desktop",
