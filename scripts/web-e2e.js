@@ -103,6 +103,26 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
 
+    // code: Enter inside an open ``` fence doesn't send (a new line, like Discord); closed, it sends; friends see colors and Copy
+    const fence = await A.run(`const t = $('chat-input'); const enter = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      t.value = '\`\`\`py\\ndef f():'; enter(); const kept = t.value;
+      t.value = '\`\`\`py\\ndef f():\\n    return 1  # one\\n\`\`\`'; enter(); return { kept, sent: t.value === '' }`);
+    await sleep(700);
+    const code = await B.run(`const b = [...document.querySelectorAll('#messages .code-block')].at(-1);
+      return b && { lang: b.querySelector('.code-head span').textContent, copy: b.querySelector('.code-copy').getAttribute('aria-label'),
+        toks: [...b.querySelectorAll('[class^="tok-"]')].map((s) => s.className + ':' + s.textContent).join(), wraps: getComputedStyle(b.querySelector('pre')).whiteSpace }`);
+    check('a ```py block: Enter inside the fence is a new line; friends see it colored, with its language and Copy',
+      fence.kept.endsWith('def f():') && fence.sent && code?.lang === 'py' && code.copy === 'Copy code' && code.wraps === 'pre'
+        && code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one', JSON.stringify({ fence, code }));
+    // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
+    const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
+    await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
+    await sleep(700);
+    const dotted = await A.run(`const tab = document.querySelector('.tabs [data-tab="chat"]'); const r = { dot: tab.classList.contains('unread'), title: document.title };
+      const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1); r.hidden = getComputedStyle(sp).color === 'rgba(0, 0, 0, 0)'; sp.click(); r.shown = sp.classList.contains('shown');
+      tab.click(); r.cleared = !tab.classList.contains('unread') && document.title === 'Ping Floyd'; return r`);
+    check('phone: a dot on the Chat tab while away, cleared on return; a spoiler hides until tapped', !dot && dotted.dot && dotted.title === '(1) Ping Floyd' && dotted.hidden && dotted.shown && dotted.cleared, JSON.stringify(dotted));
+
     // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
     const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
     await B.run(`const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);

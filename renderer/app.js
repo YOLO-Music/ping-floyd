@@ -234,6 +234,7 @@ function handle(msg) {
       state.channels = msg.channels;
       state.history = msg.history;
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
+      loadUnread();
       $('connect').hidden = true;
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
@@ -267,6 +268,7 @@ function handle(msg) {
     case 'chat':
       state.history[msg.msg.channel].push(msg.msg);
       if (msg.msg.channel === state.channel) appendMessage(msg.msg);
+      noteChat(msg.msg);
       return;
     case 'signal':
       if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
@@ -274,6 +276,10 @@ function handle(msg) {
       return state.members.some((m) => m.id === msg.from && m.voice) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'typing':
+      return gotTyping(msg);
+    case 'search':
+      return gotSearch(msg);
   }
 }
 
@@ -286,6 +292,7 @@ function renderChannels() {
     const b = document.createElement('button');
     b.className = 'channel';
     b.textContent = `# ${c}`;
+    unreadBadge(b, c);
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); };
     li.append(b);
@@ -298,21 +305,23 @@ function renderChannels() {
 function renderMessages() {
   $('messages').replaceChildren();
   state.history[state.channel].forEach(appendMessage);
+  chatShown();
 }
 
 function appendMessage(m) {
   const box = $('messages');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const li = document.createElement('li');
+  markMessage(li, m);
   const who = document.createElement('strong');
   who.textContent = m.name;
   const time = document.createElement('time');
   time.textContent = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const text = document.createElement('p');
-  text.textContent = m.text; // never innerHTML: text comes from other people
+  text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
   const fileId = m.text.match(FILE_TAG)?.[1];
-  if (fileId) { text.textContent = m.text.replace(FILE_TAG, ''); text.append(fileButton(m, fileId)); }
+  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')), fileButton(m, fileId));
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
   const linked = imagesIn(m.text);
   const images = [...sent, ...linked].slice(0, MAX_PICS);
@@ -495,7 +504,7 @@ function notice(text) {
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
 function suggestions(text) {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
-  if (!m) return [];
+  if (!m) return mentionSuggestions(text) ?? [];
   const [, word, rest] = m;
   if (rest === undefined) {
     return myCommands().filter((c) => c.name.startsWith(word.toLowerCase()))
@@ -567,6 +576,227 @@ $('add-channel').onclick = () => {
 $('person-kick').onclick = () => { admin('kick', { id: personId }); $('person-dialog').close(); };
 $('person-ban').onclick = () => { admin('ban', { id: personId }); $('person-dialog').close(); };
 $('person-op').onclick = () => admin(state.members.find((m) => m.id === personId)?.admin ? 'unadmin' : 'admin', { id: personId });
+
+// ---------- chat extras: formatting, mentions, unread, typing, search ----------
+// Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
+// wins, and at the same spot the earlier alternative: code first (nothing inside is formatted), then links (so * and _
+// in a URL stay), then spoiler, bold, strike, italic, which are formatted inside too. \x60 is the backquote.
+const FORMAT = new RegExp([
+  String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
+  String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
+  String.raw`(https:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
+  String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
+  String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
+  String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
+  String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
+  String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
+].join('|'), 'g');
+function formatText(text) {
+  const out = document.createDocumentFragment();
+  let last = 0;
+  for (const m of text.matchAll(FORMAT)) {
+    out.append(mentionsIn(text.slice(last, m.index)));
+    last = m.index + m[0].length;
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2] = m;
+    if (block !== undefined) out.append(codeBlock(block, lang));
+    else if (code !== undefined) out.append(el('code', { textContent: code }));
+    // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
+    else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
+    else if (spoiler !== undefined) {
+      const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, formatText(spoiler));
+      s.setAttribute('role', 'button');
+      const show = () => { s.classList.add('shown'); s.removeAttribute('role'); s.removeAttribute('tabindex'); s.removeAttribute('title'); };
+      s.onclick = (e) => { if (!s.classList.contains('shown')) { e.stopPropagation(); show(); } };
+      s.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && !s.classList.contains('shown')) { e.preventDefault(); show(); } };
+      out.append(s);
+    } else out.append(el(bold !== undefined ? 'b' : strike !== undefined ? 's' : 'i', {}, formatText(bold ?? strike ?? i1 ?? i2)));
+  }
+  out.append(mentionsIn(text.slice(last)));
+  return out;
+}
+// ```lang blocks: colored by Highlight (highlight.js), the language in the corner, a Copy button
+function codeBlock(code, lang = '') {
+  const copy = el('button', { type: 'button', className: 'code-copy', textContent: 'Copy' });
+  copy.setAttribute('aria-label', 'Copy code');
+  copy.onclick = () => navigator.clipboard.writeText(code).then(() => {
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+  }, () => {});
+  return el('div', { className: 'code-block' }, el('div', { className: 'code-head' }, el('span', { textContent: lang.toLowerCase() }), copy),
+    el('pre', {}, el('code', {}, Highlight.highlight(code, lang))));
+}
+
+// @mentions: @name of someone here (names may have spaces), or @everyone. Yours are highlighted and notify you.
+const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
+const mentionsMe = (m) => m.from !== state.me && mentionOf(['everyone', myName()]).test(m.text);
+let mentionCache = { key: null };
+function mentionsIn(s) {
+  const names = [...new Set(['everyone', myName(), ...state.members.map((m) => m.name)])].sort((a, b) => b.length - a.length); // longest first
+  if (mentionCache.key !== names.join('\n')) mentionCache = { key: names.join('\n'), re: mentionOf(names) };
+  const out = document.createDocumentFragment();
+  let last = 0;
+  for (const m of s.matchAll(mentionCache.re)) {
+    const me = /^(everyone)$/i.test(m[1]) || m[1].toLowerCase() === myName().toLowerCase();
+    out.append(s.slice(last, m.index), el('span', { className: me ? 'mention me' : 'mention', textContent: m[0] }));
+    last = m.index + m[0].length;
+  }
+  out.append(s.slice(last));
+  return out;
+}
+// in the suggestion list: @ then the start of a name (called by suggestions())
+function mentionSuggestions(text) {
+  const typed = /(?:^|\s)@([^\s@]*)$/.exec(text)?.[1];
+  if (typed === undefined) return null;
+  return ['everyone', ...state.members.filter((m) => m.id !== state.me).map((m) => m.name)]
+    .filter((n) => n.toLowerCase().startsWith(typed.toLowerCase()))
+    .map((n) => ({ text: `${text.slice(0, text.length - typed.length)}${n} `, label: `@${n}`, help: n === 'everyone' ? 'Notify everyone here' : '' }));
+}
+function markMessage(li, m) {
+  li.dataset.ts = m.ts; // search results find their message by time
+  if (mentionsMe(m)) li.classList.add('mentioned');
+}
+
+// Unread: per channel, messages newer than the last one seen (by ts, saved per room), and how many mention you.
+const unread = new Map(); // channel -> { n, mentions }
+let seen = {}; // channel -> ts of the newest message seen
+const seenKey = () => `seen:${urlFor(state.address)}`;
+const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
+const chatInView = () => document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+function loadUnread() { // on welcome
+  try { seen = JSON.parse(localStorage[seenKey()]); } catch { seen = null; }
+  seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  unread.clear();
+  for (const c of state.channels) for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
+  chatShown();
+  paintUnread();
+  askToNotify();
+}
+function countUnread(c, m) {
+  const u = unread.get(c) ?? { n: 0, mentions: 0 };
+  u.n++;
+  if (mentionsMe(m)) u.mentions++;
+  unread.set(c, u);
+}
+function chatShown() { // the open channel counts as seen while it's on screen
+  paintTyping();
+  if (!state.joined || !chatInView()) return;
+  seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
+  localStorage[seenKey()] = JSON.stringify(seen);
+  if (unread.delete(state.channel)) { renderChannels(); paintUnread(); }
+}
+function unreadBadge(b, c) { // called by renderChannels
+  const u = unread.get(c);
+  b.classList.toggle('unread', !!u);
+  if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
+}
+function paintUnread() {
+  const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
+  document.title = n ? `(${n}) Ping Floyd` : 'Ping Floyd';
+  document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0); // phones
+}
+function noteChat(m) { // every chat message that arrives
+  typing.delete(m.from);
+  if (m.channel === state.channel && chatInView()) chatShown();
+  else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
+  notify(m);
+}
+document.addEventListener('visibilitychange', chatShown);
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', chatShown));
+
+// Desktop notifications while the window is hidden or in the background: mentions, or every message (the bell).
+// The web app asks for permission once, on the first click after joining (browsers want a click for it).
+function notify(m) {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || m.from === state.me) return;
+  if (!document.hidden && document.hasFocus()) return;
+  if (localStorage.notify !== 'all' && !mentionsMe(m)) return;
+  const n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` });
+  n.onclick = () => { window.focus(); openChannel(m.channel, m.ts); n.close(); };
+}
+function askToNotify() {
+  if (desktop || !('Notification' in window) || Notification.permission !== 'default' || localStorage.notifyAsked) return;
+  addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
+}
+const paintNotify = () => { setIcon($('notify-btn'), localStorage.notify === 'all' ? 'bell-ring' : 'bell', 'Notify me of every message'); setPressed($('notify-btn'), localStorage.notify === 'all'); };
+paintNotify();
+$('notify-btn').onclick = () => {
+  localStorage.notify = localStorage.notify === 'all' ? 'mentions' : 'all';
+  paintNotify();
+  notice(localStorage.notify === 'all' ? 'Notifications for every message while Ping Floyd is in the background.' : 'Notifications only when someone mentions you.');
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
+};
+// Opens a channel (from a notification or a search result) and shows that message if it is loaded.
+function openChannel(c, ts) {
+  if (!state.channels.includes(c)) return;
+  if ($('search-dialog').open) $('search-dialog').close();
+  state.channel = c;
+  document.querySelector('.tabs [data-tab="chat"]').click(); // phones
+  setView('chat');
+  renderMessages();
+  const li = [...$('messages').children].find((x) => x.dataset.ts === String(ts));
+  if (!li) return;
+  li.scrollIntoView({ block: 'center' });
+  li.classList.add('flash');
+  setTimeout(() => li.classList.remove('flash'), 2000);
+}
+
+// Typing: a note to the room at most every 3 s while typing; others show it for 5 s or until that person's message.
+const typing = new Map(); // member id -> { channel, until }
+let typingSent = 0;
+function gotTyping(msg) {
+  typing.set(msg.id, { channel: msg.channel, until: Date.now() + 5000 });
+  setTimeout(paintTyping, 5100);
+  paintTyping();
+}
+function paintTyping() {
+  for (const [id, t] of typing) if (t.until <= Date.now() || !state.members.some((m) => m.id === id)) typing.delete(id);
+  const names = [...typing].filter(([, t]) => t.channel === state.channel).map(([id]) => nameOf(id));
+  $('typing').textContent = names.length > 2 ? 'Several people are typing…'
+    : names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} typing…` : '';
+}
+const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; };
+$('chat-input').addEventListener('input', () => {
+  fitInput();
+  const text = $('chat-input').value;
+  if (!text.trim() || text.startsWith('/') || Date.now() - typingSent < 3000) return;
+  typingSent = Date.now();
+  send({ t: 'typing', channel: state.channel });
+});
+// Enter sends; Shift+Enter, or Enter inside an unclosed ``` block, is a new line, like Discord
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return; // defaultPrevented: a suggestion was picked
+  if ((($('chat-input').value.slice(0, $('chat-input').selectionStart)).match(/```/g) ?? []).length % 2) return;
+  e.preventDefault();
+  $('chat-form').requestSubmit();
+});
+$('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); });
+
+// Search: all channels on the server (stored chat, not only what's loaded), newest first.
+let searchTimer = 0;
+$('search-btn').onclick = () => { $('search-dialog').showModal(); $('search-input').select(); };
+function runSearch() {
+  clearTimeout(searchTimer);
+  const q = $('search-input').value.trim();
+  $('search-error').textContent = '';
+  if (q.length >= 2) send({ t: 'search', q }); else $('search-results').replaceChildren();
+}
+$('search-input').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 400); };
+$('search-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }; // the dialog form would close
+function gotSearch(msg) {
+  if (msg.q !== $('search-input').value.trim().slice(0, 100)) return; // an older search
+  if (msg.error) { $('search-error').textContent = msg.error; return; }
+  if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: 'No messages found.' }));
+  $('search-results').replaceChildren(...msg.results.map((r) => {
+    const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const go = el('button', { type: 'button', className: 'link search-go', textContent: `# ${r.channel} · ${r.name} · ${when}` });
+    go.setAttribute('aria-label', `Go to ${r.name}'s message in #${r.channel}, ${when}`);
+    go.onclick = () => openChannel(r.channel, r.ts);
+    const li = el('li', {}, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
+    li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); };
+    return li;
+  }));
+}
 
 // ---------- files: drop one in chat; friends download it straight from you ----------
 // The chat message only names it ("[file:<id>]" on its last line); the bytes go over a data channel of their own (one

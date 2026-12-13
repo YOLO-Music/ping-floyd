@@ -400,3 +400,40 @@ test('profile pictures go to the room and later joiners, and go when their owner
   b.ws.close();
   c.ws.close();
 });
+
+test('typing is relayed to the others (one per member per 2 s, known channels only); search: every channel, newest first, escaped, rationed', async () => {
+  const quiet = (c, t) => Promise.race([c.next(t).then(() => t), sleep(300).then(() => 'none')]);
+  const a = client('finder', { ip: '203.0.113.50' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client('finder', { ip: '203.0.113.51' });
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'typing', channel: 'general' });
+  assert.deepEqual(await b.next('typing'), { t: 'typing', id: wa.id, channel: 'general' });
+  a.send({ t: 'typing', channel: 'general' }); // too soon
+  a.send({ t: 'typing', channel: 'nope' });
+  assert.equal(await quiet(b, 'typing'), 'none');
+  assert.equal(await quiet(a, 'typing'), 'none'); // not back to the typer
+
+  for (const [channel, text] of [['general', 'Hello World'], ['random', 'hello again'], ['general', '100% sure'], ['general', 'a_b'], ['general', 'axb']]) {
+    a.send({ t: 'chat', channel, text, image: 'data:image/jpeg;base64,/9j/' });
+    await a.next('chat');
+  }
+  b.send({ t: 'search', q: ' HELLO ' });
+  const found = await b.next('search');
+  assert.equal(found.q, 'HELLO');
+  assert.deepEqual(found.results.map((r) => [r.channel, r.name, r.text]), [['random', 'alice', 'hello again'], ['general', 'alice', 'Hello World']]);
+  assert.ok(found.results.every((r) => r.ts > 0 && !('image' in r)));
+  b.send({ t: 'search', q: '0%' }); // % and _ are text, not LIKE wildcards
+  assert.deepEqual((await b.next('search')).results.map((r) => r.text), ['100% sure']);
+  b.send({ t: 'search', q: 'a_b' });
+  assert.deepEqual((await b.next('search')).results.map((r) => r.text), ['a_b']);
+  const answers = [];
+  for (let i = 0; i < 8; i++) { b.send({ t: 'search', q: 'hello' }); answers.push(await b.next('search')); }
+  assert.match(answers.at(-1).error ?? '', /Slow down/); // 10 a minute per address
+  assert.ok(answers.slice(0, 7).every((m) => m.results));
+  b.send({ t: 'search', q: 'x' }); // too short: no answer (last: quiet() leaves a waiter)
+  assert.equal(await quiet(b, 'search'), 'none');
+  a.ws.close(); b.ws.close();
+});

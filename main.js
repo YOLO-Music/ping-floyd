@@ -29,7 +29,11 @@ function createWindow() {
   const ours = (url) => url.split(/[?#]/)[0] === page;
   win.webContents.on('will-navigate', (e, url) => { if (!ours(url)) e.preventDefault(); });
   win.webContents.on('will-redirect', (e, url) => { if (!ours(url)) e.preventDefault(); });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // A link in chat (target=_blank) opens in the user's browser: https only, so no file:, smb: or app protocols
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
