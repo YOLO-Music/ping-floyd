@@ -72,7 +72,7 @@ async function guitarChecks(X) {
   const RMS = `await rtc.rebuilding; await wait(400); const a = rtc.mixParts[0].meter, b = new Float32Array(512); let s = 0;
     for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
   const loaded = `for (let k = 0; k < 50 && !rtc.mixParts[0]?.nam; k++) await wait(100);`;
-  const dry = await X(`${WAIT} window.realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { frequency: 220 });
+  const dry = await X(`${WAIT} window.realOpen = rtc.openInput; window.stereoBefore = rtc.stereo; const c = new AudioContext(); const o = new OscillatorNode(c, { frequency: 220 });
     const m = new ChannelMergerNode(c, { numberOfInputs: 2 }); o.connect(m, 0, 0); const d = new MediaStreamAudioDestinationNode(c, { channelCount: 2 });
     m.connect(d); o.start(); window.interfaceIn = d.stream;
     rtc.openInput = async () => new MediaStream([interfaceIn.getAudioTracks()[0].clone()]);
@@ -88,13 +88,13 @@ async function guitarChecks(X) {
   check('a .nam amp from a file changes the signal (the test model is 20 dB down), saved in IndexedDB, not localStorage',
     Math.abs(dry.rms - amp.rms - 20) < 2 && !amp.error && amp.card === 'Test Amp' && amp.saved === TEST_AMP.length && !amp.ls, `${dry.rms.toFixed(1)} -> ${amp.rms.toFixed(1)} dB ${JSON.stringify(amp)}`);
   // a cab: a one-sample impulse WAV (IrNode levels it to unity, so the amp's level stays)
-  const cab = await X(`${WAIT} const n = 4, v = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
+  const cab = await X(`${WAIT} const amp0 = rtc.mixParts[0].nam, n = 4, v = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
     w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
     v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true); v.setInt16(44, 32767, true);
     const file = $('noise').querySelector('[aria-label="Input 1 Load cab (.wav)"]'); const dt = new DataTransfer(); dt.items.add(new File([v.buffer], 'impulse.wav')); file.files = dt.files;
     file.dispatchEvent(new Event('change')); for (let k = 0; k < 50 && !rtc.inputs[0].tone?.ir; k++) await wait(100);
-    ${RMS} return { rms, error: rtc.mixParts[0].error ?? null, card: $('noise').querySelector('.tone-card').textContent }`);
-  check('a .wav cab loads beside the amp (an impulse keeps its level)', Math.abs(cab.rms - amp.rms) < 2 && !cab.error && /Test Amp.*cab: impulse/.test(cab.card), JSON.stringify(cab));
+    ${RMS} return { rms, error: rtc.mixParts[0].error ?? null, kept: rtc.mixParts[0].nam === amp0 && amp0.users === 1, card: $('noise').querySelector('.tone-card').textContent }`);
+  check('a .wav cab loads beside the amp (an impulse keeps its level); the rebuild keeps the loaded amp', cab.kept && Math.abs(cab.rms - amp.rms) < 2 && !cab.error && /Test Amp.*cab: impulse/.test(cab.card), JSON.stringify(cab));
   const in2 = await X(`${WAIT} const ch = $('noise').querySelector('[aria-label="Input 1 channel"]'); ch.value = '1'; ch.dispatchEvent(new Event('change'));
     ${loaded} ${RMS} ch.value = '0'; ch.dispatchEvent(new Event('change')); await rtc.rebuilding; return rms`);
   check('In 2 picks the other interface input (silent here)', in2 < -80, `${in2.toFixed(1)} dB`);
@@ -119,9 +119,9 @@ async function guitarChecks(X) {
     const r = { inVoice: state.inVoice, sent: !!rtc.mic, rms, error: $('noise').querySelector('.guitar-row .strip-error')?.textContent };
     rtc.namLoad = null; rtc.namModule = './vendor/nam/index.js'; rtc.openInput = realOpen; await guitarTone(0, null);
     const type = $('noise').querySelector('[aria-label="Input 1 type"]'); type.value = 'voice'; type.dispatchEvent(new Event('change')); await rtc.rebuilding;
-    $('mixer').close(); return r`);
-  check('with no amp engine, joining voice works and the strip sends the dry guitar, saying why',
-    failed.inVoice && failed.sent && Math.abs(failed.rms - dry.rms) < 1 && /dry guitar/.test(failed.error), JSON.stringify(failed));
+    r.stereoBack = rtc.stereo === stereoBefore; $('mixer').close(); return r`);
+  check('with no amp engine, joining voice works and the strip sends the dry guitar, saying why; Voice again restores the mode',
+    failed.inVoice && failed.sent && failed.stereoBack && Math.abs(failed.rms - dry.rms) < 1 && /dry guitar/.test(failed.error), JSON.stringify(failed));
 }
 
 module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, guitarChecks, failures: () => failed };

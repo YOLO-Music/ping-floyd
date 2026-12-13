@@ -65,7 +65,9 @@ const rtc = {
   },
 
   async getMic() {
-    if (this.inputs.some((i) => i.type === 'guitar')) this.stereo = true; // a guitar in the call: music mode, no voice processing
+    const guitar = this.inputs.some((i) => i.type === 'guitar'); // a guitar in the call: music mode, no voice processing
+    if (guitar && !this.stereo) this.guitarStereo = this.stereo = true;
+    else if (!guitar && this.guitarStereo) this.guitarStereo = this.stereo = false; // the guitar turned it on: voice mode is back
     if (this.inputs.some((i) => this.processed(i))) await this.loadNoise(); // on failure processed() turns false
     if (this.inputs.length === 1 && !this.inputs[0].app && !this.inputs[0].type && !this.processed(this.inputs[0])) {
       // sent direct; the Web Audio tap is only for listening to yourself
@@ -95,6 +97,7 @@ const rtc = {
         gain.connect(meter);
         parts.push({ ...part, pre: src, gain, meter });
       }
+      parts.forEach((p) => p.attach?.()); // a kept amp's new feed (amp()), plugged in only now
     } catch (e) {
       this.stopParts(parts);
       throw e;
@@ -123,9 +126,10 @@ const rtc = {
   },
 
   stopParts(parts) {
-    for (const { stream, stop, pre, gain, source, rnnoise, gate, nam } of parts) {
+    for (const { stream, stop, pre, gain, source, rnnoise, gate, nam, namOut } of parts) {
       stream?.getTracks().forEach((t) => t.stop()); stop?.(); pre?.disconnect(); gain.disconnect();
-      nam?.dispose().catch(() => {}); // frees its wasm model and stops its worklet
+      if (namOut) nam.disconnect(namOut);
+      if (nam && --nam.users === 0) { nam.model = null; nam.dispose().catch(() => {}); } // frees its wasm model and stops its worklet
       [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
       [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
     }
@@ -532,6 +536,7 @@ Object.assign(rtc, {
   namError: null,
   loadTone: async () => null, // (input) -> its saved tone; app.js sets it
   irs: new WeakMap(), // IR bytes -> decoded AudioBuffer
+  nams: new WeakMap(), // input -> its NamNode (.model; .users: the mixes using it), kept across rebuilds
 
   within(promise, ms = 5000) {
     return Promise.race([promise, new Promise((_, fail) => setTimeout(() => fail(new Error(`took over ${ms / 1000} s`)), ms))]);
@@ -551,6 +556,7 @@ Object.assign(rtc, {
       src.connect(new ChannelSplitterNode(this.actx, { numberOfOutputs: 2 })).connect(pick, input.channel);
       src = pick; // a mono device has no In 2: that strip is silent
     }
+    part.source = src; // the amp's feed: stopParts unplugs it, since the next mix may keep the amp
     if (input.tone === undefined) input.tone = (await this.loadTone(input).catch(() => null)) ?? null;
     const { model, ir } = input.tone ?? {};
     if (!model && !ir) return src;
@@ -558,9 +564,18 @@ Object.assign(rtc, {
       const nam = await this.loadNam();
       if (!nam) throw new Error(`the amp engine couldn't load (${this.namError})`);
       if (model) {
-        part.nam = await this.within(nam.engine.createNode());
-        await this.within(part.nam.loadModel(model));
-        src = src.connect(part.nam);
+        // A rebuild keeps the amp of the mix on air: a model loads on the audio thread and stalls all our sound
+        // (100-300 ms, the library says). The new feed is plugged in at the end of getMic, so the amp isn't driven twice.
+        const kept = this.nams.get(input);
+        const amp = part.nam = kept?.model === model ? kept : await this.within(nam.engine.createNode());
+        amp.users = (amp.users ?? 0) + 1;
+        if (amp === kept) part.attach = () => part.source.connect(amp);
+        else {
+          await this.within(amp.loadModel(model));
+          this.nams.set(input, Object.assign(amp, { model }));
+          src.connect(amp);
+        }
+        src = part.namOut = amp.connect(new GainNode(this.actx)); // this mix's own: stopping the old mix leaves the new one's
       }
       if (ir) {
         if (!this.irs.has(ir)) this.irs.set(ir, await this.actx.decodeAudioData(ir.slice(0))); // decoding detaches its input
@@ -570,7 +585,7 @@ Object.assign(rtc, {
         src = cab.output;
       }
     } catch (e) {
-      part.error = `${part.nam && src === part.nam ? 'No cab' : 'Sending your dry guitar'}: ${e.message}`;
+      part.error = `${src === part.namOut ? 'No cab' : 'Sending your dry guitar'}: ${e.message}`;
     }
     return src;
   },

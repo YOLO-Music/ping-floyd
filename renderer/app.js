@@ -2515,7 +2515,7 @@ function toneDb(mode, use) {
     const tx = db.transaction('tones', mode);
     const req = use(tx.objectStore('tones'));
     tx.oncomplete = () => ok(req.result);
-    tx.onerror = () => fail(tx.error);
+    tx.onerror = tx.onabort = () => fail(tx.error); // a full disk aborts with no error event
   }));
 }
 rtc.loadTone = (input) => toneDb('readonly', (s) => s.get(input.key));
@@ -2528,6 +2528,8 @@ async function guitarTone(i, tone) {
   if (input?.type !== 'guitar') return;
   toneErrors.delete(input);
   const model = typeof tone?.model === 'string' ? tone.model : null;
+  // models are ~0.3-2 MB; loading one stalls all our sound (audio thread), longer the bigger: refuse junk this big
+  if (model?.length > 10e6) throw new Error('that amp model is over 10 MB');
   const ir = tone?.ir instanceof ArrayBuffer ? tone.ir : null;
   input.tone = model || ir ? { model, ir, meta: tone.meta ?? {} } : null;
   await toneDb('readwrite', (s) => (input.tone ? s.put(input.tone, input.key) : s.delete(input.key))).catch((e) => console.warn('tone not saved', e));
