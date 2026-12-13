@@ -457,6 +457,7 @@ async function downloadFile(from, id, b) {
   downloads.set(xfer, { pc, fail });
   dc.onmessage = ({ data }) => {
     if (!downloads.has(xfer)) return;
+    if (typeof data === 'string' && data.startsWith('ping:')) return dc.send(data); // the sender times these
     if (typeof data === 'string') {
       try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
       if (!(meta.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string') return fail('Download went wrong');
@@ -474,7 +475,7 @@ async function downloadFile(from, id, b) {
   pc.onconnectionstatechange = () => pc.connectionState === 'failed' && fail("Couldn't connect");
   await pc.setLocalDescription();
   await gathered(pc);
-  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription, voice: state.inVoice } });
+  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription, voice: state.inVoice, pings: true } });
 }
 
 // Signals for files: a friend asks for one of ours (want), or the sender answers our ask.
@@ -487,11 +488,15 @@ async function fileSignal(from, f) {
   try { await d.pc.setRemoteDescription(f.description); } catch { d.fail("Couldn't connect"); }
 }
 
-// While either side is in a call, a file goes at a steady ~2.4 Mbps: at full speed it fills the upload, and voice
-// waits behind it in the router's queue (choppy or cut). The call needs ~0.5 Mbps per friend.
-// shortcut: a fixed cap, slow for big files in a call; delay-based control (like LEDBAT) if that matters.
-const FILE_RATE_IN_CALL = 300 * 1024; // bytes per second
-async function serveFile(from, { want, xfer, description, voice }) {
+// While either side is in a call, a file must not fill the line: voice then waits behind it in a router's queue and
+// cuts out. So, like LEDBAT (BitTorrent's background mode): 4 pings a second ride the transfer and the receiver sends
+// them straight back. Back as fast as the quickest so far: the line is clear, speed up; 25 ms later or more: a queue is
+// building (the one voice waits in), slow down. Several downloads at once each back off. Receivers from before pings
+// (0.2.18) get the old fixed ~2.4 Mbps.
+const FILE_RATE_IN_CALL = 300 * 1024; // bytes per second, without pings
+const PACE = { start: 64 * 1024, min: 16 * 1024, max: 4 << 20, queued: 25 }; // bytes/s; ms of extra round trip
+const nextRate = (rate, extraMs) => (extraMs > PACE.queued ? Math.max(PACE.min, rate * 0.7) : Math.min(PACE.max, rate * 1.25));
+async function serveFile(from, { want, xfer, description, voice, pings }) {
   const file = sharedFiles.get(want);
   if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
@@ -501,16 +506,25 @@ async function serveFile(from, { want, xfer, description, voice }) {
     const go = async () => {
       try {
         dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
-        let paced = 0, since = performance.now(); // bytes sent at the call rate, from when
+        let rate = PACE.start, base = Infinity, next = performance.now(); // bytes/s; quickest ping; when the next piece may go
+        if (pings === true) {
+          dc.onmessage = ({ data }) => {
+            const rtt = performance.now() - Number(String(data).slice(5));
+            if (!(rtt >= 0)) return;
+            base = Math.min(base, rtt);
+            rate = nextRate(rate, rtt - base);
+          };
+          const timer = setInterval(() => (dc.readyState === 'open' ? dc.send(`ping:${performance.now()}`) : clearInterval(timer)), 250);
+        }
         for (let off = 0; off < file.size; off += 1 << 20) {
           const buf = await file.slice(off, off + (1 << 20)).arrayBuffer();
           for (let i = 0; i < buf.byteLength; i += CHUNK) {
             if (dc.bufferedAmount > 8 << 20) await new Promise((r) => { dc.onbufferedamountlow = r; });
             if (voice === true || state.inVoice) {
-              const ahead = (paced / FILE_RATE_IN_CALL) * 1000 - (performance.now() - since);
-              if (ahead > 20) await new Promise((r) => setTimeout(r, ahead));
-              paced += CHUNK;
-            } else { paced = 0; since = performance.now(); }
+              next = Math.max(next, performance.now()) + (CHUNK / (pings === true ? rate : FILE_RATE_IN_CALL)) * 1000;
+              const wait = next - performance.now();
+              if (wait > 20) await new Promise((r) => setTimeout(r, wait));
+            }
             dc.send(buf.slice(i, i + CHUNK));
           }
         }
