@@ -5,6 +5,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
+import { driveMessage, driveLinked, oauthCallback } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -56,6 +57,7 @@ export default {
     // restarts every room and drops calls. A number, no names.
     // shortcut: open to anyone and asks each known room; put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
+    if (pathname === '/oauth/google') return oauthCallback(req, env); // drive: an admin linking Google Drive comes back here
     // App updates (electron-updater's generic provider, "publish" in the app's package.json): /update/<file> goes to that
     // file of the public repo's latest release; GitHub redirects on to the asset, or 404s a file the release lacks.
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
@@ -169,6 +171,8 @@ export class Room extends DurableObject {
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
     } else if (msg.t === 'admin') {
       await this.admin(ws, me, msg);
+    } else if (msg.t === 'drive') {
+      await driveMessage(this, ws, me, msg); // drive: status (anyone), link and unlink (admins)
     } else if (msg.t === 'gifs') {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
@@ -431,6 +435,7 @@ export class Room extends DurableObject {
     this.pushRoster(ws);
   }
 
+  driveLinked(...args) { return driveLinked(this, ...args); } // drive: the OAuth callback, by RPC from the Worker
   voiceCount() { return this.members().filter((m) => m.voice).length; }
   // On the registry object only:
   async note(room) { await this.ctx.storage.put(`room:${room}`, 1); }
