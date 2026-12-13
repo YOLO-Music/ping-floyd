@@ -5,7 +5,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, jamList, jamChange, jamAdd, jamLockOf, recOf } = require('./rules');
+const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -57,7 +57,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
   wss.on('error', () => {}); // the server's errors are re-emitted here; `ready` reports a failed listen
   server.listen(port, host);
-  const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, jamTicket? }
+  const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, byKey?, jamLock? }
   // ids after any in the chat: after a restart, a new member must not own (edit) an older visit's messages
   const stored = Object.values(history).flat();
   let nextId = 1 + Math.max(0, ...stored.map((m) => m.from ?? 0));
@@ -77,6 +77,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const dmTimes = new Map(), renameTimes = new Map(); // ip -> recent times (LIMITS)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
+  const jamTickets = new Map(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
 
   // ---------- jam room: the same rules as the room server (rules.js); songs in chat.json, audio in jamDir
   function jamDone({ song, removed, freed = [] }, me, created) {
@@ -94,8 +95,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (change.error) return send(ws, upload ? { t: 'jamTicket', req, error: change.error } : { t: 'notice', text: change.error });
     if (change.lock || change.unlock) { me.jamLock = change.lock; return pushRoster(); } // the record lock: rec in the roster
     if (!upload) return jamDone(change, me, msg.do === 'new');
-    me.jamTicket = { ...change.upload, ticket: crypto.randomUUID(), until: Date.now() + JAM.TICKET_MS }; // one at a time
-    send(ws, { t: 'jamTicket', req, ticket: me.jamTicket.ticket });
+    const now = Date.now();
+    for (const [k, t] of jamTickets) if (now > t.until) jamTickets.delete(k);
+    if ([...jamTickets.values()].filter((t) => t.id === me.id).length >= JAM.TICKETS) return send(ws, { t: 'jamTicket', req, error: `You have ${JAM.TICKETS} uploads going: wait for one to finish.` });
+    const ticket = crypto.randomUUID();
+    jamTickets.set(ticket, { ...change.upload, by: me.name, ...(me.byKey && { byKey: me.byKey }), id: me.id, until: now + JAM.TICKET_MS });
+    send(ws, { t: 'jamTicket', req, ticket });
   }
   function jamHttp(req, res) {
     req.on('error', () => {});
@@ -117,11 +122,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
     }
     const ticket = url.pathname.match(/\/jam\/([\w-]{1,40})$/)?.[1];
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
-    const me = [...members.values()].find((m) => m.jamTicket?.ticket === ticket);
-    if (!me) return no(403, 'That upload ticket was used, or is unknown.');
-    const up = me.jamTicket;
-    delete me.jamTicket; // one use
+    const up = jamTickets.get(ticket);
+    if (!up) return no(403, 'That upload ticket was used, or is unknown.');
+    jamTickets.delete(ticket); // one use
     if (Date.now() > up.until) return no(403, 'That upload ticket expired.');
+    if (Number(req.headers['content-length']) > up.size) return no(413, 'Bigger than announced.');
+    const me = { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; // who asked for it (they may have left since)
     const parts = [];
     let got = 0;
     req.on('data', (c) => {
@@ -212,7 +218,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
         fails.delete(ip);
         id = nextId++;
         const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
-        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: false, admin: LOOPBACK.includes(ip), ip, jamKey });
+        const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: false, admin: LOOPBACK.includes(ip), ip, jamKey,
+          ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }) });
         send(ws, {
           t: 'welcome', id, channels: Object.keys(history), voiceChannels,
           history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)])), pics: pics(), profiles: profiles(), board,

@@ -6,9 +6,10 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, jamList, jamChange, jamAdd, jamLockOf, recOf } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
+const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
 
 const REPO = 'awgibson/ping-floyd';
 
@@ -208,6 +209,7 @@ export class Room extends DurableObject {
       if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
     } else if (msg.t === 'jam' && typeof msg.do === 'string') {
       await this.jam(ws, me, msg);
+      await this.driveTrash();
     } else if (msg.t === 'rename') {
       const name = nameFrom(msg.name);
       const error = renameError(me, name, this.members()) ?? limited(this.renameTimes ??= new Map(), me.ip, LIMITS.rename);
@@ -337,7 +339,9 @@ export class Room extends DurableObject {
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
     const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
     const jamKey = crypto.randomUUID(); // lets this member download the room's jam audio while connected
-    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null, jamKey });
+    const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+    // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
+    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }) });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = Object.fromEntries(channels.map((c) => [c, this.sql(
@@ -347,6 +351,9 @@ export class Room extends DurableObject {
     const here = JSON.stringify(this.members().map((m) => m.id));
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     this.sql('DELETE FROM profiles WHERE id NOT IN (SELECT value FROM json_each(?))', here);
+    // jam audio rows no song lists (an upload cut off by a restart); not while one is coming in (its rows aren't listed yet)
+    if (!this.jamUploading) this.sql('DELETE FROM jam_chunks WHERE blob NOT IN (SELECT value FROM json_each(?))',
+      JSON.stringify(this.jamSongs().flatMap((s) => s.tracks.flatMap((t) => t.clips.filter((c) => !c.drive).map((c) => c.blob)))));
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, { t: 'welcome', id, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
@@ -355,8 +362,10 @@ export class Room extends DurableObject {
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
   // 1 MB rows of jam_chunks (WITHOUT ROWID: no extra index writes). Bytes come over HTTP, streamed a row at a time (an
-  // isolate has 128 MB): the socket hands out a one-time ticket (kept in the uploader's attachment, so it survives the
-  // room sleeping), then POST /room/<name>/jam/<ticket>. Nothing goes over the socket per chunk.
+  // isolate has 128 MB): the socket hands out a one-time ticket, then POST /room/<name>/jam/<ticket>, or with a Drive
+  // the app PUTs to Google and says { do: 'uploaded', ticket, file }. Nothing goes over the socket per chunk. Tickets are
+  // room storage 'jamUp:<ticket>' = { ...upload, by, byKey, id, until } (not the attachment: 2 KB), deleted on use,
+  // JAM.TICKETS open per member.
   jamSongs() { return this.sql('SELECT song FROM jam_songs').map((r) => JSON.parse(r.song)).sort((a, b) => a.ts - b.ts); }
   // The room's budget for audio (JAM_ROOM_MAX: tests make it small). shortcut: per room and per member only; the free
   // plan's 5 GB is for the whole account, so a ledger Durable Object reserving bytes across rooms (~3.5 GB) goes here.
@@ -383,31 +392,43 @@ export class Room extends DurableObject {
       return this.pushRoster();
     }
     if (upload) {
+      const now = Date.now();
+      const open = await this.ctx.storage.list({ prefix: 'jamUp:' });
+      const spent = [...open].filter(([, t]) => now > t.until).map(([k]) => k);
+      if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
+      if ([...open.values()].filter((t) => t.id === me.id && now <= t.until).length >= JAM.TICKETS) return fail(`You have ${JAM.TICKETS} uploads going: wait for one to finish.`);
       const ticket = crypto.randomUUID();
       // Drive: the member's app PUTs the bytes to Google's resumable session, then says { do: 'uploaded', ticket, file }
       const session = drive && (await startUpload(this, { name: `${change.upload.name || 'take'}.${change.upload.ext}`, size: change.upload.size, type: `audio/${change.upload.ext}` }));
       if (session?.error) return fail(session.error);
-      const now = ws.deserializeAttachment(); // as it is after the wait
-      ws.serializeAttachment({ ...now, jamTicket: { ...change.upload, ticket, until: Date.now() + JAM.TICKET_MS } }); // one at a time
+      const until = Date.now() + (drive ? Number(this.env.JAM_DRIVE_TICKET_MS) || JAM.DRIVE_TICKET_MS : JAM.TICKET_MS); // JAM_DRIVE_TICKET_MS: tests
+      await this.ctx.storage.put(`jamUp:${ticket}`, { ...change.upload, by: me.name, ...(me.byKey && { byKey: me.byKey }), id: me.id, until });
       return this.send(ws, { t: 'jamTicket', req, ticket, ...(session && { drive: session.url }) });
     }
     await this.jamDone(change, me, msg.do === 'new');
   }
-  // A Drive upload finished: the file must be the one announced, in the room's folder, and not already in the room
+  // The member who held a ticket (it may have reconnected since: another id), for jamAdd and jamDone
+  ticketOwner(up) { return { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; }
+  // A Drive upload finished: the file must be the one announced, in the room's folder, and not already in the room.
+  // A refused one goes to the Drive's trash, unless a take uses that file.
   async jamUploaded(ws, me, msg) {
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
     const fail = (error) => this.send(ws, { t: 'jamTicket', req, error });
-    const { jamTicket: up, ...rest } = me;
-    if (!up?.drive || up.ticket !== msg.ticket) return fail('That upload ticket was used, or is unknown.');
-    ws.serializeAttachment(rest); // one use
-    if (Date.now() > up.until) return fail('That upload ticket expired.');
+    const key = `jamUp:${String(msg.ticket).slice(0, 40)}`;
+    const up = await this.ctx.storage.get(key);
+    if (!up?.drive) return fail('That upload ticket was used, or is unknown.');
+    await this.ctx.storage.delete(key); // one use
     const file = String(msg.file ?? '');
-    if (this.jamSongs().some((s) => s.tracks.some((t) => t.clips.some((c) => c.blob === file)))) return fail('That file is already in the room.');
+    const has = (songs) => songs.some((s) => s.tracks.some((t) => t.clips.some((c) => c.blob === file)));
+    const refuse = async (error) => { if (!has(this.jamSongs())) await deleteFile(this, file); return fail(error); };
+    if (Date.now() > up.until) return refuse('That upload ticket expired.');
     const ok = await verifyUpload(this, file, up.size);
-    if (ok.error) return fail(ok.error);
-    const change = jamAdd(this.jamSongs(), up, file, rest, this.jamBudget()); // the songs as they are now
-    if (change.error) { await deleteFile(this, file); return fail(change.error); }
-    await this.jamDone(change, rest);
+    if (ok.error) return refuse(ok.error);
+    const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
+    if (has(songs)) return fail('That file is already in the room.');
+    const change = jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
+    if (change.error) return refuse(change.error);
+    await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });
   }
   // Store a change and tell everyone: the song (or that it's gone), then the list.
@@ -420,8 +441,19 @@ export class Room extends DurableObject {
     all.forEach((m) => this.send(m.ws, out));
     const list = { t: 'jams', jams: jamList(this.jamSongs()) };
     all.forEach((m) => this.send(m.ws, list));
-    for (const id of trash) { // Drive files go to its trash (30 days to restore)
-      const r = await deleteFile(this, id);
+    // Drive files go to its trash (30 days to restore) after this message (driveTrash)
+    if (trash.length) await this.ctx.storage.put('driveTrash', [...((await this.ctx.storage.get('driveTrash')) ?? []), ...trash]);
+  }
+  // Trash the deleted takes' Drive files: TRASH_EACH per jam message (a song can have 128; the free plan allows 50
+  // subrequests per event), one call each (ids from the room's own takes need no metadata read); the rest wait in
+  // storage 'driveTrash' for the next jam messages.
+  async driveTrash() {
+    const all = (await this.ctx.storage.get('driveTrash')) ?? [];
+    if (!all.length) return;
+    if (all.length > TRASH_EACH) await this.ctx.storage.put('driveTrash', all.slice(TRASH_EACH));
+    else await this.ctx.storage.delete('driveTrash');
+    for (const id of all.slice(0, TRASH_EACH)) {
+      const r = await deleteFile(this, id, true);
       if (r.error) console.error('jam: a Drive file was not trashed', id, r.error);
     }
   }
@@ -449,13 +481,14 @@ export class Room extends DurableObject {
     }
     const ticket = path.match(/^\/jam\/([\w-]{1,40})$/)?.[1];
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
-    const m = this.members().find((x) => x.jamTicket?.ticket === ticket);
-    if (!m) return no(403, 'That upload ticket was used, or is unknown.');
-    const { ws, jamTicket: up, ...me } = m;
-    ws.serializeAttachment(me); // one use
-    if (Date.now() > up.until) return no(403, 'That upload ticket expired.');
+    const up = await this.ctx.storage.get(`jamUp:${ticket}`);
+    if (!up) return no(403, 'That upload ticket was used, or is unknown.');
     if (up.drive) return no(403, 'That upload goes to Google Drive.'); // a Drive ticket skips the room's caps
+    await this.ctx.storage.delete(`jamUp:${ticket}`); // one use
+    if (Date.now() > up.until) return no(403, 'That upload ticket expired.');
     if (Number(req.headers.get('Content-Length')) > up.size) return no(413, 'Bigger than announced.');
+    const me = this.ticketOwner(up);
+    this.jamUploading = (this.jamUploading ?? 0) + 1; // join's cleanup waits
     const id = crypto.randomUUID(); // never reused
     const buf = new Uint8Array(JAM.CHUNK);
     let n = 0, fill = 0, got = 0;
@@ -485,6 +518,8 @@ export class Room extends DurableObject {
       if (e.status) return no(e.status, e.error);
       console.error('jam upload failed', e); // e.g. SQLITE_FULL: the account's storage is used up
       return no(507, 'The room is full: delete a song or some takes, then try again.');
+    } finally {
+      this.jamUploading--;
     }
   }
 

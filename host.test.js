@@ -28,7 +28,7 @@ function client() {
     return new Promise((res) => waiters.push({ t, res }));
   };
   const opened = new Promise((res) => ws.once('open', res));
-  const join = async (name, password) => { await opened; ws.send(JSON.stringify({ t: 'join', name, password })); };
+  const join = async (name, password, more) => { await opened; ws.send(JSON.stringify({ t: 'join', name, password, ...more })); };
   return { ws, next, join, inbox, send: (m) => ws.send(JSON.stringify(m)) };
 }
 // the next notice matching re (others are skipped)
@@ -725,7 +725,7 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
 });
 
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
-  const { JAM, jamChange, jamAdd, jamList, jamLockOf } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamList, jamLockOf, recOf, ownerKeyOf } = require('./rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
   const now = 1000;
   let songs = [];
@@ -793,6 +793,31 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   assert.ok(jamChange(songs, { do: 'unlock' }, bob, { lock }).unlock);
   assert.equal(jamLockOf(members, now + JAM.LOCK_MS + 1), null, 'a stuck lock expires');
   assert.equal(jamLockOf([alice, bob]), null);
+  // the roster's rec: gone with an expired lock too
+  assert.equal(recOf({ jamLock: { song: 'x', since: Date.now() } }), 'x');
+  assert.equal(recOf({ jamLock: { song: 'x', since: Date.now() - JAM.LOCK_MS - 1 } }), undefined);
+  assert.equal(recOf({}), undefined);
+
+  // ownership: byKey (the hash of an install's ownerKey) when the item has one, else the name
+  const uuid = crypto.randomUUID();
+  assert.deepEqual(['a'.repeat(22), 'b'.repeat(64), uuid, 'a'.repeat(21), 'b'.repeat(65), 'has space in it 0123456', 7].map(ownerKeyOf),
+    ['a'.repeat(22), 'b'.repeat(64), uuid, null, null, null, null]);
+  songs = [];
+  const real = { id: 4, name: 'dave', byKey: 'k-dave' }, fake = { id: 5, name: 'dave', byKey: 'k-other' }, keyless = { id: 6, name: 'dave' };
+  const ds = apply(jamChange(songs, { do: 'new', name: 'Mine' }, real)).song;
+  apply(jamChange(songs, { do: 'addtrack', song: ds.id }, real));
+  const dt = songs[0].tracks[0];
+  apply(jamAdd(songs, jamChange(songs, { ...take, song: ds.id, track: dt.id }, real).upload, 'blob-d', real));
+  const dc = songs[0].tracks[0].clips[0];
+  assert.deepEqual([ds.byKey, dt.byKey, dc.byKey, dc.by], ['k-dave', 'k-dave', 'k-dave', 'dave']);
+  for (const who of [fake, keyless]) {
+    assert.match(jamChange(songs, { do: 'delclip', song: ds.id, track: dt.id, clip: dc.id }, who).error, /recorded it/);
+    assert.match(jamChange(songs, { do: 'deltrack', song: ds.id, track: dt.id }, who).error, /admin/);
+    assert.match(jamChange(songs, { do: 'delsong', song: ds.id }, who).error, /made the song/);
+  }
+  assert.ok(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, admin: true }).removed, 'admins still can');
+  assert.deepEqual(jamChange(songs, { do: 'deltrack', song: ds.id, track: dt.id }, { ...real, name: 'renamed' }).freed, ['blob-d']);
+  assert.deepEqual(jamChange(songs, { do: 'delsong', song: ds.id }, real).freed, ['blob-d']);
 });
 
 test('jam room on the host: songs, ticketed HTTP upload, download with the member key, files on disk, the record lock', async () => {
@@ -803,7 +828,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
   const base = `http://127.0.0.1:${PORT}`;
   try {
     const a = client();
-    await a.join('alice', 'pw');
+    await a.join('alice', 'pw', { ownerKey: 'alice-install-key-0123456789' });
     const wa = await a.next('welcome');
     assert.deepEqual(wa.jams, []);
     assert.match(wa.jamKey, /^[\w-]{36}$/);
@@ -816,6 +841,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     const made = await b.next('jamSong');
     assert.equal(made.from, wa.id);
     assert.equal(made.created, true);
+    assert.equal(made.song.byKey, require('crypto').createHash('sha256').update('alice-install-key-0123456789').digest('hex'));
     const s = made.song.id;
     assert.deepEqual((await b.next('jams')).jams.map((j) => [j.name, j.trackCount]), [['Song', 0]]);
     await a.next('jamSong'); // alice's own copy
@@ -836,6 +862,8 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: bytes.length, name: 'Bass', start: 96000, in: 128, length: 48000, req: 2 });
     const { ticket, req } = await b.next('jamTicket');
     assert.equal(req, 2);
+    b.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 3 }); // a second before the first is used
+    const t3 = (await b.next('jamTicket')).ticket;
     b.send({ t: 'jam', do: 'unlock' }); // the take is done: the lock goes before the upload
     do roster = (await a.next('members')).members; while (roster.some((m) => m.rec));
     const bad = await fetch(`${base}/jam/${ticket}x`, { method: 'POST', body: bytes });
@@ -858,10 +886,12 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     assert.equal(down.status, 200);
     assert.match(down.headers.get('cache-control'), /immutable/);
     assert.deepEqual(Buffer.from(await down.arrayBuffer()), bytes);
-    // a short body is refused (and its ticket is spent)
-    b.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 3 });
-    const t3 = (await b.next('jamTicket')).ticket;
+    // a short body is refused (and its ticket is spent), a longer one too
     assert.equal((await fetch(`${base}/jam/${t3}`, { method: 'POST', body: Buffer.alloc(5) })).status, 400);
+    assert.equal((await fetch(`${base}/jam/${t3}`, { method: 'POST', body: Buffer.alloc(10) })).status, 403);
+    b.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 4 });
+    const t4 = (await b.next('jamTicket')).ticket;
+    assert.equal((await fetch(`${base}/jam/${t4}`, { method: 'POST', body: Buffer.alloc(11) })).status, 413);
     assert.equal((await fetch(`${base}/nope`)).status, 404); // other HTTP: no crash
 
     const track = song.tracks[0], clip = track.clips[0];

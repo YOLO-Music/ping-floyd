@@ -757,6 +757,9 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
 
   const { ticket: t2 } = await ticket(a, 1000, { name: 'Drums', ext: 'wav' }); // a short body is refused, and spends its ticket
   assert.equal((await http(`/jam/${t2}`, { method: 'POST', body: new Uint8Array(10) })).status, 400);
+  const { ticket: t4 } = await ticket(a, 1000, { name: 'Drums', ext: 'wav' }); // a longer body: 413, and its ticket is spent
+  assert.equal((await http(`/jam/${t4}`, { method: 'POST', body: new Uint8Array(1001) })).status, 413);
+  assert.equal((await http(`/jam/${t4}`, { method: 'POST', body: new Uint8Array(1000) })).status, 403);
   const { ticket: t3 } = await ticket(a, 2 ** 20, { name: 'Drums', ext: 'wav' }); // an imported file: a new track
   assert.equal((await http(`/jam/${t3}`, { method: 'POST', body: new Uint8Array(2 ** 20) })).status, 200);
   const drums = (await until(a, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks[1];
@@ -801,7 +804,7 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   c.ws.close();
   assert.equal((await get(kept.blob, wc.jamKey)).status, 403); // a key is good only while its member is here
 
-  // uploads are rationed per address: 10 tickets a minute
+  // uploads: 4 open tickets per member, 10 tickets a minute per address
   const d = client('jamr', { ip: '198.51.100.9' });
   await d.join('dan', 'pw');
   await d.next('welcome');
@@ -809,7 +812,95 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   const s2 = (await d.next('jamSong')).song.id;
   const answers = [];
   for (let i = 0; i < 11; i++) { d.send({ t: 'jam', do: 'upload', song: s2, ext: 'flac', size: 10, start: 0, length: 10, req: i }); answers.push(await d.next('jamTicket')); }
-  assert.ok(answers.slice(0, 10).every((m) => m.ticket));
+  assert.ok(answers.slice(0, 4).every((m) => m.ticket));
+  assert.deepEqual(answers.slice(4, 10).map((m) => m.error), Array(6).fill('You have 4 uploads going: wait for one to finish.'));
   assert.match(answers[10].error, /too many uploads/);
   a.ws.close(); d.ws.close();
+});
+
+test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, not the name; admins still can', { timeout: 30000 }, async () => {
+  const { createHash } = require('node:crypto');
+  const hex = (s) => createHash('sha256').update(s).digest('hex');
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('jamown', { ip: '198.51.100.20' });
+  await a.join('alice', 'pw'); // the admin
+  await a.next('welcome');
+  const as = async (ip, name, ownerKey) => { const c = client('jamown', { ip }); await c.send({ t: 'join', name, password: 'pw', ownerKey }); await c.next('welcome'); return c; };
+  const bobKey = 'bob-install-key-0123456789abcdef';
+  const b = await as('198.51.100.21', 'bob', bobKey);
+  b.send({ t: 'jam', do: 'new', name: "Bob's" });
+  const song = (await b.next('jamSong')).song;
+  assert.deepEqual([song.by, song.byKey], ['bob', hex(bobKey)]);
+  b.send({ t: 'jam', do: 'addtrack', song: song.id });
+  assert.equal((await until(b, 'jamSong', (m) => m.song.tracks?.length)).song.tracks[0].byKey, hex(bobKey));
+
+  // another "bob": with his own key, with none, or with junk (ignored: no byKey)
+  for (const [ip, key] of [['198.51.100.22', 'another-install-key-0123456789'], ['198.51.100.23', undefined], ['198.51.100.24', 'short']]) {
+    const imp = await as(ip, 'bob', key);
+    imp.send({ t: 'jam', do: 'delsong', song: song.id });
+    assert.match(await noticeLike(imp, /made the song/), /Only whoever made the song/);
+    imp.ws.close();
+  }
+  const bob2 = await as('198.51.100.25', 'bobby', bobKey); // the real one, renamed and reconnected: same install
+  bob2.send({ t: 'jam', do: 'delsong', song: song.id });
+  assert.deepEqual((await until(a, 'jamSong', (m) => m.song.deleted)).song, { id: song.id, deleted: true });
+  a.send({ t: 'jam', do: 'new', name: 'No key' });
+  const plain = (await a.next('jamSong')).song;
+  assert.equal(plain.byKey, undefined); // alice sent no ownerKey: items fall back to the name
+  b.send({ t: 'jam', do: 'delsong', song: plain.id });
+  assert.match(await noticeLike(b, /made the song/), /Only whoever made the song/);
+  for (const c of [a, b, bob2]) c.ws.close();
+});
+
+test('jam: the worst-case member attachment stays well under its 2 KB; a join during an upload keeps its rows', { timeout: 30000 }, async () => {
+  const v8 = require('node:v8');
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
+  // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
+  // a profile and the record lock; tickets are in room storage, so 32 lanes add nothing here
+  const name = '𝄞'.repeat(16), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
+  const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
+    profiled: true, jamLock: { song: crypto.randomUUID(), since: Date.now() } };
+  assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
+
+  // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
+  const w = client('jamworst', { ip: '2001:db8:1:2:3:4:5:6' });
+  await w.send({ t: 'join', name: '𝄞'.repeat(40), password: 'pw', ownerKey: 'k'.repeat(64) });
+  await w.next('welcome');
+  w.send({ t: 'admin', do: 'newvoice', name: voice });
+  await w.next('voiceChannels');
+  w.send({ t: 'voice', joined: true, channel: voice });
+  w.send({ t: 'profile', profile: { color: 'red', font: 'mono', about: 'x'.repeat(190) } });
+  await w.next('profile');
+  w.send({ t: 'jam', do: 'new', name: 'Worst' });
+  const s = (await until(w, 'jamSong', (m) => m.song.name === 'Worst')).song.id;
+  w.send({ t: 'jam', do: 'lock', song: s });
+  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].voice === voice);
+  const H = 3600 * 48000 - 2;
+  const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
+  const size = 2 ** 20 + 10; // two rows
+  w.send({ t: 'jam', do: 'upload', song: s, name: '𝄞'.repeat(40), ext: 'aiff', size, start: H, in: H, length: 1, lanes, req: 1 });
+  const { ticket } = await w.next('jamTicket');
+  assert.ok(ticket);
+  w.send({ t: 'jam', do: 'unlock' });
+  await until(w, 'members', (m) => !m.members[0].rec);
+
+  // the upload streams in; someone joins meanwhile: its first row, not yet in any song, must stay
+  let push;
+  const body = new ReadableStream({ start: (c) => { push = c; } });
+  const bytes = new Uint8Array(size).map((_, i) => (i * 13) & 255);
+  const up = http(`/jam/${ticket}`, { method: 'POST', body, duplex: 'half' });
+  push.enqueue(bytes.slice(0, 2 ** 20 + 5));
+  await sleep(300);
+  const j = client('jamworst', { ip: '2001:db8:9::1' });
+  await j.join('joiner', 'pw');
+  const wj = await j.next('welcome');
+  push.enqueue(bytes.slice(2 ** 20 + 5));
+  push.close();
+  const res = await up;
+  assert.equal(res.status, 200);
+  const { blob } = await res.json();
+  const down = await http(`/jam/blob/${blob}?key=${wj.jamKey}`);
+  assert.deepEqual(new Uint8Array(await down.arrayBuffer()), bytes);
+  w.ws.close(); j.ws.close();
 });
