@@ -72,7 +72,8 @@ async function checkBuild() {
   let live;
   try { live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1]; } catch { return; }
   if (!live || live === mine) return;
-  if (state.inVoice || (!state.joined && $('password').value)) $('web-update').hidden = false;
+  const typed = $('password').value && $('password').value !== savedRoom($('address').value)?.password; // a saved one comes back
+  if (state.inVoice || (!state.joined && typed)) $('web-update').hidden = false;
   else reloadForUpdate();
 }
 function reloadForUpdate() {
@@ -120,6 +121,33 @@ $('host-btn').onclick = async () => {
 };
 $('copy-ip').onclick = () => navigator.clipboard.writeText($('host-ip').textContent);
 
+// Rooms joined on this device, newest first, with the password that worked: the password is typed once, and a room
+// is one tap after that. The name stays a free field, so another device (or this one) can join under another name.
+// shortcut: the password is kept as typed in localStorage (like the admin key); Forget (×) removes it from this device.
+const roomId = (address) => { const a = address.trim(); return isRoom(a) ? a.toLowerCase() : a; };
+function savedRooms() { try { return JSON.parse(localStorage.rooms ?? '[]'); } catch { return []; } }
+const savedRoom = (address) => savedRooms().find((r) => r.address === roomId(address));
+function saveRooms(rooms) { localStorage.rooms = JSON.stringify(rooms.slice(0, 10)); renderRooms(); }
+function saveRoom(address, password) {
+  if (address === '127.0.0.1') return; // hosting: friends use this computer's address, not this one
+  saveRooms([{ address: roomId(address), password }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
+}
+function renderRooms() {
+  const rooms = savedRooms();
+  $('recent').hidden = !rooms.length;
+  $('recent-list').replaceChildren(...rooms.map(({ address, password }) => {
+    const go = el('button', { type: 'button', className: 'secondary', textContent: address });
+    go.onclick = () => { $('address').value = address; $('password').value = password; $('connect-form').requestSubmit(); };
+    const forget = el('button', { type: 'button', className: 'link', textContent: '×', title: 'Forget this room' });
+    forget.setAttribute('aria-label', `Forget ${address}`);
+    forget.onclick = () => {
+      saveRooms(savedRooms().filter((r) => r.address !== address));
+      if (roomId($('address').value) === address) $('password').value = '';
+    };
+    return el('li', {}, go, forget);
+  }));
+}
+
 function showConnectError(msg) { $('connect-error').textContent = msg; }
 const stopRetry = () => { clearTimeout(state.retryTimer); delete sessionStorage.retry; };
 
@@ -133,6 +161,10 @@ function urlFor(address) {
 
 // A room admin's key, kept per room: the room server knows admins only by it.
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
+
+$('password').value = savedRoom($('address').value)?.password ?? '';
+$('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
+renderRooms();
 
 function connect(address) {
   state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
@@ -193,6 +225,7 @@ function handle(msg) {
       return;
     case 'welcome':
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
+      saveRoom(state.address, $('password').value);
       state.joined = true;
       state.me = msg.id;
       rtc.myId = msg.id;
@@ -209,12 +242,19 @@ function handle(msg) {
       if (JSON.parse(sessionStorage.retry ?? '{}').voice) setTimeout(() => $('voice-channel').click()); // after the roster
       stopRetry();
       return;
-    case 'members':
+    case 'members': {
+      const was = new Set(state.members.filter((m) => m.voice && m.id !== state.me).map((m) => m.id));
+      const now = new Set(msg.members.filter((m) => m.voice && m.id !== state.me).map((m) => m.id));
+      if (state.inVoice && !state.deafened) {
+        if ([...now].some((id) => !was.has(id))) playCue('join');
+        else if ([...was].some((id) => !now.has(id))) playCue('leave');
+      }
       state.members = msg.members;
       renderMembers();
       renderVoice();
       if (state.inVoice) rtc.syncPeers(msg.members.filter((m) => m.voice).map((m) => m.id));
       return;
+    }
     case 'chat':
       state.history[msg.msg.channel].push(msg.msg);
       if (msg.msg.channel === state.channel) appendMessage(msg.msg);
@@ -471,7 +511,7 @@ function runCommand(text) {
     if (who) admin(cmd.name, { id: who.id }); else notice(`Nobody called "${arg}" is in the room.`);
   } else if (cmd.name === 'password') {
     admin('password', { password: arg });
-    if (amAdmin()) $('password').value = arg; // our own reconnects need the new one
+    if (amAdmin()) { $('password').value = arg; saveRoom(state.address, arg); } // our own reconnects need the new one
   } else admin(cmd.name, { name: arg });
   return true;
 }
@@ -1028,6 +1068,55 @@ async function fillDevices() {
 }
 navigator.mediaDevices.ondevicechange = fillDevices;
 const routeOutput = (el) => state.outputId && el.setSinkId(state.outputId).catch((e) => console.warn('setSinkId', e));
+
+// ---------- join / leave sounds ----------
+// While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
+// with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
+let cueCtx = null;
+function playCue(kind, ctx) {
+  if (!ctx) {
+    ctx = cueCtx ??= new AudioContext();
+    if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
+    ctx.resume();
+  }
+  const t = ctx.currentTime + 0.03;
+  if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
+  else {
+    thump(ctx, t, { freq: 75, drop: 0.6, decay: 0.32, band: 260, gain: 0.7 }); // the door hits the frame
+    thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
+  }
+}
+// One hit: a low sine that dies away (the wood's body) plus a band of noise (the contact)
+function thump(ctx, t, { freq, drop = 0.8, decay, band, q = 2, gain }) {
+  const out = new GainNode(ctx, { gain });
+  out.connect(ctx.destination);
+  const fade = (peak, len) => {
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(peak, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    g.connect(out);
+    return g;
+  };
+  const body = new OscillatorNode(ctx, { frequency: freq });
+  body.frequency.exponentialRampToValueAtTime(freq * drop, t + decay);
+  body.connect(fade(0.9, decay));
+  body.start(t);
+  body.stop(t + decay + 0.05);
+  const noise = new AudioBufferSourceNode(ctx, { buffer: noiseOf(ctx) });
+  noise.connect(new BiquadFilterNode(ctx, { type: 'bandpass', frequency: band, Q: q })).connect(fade(1.2, decay * 0.4));
+  noise.start(t);
+  noise.stop(t + decay);
+}
+const noises = new WeakMap();
+function noiseOf(ctx) {
+  if (!noises.has(ctx)) {
+    const buf = new AudioBuffer({ length: ctx.sampleRate / 2, sampleRate: ctx.sampleRate });
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    noises.set(ctx, buf);
+  }
+  return noises.get(ctx);
+}
 
 function changeInputs(edit) {
   edit();
