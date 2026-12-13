@@ -517,7 +517,7 @@ const jamPath = (dir, id, ext) => {
   return path.join(app.getPath('userData'), dir, `${id}.${ext}`);
 };
 const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
-const takeFile = (take) => jamPath('takes', take, 'flac');
+const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
 const jamInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
 const jamNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const jamBool = (v) => v === true;
@@ -532,13 +532,13 @@ async function jamFiles(cmd, a) {
     await fs.promises.writeFile(`${f}.tmp`, a.bytes);
     return fs.promises.rename(`${f}.tmp`, f);
   }
-  if (cmd === 'take') return fs.promises.readFile(takeFile(a.take)); // its bytes, to upload
+  if (cmd === 'take') return fs.promises.readFile(takeFile(a.take, a.ext)); // its bytes, to upload
   if (cmd === 'keep') { // uploaded: it is that blob now
-    const f = cached({ blob: a.blob, ext: 'flac' });
+    const f = cached({ blob: a.blob, ext: a.ext === 'wav' ? 'wav' : 'flac' });
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
-    return fs.promises.rename(takeFile(a.take), f);
+    return fs.promises.rename(takeFile(a.take, a.ext), f);
   }
-  if (cmd === 'drop') return fs.promises.rm(takeFile(a.take), { force: true });
+  if (cmd === 'drop') return Promise.all(['flac', 'wav'].map((ext) => fs.promises.rm(takeFile(a.take, ext), { force: true })));
   if (cmd === 'drive') { // to the room's Google Drive: only a session URL Google's upload API made (the room got it)
     if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
     if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM_MAX) throw new Error('That file is too big.');
@@ -547,11 +547,13 @@ async function jamFiles(cmd, a) {
   throw new Error(`Unknown jam file command: ${cmd}`);
 }
 // A take pf-host finished: the page gets its take id, not its file
+// (<take>.flac, or <take>.flac.wav when pf-host couldn't convert it: renamed <take>.wav so the extension says what it is)
 function takeDone(m) {
-  const take = path.basename(String(m.file), '.flac');
+  const name = path.basename(String(m.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
   if (!native.takes.delete(take)) console.warn('jam: a take main.js didn\'t arm', m.file);
+  if (name.endsWith('.flac.wav')) try { fs.renameSync(m.file, takeFile(take, 'wav')); } catch (e) { console.warn('jam: take rename', e.message); }
   const { file, dry, ...rest } = m;
-  return { ...rest, take };
+  return { ...rest, take, ext };
 }
 // The page's jam commands for pf-host, checked (positions: whole 48 kHz samples)
 async function jamRun(cmd, a) {
@@ -585,11 +587,12 @@ async function jamRun(cmd, a) {
       }),
     })) });
   }
-  if (cmd === 'arm') { // a new take file (FLAC, 24-bit); {off: true} disarms (pf-host deletes the empty file)
+  if (cmd === 'arm') { // a new take file (FLAC, 24-bit; a fresh name: pf-host refuses one that exists); {off: true} disarms
     if (a.off) return nativeCmd('jam.arm', { file: null });
     const take = crypto.randomUUID(), file = takeFile(take);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    const reply = await nativeCmd('jam.arm', { file });
+    // adjust: the "Recording offset" (converter delay the driver doesn't report), in samples
+    const reply = await nativeCmd('jam.arm', { file, adjust: jamInt(a.adjust, -48000, 48000, 0) });
     native.takes.add(take);
     return { ...reply, take };
   }

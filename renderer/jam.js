@@ -399,6 +399,14 @@ function seek(pos) {
 $('jam-play').onclick = togglePlay;
 $('jam-start').onclick = () => !jam.rec && seek(jam.loop.on ? loopRange().start : 0);
 $('jam-click').onclick = () => { jam.click = !jam.click; localStorage.jamClick = jam.click ? 'on' : 'off'; paintTransport(); syncTempo(); };
+// Recording offset (ms, per interface): moves takes earlier (+) for converter delay the driver doesn't report
+const guitarDevice = () => rtc.inputs.find((i) => i.type === 'guitar')?.native?.device || 'default';
+const offsetMs = () => Number(localStorage[`jamOffset:${guitarDevice()}`]) || 0;
+$('jam-offset').onchange = () => {
+  const ms = Math.max(-1000, Math.min(1000, Number($('jam-offset').value) || 0));
+  localStorage[`jamOffset:${guitarDevice()}`] = ms;
+  $('jam-offset').value = ms;
+};
 $('jam-countin').onchange = () => { jam.countIn = Number($('jam-countin').value); localStorage.jamCountIn = jam.countIn; syncTempo(); };
 $('jam-snap').onclick = () => { jam.snap = !jam.snap; paintTransport(); };
 $('jam-loop').onclick = () => { jam.loop.on = !jam.loop.on; loopChanged(); };
@@ -458,6 +466,7 @@ function paintTransport() {
 function paintHow() {
   if (!desktop || !jam.song) return;
   const onto = jam.song.tracks.find((t) => t.id === jam.armed);
+  if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
   $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs the guitar engine (the Windows or macOS app).'
     : !engineOn() ? 'To record: join voice with a Guitar strip (Mixer → Add guitar). The song then plays through your interface, and the room hears it in voice.'
       : `Record takes your Guitar strip (its rack) onto ${onto ? `“${onto.name}”` : 'a new track'}; the room hears the song and you in voice.`;
@@ -634,7 +643,7 @@ async function record() {
       // takes start on a bar line (the metronome's grid starts at 0): the loop's start, else the playhead's bar (with Snap)
       const from = jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos();
       if (!engPlaying()) engState(await ncall('jam.seek', { pos: Math.round(from) }));
-      jam.rec.take = (await ncall('jam.arm', {})).take;
+      jam.rec.take = (await ncall('jam.arm', { adjust: Math.round(offsetMs() * RATE / 1000) })).take;
       engState(await ncall('jam.record', { on: true }));
     });
     jam.rec.state = 'recording';
@@ -659,16 +668,16 @@ async function gotTake(ev) {
   unlock();
   paintTransport();
   if (!ev.take) return;
-  // a loop take: a pass per lane (one file); the last full pass plays (pf-host's top-level clip)
-  const lanes = Array.isArray(ev.passes) && ev.passes.length > 1 ? ev.passes.map((p) => ({ start: p.start, in: p.in, length: p.length })) : undefined;
-  const place = { start: ev.start, in: ev.offset ?? 0, length: ev.length }; // length 0: stopped during the count-in
-  const lane = lanes && Math.max(0, lanes.findIndex((l) => l.start === place.start && l.in === place.in));
-  if (!(place.length >= RATE / 10)) { jamFile('drop', { take: ev.take }).catch(() => {}); return jamStatus('Stopped before the take began.'); }
+  // a pass per loop pass (one for a plain take, one file); the last full pass plays at first. None: stopped in the count-in
+  const passes = (Array.isArray(ev.passes) ? ev.passes : []).map((p) => ({ start: p.start, in: p.in, length: p.length }));
+  const place = passes.at(-1), lanes = passes.length > 1 ? passes : undefined, lane = lanes && lanes.length - 1;
+  if (!(place?.length >= RATE / 10)) { jamFile('drop', { take: ev.take }).catch(() => {}); return jamStatus('Stopped before the take began.'); }
   try {
     jamStatus('Uploading your take…');
-    const bytes = await jamFile('take', { take: ev.take });
-    const blob = await upload(rec.song, { track: rec.track, ext: 'flac', size: bytes.byteLength, ...place, ...(lanes && { lanes, lane }) }, bytes);
-    await jamFile('keep', { take: ev.take, blob });
+    const ext = ev.ext === 'wav' ? 'wav' : 'flac'; // wav: pf-host couldn't convert it
+    const bytes = await jamFile('take', { take: ev.take, ext });
+    const blob = await upload(rec.song, { track: rec.track, ext, size: bytes.byteLength, ...place, ...(lanes && { lanes, lane }) }, bytes);
+    await jamFile('keep', { take: ev.take, blob, ext });
     jamStatus(ev.dropped > 0 ? 'Saved, but your disk fell behind: the take has gaps, and what came after a gap is out of time.' : '');
   } catch (e) {
     jamStatus(`Your take wasn't saved: ${e.message}`); // shortcut: the file stays in userData/takes; offer a retry if this bites

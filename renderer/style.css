@@ -749,6 +749,7 @@ button.me-name:hover { background: var(--bg-3); }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }
 .jam-zoom { display: inline-flex; gap: 2px; }
 .jam-zoom .jam-pill { padding: 6px 11px; }
+.jam-offset input { width: 5.5em; padding: 2px 4px; border: 1px solid #1e1f22; border-radius: 3px; background: #1e1f22; color: inherit; font: inherit; }
 .jam-rec { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 4px; background: #3a3c42; color: var(--text); font-weight: 700; }
 .jam-rec::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--led-red); }
 .jam-rec[aria-pressed="true"] { background: var(--led-red); animation: jam-rec 1s ease-in-out infinite; }
