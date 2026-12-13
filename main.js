@@ -77,6 +77,8 @@ app.whenReady().then(() => {
 
   // Asked when someone first turns their camera on, not at launch: most people never use it.
   ipcMain.handle('camera-access', () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('camera'));
+  // checked on joining voice: with access off, Electron's getUserMedia still succeeds, with silence
+  ipcMain.handle('mic-access', () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('microphone'));
 
   ipcMain.handle('list-apps', () => listApps());
 
@@ -121,7 +123,8 @@ const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.ur
 async function checkForUpdates() {
   if (!app.isPackaged) return;
   if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
-  const version = (await (await fetch(`${UPDATES}/latest.yml`)).text()).match(/^version: (\S+)/m)?.[1]; // Windows' file
+  // net.fetch: the system proxy, like everything else (Node's fetch ignores it)
+  const version = (await (await net.fetch(`${UPDATES}/latest.yml`)).text()).match(/^version: (\S+)/m)?.[1]; // Windows' file
   if (version && version !== app.getVersion()) {
     setUpdate({ state: 'available', next: version, url: `${UPDATES}/PingFloyd-${version}-mac-${process.arch}.dmg` });
   }
@@ -176,8 +179,9 @@ function tone3000SignIn(parent, authorizeUrl) {
   const ses = session.fromPartition(T3K_PARTITION);
   ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); // Electron grants mic, camera, etc. by default
   ses.setPermissionCheckHandler(() => false); // else enumerateDevices() hands the page every mic, camera and output by name
+  // not modal on a Mac: there a modal window is a sheet with no close button (closing it is how you cancel)
   const win = new BrowserWindow({
-    parent, modal: true, width: 1000, height: 760, title: 'TONE3000', autoHideMenuBar: true, backgroundColor: '#000000',
+    parent, modal: process.platform !== 'darwin', width: 1000, height: 760, title: 'TONE3000', autoHideMenuBar: true, backgroundColor: '#000000',
     webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true }, // no preload: no window.pingFloyd
   });
   return new Promise((resolve) => {
