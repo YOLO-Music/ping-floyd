@@ -132,6 +132,7 @@ Verified on macOS (Apple Silicon), by measurement:
 - Input mixer: summing, faders, per-input mute, stereo, removal; output device routing (VB-Cable).
 - First launch of the packaged app.
 - 2026-12-13: `npm test`, the editors and `PF_NATIVE_NULL=1 npm run e2e` (58/58) on a real Mac; the 0.2.33 dmg's signature; 0.2.32 offering the 0.2.33 Download.
+- 2026-12-13: a Quad Cortex over USB with the native engine (CoreAudio, 3.8 ms round trip at 64 frames, no dropouts), mic access through the app, and the owner playing through TONE3000 into a call.
 
 Verified on Windows 11 (x64), by measurement:
 - `npm test` and `npm run e2e` pass: voice connects in ~0.9 s, stereo 510 kbps, screen share 1920×1080.
