@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Native monitor spike: audify (prebuilt RtAudio) probe for monitor.mjs. pf-host (engine/) is the recommended path.",
+  "dependencies": {
+    "audify": "1.10.1"
+  }
+}
