@@ -30,16 +30,16 @@ const rtc = {
   // Unlabelled video is a screen share (also what older versions send).
   remoteKinds: new Map(),
 
-  micConstraints(deviceId) {
+  micConstraints(input) {
     // Stereo/music mode turns off all voice processing (it would collapse audio to mono and eat music).
     const processing = !this.stereo;
     return {
       audio: {
-        deviceId: deviceId ? { exact: deviceId } : undefined,
+        deviceId: input.id ? { exact: input.id } : undefined,
         channelCount: this.stereo ? 2 : 1,
         sampleRate: 48000,
         echoCancellation: processing,
-        noiseSuppression: processing,
+        noiseSuppression: this.noise(input).ns === 'standard', // the browser's own: on in voice mode unless changed
         autoGainControl: processing,
       },
     };
@@ -47,29 +47,31 @@ const rtc = {
 
   async openInput(input) {
     try {
-      return await navigator.mediaDevices.getUserMedia(this.micConstraints(input.id));
+      return await navigator.mediaDevices.getUserMedia(this.micConstraints(input));
     } catch (e) {
       if (e.name !== 'OverconstrainedError' || !input.id) throw e;
       input.id = ''; // saved device is unplugged: use the system default
-      return navigator.mediaDevices.getUserMedia(this.micConstraints(''));
+      return navigator.mediaDevices.getUserMedia(this.micConstraints(input));
     }
   },
 
-  // One input: send the device as-is (no added delay). Two or more: sum them in Web Audio into one stereo track.
+  // One input: send the device as-is (no added delay). Two or more, or one with Strong noise suppression or the gate:
+  // through Web Audio into one stereo track.
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
     return (this.actx ??= new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }));
   },
 
   async getMic() {
-    if (this.inputs.length === 1 && !this.inputs[0].app) {
+    if (this.inputs.some((i) => this.processed(i))) await this.loadNoise(); // on failure processed() turns false
+    if (this.inputs.length === 1 && !this.inputs[0].app && !this.processed(this.inputs[0])) {
       // sent direct; the Web Audio tap is only for listening to yourself
       const stream = await this.openInput(this.inputs[0]);
       const gain = new GainNode(this.audio());
       this.actx.createMediaStreamSource(stream).connect(gain);
       return { stream, parts: [{ gain, pre: gain }] };
     }
-    await this.audio().resume();
+    this.audio().resume(); // not awaited: outside a tap (a reconnect) a browser holds it until one; voice must not wait
     const dest = this.actx.createMediaStreamDestination();
     dest.channelCount = 2; // mono inputs land in the center, stereo inputs stay stereo
     const hasApp = this.inputs.some((i) => i.app);
@@ -82,6 +84,7 @@ const rtc = {
         const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message }))
           : { stream: await this.openInput(input) };
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
+        if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
         if (hasApp && part.stream) src = src.connect(new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }));
         src?.connect(gain);
         gain.connect(dest);
@@ -116,7 +119,10 @@ const rtc = {
   },
 
   stopParts(parts) {
-    for (const { stream, stop, pre, gain } of parts) { stream?.getTracks().forEach((t) => t.stop()); stop?.(); pre?.disconnect(); gain.disconnect(); }
+    for (const { stream, stop, pre, gain, rnnoise, gate } of parts) {
+      stream?.getTracks().forEach((t) => t.stop()); stop?.(); pre?.disconnect(); gain.disconnect();
+      [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
+    }
   },
 
   async startMic() {
@@ -450,3 +456,59 @@ const rtc = {
     this.stopMic();
   },
 };
+
+// ---------- noise suppression
+// Per mic input (never app strips, never the mix). ns: 'off' | 'standard' (the browser's own) | 'strong' (RNNoise, ML
+// noise removal in an AudioWorklet); gate: noise-gate.js. Strong or the gate puts even a lone input through Web Audio:
+// that's the price. RNNoise adds 992 frames, 20.7 ms (measured: the worklet's 512-frame buffer plus RNNoise's own 10 ms
+// frame), on top of the Web Audio hop the mixer pays too. With both off a lone input stays direct.
+// vendor/noise/ is @sapphi-red/web-noise-suppressor's dist copied as is (devDependency; host.test.js checks the copy).
+Object.assign(rtc, {
+  noiseError: null, // why the worklets couldn't load here; Strong then falls back to Standard and the gate to off
+
+  // Music mode keeps its own choice, default off, so Strong only colors music when picked there.
+  noise(input) {
+    if (input.app) return { ns: 'off', gate: false };
+    const ns = (this.stereo ? input.nsMusic : input.ns) ?? (this.stereo ? 'off' : 'standard');
+    if (this.noiseError) return { ns: ns === 'strong' ? 'standard' : ns, gate: false };
+    return { ns, gate: !!input.gate };
+  },
+  processed(input) { const { ns, gate } = this.noise(input); return ns === 'strong' || gate; },
+
+  // Loads the worklets and the wasm once. Never throws or hangs (joining voice waits for it): a failure (old browser,
+  // no wasm SIMD, CSP, a stuck download) sets noiseError.
+  loadNoise() {
+    const late = (fail) => setTimeout(() => fail(new Error('loading took over 5 s')), 5000);
+    return (this.noiseLoad ??= Promise.race([new Promise((_, fail) => late(fail)), (async () => {
+      const actx = this.audio();
+      if (actx.sampleRate !== 48000) throw new Error(`audio runs at ${actx.sampleRate} Hz; RNNoise needs 48 kHz`);
+      const wasm = await (await fetch('vendor/noise/rnnoise_simd.wasm')).arrayBuffer();
+      await WebAssembly.compile(wasm); // fail here: in the worklet a bad wasm only means silence on air
+      await Promise.all([actx.audioWorklet.addModule('vendor/noise/rnnoise.js'), actx.audioWorklet.addModule('noise-gate.js')]);
+      this.rnnoiseWasm = wasm;
+    })()]).catch((e) => { this.noiseError = e.message; console.warn('noise suppression unavailable', e); }));
+  },
+
+  // src -> [RNNoise] -> [gate], returns the last node. The part keeps the nodes: stopParts ends them, the mixer's gate
+  // slider sets the threshold and its level reads `level` (what the gate hears).
+  denoise(src, input, part) {
+    const { ns, gate } = this.noise(input);
+    if (ns === 'strong') {
+      // one RNNoise per channel: a stereo input stays stereo
+      const options = { processorOptions: { maxChannels: this.stereo ? 2 : 1, wasmBinary: this.rnnoiseWasm } };
+      src = src.connect(part.rnnoise = new AudioWorkletNode(this.actx, '@sapphi-red/web-noise-suppressor/rnnoise', options));
+    }
+    if (gate) {
+      src.connect(part.level = new AnalyserNode(this.actx, { fftSize: 512 }));
+      src = src.connect(part.gate = new AudioWorkletNode(this.actx, 'noise-gate', { parameterData: { threshold: input.threshold ?? -50 } }));
+    }
+    return src;
+  },
+
+  // live, no rebuild
+  setThreshold(i, db) {
+    this.inputs[i].threshold = db;
+    const param = this.mixParts[i]?.gate?.parameters.get('threshold');
+    if (param) param.value = db;
+  },
+});

@@ -234,6 +234,55 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });
 
+test('noise gate worklet: shut when quiet, opens at once, holds through gaps, then fades out', () => {
+  let Proc;
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/noise-gate.js'), 'utf8'), {
+    AudioWorkletProcessor: class { constructor() { this.port = {}; } },
+    registerProcessor: (_name, cls) => { Proc = cls; },
+    sampleRate: 48000, Float32Array,
+  });
+  const p = new Proc();
+  const block = (amp) => { const out = [new Float32Array(128)]; p.process([[new Float32Array(128).fill(amp)]], [out], { threshold: [-30] }); return out[0]; };
+  assert.equal(block(0.01).at(-1), 0); // -40 dB: shut
+  assert.equal(block(0.1).at(-1), Math.fround(0.1)); // -20 dB: open, fully within one block (2 ms attack)
+  assert.equal(block(0.025).at(-1), Math.fround(0.025)); // -32 dB: under the line but within 6 dB of it, stays open
+  for (let i = 0; i < 90; i++) block(0); // ~240 ms of silence: still held
+  assert.equal(block(0.001).at(-1), Math.fround(0.001));
+  for (let i = 0; i < 10; i++) block(0.001);
+  const fading = block(0.001).at(-1);
+  assert.ok(fading > 0 && fading < Math.fround(0.001), 'fades, no click');
+  for (let i = 0; i < 40; i++) block(0.001);
+  assert.equal(block(0.001).at(-1), 0); // shut after the 80 ms release
+  p.port.onmessage({ data: 'destroy' });
+  assert.equal(p.process([[new Float32Array(128)]], [[new Float32Array(128)]], { threshold: [-30] }), false);
+});
+
+test('noise settings pick the chain: lone input direct unless Strong or the gate; music mode has its own choice', () => {
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const mic = {};
+  const ns = () => rtc.micConstraints(mic).audio.noiseSuppression;
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]); // as before
+  rtc.stereo = true;
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'off', gate: false }, false, false]);
+  mic.ns = 'strong'; // picked in voice mode only
+  assert.equal(rtc.processed(mic), false);
+  rtc.stereo = false;
+  assert.deepEqual([rtc.processed(mic), ns()], [true, false]); // RNNoise instead of the browser's, not both
+  Object.assign(mic, { ns: 'off', gate: true });
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'off', gate: true }, true, false]);
+  assert.equal(rtc.processed({ app: 'Music.exe', gate: true, ns: 'strong' }), false); // apps are never processed
+  rtc.noiseError = 'no AudioWorklet'; // failed to load: Strong becomes Standard, the gate is skipped, the mic still works
+  Object.assign(mic, { ns: 'strong' });
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]);
+});
+
+test('vendored noise suppressor files are the installed package\'s', () => {
+  const dist = path.join(__dirname, 'node_modules/@sapphi-red/web-noise-suppressor/dist');
+  const read = (f) => fs.readFileSync(f).toString('latin1').replace(/\r\n/g, '\n'); // git may check text out with CRLF
+  assert.equal(read(path.join(__dirname, 'renderer/vendor/noise/rnnoise.js')), read(path.join(dist, 'rnnoise/workletProcessor.js')));
+  assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
+});
+
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;

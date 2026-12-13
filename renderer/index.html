@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream:">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream:">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1e1f22">
@@ -147,6 +147,7 @@
         <div class="tape fixed">Friends hear</div>
       </section>
     </div>
+    <section id="noise" class="noise" aria-label="Noise suppression and gate"></section> <!-- filled by app.js, noise section -->
     <footer class="mixer-foot">
       <label>Play friends through <select id="output-device"></select></label>
     </footer>
