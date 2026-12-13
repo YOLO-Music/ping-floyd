@@ -180,16 +180,33 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
     const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
       const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return getComputedStyle(e).display !== 'none' && r.height > 0 && r.bottom <= innerHeight + 1; };
-      return Object.fromEntries(['.tabs', '#channels', '#messages', '#chat-form', '#voice-channel', '#voice-members', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)]));`;
+      return Object.fromEntries(['.tabs', '#channels', '#messages', '#chat-form', '#voice-channel', '#call-grid', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)]));`;
     const chat = await A.run(TAB('chat'));
     await shot(A, 'web-2-chat-tab.png');
-    check('Chat tab: channels, messages, message box and call controls; no voice list', chat['.tabs'] && chat['#channels'] && chat['#messages'] && chat['#chat-form'] && chat['#voice-bar'] && !chat['#voice-members'] && !chat['.members'], JSON.stringify(chat));
+    check('Chat tab: channels, messages, message box and call controls; no voice list', chat['.tabs'] && chat['#channels'] && chat['#messages'] && chat['#chat-form'] && chat['#voice-bar'] && !chat['#call-grid'] && !chat['.members'], JSON.stringify(chat));
     const voice = await A.run(TAB('voice'));
     await shot(A, 'web-3-voice-tab.png');
-    check('Voice tab: Lounge, who is in voice, controls and Mixer; no chat', voice['#voice-channel'] && voice['#voice-members'] && voice['#voice-bar'] && voice['#mixer-btn'] && !voice['#messages'] && !voice['#chat-form'], JSON.stringify(voice));
+    check('Voice tab: Lounge, the grid of who is in voice, controls and Mixer; no chat', voice['#voice-channel'] && voice['#call-grid'] && voice['#voice-bar'] && voice['#mixer-btn'] && !voice['#messages'] && !voice['#chat-form'], JSON.stringify(voice));
     const people = await A.run(TAB('people'));
     await shot(A, 'web-4-people-tab.png');
-    check('People tab: the member list', people['.members'] && !people['#messages'] && !people['#voice-members'], JSON.stringify(people));
+    check('People tab: the member list', people['.members'] && !people['#messages'] && !people['#call-grid'], JSON.stringify(people));
+    // the grid: a tile per person (an initial, no sliders); tap someone for their volume, only for you
+    const grid = await A.run(`const tiles = [...$('call-grid').children]; const tileOf = (n) => voiceTiles.get(state.members.find((m) => m.name === n).id).tile;
+      const bob = tileOf('bob'); const me = tileOf('ann');
+      const r = { tiles: tiles.length, cols: getComputedStyle($('call-grid')).gridTemplateColumns.split(' ').length, initial: bob.querySelector('.avatar').textContent,
+        sliders: $('call-grid').querySelectorAll('input').length, meTappable: me.classList.contains('tappable') };
+      bob.click(); r.open = $('person-dialog').open; r.name = $('person-name').textContent;
+      const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'bob' && (m.el || m.gain));
+      $('person-volume').value = 40; $('person-volume').dispatchEvent(new Event('input'));
+      r.gain = (el.gain?.gain ?? el.el).value ?? el.el.volume; r.out = $('person-volume-out').textContent;
+      $('person-mute').click(); r.badge = !bob.querySelector('.muted-badge').hidden; r.muted = (el.gain?.gain.value ?? el.el.volume) === 0;
+      $('person-mute').click(); $('person-volume').value = 100; $('person-volume').dispatchEvent(new Event('input'));
+      r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob; return r`);
+    await shot(A, 'web-3b-person-dialog.png');
+    await A.run(`$('person-dialog').close()`);
+    check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their volume, only for you',
+      grid.tiles === 2 && grid.cols === 2 && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob'
+        && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1, JSON.stringify(grid));
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|')`);
@@ -210,38 +227,40 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await B.run(`$('share-btn').click()`); await sleep(1000);
     check('stop sharing removes the tile on the phone', await A.run(`return !document.querySelector('#stage video')`));
     // camera: B (a computer) picks a device in the dialog; A (the phone) picks front/back, then flips
-    const tileFrames = (t, caption) => t.run(`const f = [...document.querySelectorAll('#stage .tile')].find((x) => x.querySelector('figcaption').textContent === ${JSON.stringify(caption)});
-      return f ? { frames: f.querySelector('video').getVideoPlaybackQuality().totalVideoFrames, w: f.querySelector('video').videoWidth, camera: f.classList.contains('camera') } : null`);
-    const waitFrames = async (t, caption) => { let r = null; for (let i = 0; i < 30 && !(r?.frames > 0); i++) { await sleep(500); r = await tileFrames(t, caption); } return r; };
+    // cameras show in the person's tile in the call grid (by name)
+    const tileFrames = (t, name) => t.run(`const m = state.members.find((x) => x.name === ${JSON.stringify(name)}); const v = m && voiceTiles.get(m.id);
+      return v && v.tile.classList.contains('has-video') ? { frames: v.video.getVideoPlaybackQuality().totalVideoFrames, w: v.video.videoWidth, camera: true, grid: !$('call-grid').hidden } : null`);
+    const waitFrames = async (t, name) => { let r = null; for (let i = 0; i < 30 && !(r?.frames > 0); i++) { await sleep(500); r = await tileFrames(t, name); } return r; };
     const camB = await B.run(`$('camera-btn').click(); for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((r) => setTimeout(r, 100));
       return { dialog: $('camera-dialog').open, options: [...$('camera-device').options].map((o) => o.text), preview: !!$('camera-preview').srcObject, error: $('camera-error').textContent }`);
     await sleep(500); // let the preview paint
     await shot(B, 'web-7-camera-dialog-computer.png');
     check('computer: Camera opens a dialog with a preview and the device list', camB.dialog && camB.preview && camB.options.length >= 1 && !camB.error, JSON.stringify(camB));
     await B.run(`$('camera-start').click()`);
-    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').getAttribute('aria-label'), dialog: $('camera-dialog').open, own: !!state.media.get('local-camera'), mirror: state.media.get('local-camera')?.tile.classList.contains('mirror'), saved: localStorage.camera }`);
-    check('computer: Turn on sends the camera, shows your own (mirrored) tile', sentB.on && sentB.label === 'Stop camera' && !sentB.dialog && sentB.own && sentB.mirror, JSON.stringify(sentB));
-    const seenOnA = await waitFrames(A, "bob's camera");
-    check('the phone sees "bob\'s camera" (labelled camera, not screen)', seenOnA?.frames > 0 && seenOnA.camera, JSON.stringify(seenOnA));
+    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').getAttribute('aria-label'), dialog: $('camera-dialog').open, own: voiceTiles.get(state.me)?.tile.classList.contains('has-video'), mirror: voiceTiles.get(state.me)?.tile.classList.contains('mirror'), grid: !$('call-grid').hidden, saved: localStorage.camera }`);
+    check('computer: Turn on sends the camera, shown (mirrored) in your own tile; the grid appears above the chat', sentB.on && sentB.label === 'Stop camera' && !sentB.dialog && sentB.own && sentB.mirror && sentB.grid, JSON.stringify(sentB));
+    const seenOnA = await waitFrames(A, 'bob');
+    check('the phone sees bob\'s camera in his tile (a camera, not a screen share)', seenOnA?.frames > 0 && seenOnA.camera && (await A.run(`return !document.querySelector('#stage video')`)), JSON.stringify(seenOnA));
 
     const camA = await A.run(`$('mixer').close(); $('camera-btn').click(); for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((r) => setTimeout(r, 100));
       const r = { options: [...$('camera-device').options].map((o) => o.text), error: $('camera-error').textContent }; $('camera-start').click();
-      r.on = !!rtc.camera; r.flip = !state.media.get('local-camera')?.tile.querySelector('.flip').hidden; return r`);
+      r.on = !!rtc.camera; r.flip = !voiceTiles.get(state.me)?.flip.hidden; return r`);
     check('phone: Camera offers Front / Back and goes live with a Flip button', camA.on && camA.flip && camA.options.join() === 'Front,Back' && !camA.error, JSON.stringify(camA));
-    const seenOnB = await waitFrames(B, "ann's camera");
-    check('the computer sees "ann\'s camera"', seenOnB?.frames > 0, JSON.stringify(seenOnB));
-    const stage = await A.run(`document.querySelector('.tabs [data-tab="chat"]').click(); return { tiles: document.querySelectorAll('#stage .tile').length, overflow: document.documentElement.scrollWidth,
-      cols: getComputedStyle($('stage')).gridTemplateColumns }`);
+    const seenOnB = await waitFrames(B, 'ann');
+    check('the computer sees ann\'s camera in her tile', seenOnB?.frames > 0, JSON.stringify(seenOnB));
+    const stage = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click(); const g = $('call-grid').getBoundingClientRect();
+      return { videos: $('call-grid').querySelectorAll('.ptile.has-video').length, overflow: document.documentElement.scrollWidth,
+        cols: getComputedStyle($('call-grid')).gridTemplateColumns.split(' ').length, onScreen: g.bottom <= $('voice-bar').getBoundingClientRect().top + 1 }`);
     await sleep(1000);
     await shot(A, 'web-8-cameras-phone.png');
-    check('phone: two camera tiles side by side, nothing wider than the screen', stage.tiles === 2 && stage.overflow <= 390 && stage.cols.split(' ').length === 2, JSON.stringify(stage));
+    check('phone Voice tab: both cameras in the grid, two across, above the call controls', stage.videos === 2 && stage.overflow <= 390 && stage.cols === 2 && stage.onScreen, JSON.stringify(stage));
     const flip = await A.run(`const before = rtc.camera.stream.getVideoTracks()[0]; const id = rtc.camera.stream.id;
-      await flipCamera(state.media.get('local-camera').tile.querySelector('.flip'));
+      await flipCamera(voiceTiles.get(state.me).flip);
       const after = rtc.camera?.stream.getVideoTracks()[0];
       return { newTrack: !!after && after !== before, oldStopped: before.readyState === 'ended', sameStream: rtc.camera?.stream.id === id,
         senders: [...rtc.peers.values()].every((p) => p.cameraSenders.every((s) => s.track === after)), saved: JSON.parse(localStorage.camera).facing }`);
     check('phone: Flip swaps the camera without renegotiating (same stream, senders on the new track)', flip.newTrack && flip.oldStopped && flip.sameStream && flip.senders && flip.saved === 'environment', JSON.stringify(flip));
-    const f0 = (await tileFrames(B, "ann's camera"))?.frames ?? 0; await sleep(1500); const f1 = (await tileFrames(B, "ann's camera"))?.frames ?? 0;
+    const f0 = (await tileFrames(B, 'ann'))?.frames ?? 0; await sleep(1500); const f1 = (await tileFrames(B, 'ann'))?.frames ?? 0;
     check('the computer keeps getting frames after the flip, same tile', f1 > f0, `${f0} → ${f1} frames`);
     const camSender = await B.run(`const p = [...rtc.peers.values()][0]; const s = p.cameraSenders[0]; const e = s.getParameters().encodings[0];
       let out = null; (await s.getStats()).forEach((r) => { if (r.type === 'outbound-rtp') out = r; });
@@ -249,9 +268,9 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     console.log('info  camera sender', JSON.stringify(camSender));
     check('camera sender is capped (bitrate, at most 30 fps)', camSender.maxBitrate >= 3e5 && camSender.maxBitrate <= 3e6 && camSender.maxFramerate > 0 && camSender.maxFramerate <= 30, JSON.stringify(camSender));
     await B.run(`$('camera-btn').click()`); await sleep(1500);
-    check('Stop camera removes the tile on the phone', !(await tileFrames(A, "bob's camera")) && (await B.run(`return !rtc.camera && $('camera-btn').getAttribute('aria-label') === 'Camera'`)));
+    check('Stop camera: his tile goes back to his initial on the phone', !(await tileFrames(A, 'bob')) && (await B.run(`return !rtc.camera && $('camera-btn').getAttribute('aria-label') === 'Camera'`)));
     await A.run(`$('mixer').close(); $('leave-btn').click()`); await sleep(1500);
-    check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, "ann's camera")));
+    check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, 'ann')));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
     const errs = [...A.errors, ...B.errors];

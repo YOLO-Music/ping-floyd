@@ -377,52 +377,121 @@ function renderMembers() {
   }));
 }
 
-// One row per member in voice, kept between renders (several a second while people talk), so a volume slider
-// isn't rebuilt or moved while someone drags it.
+// Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
+// - a compact list in the sidebar (computers): name and delay; click a name for their volume;
+// - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;
+//   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers above the chat while
+//   anyone's camera is on. Cameras live only here (screen shares are the big #stage tiles).
 const voiceRows = new Map();
+const voiceTiles = new Map();
+const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
+const colorOf = (name) => COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % COLORS.length];
+const phoneLayout = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // as in style.css
+phoneLayout.addEventListener?.('change', () => renderVoice());
+const mutedBadge = () => setIcon(el('span', { className: 'muted-badge' }), 'volume-x', 'Muted for you');
+
 function voiceRow(m) {
-  const li = document.createElement('li');
-  const who = document.createElement('span');
-  who.textContent = m.name;
-  const latency = document.createElement('span');
-  latency.className = 'latency';
-  latency.title = 'Estimated one-way delay from them to you (network + buffer)';
-  const controls = document.createElement('div');
-  controls.className = 'person';
-  const mute = document.createElement('button');
-  mute.className = 'icon-btn';
-  const volume = document.createElement('input');
-  volume.type = 'range';
-  volume.min = 0; volume.max = 100; volume.step = 5;
-  volume.setAttribute('aria-label', `${m.name}'s volume, for you only`);
-  const show = () => {
-    const p = person(m.name);
-    setToggle(mute, p.muted, ['volume-x', `Unmute ${m.name} (for you only)`], ['volume-2', `Mute ${m.name} for you only`]);
-    volume.value = Math.round(p.volume * 100);
-    volume.title = `${volume.value}%`;
-  };
-  mute.onclick = () => { setPerson(m.name, { muted: !person(m.name).muted }); show(); };
-  volume.oninput = () => { setPerson(m.name, { volume: volume.value / 100 }); show(); };
-  show();
-  controls.append(mute, volume);
-  li.append(who, latency, controls);
-  return { li, latency, controls };
+  const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
+  const muted = mutedBadge();
+  const li = el('li', {}, el('span', { textContent: m.name }), muted, latency);
+  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openPerson(m.id); }
+  return { li, latency, muted };
 }
+function voiceTile(m) {
+  const me = m.id === state.me;
+  const av = el('div', { className: 'avatar', textContent: ([...m.name.trim()][0] ?? '?').toUpperCase() });
+  av.style.setProperty('--color', colorOf(m.name));
+  const video = el('video', { autoplay: true, playsInline: true, muted: true }); // cameras have no sound
+  const latency = el('span', { className: 'latency' });
+  const muted = mutedBadge();
+  const tile = el('figure', { className: 'ptile' }, av, video,
+    el('figcaption', {}, el('span', { textContent: me ? `${m.name} (you)` : m.name }), muted, latency));
+  let flip = null;
+  if (me) {
+    flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
+    flip.onclick = () => flipCamera(flip);
+    tile.append(flip);
+  } else {
+    tile.classList.add('tappable');
+    tile.tabIndex = 0;
+    tile.setAttribute('role', 'button');
+    tile.setAttribute('aria-label', `${m.name}: volume, mute`);
+    tile.onclick = () => openPerson(m.id);
+    tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPerson(m.id); } };
+  }
+  return { tile, video, latency, muted, flip };
+}
+// peerId -> camera stream (ours too)
+function cameraStreams() {
+  const cams = new Map();
+  state.media.forEach((m) => { if (m.camera) cams.set(m.peerId, m.stream); });
+  return cams;
+}
+const sameChildren = (box, kids) => kids.length === box.children.length && kids.every((k, i) => box.children[i] === k);
+
 function renderVoice() {
   const inVoice = state.members.filter((m) => m.voice);
-  for (const id of voiceRows.keys()) if (!inVoice.some((m) => m.id === id)) voiceRows.delete(id);
-  const rows = inVoice.map((m) => {
+  const here = new Set(inVoice.map((m) => m.id));
+  for (const map of [voiceRows, voiceTiles]) for (const id of map.keys()) if (!here.has(id)) map.delete(id);
+  const cams = cameraStreams();
+  const rows = [], tiles = [];
+  for (const m of inVoice) {
     if (!voiceRows.has(m.id)) voiceRows.set(m.id, voiceRow(m));
-    const row = voiceRows.get(m.id);
+    if (!voiceTiles.has(m.id)) voiceTiles.set(m.id, voiceTile(m));
+    const row = voiceRows.get(m.id), t = voiceTiles.get(m.id);
     const ms = state.latency.get(m.id);
-    row.latency.textContent = ms == null ? '' : `${ms} ms`;
-    row.li.classList.toggle('speaking', state.speaking.has(m.id));
-    row.controls.hidden = m.id === state.me || !state.inVoice; // your own mix of others, while you're in the call
-    return row.li;
-  });
-  const list = $('voice-members');
-  if (rows.length !== list.children.length || rows.some((li, i) => list.children[i] !== li)) list.replaceChildren(...rows);
+    const speaking = state.speaking.has(m.id);
+    const mutedForMe = m.id !== state.me && person(m.name).muted;
+    row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
+    row.li.classList.toggle('speaking', speaking);
+    t.tile.classList.toggle('speaking', speaking);
+    row.muted.hidden = t.muted.hidden = !mutedForMe;
+    const cam = cams.get(m.id) ?? null;
+    if (t.video.srcObject !== cam) t.video.srcObject = cam;
+    t.tile.classList.toggle('has-video', !!cam);
+    t.tile.classList.toggle('mirror', !!cam && m.id === state.me && !isBack(cam.getVideoTracks()[0]));
+    if (t.flip) t.flip.hidden = !cam || !state.canFlip;
+    rows.push(row.li);
+    tiles.push(t.tile);
+  }
+  if (!sameChildren($('voice-members'), rows)) $('voice-members').replaceChildren(...rows);
+  if (!sameChildren($('call-grid'), tiles)) $('call-grid').replaceChildren(...tiles);
+  $('call-grid').hidden = !tiles.length || !(phoneLayout.matches || (state.inVoice && cams.size));
+  $('call-grid').dataset.count = Math.min(tiles.length, 9);
+  if ($('person-dialog').open) showPerson();
 }
+
+// One person's volume and mute, only for you (tap their tile or name).
+let personId = null;
+function openPerson(id) {
+  if (id === state.me || !state.members.some((m) => m.id === id)) return;
+  personId = id;
+  showPerson();
+  $('person-dialog').showModal();
+}
+function showPerson() {
+  const m = state.members.find((x) => x.id === personId && x.voice);
+  if (!m) return $('person-dialog').close();
+  const p = person(m.name);
+  $('person-name').textContent = m.name;
+  $('person-avatar').textContent = ([...m.name.trim()][0] ?? '?').toUpperCase();
+  $('person-avatar').style.setProperty('--color', colorOf(m.name));
+  const ms = state.latency.get(m.id);
+  $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
+  if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);
+  $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;
+  setPressed($('person-mute'), p.muted);
+  $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
+  $('person-full').hidden = !voiceTiles.get(m.id)?.video.srcObject;
+}
+const personName = () => state.members.find((x) => x.id === personId)?.name;
+$('person-volume').oninput = () => { if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
+$('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); renderVoice(); };
+$('person-full').onclick = () => {
+  const v = voiceTiles.get(personId)?.video;
+  $('person-dialog').close();
+  if (v?.requestFullscreen) v.requestFullscreen(); else v?.webkitEnterFullscreen?.(); // iPhone: only the video's own
+};
 
 // ---------- voice ----------
 function watchLevel(stream, id) {
@@ -521,7 +590,7 @@ function setPerson(name, change) {
 }
 // What you hear of one stream: Deafen and that person's mute win, else their volume.
 function applyVolume(m) {
-  if (m.el?.dataset.local) return; // never play our own shared audio back to us
+  if (m.camera || m.el?.dataset.local) return; // cameras have no sound; never play our own shared audio back to us
   const p = person(nameOf(m.peerId));
   const v = state.deafened || p.muted ? 0 : p.volume;
   if (m.gain) m.gain.gain.value = v;
@@ -733,12 +802,14 @@ $('output-device').onchange = (e) => {
 rtc.onRemoteStream = (peerId, stream) => {
   const existing = state.media.get(stream.id);
   const hasVideo = stream.getVideoTracks().length > 0;
-  if (existing && (existing.el?.tagName === 'VIDEO' || !hasVideo)) return; // (iPhone audio has no element)
+  if (existing && (existing.camera || existing.el?.tagName === 'VIDEO' || !hasVideo)) return; // (iPhone audio has no element)
   if (existing) removeMedia(stream.id); // an audio-only stream gained video: show it as a tile
 
-  if (hasVideo) {
-    const camera = rtc.remoteKinds.get(stream.id) === 'camera';
-    addTile(stream.id, stream, `${nameOf(peerId)}'s ${camera ? 'camera' : 'screen'}`, peerId, { camera });
+  if (hasVideo && rtc.remoteKinds.get(stream.id) === 'camera') {
+    state.media.set(stream.id, { camera: true, stream, peerId }); // shown in their tile in the call grid
+    return renderVoice();
+  } else if (hasVideo) {
+    addTile(stream.id, stream, `${nameOf(peerId)}'s screen`, peerId);
   } else if (iphone && state.speaker) {
     // iPhone/iPad: an <audio> element plays from the earpiece during a call (WebKit bug 230902); Web Audio plays
     // from the loudspeaker. So the Speaker button picks the path. Android has no choice: it uses the loudspeaker.
@@ -786,6 +857,7 @@ function removeMedia(key) {
   if (!m) return;
   m.stopLevel?.();
   m.stop?.();
+  if (m.camera) { state.media.delete(key); return renderVoice(); }
   if (!m.el) return state.media.delete(key);
   m.el.srcObject = null;
   (m.tile ?? m.el).remove();
@@ -935,14 +1007,10 @@ $('camera-start').onclick = () => {
 };
 
 function showLocalCamera(stream) {
-  removeMedia('local-camera');
-  const tile = addTile('local-camera', stream, 'Your camera', state.me, { local: true, camera: true });
-  tile.classList.toggle('mirror', !isBack(stream.getVideoTracks()[0]));
-  const flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
-  flip.hidden = !phoneCameras;
-  if (!phoneCameras) navigator.mediaDevices.enumerateDevices().then((ds) => { flip.hidden = ds.filter((d) => d.kind === 'videoinput').length < 2; });
-  flip.onclick = () => flipCamera(flip);
-  tile.append(flip);
+  state.media.set('local-camera', { camera: true, local: true, stream, peerId: state.me }); // your own tile shows it
+  state.canFlip = phoneCameras;
+  if (!phoneCameras) navigator.mediaDevices.enumerateDevices().then((ds) => { state.canFlip = ds.filter((d) => d.kind === 'videoinput').length > 1; renderVoice(); });
+  renderVoice();
 }
 
 // Phones: front <-> back. Computers: the next camera in the list.
@@ -969,11 +1037,9 @@ async function flipCamera(btn) {
   } finally {
     btn.disabled = false;
   }
-  const m = state.media.get('local-camera');
-  if (m && rtc.camera) {
-    m.el.srcObject = rtc.camera.stream; // same stream, new track: set again so every browser picks it up
-    m.tile.classList.toggle('mirror', !isBack(rtc.camera.stream.getVideoTracks()[0]));
-  }
+  const own = voiceTiles.get(state.me);
+  if (own) own.video.srcObject = null; // same stream, new track: renderVoice sets it again so every browser picks it up
+  renderVoice();
 }
 
 rtc.onCameraEnded = () => {

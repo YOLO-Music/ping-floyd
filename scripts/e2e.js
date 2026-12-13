@@ -132,17 +132,19 @@ if (require.main !== module) return;
     // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
     const mix = await B(`const row = [...$('voice-members').children].find((li) => li.firstChild.textContent === 'alice');
       const own = [...$('voice-members').children].find((li) => li.firstChild.textContent === 'bob');
-      const slider = row.querySelector('input[type=range]'); const mute = row.querySelector('.person button');
-      const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice').el;
-      const r = { ownHidden: own.querySelector('.person').hidden, shown: !row.querySelector('.person').hidden };
+      const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
+      const slider = $('person-volume');
+      const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
+      row.click(); r.shown = $('person-dialog').open && $('person-name').textContent === 'alice';
       slider.value = 50; slider.dispatchEvent(new Event('input'));
-      renderVoice(); r.sameSlider = row.querySelector('input[type=range]') === slider && row.isConnected;
+      renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('person-dialog').open;
       r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
-      mute.click(); r.muted = el.muted; mute.click(); r.unmuted = !el.muted && el.volume === 0.5;
+      $('person-mute').click(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; $('person-mute').click(); r.unmuted = !el.muted && el.volume === 0.5;
+      $('person-dialog').close();
       $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === 0.5;
-      slider.value = 100; slider.dispatchEvent(new Event('input')); r.full = el.volume; return r`);
+      row.click(); slider.value = 100; slider.dispatchEvent(new Event('input')); r.full = el.volume; $('person-dialog').close(); return r`);
     check('per-person volume and mute, only for you, saved; Deafen still wins',
-      mix.shown && mix.ownHidden && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
+      mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
     const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
     check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
     await sleep(2500);
@@ -188,13 +190,13 @@ if (require.main !== module) return;
     let camTile = null;
     for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
       await sleep(500);
-      camTile = await B(`const f = [...document.querySelectorAll('.tile')].find((t) => t.querySelector('figcaption').textContent === "alice's camera");
-        return f && { frames: f.querySelector('video').getVideoPlaybackQuality().totalVideoFrames, camera: f.classList.contains('camera') }`);
+      camTile = await B(`const t = voiceTiles.get(state.members.find((x) => x.name === 'alice').id);
+        return t?.tile.classList.contains('has-video') && { frames: t.video.getVideoPlaybackQuality().totalVideoFrames, grid: !$('call-grid').hidden }`);
     }
-    check('camera arrives, labelled "alice\'s camera"', camTile?.frames > 0 && camTile.camera, JSON.stringify(camTile));
+    check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
     await A(`$('camera-btn').click()`);
     await sleep(1500);
-    check('stop camera removes the tile', (await B(`return document.querySelectorAll('.tile').length`)) === 0);
+    check('stop camera: back to her initial, and the grid hides (no cameras)', await B(`return !$('call-grid').querySelector('.has-video') && $('call-grid').hidden`));
 
     await B(`$('leave-btn').click()`);
     await sleep(800);

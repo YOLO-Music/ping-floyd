@@ -84,6 +84,7 @@
     </nav>
 
     <section class="main">
+      <div id="call-grid" class="call-grid" hidden></div>
       <div id="stage" class="stage" hidden></div>
       <header id="channel-title" class="channel-title"></header>
       <ol id="messages" class="messages" aria-live="polite"></ol>
@@ -202,6 +203,24 @@
       <div class="dialog-buttons">
         <span class="powered">Powered by KLIPY</span>
         <button value="cancel" class="secondary">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="person-dialog" class="card person-dialog">
+    <form method="dialog">
+      <div class="person-head">
+        <div id="person-avatar" class="avatar"></div>
+        <div><h3 id="person-name"></h3><span id="person-latency" class="hint"></span></div>
+      </div>
+      <label class="person-volume">Volume <output id="person-volume-out"></output>
+        <input id="person-volume" type="range" min="0" max="100" step="5">
+      </label>
+      <p class="hint">Only changes what you hear.</p>
+      <div class="dialog-buttons">
+        <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
+        <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
+        <button value="close">Done</button>
       </div>
     </form>
   </dialog>

@@ -46,10 +46,36 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .voice-members li.speaking { color: var(--text); }
 .voice-members li.speaking::before { background: var(--green); box-shadow: 0 0 0 2px rgba(35,165,89,.4); }
 /* your own mix: Mute and a volume slider under each other person in the call */
-.person { display: flex; align-items: center; gap: 6px; margin: 3px 8px 2px 0; }
-.person button { padding: 2px 8px; font-size: 12px; background: #4e5058; }
-.person button[aria-pressed="true"] { background: var(--red); }
-.person input[type="range"] { flex: 1; min-width: 0; padding: 0; background: none; accent-color: var(--accent); }
+.voice-members li.tappable { cursor: pointer; border-radius: 4px; }
+.voice-members li.tappable:hover { background: var(--bg-3); }
+.voice-members .latency, .ptile .latency { margin-left: 6px; font-size: 11px; color: var(--muted); }
+.muted-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
+.muted-badge .icon { width: 14px; height: 14px; }
+
+/* the call grid: one tile per person in voice (camera, or a colored initial); green ring while they talk */
+.call-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; padding: 8px; background: #000; max-height: 42vh; overflow-y: auto; }
+.ptile { position: relative; margin: 0; aspect-ratio: 16 / 9; border-radius: 8px; background: var(--bg-2); overflow: hidden; display: grid; place-items: center; outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .1s; }
+.ptile.speaking { outline: 3px solid var(--green); }
+.ptile.tappable { cursor: pointer; }
+.ptile.tappable:hover { filter: brightness(1.08); }
+.ptile .avatar { width: 30%; max-width: 72px; min-width: 40px; }
+.avatar { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--color, var(--accent)); color: #fff; font-weight: 700; font-size: 22px; }
+.ptile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
+.ptile.has-video video { display: block; }
+.ptile.has-video .avatar { display: none; }
+.ptile.mirror video { transform: scaleX(-1); }
+.ptile figcaption { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 52px); display: flex; align-items: center; padding: 2px 8px; border-radius: 4px; background: rgba(0,0,0,.65); font-size: 13px; white-space: nowrap; }
+.ptile figcaption > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.ptile .flip { position: absolute; right: 6px; bottom: 6px; padding: 6px 8px; background: rgba(0,0,0,.7); }
+
+/* one person's volume (tap their tile or name) */
+.person-dialog { width: min(360px, 92vw); }
+.person-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.person-head .avatar { width: 48px; font-size: 20px; }
+.person-head h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: 13px; font-weight: 600; }
+.person-volume input { grid-column: 1 / -1; padding: 0; height: 28px; background: none; accent-color: var(--accent); }
+#person-mute[aria-pressed="true"] { background: var(--red); }
 
 .me-panel { margin-top: auto; background: #232428; padding: 8px; }
 .me-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -123,7 +149,8 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
   .sidebar, .main, .me-panel { display: contents; }
   .server-name, .sidebar h2, #channel-title, .update { display: none; }
   body:not([data-tab="chat"]) :is(#channels, #messages, #chat-form) { display: none; }
-  body:not([data-tab="voice"]) :is(#voice-channel, #voice-members) { display: none; }
+  body:not([data-tab="voice"]) :is(#voice-channel, #call-grid) { display: none; }
+  #voice-members { display: none; } /* phones: the grid instead */
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body[data-tab="people"] #stage { display: none; }
 
@@ -135,13 +162,13 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
   #voice-channel { order: 1; width: auto; margin: 12px; padding: 14px; text-align: center; font-size: 17px; font-weight: 600; background: var(--bg-2); color: var(--text); }
   body:not(.in-voice) #voice-channel { background: var(--green); color: #fff; }
   body:not(.in-voice) #voice-channel::after { content: " · tap to join"; font-weight: 400; }
-  #stage { order: 2; grid-template-columns: 1fr 1fr; max-height: 40dvh; } /* cameras two across; screens full width */
-  #stage .tile:not(.camera) { grid-column: 1 / -1; }
-  #stage .tile.camera video { max-height: 30dvh; }
-  :is(#messages, #voice-members, .members) { order: 3; flex: 1; min-height: 0; overflow-y: auto; }
-  #voice-members li { padding-top: 8px; padding-bottom: 8px; font-size: 16px; }
-  #voice-members li::before { top: 13px; }
-  .person { gap: 12px; margin-top: 6px; } .person button { padding: 8px 14px; font-size: 14px; } .person input[type="range"] { height: 28px; }
+  #stage { order: 2; grid-template-columns: 1fr; max-height: 40dvh; } /* screen shares (cameras are in the call grid) */
+  :is(#messages, #call-grid, .members) { order: 3; flex: 1; min-height: 0; overflow-y: auto; }
+  #call-grid { max-height: none; align-content: start; background: none; padding: 0 12px 12px; gap: 10px; grid-template-columns: 1fr 1fr; }
+  #call-grid[data-count="1"] { grid-template-columns: 1fr; }
+  #call-grid .ptile { aspect-ratio: 3 / 4; }
+  #call-grid[data-count="1"] .ptile, #call-grid[data-count="2"] .ptile { aspect-ratio: 4 / 5; max-height: 34dvh; }
+  #call-grid[data-count="1"] .ptile { max-height: 60dvh; aspect-ratio: 3 / 4; }
   .members { padding: 8px 16px; }
   .members li { padding: 8px 0; font-size: 16px; }
   .chat-form { order: 4; padding: 8px 12px; }
