@@ -90,8 +90,9 @@ if (require.main !== module) return;
       $('set-channel-name').value = 'Jam Night'; $('set-channel-form').requestSubmit(); await wait(500);
       r.added = state.channels.includes('jam-night') && !!document.querySelector('[aria-label="Delete #jam-night"]');
       document.querySelector('[aria-label="Delete #jam-night"]').click(); r.asked = $('confirm-dialog').open && /messages/.test($('confirm-text').textContent);
-      $('confirm-yes').click(); await wait(500);
-      r.deleted = !state.channels.includes('jam-night') && !document.querySelector('[aria-label="Delete #jam-night"]');
+      $('confirm-yes').click();
+      for (let i = 0; i < 30 && state.channels.includes('jam-night'); i++) await wait(100);
+      r.deleted = !state.channels.includes('jam-night') && !document.querySelector('[aria-label="Delete #jam-night"]'); r.ch = state.channels.join(); r.btn = !!document.querySelector('[aria-label="Delete #jam-night"]'); r.cd = $('confirm-dialog').open; r.st1 = $('settings-status').textContent; r.rv = $('confirm-dialog').returnValue;
       r.self = [...document.querySelectorAll('#set-members button')].filter((b) => /alice/.test(b.getAttribute('aria-label'))).map((b) => b.getAttribute('aria-label')).join();
       document.querySelector('[aria-label="Remove admin from bob"]')?.click(); await wait(500); // both copies connect from this computer, and the host makes local sockets admin
       document.querySelector('[aria-label="Make bob admin"]').click(); await wait(500);
