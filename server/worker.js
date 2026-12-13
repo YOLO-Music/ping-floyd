@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-import { CHANNELS, KEEP, SEND, PIC_KEEP, isChat, chatEntry, adminError, channelChange } from '../rules.js';
+import { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -40,9 +40,16 @@ async function searchGifs(env, q, pos) {
   return { results, next };
 }
 
+// Rooms that have had people in voice, kept by one extra Durable Object (not a room: room names have no "!").
+const registry = (env) => env.ROOMS.get(env.ROOMS.idFromName('registry!'));
+
 export default {
-  fetch(req, env) {
+  async fetch(req, env) {
     const { pathname } = new URL(req.url);
+    // How many people are in voice right now, in all rooms: the release waits for 0 before deploying, because a deploy
+    // restarts every room and drops calls. A number, no names.
+    // shortcut: open to anyone and asks each known room; put it behind a secret if someone hammers it.
+    if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
     if (file) return update(file, env);
     const room = pathname.match(/^\/room\/([a-z0-9-]{1,40})$/)?.[1];
@@ -85,6 +92,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER);
       CREATE TABLE IF NOT EXISTS bans (ip TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS admins (hash TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS pics (id INTEGER PRIMARY KEY, pic TEXT);
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
@@ -98,7 +106,8 @@ export class Room extends DurableObject {
   fetch(req) {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ ip: lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local') });
+    const room = new URL(req.url).pathname.slice(6); // /room/<name>, checked by the Worker
+    server.serializeAttachment({ ip: lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'), room });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -142,6 +151,16 @@ export class Room extends DurableObject {
     } else if (msg.t === 'voice') {
       ws.serializeAttachment({ ...me, voice: !!msg.joined });
       this.pushRoster();
+      if (msg.joined && me.room) await registry(this.env).note(me.room);
+    } else if (msg.t === 'avatar') {
+      const pic = avatarOf(msg.pic);
+      const now = Date.now();
+      this.picTimes ??= new Map();
+      if (pic === undefined || now - (this.picTimes.get(me.ip) ?? 0) < 2000) return; // each change is a write
+      this.picTimes.set(me.ip, now);
+      if (pic) this.sql('INSERT OR REPLACE INTO pics VALUES (?, ?)', me.id, pic);
+      else this.sql('DELETE FROM pics WHERE id = ?', me.id);
+      this.members().forEach((m) => this.send(m.ws, { t: 'avatar', id: me.id, pic }));
     } else if (msg.t === 'signal') {
       const to = this.members().find((m) => m.id === msg.to);
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
@@ -206,7 +225,10 @@ export class Room extends DurableObject {
     const history = Object.fromEntries(channels.map((c) => [c, this.sql(
       'SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) ORDER BY n', c, SEND,
     ).map((r) => JSON.parse(r.msg))]));
-    this.send(ws, { t: 'welcome', id, channels, history, iceServers, ...(key && { key }) });
+    // pictures of members who left without a close (e.g. a deploy) go now
+    this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', JSON.stringify(this.members().map((m) => m.id)));
+    const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
+    this.send(ws, { t: 'welcome', id, channels, history, iceServers, pics, ...(key && { key }) });
     this.pushRoster();
   }
 
@@ -283,7 +305,22 @@ export class Room extends DurableObject {
 
   webSocketClose(ws) {
     try { ws.close(1000); } catch {} // answer the close, or the app waits ~10 s for it before reconnecting
-    if (ws.deserializeAttachment()?.id) this.pushRoster(ws);
+    const { id } = ws.deserializeAttachment() ?? {};
+    if (!id) return;
+    this.sql('DELETE FROM pics WHERE id = ?', id);
+    this.pushRoster(ws);
+  }
+
+  voiceCount() { return this.members().filter((m) => m.voice).length; }
+  // On the registry object only:
+  async note(room) { await this.ctx.storage.put(`room:${room}`, 1); }
+  async inVoice() {
+    let n = 0;
+    for (const key of (await this.ctx.storage.list({ prefix: 'room:' })).keys()) {
+      const here = await this.env.ROOMS.get(this.env.ROOMS.idFromName(key.slice(5))).voiceCount();
+      if (here) n += here; else await this.ctx.storage.delete(key); // empty now; noted again at its next voice join
+    }
+    return n;
   }
   webSocketError(ws) { this.webSocketClose(ws); }
 }

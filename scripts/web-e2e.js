@@ -168,6 +168,19 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const t0 = Date.now(); let st = '';
     while (Date.now() - t0 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
     check('voice connects', st === 'connected', `${Date.now() - t0} ms`);
+    // a profile picture: A picks a (wide, red) picture; it's cropped to 128 px and B sees it in the list and on A's tile
+    await A.run(`const c = Object.assign(document.createElement('canvas'), { width: 300, height: 200 }); const g = c.getContext('2d');
+      g.fillStyle = '#e33'; g.fillRect(0, 0, 300, 200); const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+      const dt = new DataTransfer(); dt.items.add(new File([blob], 'me.png', { type: 'image/png' }));
+      $('pic-file').files = dt.files; $('pic-file').dispatchEvent(new Event('change'))`);
+    await sleep(700);
+    const pic = await B.run(`const ann = state.members.find((m) => m.name === 'ann');
+      const img = [...document.querySelectorAll('#members li')].find((li) => li.textContent.startsWith('ann'))?.querySelector('img');
+      const size = img && await new Promise((r) => { const i = new Image(); i.onload = () => r(i.width + 'x' + i.height); i.src = img.src; });
+      return { list: img?.src.slice(0, 23), size, tile: !!document.querySelector('#call-grid .ptile img') }`);
+    const own = await A.run(`return { me: !!$('me-pic').querySelector('img'), saved: (localStorage.pic ?? '').length }`);
+    check('a profile picture reaches the room: cropped to 128 px, in the list and on the call tile', pic.list === 'data:image/jpeg;base64,' && pic.size === '128x128' && pic.tile && own.me && own.saved > 0,
+      JSON.stringify({ ...pic, ...own }));
     // a newer deploy while in a call: a "tap to reload" button, not a reload (the served page says build "dev")
     const stale = await A.run(`document.querySelector('meta[name="build"]').content = 'old1'; await checkBuild();
       const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };

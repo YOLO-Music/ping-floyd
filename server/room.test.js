@@ -370,3 +370,33 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
     fake.close();
   }
 });
+
+test('profile pictures go to the room and later joiners, and go when their owner leaves; /busy counts people in voice', async () => {
+  const pic = 'data:image/jpeg;base64,/9j/AA==';
+  const busy = async () => (await (await fetch(`http://127.0.0.1:${worker.port}/busy`)).json()).inVoice;
+  const until = async (ok) => { for (let i = 0; i < 50; i++) { if (await ok()) return; await sleep(100); } assert.fail('timed out'); };
+  const before = await busy(); // other tests' members may still be in voice
+
+  const a = client('pics');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.pics, {});
+  a.send({ t: 'avatar', pic: 'https://example.com/me.png' }); // not a JPEG data: URL: ignored
+  a.send({ t: 'avatar', pic });
+  assert.deepEqual(await a.next('avatar'), { t: 'avatar', id: wa.id, pic });
+
+  const b = client('pics');
+  await b.join('bob', 'pw');
+  assert.deepEqual((await b.next('welcome')).pics, { [wa.id]: pic });
+
+  a.send({ t: 'voice', joined: true });
+  await until(async () => (await busy()) === before + 1);
+  a.ws.close();
+  await until(async () => (await busy()) === before);
+
+  const c = client('pics');
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).pics, {});
+  b.ws.close();
+  c.ws.close();
+});

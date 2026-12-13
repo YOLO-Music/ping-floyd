@@ -21,6 +21,7 @@ const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
   members: [], inVoice: false, muted: false, deafened: false,
   speaking: new Set(),
+  pics: new Map(), // member id -> profile picture (data: URL)
   latency: new Map(), // peerId -> one-way ms
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
@@ -239,6 +240,8 @@ function handle(msg) {
       renderMessages();
       $('chat-input').focus();
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
+      state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
+      if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       if (JSON.parse(sessionStorage.retry ?? '{}').voice) setTimeout(() => $('voice-channel').click()); // after the roster
       stopRetry();
       return;
@@ -255,6 +258,11 @@ function handle(msg) {
       if (state.inVoice) rtc.syncPeers(msg.members.filter((m) => m.voice).map((m) => m.id));
       return;
     }
+    case 'avatar':
+      if (msg.pic) state.pics.set(msg.id, msg.pic); else state.pics.delete(msg.id);
+      renderMembers();
+      renderVoice();
+      return;
     case 'chat':
       state.history[msg.msg.channel].push(msg.msg);
       if (msg.msg.channel === state.channel) appendMessage(msg.msg);
@@ -748,8 +756,8 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
 // ---------- members ----------
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
-    const li = document.createElement('li');
-    li.textContent = m.name + (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : '');
+    const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+      m.name + (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
     if (m.id !== state.me) { li.className = 'tappable'; li.onclick = () => openPerson(m.id); } // volume; kick for admins
     return li;
   }));
@@ -766,9 +774,54 @@ const voiceRows = new Map();
 const voiceTiles = new Map();
 const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
 const colorOf = (name) => COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % COLORS.length];
+// A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs several times a second.
+function paintAvatar(av, name, pic = null) {
+  const key = `${name}\n${pic}`;
+  if (av.painted === key) return av;
+  av.painted = key;
+  av.style.setProperty('--color', colorOf(name));
+  av.replaceChildren(pic ? el('img', { src: pic, alt: '' }) : ([...name.trim()][0] ?? '?').toUpperCase());
+  return av;
+}
 const phoneLayout = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // as in style.css
 phoneLayout.addEventListener?.('change', () => renderVoice());
 const mutedBadge = () => setIcon(el('span', { className: 'muted-badge' }), 'volume-x', 'Muted for you');
+
+// ---------- profile picture
+// Picked on the join screen (or by clicking your own in the sidebar), kept on this device, sent on every join.
+async function avatarFrom(file) { // a 128 px square JPEG from the middle of the picture
+  const bmp = await createImageBitmap(file);
+  try {
+    const s = Math.min(bmp.width, bmp.height);
+    const c = el('canvas', { width: 128, height: 128 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#2b2d31'; // JPEG has no transparency
+    g.fillRect(0, 0, 128, 128);
+    g.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 128, 128);
+    return c.toDataURL('image/jpeg', 0.85); // ~10 KB; the rooms take up to 40,000 characters
+  } finally { bmp.close(); }
+}
+function paintOwnAvatar() {
+  const name = $('name').value.trim() || '?';
+  paintAvatar($('pic-btn'), name, localStorage.pic);
+  paintAvatar($('me-pic'), name, localStorage.pic);
+  $('pic-remove').hidden = !localStorage.pic;
+}
+function setAvatar(pic) {
+  if (pic) localStorage.pic = pic; else delete localStorage.pic;
+  paintOwnAvatar();
+  if (state.joined) send({ t: 'avatar', pic: pic ?? null });
+}
+$('pic-btn').onclick = $('me-pic').onclick = () => $('pic-file').click();
+$('pic-remove').onclick = () => setAvatar(null);
+$('pic-file').onchange = async () => {
+  const file = $('pic-file').files[0];
+  $('pic-file').value = ''; // the same file again still fires
+  if (!file) return;
+  try { setAvatar(await avatarFrom(file)); } catch { (state.joined ? notice : showConnectError)("Couldn't read that picture. Try a JPEG or PNG."); }
+};
+$('name').addEventListener('input', paintOwnAvatar);
+paintOwnAvatar();
 
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
@@ -779,8 +832,7 @@ function voiceRow(m) {
 }
 function voiceTile(m) {
   const me = m.id === state.me;
-  const av = el('div', { className: 'avatar', textContent: ([...m.name.trim()][0] ?? '?').toUpperCase() });
-  av.style.setProperty('--color', colorOf(m.name));
+  const av = paintAvatar(el('div', { className: 'avatar' }), m.name, state.pics.get(m.id));
   const video = el('video', { autoplay: true, playsInline: true, muted: true }); // cameras have no sound
   const latency = el('span', { className: 'latency' });
   const muted = mutedBadge();
@@ -799,7 +851,7 @@ function voiceTile(m) {
     tile.onclick = () => openPerson(m.id);
     tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPerson(m.id); } };
   }
-  return { tile, video, latency, muted, flip };
+  return { tile, av, video, latency, muted, flip };
 }
 // peerId -> camera stream (ours too)
 function cameraStreams() {
@@ -823,6 +875,7 @@ function renderVoice() {
     const speaking = state.speaking.has(m.id);
     const mutedForMe = m.id !== state.me && person(m.name).muted;
     row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
+    paintAvatar(t.av, m.name, state.pics.get(m.id));
     row.li.classList.toggle('speaking', speaking);
     t.tile.classList.toggle('speaking', speaking);
     row.muted.hidden = t.muted.hidden = !mutedForMe;
@@ -888,8 +941,7 @@ function showPerson() {
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
   $('person-name').textContent = m.name;
-  $('person-avatar').textContent = ([...m.name.trim()][0] ?? '?').toUpperCase();
-  $('person-avatar').style.setProperty('--color', colorOf(m.name));
+  paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   const ms = state.latency.get(m.id);
   $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
   if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);

@@ -43,6 +43,7 @@ Open Ping Floyd, type your name, the **room password** and the **room name**, th
 - **New room:** the first person to join a new room name sets its password. Pick a name strangers won't guess (like `floyd-garage-7731`), join it first, then send the name and password to your friends.
 - Room names use letters, numbers and dashes. Chat history is kept on the room server.
 - If the connection drops, the app reconnects by itself, and rejoins voice if you were in it.
+- **Profile picture:** tap the circle under your name on the join screen (or your own circle at the bottom of the sidebar) and pick a picture. It's cropped to a square, saved on that device, and everyone in the room sees it in the people list and on your call tile. **Remove** goes back to your initial.
 - **Your rooms:** rooms you've joined are listed on the join screen with their password (saved on that device only), so you type a password once and tap the room after that. Your name stays yours to change each time. **×** forgets a room on that device.
 
 ### Host on your own computer (no internet server)

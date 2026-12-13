@@ -19,6 +19,10 @@ on:
         type: choice
         options: [patch, minor, major, none]
         default: patch
+      deploy_now:
+        description: 'Deploy the room server right away, even with people in voice (it drops their calls).'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -122,11 +126,13 @@ jobs:
           SHA: ${{ needs.version.outputs.sha }}
 
   # The room server and the web app (renderer/, served by it as static files) go live with each release, so phones
-  # and desktops run the same version. Not on every push: a deploy may restart rooms, so keep deploys rare.
+  # and desktops run the same version. Not on every push: a deploy restarts every room, which drops calls, so it
+  # also waits until nobody is in voice (the server's /busy), up to ~5.5 h; then it fails, and Re-run starts the wait again.
   # Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets.
   deploy:
     needs: [version, release]
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
@@ -138,6 +144,19 @@ jobs:
         run: |
           npm ci
           npm test
+      - name: Wait until nobody is in voice
+        if: inputs.deploy_now != true
+        run: |
+          for i in $(seq 320); do
+            n=$(curl -fsS https://ping.shittydev.com/busy | jq -r .inVoice) || n='no answer'
+            [ "$n" = 0 ] && exit 0
+            echo "In voice: $n. Checking again in a minute."
+            sleep 60
+          done
+          echo "::error::People were in voice the whole time (or /busy didn't answer). Re-run this job later, or run the release with deploy_now."
+          exit 1
+      - working-directory: server
+        run: |
           # stamp the web app with this build, so phones load matching files and notice new versions (checkBuild in app.js)
           B=$(git rev-parse --short HEAD)
           V=$(node -p "require('../package.json').version")

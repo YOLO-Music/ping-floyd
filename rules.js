@@ -6,9 +6,15 @@ const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
 const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
 const PIC_KEEP = 20; // previews kept per channel (older pictures stay as text): joining stays quick
+const JPEG = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/;
 const side = (n) => Math.min(800, Math.max(1, Math.round(Number(n)) || 1));
-const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(m.image)
+const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && JPEG.test(m.image)
   ? { image: m.image, w: side(m.w), h: side(m.h) } : {});
+
+// A profile picture ({ t: 'avatar', pic }): a data: URL of a 128 px JPEG the app makes, or null to remove it.
+// undefined when it's neither (ignored).
+const AVATAR_MAX = 40000;
+const avatarOf = (pic) => (pic === null ? null : typeof pic === 'string' && pic.length <= AVATAR_MAX && JPEG.test(pic) ? pic : undefined);
 
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
 const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg) });
@@ -45,4 +51,4 @@ function channelChange(channels, msg) {
   return { name, channels: channels.filter((c) => c !== name) };
 }
 
-module.exports = { CHANNELS, KEEP, SEND, PIC_KEEP, isChat, chatEntry, channelName, adminError, channelChange };
+module.exports = { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange };

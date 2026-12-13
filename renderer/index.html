@@ -38,6 +38,12 @@
       <h1>Ping Floyd</h1>
       <p class="tagline">Is there anybody out there?</p>
       <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
+      <div class="pic-row">
+        <button id="pic-btn" type="button" class="avatar pic-btn" title="Profile picture" aria-label="Choose a profile picture"></button>
+        <span>Profile picture</span>
+        <button id="pic-remove" type="button" class="link" hidden>Remove</button>
+        <input id="pic-file" type="file" accept="image/*" hidden>
+      </div>
       <section id="recent" class="recent" aria-labelledby="recent-title" hidden>
         <h2 id="recent-title">Your rooms</h2>
         <ul id="recent-list"></ul>
@@ -82,6 +88,7 @@
         </div>
         <div class="update" role="status" hidden></div>
         <div class="me-row">
+          <button id="me-pic" type="button" class="avatar mini me-pic" title="Change your picture" aria-label="Change your profile picture"></button>
           <span id="me-name" class="me-name"></span>
           <span class="version"></span>
           <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
