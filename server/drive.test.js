@@ -1,0 +1,319 @@
+// Google Drive linking (drive.js) against a fake Google: the module in Node with a stand-in room, then its hooks in the
+// real room server (wrangler's workerd). Never talks to the real Google.
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('node:http');
+const { createHash } = require('node:crypto');
+const { unstable_dev } = require('wrangler');
+
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const REDIRECT = 'http://127.0.0.1/oauth/google';
+let d, g, env;
+
+// A fake Google: the token endpoint (code + PKCE, refresh) and the bits of the Drive API drive.js uses.
+function fakeGoogle() {
+  const g = { tokens: new Set(), refresh: 'rt-secret-1', revoked: false, challenge: null, scope: SCOPE, free: Infinity, files: new Map(), n: 0 };
+  g.mint = () => { const t = `at-${++g.n}`; g.tokens.add(t); return t; };
+  g.server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://x');
+    let body = '';
+    for await (const c of req) body += c;
+    const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (u.pathname === '/token') {
+      const f = new URLSearchParams(body);
+      if (f.get('client_id') !== 'cid' || f.get('client_secret') !== 'csecret') return json(401, { error: 'invalid_client' });
+      if (f.get('grant_type') === 'authorization_code') {
+        const pkce = createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url') === g.challenge;
+        if (f.get('code') !== 'good' || !pkce || f.get('redirect_uri') !== g.redirect) return json(400, { error: 'invalid_grant' });
+        return json(200, { access_token: g.mint(), expires_in: 3599, refresh_token: g.refresh, scope: g.scope, token_type: 'Bearer' });
+      }
+      g.refreshes = (g.refreshes ?? 0) + 1;
+      if (g.holdRefresh) await g.holdRefresh(); // a test unlinks meanwhile
+      if (f.get('refresh_token') !== g.refresh || g.revoked) return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
+      return json(200, { access_token: g.mint(), expires_in: 3599, scope: SCOPE });
+    }
+    if (!g.tokens.has(String(req.headers.authorization).replace('Bearer ', ''))) return json(401, { error: { code: 401, status: 'UNAUTHENTICATED' } });
+    if (u.pathname === '/drive/v3/about') return json(200, { user: { emailAddress: 'admin@example.com' } });
+    if (req.method === 'POST' && u.pathname === '/drive/v3/files') {
+      const id = `folder-${++g.n}-abcdef`;
+      g.files.set(id, { folder: JSON.parse(body), parents: ['root'], mimeType: 'application/vnd.google-apps.folder' });
+      return json(200, { id });
+    }
+    if (req.method === 'POST' && u.pathname === '/upload/drive/v3/files' && u.searchParams.get('uploadType') === 'resumable') {
+      const size = Number(req.headers['x-upload-content-length']);
+      if (size > g.free) return json(403, { error: { code: 403, errors: [{ reason: 'storageQuotaExceeded' }] } });
+      g.started = { meta: JSON.parse(body), size, type: req.headers['x-upload-content-type'] };
+      res.writeHead(200, { Location: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=SESSION' });
+      return res.end();
+    }
+    const id = u.pathname.match(/^\/drive\/v3\/files\/([\w-]+)$/)?.[1];
+    const f = g.files.get(id);
+    if (!f) return json(404, { error: { code: 404, errors: [{ reason: 'notFound' }] } });
+    if (req.method === 'DELETE') return json(500, { error: 'drive.js trashes, never deletes' });
+    if (req.method === 'PATCH') { Object.assign(f, JSON.parse(body)); return json(200, { id, trashed: f.trashed }); }
+    if (u.searchParams.get('alt') === 'media') {
+      // in two parts, the second only after g.release(): a reader that gets the first part proves nothing was buffered
+      g.range = req.headers.range;
+      res.writeHead(200, { 'Content-Type': 'audio/flac', 'Content-Length': String(f.data.length), 'Accept-Ranges': 'bytes' });
+      res.write(f.data.subarray(0, 4));
+      await new Promise((r) => { g.release = r; });
+      return res.end(f.data.subarray(4));
+    }
+    return json(200, { id, size: String(f.data?.length ?? 0), parents: f.parents ?? [], trashed: !!f.trashed, mimeType: f.mimeType ?? 'audio/flac', appProperties: f.appProperties });
+  });
+  return g;
+}
+
+// The parts of a Room (worker.js) that drive.js uses.
+function fakeRoom(admins = ['alice-hash']) {
+  const kv = new Map();
+  const sent = [];
+  return { env, kv, sent, ctx: { id: { toString: () => 'room-id-1' }, storage: {
+    get: async (k) => structuredClone(kv.get(k)), put: async (k, v) => { kv.set(k, structuredClone(v)); }, delete: async (k) => kv.delete(k) } },
+    sql: (q, hash) => (/admins/.test(q) && admins.includes(hash) ? [{}] : []),
+    members: () => [{ ws: 'everyone' }], send: (to, m) => sent.push({ to, ...m }) };
+}
+const alice = { id: 1, name: 'alice', room: 'band', admin: true, keyHash: 'alice-hash' };
+const bob = { id: 2, name: 'bob', room: 'band', admin: false, keyHash: null };
+const last = (room) => room.sent.at(-1);
+async function link(room, who = alice) {
+  await d.driveMessage(room, 'me', who, { t: 'drive', do: 'link' });
+  const url = new URL(last(room).url);
+  g.challenge = url.searchParams.get('code_challenge');
+  return { url, nonce: url.searchParams.get('state').split('.')[1] };
+}
+
+test.before(async () => {
+  d = await import('./drive.js');
+  g = fakeGoogle();
+  await new Promise((r) => g.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${g.server.address().port}`;
+  g.redirect = REDIRECT;
+  env = { GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: base, GOOGLE_TOKEN: `${base}/token`, DRIVE_REDIRECT: REDIRECT };
+});
+test.after(() => g.server.close());
+
+test('seal/unseal: a round trip; another room, key or a changed byte fails', async () => {
+  const sealed = await d.seal(env, 'room-a', 'refresh-token');
+  assert.ok(!JSON.stringify(sealed).includes('refresh-token'));
+  assert.equal(await d.unseal(env, 'room-a', sealed), 'refresh-token');
+  assert.notEqual((await d.seal(env, 'room-a', 'refresh-token')).iv, sealed.iv); // a new IV every time
+  await assert.rejects(d.unseal(env, 'room-b', sealed));
+  await assert.rejects(d.unseal({ ...env, DRIVE_KEY: 'another' }, 'room-a', sealed));
+  const bytes = Buffer.from(sealed.enc, 'base64');
+  bytes[0] ^= 1;
+  await assert.rejects(d.unseal(env, 'room-a', { ...sealed, enc: bytes.toString('base64') }));
+});
+
+test('link: admins only; state is one-time and bound to the room, the admin key and PKCE; the token is stored sealed', async () => {
+  const room = fakeRoom();
+  for (const what of ['link', 'unlink']) {
+    await d.driveMessage(room, 'me', bob, { t: 'drive', do: what });
+    assert.deepEqual(last(room), { to: 'me', t: 'notice', text: 'Only room admins can do that.' });
+  }
+  assert.equal(room.kv.size, 0);
+  const unset = { ...room, env: { ...env, DRIVE_KEY: undefined } };
+  await d.driveMessage(unset, 'me', alice, { t: 'drive', do: 'link' });
+  assert.match(last(room).text, /isn't set up/);
+
+  const { url, nonce } = await link(room);
+  assert.equal(url.origin + url.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+  for (const [k, v] of Object.entries({ client_id: 'cid', redirect_uri: REDIRECT, response_type: 'code', scope: SCOPE, access_type: 'offline', code_challenge_method: 'S256' })) assert.equal(url.searchParams.get(k), v, k);
+  assert.match(url.searchParams.get('state'), /^band\.[\w-]{43}$/);
+  assert.equal((await d.driveLinked(room, 'band', 'x'.repeat(43), 'good')).status, 400); // a forged state
+  assert.equal((await d.driveLinked(room, 'band', nonce, 'stolen')).status, 502); // an attacker's code: not ours (PKCE), and the state is spent
+  assert.equal((await d.driveLinked(room, 'band', nonce, 'good')).status, 400);
+
+  // declined, Drive box unticked, an admin demoted meanwhile
+  assert.match((await d.driveLinked(room, 'band', (await link(room)).nonce, null, 'access_denied')).text, /declined/);
+  g.scope = 'openid';
+  assert.match((await d.driveLinked(room, 'band', (await link(room)).nonce, 'good')).text, /box ticked/);
+  g.scope = SCOPE;
+  const gone = fakeRoom([]);
+  assert.equal((await d.driveLinked(gone, 'band', (await link(gone)).nonce, 'good')).status, 403);
+
+  const ok = await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
+  assert.equal(ok.status, 200);
+  assert.match(ok.text, /admin@example\.com.*band.*go back to Ping Floyd\. Didn't start this from Ping Floyd\? Remove access at https:\/\/myaccount\.google\.com\/connections/);
+  assert.deepEqual(room.sent.filter((m) => m.to === 'everyone').slice(-2).map((m) => m.t === 'drive' ? m : m.text),
+    [{ to: 'everyone', t: 'drive', linked: true, email: 'admin@example.com' }, 'alice linked Google Drive (admin@example.com): jam recordings are stored there now.']);
+  const stored = room.kv.get('drive');
+  assert.ok(!JSON.stringify(stored).includes(g.refresh), 'no plain refresh token in storage');
+  assert.equal(await d.unseal(env, 'room-id-1', stored), g.refresh);
+  assert.equal(g.files.get(stored.folder).folder.name, 'Ping Floyd: band');
+  await d.driveMessage(room, 'me', bob, { t: 'drive', do: 'status' });
+  assert.deepEqual(last(room), { to: 'me', t: 'drive', linked: true, email: 'admin@example.com' });
+});
+
+test('refresh, upload start (size and quota), verify, streamed download, delete', async () => {
+  const room = fakeRoom();
+  await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
+  const { folder } = room.kv.get('drive');
+  room.driveToken = null; // as after the room slept: memory is gone, the sealed token isn't
+  const before = g.refreshes ?? 0;
+  const [a, b] = await Promise.all([d.accessToken(room), d.accessToken(room)]);
+  assert.equal(a.token, b.token);
+  assert.equal(g.refreshes, before + 1, 'one refresh for both');
+  assert.equal((await d.accessToken(room)).token, a.token, 'cached');
+  g.tokens.clear(); // Google dropped the access token early: refreshed and tried again
+  assert.ok((await d.startUpload(room, { name: 'take.flac', size: 10, type: 'audio/flac' })).url);
+  room.driveToken.until = Date.now(); // its hour is up
+  const up = await d.startUpload(room, { name: 'take.flac', size: 10, type: 'audio/flac' });
+  assert.deepEqual(up, { url: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=SESSION' });
+  assert.deepEqual(g.started, { meta: { name: 'take.flac', parents: [folder], appProperties: { room: 'room-id-1' } }, size: 10, type: 'audio/flac' });
+  assert.equal(g.refreshes, before + 3);
+  assert.match((await d.startUpload(room, { size: 0 })).error, /up to 1 GB/);
+  assert.match((await d.startUpload(room, { size: 2 ** 30 + 1 })).error, /up to 1 GB/);
+  g.free = 5;
+  assert.match((await d.startUpload(room, { size: 10 })).error, /Drive is full/);
+  g.free = Infinity;
+
+  // the member PUT the bytes to the session URL (straight to Google) and reports the file id
+  const data = Buffer.from('fLaC and some audio');
+  const mine = { room: 'room-id-1' };
+  g.files.set('file-take-123', { data, parents: [folder], appProperties: mine });
+  g.files.set('file-elsewhere', { data, parents: ['another-rooms-folder'], appProperties: { room: 'room-id-9' } }); // the same admin's other room
+  g.files.set('file-untagged', { data, parents: [folder] });
+  assert.deepEqual(await d.verifyUpload(room, 'file-take-123', data.length), { id: 'file-take-123', size: data.length });
+  assert.match((await d.verifyUpload(room, 'file-take-123', 999)).error, /not the file announced/);
+  assert.match((await d.verifyUpload(room, 'file-elsewhere', data.length)).error, /not the file announced/);
+  assert.match((await d.verifyUpload(room, 'file-untagged', data.length)).error, /not the file announced/);
+  assert.match((await d.verifyUpload(room, folder, 0)).error, /not the file announced/);
+  assert.match((await d.verifyUpload(room, 'nope-not-there', 1)).error, /gone/);
+  assert.match((await d.verifyUpload(room, '../../about', 1)).error, /unknown/);
+
+  const auth = await d.accessToken(room);
+  const res = await d.streamFile(env, auth, 'file-take-123', 'bytes=0-');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.equal(res.headers.get('Content-Length'), String(data.length));
+  assert.equal(g.range, 'bytes=0-');
+  const reader = res.body.getReader();
+  assert.equal(Buffer.from((await reader.read()).value).toString(), 'fLaC'); // before Google sent the rest: streamed
+  g.release();
+  let rest = '';
+  for (let r; !(r = await reader.read()).done;) rest += Buffer.from(r.value);
+  assert.equal(rest, ' and some audio');
+  const missing = await d.streamFile(env, auth, 'nope-not-there');
+  assert.equal(missing.status, 404);
+  assert.match((await missing.json()).error, /gone/);
+  assert.equal((await d.streamFile(env, { ...auth, token: 'at-forged' }, 'file-take-123')).status, 502);
+  for (const id of ['file-elsewhere', folder]) { // another room's file, or a folder: refused before any byte is read
+    const r = await d.streamFile(env, auth, id);
+    assert.equal(r.status, 403);
+    assert.match((await r.json()).error, /isn't one of this room's/);
+  }
+
+  for (const id of ['file-elsewhere', folder]) assert.match((await d.deleteFile(room, id)).error, /isn't one of this room's/);
+  assert.ok(!g.files.get('file-elsewhere').trashed && !g.files.get(folder).trashed);
+  assert.deepEqual(await d.deleteFile(room, 'file-take-123'), {});
+  assert.equal(g.files.get('file-take-123').trashed, true, 'trashed, not deleted: the admin can restore it');
+  assert.equal((await d.streamFile(env, auth, 'file-take-123')).status, 404);
+  assert.deepEqual(await d.deleteFile(room, 'file-take-123'), {}, 'already trashed is fine');
+  assert.deepEqual(await d.deleteFile(room, 'nope-not-there'), {}, 'already gone is fine');
+});
+
+test('refresh racing an unlink: the answer is dropped, not cached, and the link is not marked broken', async () => {
+  for (const revoked of [false, true]) {
+    const room = fakeRoom();
+    await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
+    const { folder } = room.kv.get('drive');
+    room.driveToken = null;
+    g.revoked = revoked;
+    let asked, release;
+    const held = new Promise((r) => { asked = r; });
+    g.holdRefresh = () => { asked(); return new Promise((r) => { release = r; }); };
+    const pending = d.accessToken(room);
+    await held; // Google has the refresh request
+    g.holdRefresh = null;
+    await d.driveMessage(room, 'me', alice, { t: 'drive', do: 'unlink' });
+    const sent = room.sent.length;
+    release();
+    assert.match((await pending).error, /just changed/);
+    assert.equal(room.driveToken, null);
+    assert.deepEqual(room.kv.get('drive'), { folder });
+    assert.equal(room.sent.length, sent, 'nobody told it broke');
+    g.revoked = false;
+  }
+});
+
+test('unlinked: a revoked token tells everyone and every call says relink; unlink keeps the folder for a relink', async () => {
+  const room = fakeRoom();
+  await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
+  const { folder } = room.kv.get('drive');
+  g.revoked = true;
+  room.driveToken = null;
+  assert.equal((await d.startUpload(room, { size: 10 })).error, d.UNLINKED);
+  assert.deepEqual(last(room), { to: 'everyone', t: 'drive', linked: false, email: 'admin@example.com', error: d.UNLINKED });
+  assert.deepEqual(room.kv.get('drive'), { folder, email: 'admin@example.com', broken: true });
+  assert.equal((await d.verifyUpload(room, 'file-take-123', 1)).error, d.UNLINKED);
+  await d.driveMessage(room, 'me', bob, { t: 'drive', do: 'status' });
+  assert.deepEqual(last(room), { to: 'me', t: 'drive', linked: false, email: 'admin@example.com', error: d.UNLINKED });
+
+  g.revoked = false; // the admin links again (same account): the same folder, so old recordings stay reachable
+  await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
+  assert.equal(room.kv.get('drive').folder, folder);
+  await d.driveMessage(room, 'me', alice, { t: 'drive', do: 'unlink' });
+  assert.deepEqual(room.kv.get('drive'), { folder });
+  assert.equal(room.driveToken, null);
+  assert.equal((await d.startUpload(room, { size: 10 })).error, 'No Google Drive is linked to this room.');
+  assert.match(last(room).text, /alice unlinked Google Drive/);
+
+  const other = fakeRoom(); // a sealed token can't be replayed into another room
+  await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
+  other.kv.set('drive', room.kv.get('drive'));
+  other.ctx.id.toString = () => 'room-id-2';
+  assert.equal((await d.accessToken(other)).error, d.UNLINKED);
+});
+
+test('in the room server: /oauth/google and { t: "drive" } (admins link and unlink, members see the status)', async () => {
+  const worker = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true },
+    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google' },
+  });
+  g.redirect = 'http://127.0.0.1:1/oauth/google';
+  try {
+    const client = async (name) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${worker.port}/room/drv`);
+      const inbox = [];
+      let wake;
+      ws.onmessage = ({ data }) => { inbox.push(JSON.parse(data)); wake?.(); };
+      const next = async (t) => { for (;;) { const i = inbox.findIndex((m) => m.t === t); if (i >= 0) return inbox.splice(i, 1)[0]; await new Promise((r) => { wake = r; }); } };
+      await new Promise((r) => { ws.onopen = r; });
+      ws.send(JSON.stringify({ t: 'join', name, password: 'pw' }));
+      await next('welcome');
+      return { ws, next, send: (m) => ws.send(JSON.stringify(m)) };
+    };
+    const a = await client('alice'); // made the room: admin
+    const b = await client('bob');
+    b.send({ t: 'drive', do: 'link' });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    b.send({ t: 'drive', do: 'status' });
+    assert.deepEqual(await b.next('drive'), { t: 'drive', linked: false });
+
+    a.send({ t: 'drive', do: 'link' });
+    const url = new URL((await a.next('drive')).url);
+    g.challenge = url.searchParams.get('code_challenge');
+    const state = url.searchParams.get('state');
+    assert.match(state, /^drv\./);
+    const back = (q) => fetch(`http://127.0.0.1:${worker.port}/oauth/google?${new URLSearchParams(q)}`);
+    assert.equal((await back({ state: 'drv.broken', code: 'good' })).status, 400);
+    assert.equal((await back({ state: `other${state.slice(3)}`, code: 'good' })).status, 400); // another room's state
+    const res = await back({ state, code: 'good' });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('Content-Security-Policy'), /default-src 'none'/);
+    assert.match(await res.text(), /linked to the room drv/);
+    assert.deepEqual(await b.next('drive'), { t: 'drive', linked: true, email: 'admin@example.com' });
+    assert.match((await b.next('notice')).text, /^alice linked Google Drive/);
+    assert.equal((await back({ state, code: 'good' })).status, 400, 'one use');
+
+    b.send({ t: 'drive', do: 'unlink' });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    a.send({ t: 'drive', do: 'unlink' });
+    assert.deepEqual(await b.next('drive'), { t: 'drive', linked: false });
+    a.ws.close(); b.ws.close();
+  } finally {
+    await worker.stop();
+    g.redirect = REDIRECT;
+  }
+});
