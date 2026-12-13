@@ -73,13 +73,14 @@ const fake = http.createServer(async (req, res) => {
   const proc = launch(9431);
   try {
     const A = await page(9431);
+    await sleep(1000); // page() can connect before the scripts ran (a cold start failed on "tone3000 is not defined")
     check('window.tone3000 exists in the desktop app, signed out', await A(`return typeof tone3000?.pick === 'function' && !tone3000.signedIn()`));
 
     const splash = await A(`window.t3k = tone3000.pick().then((v) => ({ v }), (e) => ({ e: e.message }));
       await new Promise((r) => setTimeout(r, 300));
-      const d = $('t3k-dialog'); const r = { open: d.open, logo: d.querySelector('img').naturalWidth > 0, link: d.querySelector('a').href, text: $('t3k-text').textContent };
+      const d = $('t3k-dialog'); const r = { open: d.open, logo: d.querySelector('img').naturalWidth > 0, link: d.querySelector('a').href, text: $('t3k-text').textContent, focus: document.activeElement?.id };
       $('t3k-continue').click(); return r`);
-    check('the partnership splash comes first: logo, text, Powered by TONE3000 link', splash.open && splash.logo && splash.link === 'https://www.tone3000.com/' && /free TONE3000 account/.test(splash.text), JSON.stringify(splash));
+    check('the partnership splash comes first: logo, text, Powered by TONE3000 link; focus on Sign in, not the link', splash.open && splash.logo && splash.link === 'https://www.tone3000.com/' && /free TONE3000 account/.test(splash.text) && splash.focus === 't3k-continue', JSON.stringify(splash));
 
     const got = await A(`return await window.t3k`);
     const meta = got.v?.meta;

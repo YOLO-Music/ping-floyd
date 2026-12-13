@@ -34,7 +34,7 @@
   const signedIn = () => !!saved()?.refresh_token;
   function signOut() {
     localStorage.removeItem('tone3000');
-    window.pingFloyd.tone3000SignOut?.().catch(() => {});
+    window.pingFloyd.tone3000SignOut().catch(() => {});
   }
 
   const net = (url, init) => fetch(url, init).catch(() => { throw new Error('TONE3000 is unreachable.'); });
@@ -53,7 +53,7 @@
   async function get(url, file, retried) {
     const t = saved();
     const res = file ? await window.pingFloyd.tone3000Download(url, t?.access_token).catch((e) => { throw new Error(`Couldn't download the model: ${e.message}.`); })
-      : await net(url, { headers: url.startsWith(`${BASE}/`) ? { Authorization: `Bearer ${t?.access_token}` } : {} });
+      : await net(url, { headers: { Authorization: `Bearer ${t?.access_token}` } });
     if (res.status === 401 && !retried && t?.refresh_token) { await token({ grant_type: 'refresh_token', refresh_token: t.refresh_token }); return get(url, file, true); }
     if (!res.ok) throw new Error(`TONE3000 answered ${res.status} for ${new URL(url).pathname}.`);
     return res;

@@ -22,6 +22,7 @@ button.link { background: none; padding: 0 4px; color: #00a8fc; }
 :focus-visible { outline: 2px solid #00a8fc; outline-offset: 2px; }
 input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding: 10px; width: 100%; }
 .error { color: #fa777c; min-height: 1.4em; margin: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
 .connect { display: grid; place-items: center; height: 100vh; background: var(--bg-3); }
@@ -415,10 +416,11 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 }
 .strip-body { display: flex; gap: 10px; height: 190px; align-items: stretch; justify-content: center; width: 100%; }
 .strip-remove {
-  position: absolute; top: 4px; right: 4px; padding: 0 6px; line-height: 18px; font-size: 15px;
-  background: none; color: var(--muted);
+  position: absolute; top: 2px; right: 2px; min-width: 24px; min-height: 24px; padding: 0 6px; line-height: 18px; font-size: 15px;
+  background: none; color: #b5bac1;
 }
 .strip-remove:hover { color: var(--led-red); }
+.strip-num { position: absolute; top: 4px; left: 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
 
 /* segmented LED meter: the gradient is the scale, the clip shows the level */
 .meter { width: 10px; border-radius: 2px; background: var(--slot); position: relative; overflow: hidden; }
@@ -451,14 +453,14 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .fader:active { cursor: grabbing; }
 .fader:focus-visible { outline: none; }
 .fader:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px #00a8fc, 0 2px 4px rgba(0, 0, 0, .6); }
-.db { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.db { font-size: 12px; font-variant-numeric: tabular-nums; color: #b5bac1; }
 .direct { width: 58px; margin: 0; font-size: 11px; line-height: 1.35; color: var(--muted); align-self: center; }
-.strip-error { width: 58px; margin: 0; font-size: 11px; line-height: 1.35; color: var(--red); align-self: center; }
+.strip-error { width: 58px; margin: 0; font-size: 11px; line-height: 1.35; color: #fa777c; align-self: center; }
 
 /* lit console buttons */
 .lamp {
   position: relative; width: 100%; padding: 5px 0; font-size: 12px; font-weight: 600; border-radius: 4px; text-align: center;
-  background: #3a3c42; color: var(--muted); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .3); cursor: pointer;
+  background: #3a3c42; color: #b5bac1; box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .3); cursor: pointer;
 }
 .lamp.listen[aria-pressed="true"] { background: #00a8fc; color: #00222e; box-shadow: 0 0 12px rgba(0, 168, 252, .45); }
 .lamp.solo[aria-pressed="true"] { background: var(--led-green); color: #06240f; box-shadow: 0 0 12px rgba(62, 207, 110, .4); }
@@ -479,13 +481,14 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip:nth-child(even) .tape { transform: rotate(.9deg); }
 .tape.fixed { cursor: default; }
 .tape option { font: 14px system-ui, sans-serif; color: var(--text); background: var(--bg-2); }
-.tape:focus-visible { outline: 2px solid #00a8fc; outline-offset: 3px; }
+.tape:focus-visible { outline: 2px solid #00a8fc; outline-offset: 3px; clip-path: none; } /* the torn edge clipped the ring */
 
 .strip.add {
   flex-basis: 80px; background: none; border: 1.5px dashed #4e5058; color: var(--muted); box-shadow: none;
   display: flex; flex-direction: column; justify-content: center; gap: 6px; font-size: 13px;
 }
 .strip.add span { font-size: 26px; line-height: 1; }
+.strip.add .icon { width: 26px; height: 26px; }
 .strip.add:hover { border-color: var(--muted); color: var(--text); filter: none; }
 
 .master { flex-basis: 116px; background: linear-gradient(180deg, #383a42, #2f3138); border-left: 1px solid #44464d; }
@@ -507,7 +510,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .gate-level input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; appearance: none; }
 .gate-level input::-webkit-slider-runnable-track { height: 100%; background: none; }
 .gate-level input::-webkit-slider-thumb { appearance: none; width: 4px; height: 18px; background: var(--text); border-radius: 1px; box-shadow: 0 0 0 1px #000; }
-.gate-level input:focus-visible { outline: 2px solid #00a8fc; outline-offset: 2px; }
+.gate-level:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; } /* its own ring is clipped by the bar */
 
 /* guitar input (app.js guitarRow): file buttons as small console keys, the tone card as a strip of console tape */
 .file-btn {
@@ -515,16 +518,20 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
   background: #3a3c42; color: var(--text); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .3);
 }
 .file-btn:hover { background: #45474e; }
+.file-btn.primary { background: var(--accent); color: #fff; }
 .file-btn:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; }
+/* a file input stays focusable (not hidden): Tab reaches it inside its label */
+label.file-btn { position: relative; }
+.file-btn input { position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; }
 .tone-card {
   flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 5px 10px;
   background: var(--tape); color: var(--ink); border-radius: 1px; box-shadow: 0 1px 2px rgba(0, 0, 0, .5);
 }
 .tone-card b { font: 15px/1.1 "Marker Felt", "Segoe Print", "Comic Neue", cursive; }
 .tone-card .file-btn { margin-left: auto; }
-.tone-card .powered { flex-basis: 100%; font-size: 11px; opacity: .75; }
+.tone-card .powered { flex-basis: 100%; font-size: 11px; opacity: .75; color: var(--ink); }
 .guitar-row .strip-error, .guitar-row .hint { flex-basis: 100%; width: auto; margin: 0; }
-.cpu-warn { flex-basis: 100%; margin: 0; font-size: 11px; line-height: 1.35; color: var(--red); }
+.cpu-warn { flex-basis: 100%; margin: 0; font-size: 11px; line-height: 1.35; color: #fa777c; }
 .cpu-warn[hidden] { display: none; }
 .row-break { flex-basis: 100%; height: 0; }
 .file-btn:disabled { opacity: .6; cursor: default; }
