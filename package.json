@@ -6,12 +6,13 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit host.test.js",
+    "test": "node --test --test-force-exit host.test.js native-monitor/pf-host.test.js",
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js && node scripts/tone3000-e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
     "latency": "node scripts/latency.js",
-    "monitor-latency": "node scripts/monitor-latency.js"
+    "monitor-latency": "node scripts/monitor-latency.js",
+    "native:build": "native-monitor\\engine\\build.cmd"
   },
   "build": {
     "appId": "app.pingfloyd.desktop",
@@ -53,6 +54,12 @@
           "arch": [
             "x64"
           ]
+        }
+      ],
+      "extraResources": [
+        {
+          "from": "native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe",
+          "to": "pf-host.exe"
         }
       ]
     },

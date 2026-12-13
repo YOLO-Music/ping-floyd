@@ -19,6 +19,18 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   tone3000SignIn: (authorizeUrl) => ipcRenderer.invoke('tone3000-sign-in', authorizeUrl),
   tone3000SignOut: () => ipcRenderer.invoke('tone3000-sign-out'), // forgets TONE3000's own sign-in cookie
   tone3000Download: (url, token) => call('tone3000-download', url, token), // a model file: { ok, status, text }
+  // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
+  // restarts and errors; onPcm(cb) gets the processed stereo (16-bit 48 kHz) and returns a function that stops it.
+  native: {
+    available: () => ipcRenderer.invoke('native-available'),
+    call: (cmd, args) => call('native-call', cmd, args),
+    onEvent: (cb) => ipcRenderer.on('native-event', (_e, ev) => cb(ev)),
+    onPcm: (cb) => {
+      const listener = (_e, chunk) => cb(chunk);
+      ipcRenderer.on('native-pcm', listener);
+      return () => ipcRenderer.removeListener('native-pcm', listener);
+    },
+  },
   // onChunk gets 16-bit stereo 48 kHz PCM; resolves to a function that stops the capture
   startAppAudio: async (key, name, onChunk) => {
     const listener = (_e, k, chunk) => { if (k === key) onChunk(chunk); };

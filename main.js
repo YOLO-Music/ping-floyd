@@ -2,7 +2,8 @@ const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, net, session, shell,
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
-const { execFile } = require('child_process');
+const fs = require('fs');
+const { execFile, spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 
@@ -22,7 +23,10 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   win.setMenuBarVisibility(false);
-  win.webContents.on('did-start-loading', () => [...captures.keys()].forEach(stopCapture)); // page reloads on disconnect
+  win.webContents.on('did-start-loading', () => { // page reloads on disconnect
+    [...captures.keys()].forEach(stopCapture);
+    if (native.open) nativeRun('editor', { show: false }).then(() => nativeRun('close')).catch(() => {}); // the page reopens it if it rejoins voice
+  });
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
   // Not any file: either (a file dropped on the window would load, an .html one with window.pingFloyd).
   const page = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
@@ -99,6 +103,13 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('stop-app-audio', (_e, key) => stopCapture(key));
+
+  ipcMain.handle('native-available', () => !!NATIVE_EXE);
+  ipcMain.handle('native-call', (e, cmd, args) => {
+    if (!NATIVE_EXE) throw new Error('The native guitar engine isn\'t in this build.');
+    native.owner = e.sender; // events and PCM go to this window
+    return nativeRun(String(cmd), args && typeof args === 'object' ? args : {});
+  });
 
   ipcMain.handle('tone3000-sign-in', (e, url) => tone3000SignIn(BrowserWindow.fromWebContents(e.sender), url));
   ipcMain.handle('tone3000-sign-out', () => session.fromPartition(T3K_PARTITION).clearStorageData());
@@ -254,3 +265,136 @@ function fakeTone3000(ses) {
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };
 
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', nativeStop);
+
+// ---------- native guitar engine (native-monitor/engine: pf-host, Windows for now)
+// pf-host runs the interface (ASIO) and the TONE3000 plug-in in the driver's callback. Commands go to its stdin as JSON
+// lines, replies and events come back on stderr, and its stdout is the processed stereo as 16-bit 48 kHz PCM, sent to
+// the page like Add app's chunks (app-audio.js). Started on demand. After a crash it is restarted with the last device,
+// plug-in state and monitoring (the call goes on: the page's worklet plays silence meanwhile).
+// A test copy (--mute-audio, which doesn't reach pf-host) or PF_NATIVE_NULL gets only pf-host's null device (no audio
+// I/O, a test tone) and never a real interface: nothing a test runs can play through speakers.
+const NATIVE_TEST = !!process.env.PF_NATIVE_NULL || process.argv.includes('--mute-audio');
+const NATIVE_EXE = process.platform === 'win32' ? [app.isPackaged && path.join(process.resourcesPath, 'pf-host.exe'),
+  path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe')].find((f) => f && fs.existsSync(f)) : null;
+const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, loaded: null, wasLoaded: false, state: null, monitor: null, crashes: [] };
+const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native.owner.send('native-event', ev);
+
+function nativeStart() {
+  if (native.proc) return native.ready;
+  const proc = native.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  native.ready = new Promise((resolve, reject) => { native.onReady = resolve; proc.once('error', reject); });
+  native.ready.catch(() => {});
+  let rest = Buffer.alloc(0), text = '';
+  proc.stdout.on('data', (d) => {
+    const all = rest.length ? Buffer.concat([rest, d]) : d;
+    const n = all.length - (all.length % 4); // whole stereo frames only
+    rest = all.subarray(n);
+    if (n && native.owner && !native.owner.isDestroyed()) native.owner.send('native-pcm', all.subarray(0, n));
+  });
+  proc.stderr.on('data', (d) => {
+    text += d;
+    for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) nativeLine(text.slice(0, i));
+  });
+  proc.stdin.on('error', () => {}); // it died: 'exit' handles that
+  proc.on('exit', (code) => nativeExit(proc, code));
+  // the plug-in's state (its tone) changes in its own window: fetch it now and then for the page to save, and to restore after a crash
+  native.poll = setInterval(async () => {
+    if (!native.wasLoaded || native.proc !== proc) return;
+    const { state } = await nativeCmd('getState').catch(() => ({}));
+    if (state && state !== native.state) nativeSend({ event: 'state', state: native.state = state });
+  }, 5000);
+  return native.ready;
+}
+
+function nativeLine(line) {
+  let m;
+  try { m = JSON.parse(line); } catch { return console.log('pf-host:', line); } // a plug-in's own logging
+  if (m.event === 'ready') return native.onReady(m);
+  if (m.id) { native.waiting.get(m.id)?.(m); return native.waiting.delete(m.id); }
+  if (m.event === 'closed') native.opened = null; // the interface went away
+  nativeSend(m);
+}
+
+function nativeCmd(cmd, args = {}) {
+  if (!native.proc) return Promise.reject(new Error('The guitar engine isn\'t running.'));
+  const id = ++native.id;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => native.waiting.get(id)?.({ ok: false, error: `the guitar engine didn't answer (${cmd})` }), 20000);
+    native.waiting.set(id, (m) => { clearTimeout(timer); native.waiting.delete(id); return m.ok ? resolve(m) : reject(new Error(m.error)); });
+    native.proc.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`);
+  });
+}
+
+// The page's commands, checked here (it never picks a plug-in file). Opening the same device again, or loading the
+// plug-in again, answers from what is already running: a mix rebuild must not reopen the interface.
+async function nativeRun(cmd, args = {}) {
+  await nativeStart();
+  if (cmd === 'list') {
+    const { types } = await nativeCmd('list');
+    return types.filter((t) => (NATIVE_TEST ? t.type === 'null' : t.type === 'ASIO'));
+  }
+  if (cmd === 'open') {
+    const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64,
+      inputs: Array.isArray(args.inputs) ? args.inputs.filter((c) => [0, 1].includes(c)) : [0] };
+    if ((open.type === 'null') !== NATIVE_TEST) throw new Error('No such device.');
+    const key = JSON.stringify(open);
+    if (native.opened?.key === key) return native.opened.reply;
+    native.open = open;
+    native.opened = null;
+    const reply = await nativeCmd('open', { ...open, rate: 48000 });
+    native.opened = { key, reply };
+    return reply;
+  }
+  if (cmd === 'close') {
+    native.open = native.opened = native.monitor = null;
+    return nativeCmd('close');
+  }
+  if (cmd === 'load') {
+    native.loaded ??= nativeCmd('load').then((r) => { native.wasLoaded = true; return r; });
+    return native.loaded.catch((e) => {
+      native.loaded = null; // tried again next time (installed meanwhile)
+      if (/not installed/.test(e.message)) return { missing: true };
+      throw e;
+    });
+  }
+  if (cmd === 'setState') {
+    if (typeof args.state !== 'string' || args.state === native.state) return {};
+    native.state = args.state;
+    return nativeCmd('setState', { state: args.state });
+  }
+  if (cmd === 'monitor') return nativeCmd('monitor', native.monitor = { on: !!args.on, gain: 1 });
+  if (cmd === 'editor') return nativeCmd('editor', { show: !!args.show });
+  if (cmd === 'stats') return nativeCmd('stats');
+  throw new Error(`Unknown guitar engine command: ${cmd}`);
+}
+
+function nativeExit(proc, code) {
+  if (native.proc !== proc) return;
+  clearInterval(native.poll);
+  native.proc = null;
+  native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
+  const { open, state, monitor, wasLoaded } = native;
+  Object.assign(native, { opened: null, loaded: null, wasLoaded: false });
+  if (!open || native.quitting) return;
+  native.crashes = native.crashes.filter((t) => Date.now() - t < 60000);
+  if (native.crashes.push(Date.now()) > 3) {
+    native.open = null;
+    return nativeSend({ event: 'error', message: 'The guitar engine keeps stopping. Pick In-app, or check your interface\'s driver.' });
+  }
+  nativeSend({ event: 'restarting', code });
+  setTimeout(async () => {
+    try {
+      await nativeRun('open', open);
+      if (wasLoaded) await nativeRun('load');
+      if (state) { native.state = null; await nativeRun('setState', { state }); }
+      if (monitor) await nativeRun('monitor', monitor);
+      nativeSend({ event: 'restarted' });
+    } catch (e) { nativeSend({ event: 'error', message: `The guitar engine stopped and couldn't restart: ${e.message}` }); }
+  }, 500);
+}
+
+function nativeStop() {
+  native.quitting = true;
+  native.proc?.stdin.end(); // pf-host closes its device and quits when its stdin closes
+}
