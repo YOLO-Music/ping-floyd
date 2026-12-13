@@ -23,6 +23,7 @@ const state = {
   speaking: new Set(),
   pics: new Map(), // member id -> profile picture (data: URL)
   latency: new Map(), // peerId -> one-way ms
+  latencyLog: new Map(), // peerId -> [{ t, ms }] for the last LOG_MS, drawn in the person dialog
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
 };
@@ -929,6 +930,7 @@ let personId = null;
 function openPerson(id) {
   if (id === state.me || !state.members.some((m) => m.id === id)) return;
   personId = id;
+  graphX = null;
   showPerson();
   $('person-dialog').showModal();
 }
@@ -944,11 +946,39 @@ function showPerson() {
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   const ms = state.latency.get(m.id);
   $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
+  drawGraph();
   if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);
   $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
+}
+// Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
+const LOG_MS = 120000, GW = 296, GH = 72;
+let graphX = null; // pointer position in graph units, null when off the graph
+function drawGraph() {
+  const log = state.latencyLog.get(personId) ?? [];
+  $('person-graph').hidden = log.length < 2;
+  if (log.length < 2) return;
+  const now = Date.now(), all = log.map((s) => s.ms);
+  const top = Math.max(50, ...all) * 1.2; // room above the highest point; a 50 ms floor keeps small wobbles small
+  const x = (t) => GW - ((now - t) / LOG_MS) * GW, y = (ms) => GH - 2 - (ms / top) * (GH - 4);
+  $('person-line').setAttribute('points', log.map((s) => `${x(s.t).toFixed(1)},${y(s.ms).toFixed(1)}`).join(' '));
+  const summary = `Last 2 min: low ${Math.min(...all)}, avg ${Math.round(all.reduce((a, b) => a + b) / all.length)}, high ${Math.max(...all)} ms`;
+  $('person-graph').querySelector('svg').setAttribute('aria-label', summary);
+  const pick = graphX == null ? null : log.reduce((a, b) => (Math.abs(x(b.t) - graphX) < Math.abs(x(a.t) - graphX) ? b : a));
+  $('person-dot').style.display = $('person-cursor').style.display = pick ? '' : 'none';
+  if (pick) {
+    $('person-dot').setAttribute('cx', x(pick.t)); $('person-dot').setAttribute('cy', y(pick.ms));
+    $('person-cursor').setAttribute('x1', x(pick.t)); $('person-cursor').setAttribute('x2', x(pick.t));
+  }
+  $('person-graph-text').textContent = pick ? `${pick.ms} ms, ${Math.round((now - pick.t) / 1000)} s ago` : summary;
+}
+{
+  const svg = $('person-graph').querySelector('svg');
+  const at = (e) => { const r = svg.getBoundingClientRect(); graphX = ((e.clientX - r.left) / r.width) * GW; drawGraph(); };
+  svg.onpointermove = svg.onpointerdown = at;
+  svg.onpointerleave = () => { graphX = null; drawGraph(); };
 }
 const personName = () => state.members.find((x) => x.id === personId)?.name;
 $('person-volume').oninput = () => { if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
@@ -1603,11 +1633,16 @@ rtc.onCameraEnded = () => {
 };
 
 setInterval(async () => {
-  if (!state.inVoice) return state.latency.clear();
+  if (!state.inVoice) { state.latencyLog.clear(); return state.latency.clear(); }
   for (const [id, peer] of rtc.peers) {
     const ms = await rtc.latency(peer).catch(() => null);
-    if (ms != null) state.latency.set(id, ms);
+    if (ms == null) continue;
+    state.latency.set(id, ms);
+    const log = state.latencyLog.get(id) ?? [];
+    log.push({ t: Date.now(), ms });
+    while (Date.now() - log[0].t > LOG_MS) log.shift();
+    state.latencyLog.set(id, log);
   }
-  for (const id of state.latency.keys()) if (!rtc.peers.has(id)) state.latency.delete(id);
+  for (const map of [state.latency, state.latencyLog]) for (const id of map.keys()) if (!rtc.peers.has(id)) map.delete(id);
   renderVoice();
 }, 2000);

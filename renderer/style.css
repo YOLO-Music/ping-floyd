@@ -95,6 +95,12 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: 13px; font-weight: 600; }
 .person-volume input { grid-column: 1 / -1; padding: 0; height: 28px; background: none; accent-color: var(--accent); }
 #person-mute[aria-pressed="true"] { background: var(--red); }
+.person-graph { margin: 4px 0 12px; }
+.person-graph svg { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
+.person-graph polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.person-graph .axis { stroke: #4e5058; stroke-width: 1; }
+.person-graph circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.person-graph figcaption { font-variant-numeric: tabular-nums; }
 
 .me-panel { margin-top: auto; background: #232428; padding: 8px; }
 .me-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

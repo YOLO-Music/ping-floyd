@@ -236,6 +236,15 @@
           <input id="person-volume" type="range" min="0" max="100" step="5">
         </label>
         <p class="hint">Only changes what you hear.</p>
+        <figure id="person-graph" class="person-graph" hidden>
+          <svg viewBox="0 0 296 72" role="img">
+            <line x1="0" y1="70" x2="296" y2="70" class="axis"/>
+            <line id="person-cursor" y1="0" y2="72" class="axis"/>
+            <polyline id="person-line"/>
+            <circle id="person-dot" r="4"/>
+          </svg>
+          <figcaption id="person-graph-text" class="hint"></figcaption>
+        </figure>
       </div>
       <div id="person-admin" class="dialog-buttons" hidden>
         <button id="person-op" type="button" class="secondary">Make admin</button>
