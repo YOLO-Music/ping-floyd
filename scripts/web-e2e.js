@@ -38,6 +38,8 @@ const instants = require('http').createServer((req, res) => {
 // a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
 const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
 const check = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
+// polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
+const waitFor = async (t, expr, ms = 10000) => { for (const end = Date.now() + ms; ; await sleep(100)) { const v = await t.run(expr).catch(() => null); if (v || Date.now() > end) return v; } };
 
 async function tab(port) {
   for (let i = 0; i < 60; i++) {
@@ -110,7 +112,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
 
     for (const [t, n] of [[A, 'ann'], [B, 'bob']]) {
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
-      await sleep(1000);
+      await waitFor(t, `return !$('app').hidden`);
     }
     const roomTitle = await B.run(`return [$('room-name').textContent, document.title]`);
     check('the sidebar header and window title show the room name', roomTitle[0] === 'webtest' && roomTitle[1] === 'webtest · Ping Floyd', JSON.stringify(roomTitle));
@@ -118,7 +120,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const joinedTabs = await A.run(`return { typing: document.body.classList.contains('typing-open'), tabs: getComputedStyle(document.querySelector('.tabs')).display }`);
     check('phone: joining leaves the message box unfocused, so the tabs show', !joinedTabs.typing && joinedTabs.tabs !== 'none', JSON.stringify(joinedTabs));
     await A.run(`$('chat-input').value = 'hello from a phone'; $('chat-form').requestSubmit();`);
-    await sleep(700);
+    await waitFor(B, `return $('messages').textContent.includes('hello from a phone')`);
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
     await shot(B, 'web-0-computer.png');
@@ -127,7 +129,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const fence = await A.run(`const t = $('chat-input'); const enter = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       t.value = '\`\`\`py\\ndef f():'; enter(); const kept = t.value;
       t.value = '\`\`\`py\\ndef f():\\n    return 1  # one\\n\`\`\`'; enter(); return { kept, sent: t.value === '' }`);
-    await sleep(700);
+    await waitFor(B, `return !!document.querySelector('#messages .code-block')`);
     const code = await B.run(`const b = [...document.querySelectorAll('#messages .code-block')].at(-1);
       return b && { lang: b.querySelector('.code-head span').textContent, copy: b.querySelector('.code-copy').getAttribute('aria-label'),
         toks: [...b.querySelectorAll('[class^="tok-"]')].map((s) => s.className + ':' + s.textContent).join(), wraps: getComputedStyle(b.querySelector('pre')).whiteSpace }`);
@@ -137,7 +139,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
-    await sleep(700);
+    await waitFor(A, `return !!document.querySelector('#messages .spoiler')`);
     const dotted = await A.run(`const tab = document.querySelector('.tabs [data-tab="chat"]'); const r = { dot: tab.classList.contains('unread'), title: document.title };
       const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1); r.hidden = getComputedStyle(sp).color === 'rgba(0, 0, 0, 0)'; sp.click(); r.shown = sp.classList.contains('shown');
       const menuDot = () => getComputedStyle($('menu-btn'), '::after').content !== 'none'; renderDms(); r.menu = menuDot(); // renderDms (any roster change) used to clear it
@@ -176,18 +178,20 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
     const tool = (label) => `${HOVER('li')} li.querySelector('.msg-tools [aria-label="${label}"]').click();`;
     await B.run(`${LAST} ${tool('React 👍')} ${tool('Reply')} $('chat-input').value = 'same here'; $('chat-form').requestSubmit();`);
-    await sleep(800);
+    await waitFor(A, `${LAST} return !!li?.querySelector('.reaction') && !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.reply-quote')`);
+    // a thrown step reports FAIL and the run goes on
+    const asFail = (e) => ({ error: e.message });
     const reacted = await A.run(`${LAST} const chip = li.querySelector('.reaction'); const reply = [...document.querySelectorAll('#messages li')].at(-1);
       const q = reply.querySelector('.reply-quote'); q?.click();
       return { chip: chip?.textContent, who: chip?.title, mine: chip?.getAttribute('aria-pressed'), quote: q?.textContent, flash: li.classList.contains('flash'),
-        toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, pinsBtn: getComputedStyle($('pins-btn')).display, replyBar: $('reply-bar').hidden }`);
+        toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, pinsBtn: getComputedStyle($('pins-btn')).display, replyBar: $('reply-bar').hidden }`).catch(asFail);
     check('a reaction shows as a chip with who reacted; a reply quotes the message and jumps to it', reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false'
       && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.pinsBtn !== 'none', JSON.stringify(reacted));
     const touch = await A.run(`${LAST} li.querySelector('.tools-toggle').click(); const btn = li.querySelector('.msg-tools [aria-label="Reply"]');
       li.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'touch' })); const same = li.querySelector('.msg-tools [aria-label="Reply"]') === btn;
       btn.click(); const r = { same, closed: !li.classList.contains('tools-open'), replying: !$('reply-bar').hidden };
       $('chat-input').focus(); r.typing = getComputedStyle(document.querySelector('.tabs')).display === 'none' && getComputedStyle($('voice-bar')).display === 'none';
-      $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`);
+      $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`).catch(asFail);
     check('phone: a tap on Reply works the first time (a touch doesn\'t rebuild the tools) and closes them; typing hides the tabs and voice bar',
       touch.same && touch.closed && touch.replying && touch.typing && touch.back, JSON.stringify(touch));
     // Android: the keyboard shrinks the page (interactive-widget); Back hides it but keeps the focus
@@ -214,14 +218,15 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('the reply is gone for the phone too', await A.run(`return !document.querySelector('.reply-quote') && !$('messages').textContent.includes('same here')`));
     // Room settings on the phone: ann made the room, so she's its admin; the gear is on the People tab (no header on Chat)
     const setA = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const r = {};
+      const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await wait(100); }; // the server's reply
       const tab = (t) => document.querySelector('.tabs [data-tab="' + t + '"]').click();
       r.closed = !$('settings-btn').checkVisibility({ visibilityProperty: true }); $('menu-btn').click(); await wait(400); r.drawer = $('settings-btn').checkVisibility({ visibilityProperty: true });
       $('settings-btn').click(); const box = $('settings-dialog').getBoundingClientRect(); r.fits = box.left >= 0 && box.right <= 390;
       $('set-password').value = 'pw2'; $('set-password2').value = 'pw3'; $('set-password-form').requestSubmit(); r.mismatch = $('settings-status').textContent;
-      $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await wait(700);
+      $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await until(() => /Password changed/.test($('settings-status').textContent));
       r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
-      $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit(); await wait(700);
-      r.back = savedRoom('webtest')?.password; $('set-unban').click(); await wait(500); r.unban = $('settings-status').textContent;
+      $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit();
+      r.back = savedRoom('webtest')?.password; $('set-unban').click(); await until(() => /banned can join/.test($('settings-status').textContent)); r.unban = $('settings-status').textContent;
       r.voice = $('set-voice-section').hidden === !Array.isArray(state.voiceChannels);
       $('settings-dialog').close(); tab('chat'); return r`);
     check('phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
@@ -574,6 +579,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`); await sleep(3000);
     const movedA = await where(A);
     check('phone: Join another room lands joined in it', movedA.joined && movedA.room === 'webtest2' && movedA.rooms === 'webtest,webtest2*', JSON.stringify(movedA));
+    check('web: no TONE3000 (desktop only)', await A.run('return typeof tone3000') === 'undefined');
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
