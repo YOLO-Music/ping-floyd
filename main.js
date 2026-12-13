@@ -10,6 +10,7 @@ const { execFile, spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 const fxInstall = require('./fx-install');
+const macUpdate = require('./mac-update');
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -124,9 +125,15 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('update-state', () => update);
-  // Restart now (silent install, then relaunch), or on mac open the new dmg. The URL is ours, never the page's.
-  ipcMain.handle('install-update', () => (update.url ? shell.openExternal(update.url)
-    : update.state === 'ready' && autoUpdater.quitAndInstall(true, true)));
+  // Restart now (silent install, then relaunch), or open the new dmg (a mac copy that can't update itself). The URL is
+  // ours, never the page's.
+  ipcMain.handle('install-update', () => {
+    if (update.url) return shell.openExternal(update.url);
+    if (update.state !== 'ready') return;
+    if (process.platform !== 'darwin') return autoUpdater.quitAndInstall(true, true);
+    macRestart = true; // will-quit starts the swap
+    app.quit();
+  });
 
   createWindow();
   const check = () => checkForUpdates().catch((e) => console.warn('update check', e.message));
@@ -135,17 +142,38 @@ app.whenReady().then(() => {
 });
 
 // Updates come from the room server (server/worker.js, /update). Windows and Linux download in the background, check
-// the sha512, and install on quit or from the footer's Restart button.
-// shortcut: macOS won't update an ad-hoc signed app in place, so mac only gets a link to the new dmg; needs an Apple Developer ID.
+// the sha512, and install on quit or from the footer's Restart button. macOS (ad-hoc signed: Squirrel.Mac refuses it)
+// does the same with mac-update.js; a copy that can't replace itself gets a link to the new dmg instead.
 const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.url in package.json
+const FEED = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.PF_UPDATE_FEED ?? '') ? process.env.PF_UPDATE_FEED : UPDATES; // tests only: a local feed
+const MAC_APP = path.resolve(process.execPath, '../../..'); // <name>.app/Contents/MacOS/<name>
+const macWork = () => path.join(app.getPath('userData'), 'update');
+const macFailed = () => path.join(app.getPath('userData'), 'pf-update.failed'); // the version whose swap rolled back
+let macBusy = false, macRestart = false;
 async function checkForUpdates() {
   if (!app.isPackaged) return;
   if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
-  // net.fetch: the system proxy, like everything else (Node's fetch ignores it)
-  const version = (await (await net.fetch(`${UPDATES}/latest.yml`)).text()).match(/^version: (\S+)/m)?.[1]; // Windows' file
-  if (version && version !== app.getVersion()) {
-    setUpdate({ state: 'available', next: version, url: `${UPDATES}/PingFloyd-${version}-mac-${process.arch}.dmg` });
-  }
+  // net.fetch: the system proxy, like everything else (Node's fetch ignores it); it follows the redirects
+  const feed = macUpdate.parseFeed(await (await net.fetch(`${FEED}/latest-mac.yml`)).text(), process.arch);
+  if (!feed) return;
+  if (!macUpdate.newer(feed.version, app.getVersion())) return void macUpdate.clean(macWork(), MAC_APP).catch(() => {}); // leftovers
+  // a failed update stays a Download button until the next launch (no 130 MB retry every 30 min)
+  if (macBusy || update.next === feed.version) return;
+  const url = `${FEED}/${feed.url}`;
+  let failed = '';
+  try { failed = fs.readFileSync(macFailed(), 'utf8').trim(); } catch {} // none
+  // the swap of this version failed and rolled back: don't download and fail again on every quit
+  const reason = failed === feed.version ? 'It didn\'t install in the app last time.' : macUpdate.whyNot(MAC_APP);
+  if (reason) return setUpdate({ state: 'available', next: feed.version, url, reason });
+  macBusy = true;
+  setUpdate({ state: 'downloading', next: feed.version, percent: 0, url: undefined, reason: undefined });
+  try {
+    await macUpdate.prepare({ fetch: (u, o) => net.fetch(u, o), url, feed, work: macWork(), app: MAC_APP, progress: (percent) => setUpdate({ percent }) });
+    setUpdate({ state: 'ready' });
+  } catch (e) {
+    console.warn('mac update', e.message);
+    setUpdate({ state: 'available', url, reason: `It couldn't install in the app: ${e.message}` });
+  } finally { macBusy = false; }
 }
 
 // What the footer shows: this version, and an update on its way ('downloading', then 'ready'), or on mac 'available'.
@@ -189,7 +217,16 @@ function listApps() {
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };
 
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', nativeStop);
+app.on('will-quit', () => {
+  nativeStop(); // pf-host quits when its stdin closes
+  // macOS: the staged update replaces this app once we've exited (relaunched with our arguments after Restart to update)
+  if (process.platform === 'darwin' && update.state === 'ready') {
+    try {
+      macUpdate.install(MAC_APP, macRestart ? process.argv.slice(1).filter((a) => !a.startsWith('-psn_')) : null,
+        path.join(app.getPath('userData'), 'pf-update.log'), update.next, macFailed());
+    } catch (e) { console.warn('mac update', e.message); }
+  }
+});
 
 // ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
 // pf-host runs the interface (ASIO on Windows, CoreAudio on macOS) and the strip's rack of VST3 plug-ins in the

@@ -81,6 +81,7 @@ function renderUpdate(u) {
     b.textContent = u.state === 'ready' ? `Restart to update to ${u.next}` : `Download Ping Floyd ${u.next}`;
     b.onclick = () => window.pingFloyd.installUpdate();
     el.replaceChildren(b);
+    if (u.reason) el.append(u.reason); // a Mac that can't update in the app says why (main's own text)
   });
 }
 window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
