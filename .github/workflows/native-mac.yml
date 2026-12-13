@@ -32,34 +32,40 @@ jobs:
       - name: npm test (pf-host on the null device, no plug-ins yet)
         run: npm test
 
-      - name: Install TONE3000 and the free effects (their official releases)
+      - name: Install TONE3000 (its official release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/dl" && cd "$RUNNER_TEMP/dl"
           gh release download -R tone-3000/tone3000-plugin -p '*macos-universal.pkg'
-          gh release download -R Chowdhury-DSP/BYOD -p 'BYOD-Mac-*.dmg'
-          gh release download -R michaelwillis/dragonfly-reverb -p '*macos-universal.dmg'
           sudo installer -pkg TONE3000-*.pkg -target /
-          for dmg in *.dmg; do
-            hdiutil attach -nobrowse -mountpoint /Volumes/plug "$dmg"
-            find /Volumes/plug -maxdepth 2 | head -40
-            pkg=$(find /Volumes/plug -maxdepth 2 -name '*.pkg' | head -1)
-            if [ -n "$pkg" ]; then sudo installer -pkg "$pkg" -target /
-            else sudo cp -R /Volumes/plug/*.vst3 /Library/Audio/Plug-Ins/VST3/; fi
-            hdiutil detach /Volumes/plug
-          done
-          ls /Library/Audio/Plug-Ins/VST3 /Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3 2>/dev/null || true
+      # the app's Install free effects (fx-install.js: pinned downloads, dmg -> pkg payload, no admin) into this
+      # runner's ~/Library/Audio/Plug-Ins/VST3
+      - name: Install free effects as the app does
+        run: |
+          node -e "require('./fx-install').install({ progress: (t) => /%$/.test(t) || console.log(t) }).then((r) => { console.log(r); if (r.failed.length || !r.installed.length) process.exit(1); })"
+          ls -la ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins
+          xattr -lr ~/Library/Audio/Plug-Ins/VST3 | grep -i quarantine || echo 'no quarantine attributes'
+          for b in ~/Library/Audio/Plug-Ins/VST3/*.vst3; do codesign --verify --deep --strict "$b" && echo "signature OK: $b" || echo "::warning::signature: $b"; done
       - name: pf-host with the plug-ins (load, state, editor, screenshot)
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           p=()
-          for f in /Library/Audio/Plug-Ins/VST3/BYOD.vst3 /Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3 /Library/Audio/Plug-Ins/Components/TONE3000.component; do
+          v=~/Library/Audio/Plug-Ins/VST3
+          for f in "$v/BYOD.vst3" "$v/DragonflyHallReverb.vst3" "$v/CHOWTapeModel.vst3" "$v/Surge XT Effects.vst3" /Library/Audio/Plug-Ins/Components/TONE3000.component; do
             [ -e "$f" ] && p+=("$f") || echo "::warning::not installed: $f"
           done
           export PF_TEST_PLUGINS="$(IFS=:; echo "${p[*]}")" PF_EDITOR_TEST=1 PF_EDITOR_SHOT="$RUNNER_TEMP/shots/tone3000-editor.png"
           echo "PF_TEST_PLUGINS=$PF_TEST_PLUGINS"
           node --test --test-reporter=spec native-monitor/pf-host.test.js
+      # Gatekeeper: would a quarantined plug-in (one a browser downloaded) still load in pf-host? (fx-install's aren't)
+      - name: A quarantined plug-in in pf-host (information only)
+        continue-on-error: true
+        run: |
+          q="$RUNNER_TEMP/quarantined" && mkdir -p "$q" && ditto ~/Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3 "$q/DragonflyHallReverb.vst3"
+          find "$q" -exec xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" {} +
+          xattr -l "$q/DragonflyHallReverb.vst3"
+          PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" node --test --test-reporter=spec native-monitor/pf-host.test.js
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
         run: |
