@@ -12,8 +12,30 @@ document.querySelectorAll('.tabs button').forEach((b) => {
   b.onclick = () => {
     document.body.dataset.tab = b.dataset.tab;
     document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-current', x === b));
+    openDrawer(false);
   };
 });
+const showTab = (tab) => document.querySelector(`.tabs [data-tab="${tab}"]`).click(); // phones; it also closes the drawer
+// Phones, like Discord's app: a drawer with your rooms (the rail) and the channel list (style.css, body.drawer-open).
+// ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
+function openDrawer(open) {
+  if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
+  document.body.classList.toggle('drawer-open', open);
+  $('menu-btn').setAttribute('aria-expanded', open);
+}
+$('menu-btn').onclick = $('voice-pick').onclick = () => openDrawer(true);
+$('scrim').onclick = () => openDrawer(false);
+let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
+document.addEventListener('touchstart', (e) => {
+  const { clientX: x, clientY: y } = e.touches[0];
+  swipe = e.touches.length === 1 && (x < 24 || document.body.classList.contains('drawer-open')) ? { x, y } : null;
+}, { passive: true });
+document.addEventListener('touchend', (e) => {
+  const { clientX: x, clientY: y } = e.changedTouches[0];
+  const dx = swipe ? x - swipe.x : 0;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(y - swipe.y)) openDrawer(dx > 0); // sideways, not a scroll
+  swipe = null;
+}, { passive: true });
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
 document.addEventListener('pointerdown', () => rtc.actx?.resume());
 
@@ -250,7 +272,7 @@ function handle(msg) {
       renderChannels();
       renderMessages();
       renderRail();
-      $('chat-input').focus();
+      if (!phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open)
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
@@ -332,23 +354,25 @@ function handle(msg) {
 
 rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
 
-// ---------- room switcher: your rooms in a rail like Discord's servers (computers), a row on the People tab (phones) ----------
+// ---------- room switcher: your rooms in a rail like Discord's servers (computers), in the drawer (phones) ----------
 // Switching reloads into the other room through the reconnect path (sessionStorage.retry), so nothing of this room
 // (call, peers, media) is torn down by hand. A failed switch lands on the join screen with that room filled in.
 // Sorted by name, not newest first like the join screen: the rail would reshuffle on every switch.
 function renderRail() {
   const here = roomId(state.address);
   $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
-    const initials = address.split(/[-.]/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
-    const av = el('span', { className: 'avatar' }, initials);
+    const av = el('span', { className: 'avatar' }, railLabel(address));
     av.style.setProperty('--color', colorOf(address));
-    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av, el('span', { className: 'rail-name' }, address));
+    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av);
     b.setAttribute('aria-label', address);
     b.setAttribute('aria-current', address === here);
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     return el('li', {}, b);
   }));
 }
+// up to 2 words' first letters and the last digits, so "band" and "band2" differ: "B", "B2"; "movie-night-3": "MN3"
+const railLabel = (address) => address.split(/[-._\s]+/).filter((w) => /\D/.test(w)).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
+  + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
 function switchRoom(address, password) {
   const go = () => {
     localStorage.address = address; // the join screen shows this room if the switch fails
@@ -379,7 +403,7 @@ function renderChannels() {
     b.textContent = `# ${c}`;
     unreadBadge(b, c);
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
-    b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); };
+    b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
     li.append(b);
     return li;
   }));
@@ -678,6 +702,7 @@ $('chat-input').addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape') $('suggest').hidden = true;
 });
 $('add-channel').onclick = () => {
+  showTab('chat');
   setView('chat');
   $('chat-input').value = '/newchannel ';
   $('chat-input').focus();
@@ -869,7 +894,7 @@ function unreadBadge(b, c) { // called by renderChannels
 function paintUnread() {
   const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
-  document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0); // phones
+  document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
 }
 function noteChat(m) { // every chat message that arrives
   typing.delete(m.from);
@@ -932,7 +957,17 @@ function paintTyping() {
   $('typing').textContent = names.length > 2 ? 'Several people are typing…'
     : names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} typing…` : '';
 }
-const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; };
+const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
+// phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
+$('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
+$('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
+// Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
+let shortest = innerHeight;
+$('chat-input').addEventListener('focus', () => { shortest = innerHeight; });
+addEventListener('resize', () => {
+  shortest = Math.min(shortest, innerHeight);
+  if (document.activeElement === $('chat-input') && innerHeight > shortest + 150) $('chat-input').blur();
+});
 $('chat-input').addEventListener('input', () => {
   fitInput();
   const text = $('chat-input').value;
@@ -1220,11 +1255,14 @@ function messageTools(li, m) {
     tool(m.pinned ? 'Unpin' : 'Pin', '📌', () => change('pin', { pinned: !m.pinned })),
     ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '✏️', () => startEdit(li, m))] : []),
     ...(mine || amAdmin() ? [tool('Delete', '🗑', () => askDelete(() => change('delete')))] : []));
-  li.addEventListener('pointerenter', fill);
+  // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
+  // (built once on a touch, though: a touch laptop shows them on :hover)
+  li.addEventListener('pointerenter', (e) => (e.pointerType !== 'touch' || !tools.childElementCount) && fill());
   li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
   // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
   const more = tool('Message actions', '⋯', () => { fill(); li.classList.toggle('tools-open'); });
   more.className = 'tools-toggle';
+  tools.addEventListener('click', () => li.classList.remove('tools-open')); // a tool was picked: the bar goes
   li.append(more, tools);
 }
 
@@ -1328,7 +1366,8 @@ function showPins(msg) {
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
-      styleName(el('span', { textContent: m.name }), m.id, m.name), (m.id === state.me ? ' (you)' : '') + (m.admin ? ' 👑' : '') + (m.voice ? ' 🔊' : ''));
+      styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+      el('span', { className: 'member-tags', textContent: [m.id === state.me && '(you)', m.admin && '👑', m.voice && '🔊'].filter(Boolean).join(' ') }));
     if (m.voice) li.title = `In 🔊 ${voiceTitle(m.voice)}`;
     li.className = 'tappable';
     li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
@@ -1724,7 +1763,7 @@ function gotDm(m) {
   if (!dmVisible(peer) && m.from === peer) c.unread = true;
   renderDms();
 }
-// The list (sidebar; a row of pills on the Chat tab on phones), and the title and message box while one is open.
+// The list (sidebar; the drawer on phones), and the title and message box while one is open.
 let shownDm = null;
 function renderDms() {
   if (shownDm !== state.dm && shownDm !== null) $('chat-input').value = ''; // a half-typed DM must not go to a channel or someone else
@@ -1742,7 +1781,7 @@ function renderDms() {
     x.onclick = () => closeDm(id);
     return el('li', { className: 'dm-row' }, b, x);
   }));
-  chatTab.classList.toggle('unread', [...dms.values()].some((c) => c.unread));
+  paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
   if (!open) return;
@@ -1898,7 +1937,7 @@ function renderVoiceChannels() {
   const lis = state.voiceChannels.map((c, i) => {
     if (!voiceLis.has(c)) {
       const btn = el('button', { type: 'button', className: 'channel voice-channel', textContent: `🔊 ${voiceTitle(c)}` });
-      btn.onclick = () => joinVoice(c);
+      btn.onclick = () => { showTab('voice'); joinVoice(c); };
       voiceLis.set(c, { li: el('li', {}, btn), btn, names: el('ul', { className: 'voice-members' }) });
     }
     const { li, btn, names } = voiceLis.get(c);
@@ -1923,6 +1962,7 @@ function switchVoice(channel) {
   setView('call');
 }
 $('add-voice').onclick = () => {
+  showTab('chat');
   setView('chat');
   $('chat-input').value = '/newvoice ';
   $('chat-input').focus();
@@ -2091,40 +2131,80 @@ let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.
 function playSound(url, name) {
   if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
   const audio = new Audio(url);
+  audio.url = url; // .src may be normalized
   audio.volume = soundVolume;
   routeOutput(audio);
   audio.onended = () => stopSound(audio);
-  audio.onerror = () => { if (playing.has(audio)) notice(`Couldn't play ${name}.`); stopSound(audio); };
+  // shown in the soundboard only: nothing about sounds goes to chat
+  audio.onerror = () => { if (playing.has(audio) && $('sound-dialog').open) $('sound-error').textContent = `Couldn't play ${name}.`; stopSound(audio); };
   audio.timer = setTimeout(() => stopSound(audio), SOUND_MS);
   playing.add(audio);
   audio.play().catch(() => {}); // a failed load also fires onerror
+  paintPlaying();
 }
 function stopSound(audio) {
   playing.delete(audio);
   clearTimeout(audio.timer);
   audio.pause();
+  paintPlaying();
 }
 const stopSounds = () => playing.forEach(stopSound);
+const isPlaying = (url) => [...playing].some((a) => a.url === url);
+// Tiles and previews show what's playing; Stop shows only then
+function paintPlaying() {
+  $('sound-stop').hidden = !playing.size;
+  document.querySelectorAll('#sound-dialog [data-url]').forEach((b) => b.classList.toggle('playing', isPlaying(b.dataset.url)));
+  document.querySelectorAll('#sound-results .sb-preview').forEach((b) => {
+    b.textContent = isPlaying(b.dataset.url) ? '■' : '▶';
+  });
+}
 function gotSound(msg) {
   if (!state.inVoice || state.deafened || person(nameOf(msg.from)).muted) return; // Mute for me covers their sounds too
-  notice(`🔊 ${nameOf(msg.from)} played ${msg.name}`);
   playSound(msg.url, msg.name);
 }
 $('leave-btn').addEventListener('click', stopSounds);
 $('deafen-btn').addEventListener('click', () => state.deafened && stopSounds()); // after its own handler flipped it
 
+let soundEditing = false;
 function renderBoard() {
+  $('sound-board').classList.toggle('editing', soundEditing);
+  $('sound-edit').setAttribute('aria-pressed', soundEditing);
+  $('sound-edit').textContent = soundEditing ? 'Done' : 'Edit';
+  $('sound-edit').hidden = !state.board.length;
   $('sound-board').replaceChildren(...state.board.map((s) => {
     const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
-    play.onclick = () => send({ t: 'sound', url: s.url, name: s.name });
+    play.dataset.url = s.url;
+    play.style.setProperty('--c', colorOf(s.name));
+    play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
     const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
     remove.setAttribute('aria-label', remove.title);
     remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
     return el('div', { className: 'sound' }, play, remove);
   }));
-  if (!state.board.length) $('sound-board').append(el('p', { className: 'hint', textContent: 'No sounds yet. Search MyInstants below and add some.' }));
+  if (!state.board.length) {
+    soundEditing = false;
+    const find = el('button', { type: 'button', className: 'sb-pill', textContent: 'Find sounds' });
+    find.onclick = () => soundTab('add');
+    $('sound-board').append(el('div', { className: 'sb-empty' }, el('p', { textContent: 'No sounds yet.' }), find));
+  }
+  paintPlaying();
   if (shownSounds) showSounds(shownSounds); // Add / Added
 }
+function soundTab(tab) {
+  const add = tab === 'add';
+  $('sound-tab-board').setAttribute('aria-selected', !add);
+  $('sound-tab-add').setAttribute('aria-selected', add);
+  $('sound-board-view').hidden = add;
+  $('sound-add-view').hidden = !add;
+  $('sound-error').textContent = '';
+  if (add) {
+    if (soundQuery === null) findSounds(''); // MyInstants' top list
+    if (!phoneLayout.matches) $('sound-search').focus(); // a phone keyboard would cover the results
+  }
+}
+$('sound-tab-board').onclick = () => soundTab('board');
+$('sound-tab-add').onclick = () => soundTab('add');
+$('sound-edit').onclick = () => { soundEditing = !soundEditing; renderBoard(); };
 
 const soundCache = new Map(); // search -> results, for this session
 let soundQuery = null;
@@ -2149,22 +2229,28 @@ function showSounds(results) {
   if (!results.length) return $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'No sounds found.' }));
   $('sound-results').replaceChildren(...results.map((s) => {
     const added = state.board.some((b) => b.url === s.url);
-    const preview = el('button', { type: 'button', className: 'secondary', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+    const preview = el('button', { type: 'button', className: 'sb-preview', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+    preview.dataset.url = s.url;
     preview.setAttribute('aria-label', preview.title);
-    preview.onclick = () => playSound(s.url, s.name);
-    const add = el('button', { type: 'button', textContent: added ? 'Added' : 'Add', disabled: added, title: `Add ${s.name} to the board` });
+    preview.onclick = () => (isPlaying(s.url) ? [...playing].filter((a) => a.url === s.url).forEach(stopSound) : playSound(s.url, s.name));
+    const add = el('button', { type: 'button', className: added ? 'sb-add added' : 'sb-add', textContent: added ? '✓ Added' : '+ Add', disabled: added, title: `Add ${s.name} to the board` });
     add.setAttribute('aria-label', add.title);
     add.onclick = () => { add.disabled = true; send({ t: 'board', do: 'add', ...s }); };
-    return el('li', {}, el('span', { textContent: s.name, title: s.name }), preview, add);
+    return el('li', {}, preview, el('span', { textContent: s.name, title: s.name }), add);
   }));
+  paintPlaying();
 }
 $('sound-btn').onclick = () => {
   $('sound-search').value = '';
   $('sound-volume').value = Math.round(soundVolume * 100);
+  soundEditing = false;
+  soundQuery = null;
+  shownSounds = null;
   renderBoard();
-  $('sound-dialog').showModal();
-  findSounds(''); // MyInstants' top list
+  $('sound-dialog').showModal(); // first: a closed dialog's search box can't take focus
+  soundTab(state.board.length ? 'board' : 'add'); // an empty board: straight to finding some
 };
+$('sound-dialog').addEventListener('close', () => { soundEditing = false; });
 $('sound-volume').oninput = () => {
   soundVolume = $('sound-volume').value / 100;
   localStorage.soundVolume = soundVolume;

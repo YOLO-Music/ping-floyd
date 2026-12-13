@@ -63,6 +63,7 @@ async function tab(port) {
           return m.result?.result?.value;
         };
         await cdp('Runtime.enable');
+        await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
         await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }] });
         return { cdp, run, errors };
       }
@@ -112,10 +113,13 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const roomTitle = await B.run(`return [$('room-name').textContent, document.title]`);
     check('the sidebar header and window title show the room name', roomTitle[0] === 'webtest' && roomTitle[1] === 'webtest · Ping Floyd', JSON.stringify(roomTitle));
     check('both joined the room through the same server', (await A.run(`return !$('app').hidden`)) && (await B.run(`return !$('app').hidden`)));
+    const joinedTabs = await A.run(`return { typing: document.body.classList.contains('typing-open'), tabs: getComputedStyle(document.querySelector('.tabs')).display }`);
+    check('phone: joining leaves the message box unfocused, so the tabs show', !joinedTabs.typing && joinedTabs.tabs !== 'none', JSON.stringify(joinedTabs));
     await A.run(`$('chat-input').value = 'hello from a phone'; $('chat-form').requestSubmit();`);
     await sleep(700);
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
+    await shot(B, 'web-0-computer.png');
 
     // code: Enter inside an open ``` fence doesn't send (a new line, like Discord); closed, it sends; friends see colors and Copy
     const fence = await A.run(`const t = $('chat-input'); const enter = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -134,8 +138,37 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await sleep(700);
     const dotted = await A.run(`const tab = document.querySelector('.tabs [data-tab="chat"]'); const r = { dot: tab.classList.contains('unread'), title: document.title };
       const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1); r.hidden = getComputedStyle(sp).color === 'rgba(0, 0, 0, 0)'; sp.click(); r.shown = sp.classList.contains('shown');
-      tab.click(); r.cleared = !tab.classList.contains('unread') && document.title === 'webtest · Ping Floyd'; return r`);
-    check('phone: a dot on the Chat tab while away, cleared on return; a spoiler hides until tapped', !dot && dotted.dot && dotted.title === '(1) webtest · Ping Floyd' && dotted.hidden && dotted.shown && dotted.cleared, JSON.stringify(dotted));
+      const menuDot = () => getComputedStyle($('menu-btn'), '::after').content !== 'none'; renderDms(); r.menu = menuDot(); // renderDms (any roster change) used to clear it
+      tab.click(); r.cleared = !tab.classList.contains('unread') && !menuDot() && document.title === 'webtest · Ping Floyd'; return r`);
+    check('phone: a dot on the Chat tab and on ☰ while away, cleared on return; a spoiler hides until tapped', !dot && dotted.dot && dotted.menu && dotted.title === '(1) webtest · Ping Floyd' && dotted.hidden && dotted.shown && dotted.cleared, JSON.stringify(dotted));
+    // phones, like Discord's app: ☰ opens a drawer with the rooms rail and the channel list (as on a computer), inside the screen
+    const WAIT = `const wait = (ms) => new Promise((r) => setTimeout(r, ms));`;
+    const ON = `${WAIT} const on = (e) => { const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1; };
+      const isOpen = () => document.body.classList.contains('drawer-open');`;
+    const drawer = await A.run(`${ON} document.querySelector('.tabs [data-tab="people"]').click();
+      const r = { closed: !on($('drawer')) && !on($('rail')), menu: on($('menu-btn')) }; $('menu-btn').click(); await wait(400);
+      r.open = isOpen() && ['rail', 'rail-add', 'drawer', 'room-name', 'channels', 'voice-channel'].filter((id) => !on($(id))).join() || 'all on screen';
+      r.heads = [...document.querySelectorAll('#drawer h2')].filter(on).map((h) => h.firstChild.textContent.trim()).join();
+      r.taps = [...document.querySelectorAll('#drawer .channel, #rail button')].every((b) => b.getBoundingClientRect().height >= 40);
+      r.rail = $('rail').getBoundingClientRect().width; r.right = $('drawer').getBoundingClientRect().right; r.expanded = $('menu-btn').getAttribute('aria-expanded');
+      r.room = $('room-name').textContent; r.label = document.querySelector('#rail-rooms .avatar').textContent; return r`);
+    await shot(A, 'web-2d-drawer-phone.png');
+    const picked = await A.run(`${ON} $('scrim').click(); await wait(400); const r = { scrim: !isOpen() && !on($('drawer')) && !on($('rail')) };
+      $('menu-btn').click(); await wait(400); [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click(); await wait(400);
+      Object.assign(r, { closed: !isOpen() && !on($('drawer')), tab: document.body.dataset.tab, title: $('channel-title').textContent, box: on($('chat-form')) });
+      $('menu-btn').click(); await wait(400); $('channels').querySelector('.channel').click(); await wait(400); r.back = $('channel-title').textContent; return r`);
+    check('phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list like a computer\'s, inside the screen, tap targets ≥ 40 px',
+      drawer.closed && drawer.menu && drawer.open === 'all on screen' && drawer.heads === 'Text channels,Voice channels' && drawer.taps && drawer.rail === 72 && drawer.right <= 390 - 48
+        && drawer.expanded === 'true' && drawer.room === 'webtest' && drawer.label === 'W', JSON.stringify(drawer));
+    check('phone: the scrim closes the drawer; picking a channel there closes it and shows that channel on the Chat tab',
+      picked.scrim && picked.closed && picked.tab === 'chat' && picked.title === '# random' && picked.box && picked.back === '# general', JSON.stringify(picked));
+    // a swipe right from the left edge opens it, a swipe left closes it (real touch events)
+    const swipe = async (x0, x1) => { await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: 400 }] });
+      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + (x1 - x0) * i / 5, y: 400 }] });
+      await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(400); return A.run(`return document.body.classList.contains('drawer-open')`); };
+    await A.run(`$('chat-input').focus()`); // the keyboard is up: the drawer must put it away (typing-open hides the tabs)
+    const swiped = { middle: await swipe(150, 300), edge: await swipe(5, 160), typing: await A.run(`return document.body.classList.contains('typing-open')`), left: await swipe(300, 120) };
+    check('phone: a swipe right from the left edge opens the drawer (not from the middle) and puts the keyboard away, a swipe left closes it', !swiped.middle && swiped.edge && !swiped.typing && !swiped.left, JSON.stringify(swiped));
     // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
     const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
     const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
@@ -148,6 +181,22 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
         toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, pinsBtn: getComputedStyle($('pins-btn')).display, replyBar: $('reply-bar').hidden }`);
     check('a reaction shows as a chip with who reacted; a reply quotes the message and jumps to it', reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false'
       && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.pinsBtn !== 'none', JSON.stringify(reacted));
+    const touch = await A.run(`${LAST} li.querySelector('.tools-toggle').click(); const btn = li.querySelector('.msg-tools [aria-label="Reply"]');
+      li.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'touch' })); const same = li.querySelector('.msg-tools [aria-label="Reply"]') === btn;
+      btn.click(); const r = { same, closed: !li.classList.contains('tools-open'), replying: !$('reply-bar').hidden };
+      $('chat-input').focus(); r.typing = getComputedStyle(document.querySelector('.tabs')).display === 'none' && getComputedStyle($('voice-bar')).display === 'none';
+      $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`);
+    check('phone: a tap on Reply works the first time (a touch doesn\'t rebuild the tools) and closes them; typing hides the tabs and voice bar',
+      touch.same && touch.closed && touch.replying && touch.typing && touch.back, JSON.stringify(touch));
+    // Android: the keyboard shrinks the page (interactive-widget); Back hides it but keeps the focus
+    await A.run(`$('chat-input').focus()`);
+    await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
+    await sleep(300);
+    const kbUp = await A.run(`return document.body.classList.contains('typing-open')`);
+    await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await sleep(300);
+    const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open') }`);
+    check('phone: the keyboard going away (the page grows back) brings back the tabs and voice bar', kbUp && !kbDown.focused && !kbDown.typing, JSON.stringify({ kbUp, kbDown }));
     const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await new Promise((r) => setTimeout(r, 600));
       ${LAST.replace('const li', 'const li2')} ${HOVER('li2')} li2.querySelector('.msg-tools [aria-label="Pin"]').click(); await new Promise((r) => setTimeout(r, 600));
@@ -164,7 +213,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     // Room settings on the phone: ann made the room, so she's its admin; the gear is on the People tab (no header on Chat)
     const setA = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const r = {};
       const tab = (t) => document.querySelector('.tabs [data-tab="' + t + '"]').click();
-      r.chatTab = !$('settings-btn').checkVisibility(); tab('people'); r.peopleTab = $('settings-btn').checkVisibility();
+      r.closed = !$('settings-btn').checkVisibility({ visibilityProperty: true }); $('menu-btn').click(); await wait(400); r.drawer = $('settings-btn').checkVisibility({ visibilityProperty: true });
       $('settings-btn').click(); const box = $('settings-dialog').getBoundingClientRect(); r.fits = box.left >= 0 && box.right <= 390;
       $('set-password').value = 'pw2'; $('set-password2').value = 'pw3'; $('set-password-form').requestSubmit(); r.mismatch = $('settings-status').textContent;
       $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await wait(700);
@@ -173,8 +222,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       r.back = savedRoom('webtest')?.password; $('set-unban').click(); await wait(500); r.unban = $('settings-status').textContent;
       r.voice = $('set-voice-section').hidden === !Array.isArray(state.voiceChannels);
       $('settings-dialog').close(); tab('chat'); return r`);
-    check('phone room settings: gear on the People tab, fits, password changed (confirm field) and saved, unban, replies shown',
-      setA.chatTab && setA.peopleTab && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
+    check('phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
+      setA.closed && setA.drawer && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
     check('a member who is not admin sees no gear', await B.run(`return $('settings-btn').hidden`));
 
     // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
@@ -243,14 +292,17 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('tapping a picture opens it full size with its link, tapping again closes', viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed, JSON.stringify(viewer));
     await shot(A, 'web-2c-gif-in-chat-phone.png');
 
-    const join = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click(); const b = $('voice-channel');
-      return { shown: getComputedStyle(b).display !== 'none', text: getComputedStyle(b, '::after').content, bg: getComputedStyle(b).backgroundColor }`);
+    const join = await A.run(`${ON} document.querySelector('.tabs [data-tab="voice"]').click();
+      return { hint: on($('voice-hint')), title: getComputedStyle(document.querySelector('.chat-head'), '::after').content }`);
     await shot(A, 'web-2a-voice-tab-before-joining.png');
-    check('Voice tab before joining: a green Lounge button says "tap to join"', join.shown && /tap to join/.test(join.text), JSON.stringify(join));
+    join.open = await A.run(`${ON} $('voice-pick').click(); await wait(400); return isOpen() && on($('voice-channel'))`);
+    check('Voice tab before joining: a hint whose button opens the drawer at the voice channels', join.hint && join.title === '"Voice"' && join.open, JSON.stringify(join));
     await A.run(`$('voice-channel').click()`); await B.run(`$('voice-channel').click()`);
     const t0 = Date.now(); let st = '';
     while (Date.now() - t0 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
     check('voice connects', st === 'connected', `${Date.now() - t0} ms`);
+    const inCall = await A.run(`return { tab: document.body.dataset.tab, open: document.body.classList.contains('drawer-open'), hint: $('voice-hint').checkVisibility() }`);
+    check('phone: a voice channel picked in the drawer joins it, closes the drawer and shows the Voice tab', inCall.tab === 'voice' && !inCall.open && !inCall.hint, JSON.stringify(inCall));
     // a profile picture: A picks a (wide, red) picture; it's cropped to 128 px and B sees it in the list and on A's tile
     await A.run(`const c = Object.assign(document.createElement('canvas'), { width: 300, height: 200 }); const g = c.getContext('2d');
       g.fillStyle = '#e33'; g.fillRect(0, 0, 300, 200); const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
@@ -277,11 +329,15 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const card = await B.run(`const li = [...document.querySelectorAll('#messages li')].filter((l) => l.querySelector('p')?.textContent === 'profile check').at(-1);
       const who = li.querySelector('strong'); const r = { pic: li.querySelector('.msg-avatar img')?.src.slice(0, 23), color: getComputedStyle(who).color,
         font: getComputedStyle(who).fontFamily, chatFont: getComputedStyle($('messages')).fontFamily };
+      const tabNow = document.body.dataset.tab; document.querySelector('.tabs [data-tab="people"]').click();
+      const row = [...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann');
+      r.row = !!row && row.querySelector('.member-name').getClientRects().length === 1 && row.getBoundingClientRect().height < 60 && getComputedStyle(row.querySelector('.member-name')).fontFamily === r.font;
+      document.querySelector('.tabs [data-tab="' + tabNow + '"]').click();
       who.click(); r.about = $('person-dialog').open && $('person-about').textContent; r.cardColor = getComputedStyle($('person-name')).color;
       $('person-dialog').close(); return r`);
     check('a profile: picture beside the message, name in its color (teal) and font for others, about me on the card; chat font only for its owner',
       mine.open && mine.colors === 13 && mine.fits && /Georgia/.test(mine.chatFont) && card.pic === 'data:image/jpeg;base64,' && card.color === 'rgb(45, 212, 191)'
-        && /monospace/.test(card.font) && card.about === 'Bass, mostly.' && card.cardColor === 'rgb(45, 212, 191)' && !/Georgia/.test(card.chatFont),
+        && /monospace/.test(card.font) && card.row && card.about === 'Bass, mostly.' && card.cardColor === 'rgb(45, 212, 191)' && !/Georgia/.test(card.chatFont),
       JSON.stringify({ ...mine, ...card }));
     // a newer deploy while in a call: a "tap to reload" button, not a reload (the served page says build "dev")
     const stale = await A.run(`document.querySelector('meta[name="build"]').content = 'old1'; await checkBuild();
@@ -314,51 +370,56 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       const row = [...$('voice-bar').querySelectorAll('.buttons button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.getBoundingClientRect());
       const r = { oneRow: row.every((x) => Math.abs(x.top - row[0].top) < 1), right: Math.max(...row.map((x) => x.right)), label: $('sound-btn').getAttribute('aria-label') };
       $('sound-btn').click(); ${until(`$('sound-results').querySelector('li button')`)}
-      r.open = $('sound-dialog').open; r.top = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
+      r.open = $('sound-dialog').open; r.tab = $('sound-tab-add').getAttribute('aria-selected') + !$('sound-add-view').hidden; r.top = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
       r.empty = $('sound-board').textContent; r.credit = $('sound-dialog').textContent.includes('Sounds from MyInstants');
       $('sound-search').value = 'bruh'; $('sound-search').dispatchEvent(new Event('input'));
       ${until(`$('sound-results').textContent.includes('Bruh 2')`)}
       r.found = [...$('sound-results').querySelectorAll('li span')].map((s) => s.textContent);
-      $('sound-results').querySelector('[aria-label^="Preview BRUH"]').click(); r.preview = [...playing].map((a) => a.src);
-      $('sound-stop').click(); r.stopped = playing.size;
+      $('sound-results').querySelector('[aria-label^="Preview BRUH"]').click(); r.preview = [...playing].map((a) => a.src); r.previewing = $('sound-results').querySelector('[aria-label^="Preview BRUH"]').textContent; r.stopShown = !$('sound-stop').hidden;
+      $('sound-stop').click(); r.stopped = playing.size; r.stopHidden = $('sound-stop').hidden;
       $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').click();
       ${until(`document.querySelector('#sound-board .sound-play')`)}
       r.board = [...document.querySelectorAll('#sound-board .sound-play')].map((b) => b.textContent);
       r.added = $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent;
       r.overflow = $('sound-dialog').scrollWidth > $('sound-dialog').clientWidth;
+      $('sound-tab-board').click(); const tile = document.querySelector('#sound-board .sound-play'); r.boardTab = !$('sound-board-view').hidden && $('sound-add-view').hidden;
+      r.tile = tile.getBoundingClientRect().height >= 48 && getComputedStyle(document.querySelector('#sound-board .sound-remove')).display === 'none';
       return r`);
     await shot(A, 'web-5b-soundboard-phone.png');
-    check('soundboard: a voice-bar button (still one row on a phone) opens it; MyInstants top list, search, preview and Stop',
-      sb.oneRow && sb.right <= 390 && sb.label === 'Soundboard' && sb.open && sb.top.join() === 'VINE-BOOM,AIRHORN,SAD-TROMBONE' && /No sounds yet/.test(sb.empty)
-        && sb.credit && sb.found.join() === 'BRUH,Bruh 2' && sb.preview.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && sb.stopped === 0, JSON.stringify(sb));
-    check('soundboard: Add puts the sound on the board, for everyone', sb.board.join() === 'BRUH' && sb.added === 'Added' && !sb.overflow
+    check('soundboard: a voice-bar button (still one row on a phone) opens it, on Add sounds while the board is empty; MyInstants top list, search, preview (■ while playing) and Stop (only while playing)',
+      sb.oneRow && sb.right <= 390 && sb.label === 'Soundboard' && sb.open && sb.tab === 'truetrue' && sb.top.join() === 'VINE-BOOM,AIRHORN,SAD-TROMBONE' && /No sounds yet/.test(sb.empty)
+        && sb.credit && sb.found.join() === 'BRUH,Bruh 2' && sb.preview.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && sb.stopped === 0 && sb.previewing === '■' && sb.stopShown && sb.stopHidden, JSON.stringify(sb));
+    check('soundboard: Add puts the sound on the board (a tile, no remove button until Edit), for everyone', sb.board.join() === 'BRUH' && sb.added === '✓ Added' && !sb.overflow && sb.boardTab && sb.tile
       && (await B.run(`return state.board.map((s) => s.name).join()`)) === 'BRUH', JSON.stringify(sb));
     await A.run(`document.querySelector('#sound-board .sound-play').click()`);
     await sleep(800);
-    const heard = await B.run(`return { sounds, notice: [...document.querySelectorAll('#messages li.notice')].map((li) => li.textContent).at(-1) }`);
-    check('soundboard: a tap plays it from MyInstants for everyone in the voice channel, with a notice',
-      heard.sounds.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && heard.notice === '🔊 ann played BRUH', JSON.stringify(heard));
-    await B.run(`$('sound-btn').click(); document.querySelector('#sound-board .sound-remove').click(); $('sound-dialog').close()`);
+    const heard = await B.run(`return { sounds, chat: [...document.querySelectorAll('#messages li')].some((li) => /BRUH|played/.test(li.textContent)) }`);
+    check('soundboard: a tap plays it from MyInstants for everyone in the voice channel, and nothing shows in chat',
+      heard.sounds.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && !heard.chat, JSON.stringify(heard));
+    const edit = await B.run(`$('sound-btn').click(); const r = { tab: $('sound-tab-board').getAttribute('aria-selected') }; $('sound-edit').click();
+      const x = document.querySelector('#sound-board .sound-remove'); r.shown = getComputedStyle(x).display !== 'none'; r.label = $('sound-edit').textContent; x.click(); return r`);
     await sleep(700);
     const after = await A.run(`const r = { board: state.board.length, buttons: document.querySelectorAll('#sound-board .sound-play').length,
       add: $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent }; $('sound-dialog').close(); return r`);
-    check('soundboard: anyone can remove a sound (bob removes ann\'s)', after.board === 0 && after.buttons === 0 && after.add === 'Add', JSON.stringify(after));
+    await B.run(`$('sound-dialog').close()`);
+    check('soundboard: anyone can remove a sound with Edit (bob removes ann\'s)', edit.tab === 'true' && edit.shown && edit.label === 'Done' && after.board === 0 && after.buttons === 0 && after.add === '+ Add', JSON.stringify({ edit, after }));
     check('soundboard: MyInstants was asked once per search', instantsCalls.join() === '/en/index/us/,/en/search/?name=bruh', instantsCalls.join());
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
     const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
-      const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return getComputedStyle(e).display !== 'none' && r.height > 0 && r.bottom <= innerHeight + 1; };
-      return Object.fromEntries(['.tabs', '#channels', '#messages', '#chat-form', '#voice-channel', '#call-grid', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)]));`;
+      const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.height > 0 && r.right > 0 && r.top >= 0 && r.bottom <= innerHeight + 1; };
+      return { title: getComputedStyle(document.querySelector('.chat-head'), '::after').content,
+        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#notify-btn', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
     const chat = await A.run(TAB('chat'));
     await shot(A, 'web-2-chat-tab.png');
-    check('Chat tab: channels, messages, message box and call controls; no voice list', chat['.tabs'] && chat['#channels'] && chat['#messages'] && chat['#chat-form'] && chat['#voice-bar'] && !chat['#call-grid'] && !chat['.members'], JSON.stringify(chat));
+    check('Chat tab: ☰ and the channel on top, messages, message box and call controls; no channel list (in the drawer), no call', chat['.tabs'] && chat['#menu-btn'] && chat['#channel-title'] && chat['#notify-btn'] && !chat['#channels'] && chat['#messages'] && chat['#chat-form'] && chat['#voice-bar'] && !chat['#call-grid'] && !chat['.members'], JSON.stringify(chat));
     const voice = await A.run(TAB('voice'));
     await shot(A, 'web-3-voice-tab.png');
-    check('Voice tab: Lounge, the grid of who is in voice, controls and Mixer; no chat', voice['#voice-channel'] && voice['#call-grid'] && voice['#voice-bar'] && voice['#mixer-btn'] && !voice['#messages'] && !voice['#chat-form'], JSON.stringify(voice));
+    check('Voice tab: ☰ and "Voice" on top, the grid of who is in voice, controls and Mixer; no chat', voice['#menu-btn'] && voice.title === '"Voice"' && !voice['#channel-title'] && !voice['#notify-btn'] && voice['#call-grid'] && voice['#voice-bar'] && voice['#mixer-btn'] && !voice['#messages'] && !voice['#chat-form'], JSON.stringify(voice));
     const people = await A.run(TAB('people'));
     await shot(A, 'web-4-people-tab.png');
-    check('People tab: the member list', people['.members'] && !people['#messages'] && !people['#call-grid'], JSON.stringify(people));
+    check('People tab: ☰ and "People" on top, the member list', people['#menu-btn'] && people.title === '"People"' && people['.members'] && !people['#messages'] && !people['#call-grid'], JSON.stringify(people));
     // the grid: a tile per person (an initial, no sliders); tap someone for their volume, only for you
     const grid = await A.run(`const tiles = [...$('call-grid').children]; const tileOf = (n) => voiceTiles.get(state.members.find((m) => m.name === n).id).tile;
       const bob = tileOf('bob'); const me = tileOf('ann');
@@ -448,12 +509,13 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       $('chat-input').value = 'psst https://example.com/dm'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 700));
       return { title: $('channel-title').textContent, texts: [...$('messages').children].map((li) => li.textContent), gif: $('gif-btn').hidden }`);
     check('DM: Message on a person opens @ann, says DMs aren\'t saved, shows the sent copy', dmSent.title === '@ann' && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
-    const dmGot = await A.run(`const r = { tabDot: chatTab.classList.contains('unread'), pill: document.querySelector('#dms .dm.unread')?.textContent };
-      chatTab.click(); document.querySelector('#dms .dm').click(); const b = document.querySelector('#dms .dm').getBoundingClientRect();
-      return Object.assign(r, { title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,
+    const dmGot = await A.run(`${ON} const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread')?.textContent };
+      $('menu-btn').click(); await wait(400); const b = document.querySelector('#dms .dm').getBoundingClientRect(); r.inDrawer = on(document.querySelector('#dms .dm'));
+      document.querySelector('#dms .dm').click(); await wait(400);
+      return Object.assign(r, { closed: !isOpen(), tab: document.body.dataset.tab, title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,
         read: !chatTab.classList.contains('unread') && !document.querySelector('#dms .unread'), onScreen: b.right <= 390 && b.bottom <= innerHeight })`);
     await shot(A, 'web-9-dm-phone.png');
-    check('DM: the phone gets a dot on the Chat tab and on @bob; opening it shows the message and clears them', dmGot.tabDot && dmGot.pill === '@bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
+    check('DM: the phone gets a dot on the Chat tab, ☰ and @bob (in the drawer); opening it closes the drawer, shows the message and clears them', dmGot.tabDot && dmGot.menuDot && dmGot.inDrawer && dmGot.closed && dmGot.tab === 'chat' && dmGot.pill === '@bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
     // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
     await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
     await sleep(700);
@@ -465,9 +527,11 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     // voice channels (bob is still in Lounge; ann made the room, so she's its admin): each is a "tap to join" button on
     // the phone's Voice tab; a different channel doesn't connect, the same one does
     await A.run(`admin('newvoice', { name: 'Jam' })`); await sleep(500);
-    const tabs = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click();
-      return [...document.querySelectorAll('#voice-channels .voice-channel')].map((b) => [b.textContent, getComputedStyle(b, '::after').content, b.getBoundingClientRect().height > 0])`);
-    check('phone Voice tab: each voice channel is a "tap to join" button', tabs.length === 2 && tabs.every(([, after, shown]) => /tap to join/.test(after) && shown) && tabs[1][0] === '🔊 Jam', JSON.stringify(tabs));
+    const tabs = await A.run(`${ON} $('menu-btn').click(); await wait(400);
+      return { list: [...document.querySelectorAll('#voice-channels .voice-channel')].map((b) => [b.textContent, on(b) && b.getBoundingClientRect().height >= 40]),
+        who: [...document.querySelectorAll('#voice-channels .voice-members li')].filter(on).map((li) => li.textContent).join() }`);
+    await shot(A, 'web-9b-drawer-voice-channels.png');
+    check('phone drawer: each voice channel listed (like a computer\'s sidebar), with who is in it', tabs.list.length === 2 && tabs.list.every(([, shown]) => shown) && tabs.list[1][0] === '🔊 Jam' && tabs.who === 'Bbobby', JSON.stringify(tabs));
     await A.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '🔊 Jam').click()`); await sleep(2000);
     const apart = { ann: await A.run(`return rtc.peers.size`), bob: await B.run(`return rtc.peers.size`), lounge: await A.run(`return $('voice-channels').textContent`) };
     check('different voice channels don\'t connect; the list shows who is in Lounge', apart.ann === 0 && apart.bob === 0 && /Lounge.*bob.*Jam/s.test(apart.lounge), JSON.stringify(apart));
@@ -481,7 +545,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     // room switcher: B (a computer, still in voice) has a rail of its rooms; "+" joins another without the join screen.
     // Switching reloads the page, so the clicks run in a setTimeout (the evaluate returns first).
     const where = (t) => t.run(`return { joined: !$('app').hidden, room: state.address, voice: state.inVoice, rail: getComputedStyle($('rail')).display !== 'none',
-      rooms: [...document.querySelectorAll('#rail-rooms button')].map((b) => b.getAttribute('aria-label') + (b.getAttribute('aria-current') === 'true' ? '*' : '')).join() }`);
+      rooms: [...document.querySelectorAll('#rail-rooms button')].map((b) => b.getAttribute('aria-label') + (b.getAttribute('aria-current') === 'true' ? '*' : '')).join(),
+      labels: [...document.querySelectorAll('#rail-rooms .avatar')].map((a) => a.textContent).join() }`);
     const railB = await where(B);
     const asked = await B.run(`$('rail-add').click();
       $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); const q = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return { q, room: state.address, open: $('room-dialog').open, enterJoins: $('room-form').querySelector('button:not([type="button"])')?.value === 'join' }`);
@@ -489,7 +554,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       JSON.stringify({ railB, asked }));
     await B.run(`setTimeout(() => { $('room-form').requestSubmit(); $('confirm-yes').click(); })`); await sleep(3000);
     const movedB = await where(B);
-    check('Join another room: lands joined in it, out of the call, both rooms in the rail', movedB.joined && movedB.room === 'webtest2' && !movedB.voice && movedB.rooms === 'webtest,webtest2*', JSON.stringify(movedB));
+    check('Join another room: lands joined in it, out of the call, both rooms in the rail (labelled W and W2)', movedB.joined && movedB.room === 'webtest2' && !movedB.voice && movedB.rooms === 'webtest,webtest2*' && movedB.labels === 'W,W2', JSON.stringify(movedB));
     const left = await A.run(`return { last: $('messages').lastChild.textContent, disabled: $('chat-input').disabled }`);
     check('DM: when bobby leaves (for another room), the conversation says so and its message box is off', left.last === 'bobby left.' && left.disabled, JSON.stringify(left));
     await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`); await sleep(3000);
@@ -499,13 +564,11 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`); await sleep(3000);
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
     check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
-    // phones: no rail, but the same rooms as a row on the People tab
-    const rowA = await A.run(`const hiddenOnChat = getComputedStyle($('rail')).display === 'none'; document.querySelector('.tabs [data-tab="people"]').click();
-      const b = document.querySelector('#rail-rooms [aria-current="true"]'), r = $('rail').getBoundingClientRect();
-      return { hiddenOnChat, current: b?.getAttribute('aria-label'), name: !!b && getComputedStyle(b.querySelector('.rail-name')).display !== 'none',
-        onScreen: r.height > 0 && r.bottom <= innerHeight, add: getComputedStyle($('rail-add')).display !== 'none', overflow: document.documentElement.scrollWidth }`);
-    await shot(A, 'web-9-rooms-phone.png');
-    check('phone: your rooms (named) and "+" on the People tab only', rowA.hiddenOnChat && rowA.current === 'webtest' && rowA.name && rowA.onScreen && rowA.add && rowA.overflow <= 390, JSON.stringify(rowA));
+    // phones: the same rail, in the drawer
+    const rowA = await A.run(`${ON} const hiddenClosed = !on($('rail')); $('menu-btn').click(); await wait(400);
+      const b = document.querySelector('#rail-rooms [aria-current="true"]');
+      return { hiddenClosed, current: b?.getAttribute('aria-label'), onScreen: on($('rail')) && !!b && on(b), add: on($('rail-add')), overflow: document.documentElement.scrollWidth }`);
+    check('phone: your rooms and "+" in the drawer\'s rail', rowA.hiddenClosed && rowA.current === 'webtest' && rowA.onScreen && rowA.add && rowA.overflow <= 390, JSON.stringify(rowA));
     await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`); await sleep(3000);
     const movedA = await where(A);
     check('phone: Join another room lands joined in it', movedA.joined && movedA.room === 'webtest2' && movedA.rooms === 'webtest,webtest2*', JSON.stringify(movedA));

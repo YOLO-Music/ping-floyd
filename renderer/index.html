@@ -5,7 +5,7 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
   <title>Ping Floyd</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1e1f22">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-192.png">
@@ -26,6 +26,7 @@
     <symbol id="i-video-off" viewBox="0 0 24 24"><path d="M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m2 2 20 20"/></symbol>
     <symbol id="i-volume-2" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol>
     <symbol id="i-volume-x" viewBox="0 0 24 24"><path d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z"/><path d="m16.5 14.5 5-5"/><path d="m16.5 9.5 5 5"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
     <symbol id="i-bell-ring" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></symbol>
@@ -71,6 +72,7 @@
       <button id="rail-add" type="button" class="rail-add" title="Join another room" aria-label="Join another room" aria-haspopup="dialog">+</button>
     </nav>
     <nav class="sidebar" aria-label="Channels">
+      <div id="drawer" class="drawer"><!-- phones: a side drawer with the rail (☰ in .chat-head); computers: display: contents -->
       <header class="server-name"><span id="room-name" class="room-name">Ping Floyd</span>
         <button id="settings-btn" type="button" class="link settings-btn" title="Room settings" aria-label="Room settings" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
       </header>
@@ -86,6 +88,7 @@
       <h2 class="with-action">Voice channels <button id="add-voice" type="button" class="link" title="New voice channel" aria-label="New voice channel" hidden>+</button></h2>
       <ul id="voice-channels" class="channel-list"></ul>
       <ul id="voice-members" class="voice-members"></ul>
+      </div>
 
       <div class="me-panel">
         <div id="voice-bar" class="voice-bar" hidden>
@@ -118,7 +121,12 @@
         <div id="stage" class="stage" hidden></div>
         <div id="call-grid" class="call-grid" hidden></div>
       </div>
+      <div id="voice-hint" class="voice-hint">
+        <p>You're not in a voice channel.</p>
+        <button id="voice-pick" type="button">Pick a voice channel</button>
+      </div>
       <div class="chat-head">
+        <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
         <header id="channel-title" class="channel-title"></header>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages">📌</button>
         <button id="notify-btn" type="button" class="head-btn" aria-pressed="false"></button>
@@ -143,6 +151,7 @@
       <ul id="members"></ul>
     </aside>
 
+    <div id="scrim" class="scrim"></div>
     <nav class="tabs" aria-label="Sections">
       <button data-tab="chat" aria-current="true">💬<span>Chat</span></button>
       <button data-tab="voice" aria-current="false">🔊<span>Voice</span></button>
@@ -361,20 +370,33 @@
 
   <dialog id="sound-dialog" class="card sound-dialog" aria-labelledby="sound-title">
     <form method="dialog">
-      <h2 id="sound-title">Soundboard</h2>
-      <p class="hint">Tap a sound: everyone in your voice channel hears it. Anyone in the room can add or remove sounds.</p>
-      <div id="sound-board" class="sound-grid"></div>
-      <div class="sound-controls">
-        <label class="sound-volume">Volume <input id="sound-volume" type="range" min="0" max="100" step="5"></label>
-        <button id="sound-stop" type="button" class="secondary">Stop sounds</button>
+      <header class="sb-head">
+        <div>
+          <h2 id="sound-title">Soundboard</h2>
+          <p class="sb-sub">Everyone in your voice channel hears what you tap.</p>
+        </div>
+        <button value="cancel" class="sb-close" title="Close" aria-label="Close soundboard">×</button>
+      </header>
+      <div class="sb-tabs" role="tablist" aria-label="Soundboard">
+        <button id="sound-tab-board" type="button" role="tab" aria-selected="true" aria-controls="sound-board-view">Board</button>
+        <button id="sound-tab-add" type="button" role="tab" aria-selected="false" aria-controls="sound-add-view">Add sounds</button>
       </div>
-      <input id="sound-search" type="search" maxlength="50" placeholder="Search MyInstants to add sounds" aria-label="Search MyInstants" autocomplete="off" enterkeyhint="search">
-      <p id="sound-error" class="error" role="alert"></p>
-      <ul id="sound-results" class="sound-results" aria-label="Sounds found"></ul>
-      <div class="dialog-buttons">
-        <span class="powered">Sounds from MyInstants</span>
-        <button value="cancel" class="secondary">Close</button>
-      </div>
+      <section id="sound-board-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-board">
+        <div id="sound-board" class="sound-grid"></div>
+        <footer class="sb-foot">
+          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg>
+            <input id="sound-volume" type="range" min="0" max="100" step="5" aria-label="Soundboard volume"></label>
+          <button id="sound-stop" type="button" class="sb-pill stop" hidden>Stop</button>
+          <button id="sound-edit" type="button" class="sb-pill" aria-pressed="false">Edit</button>
+        </footer>
+      </section>
+      <section id="sound-add-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-add" hidden>
+        <div class="sb-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="sound-search" type="search" maxlength="50" placeholder="Search MyInstants" aria-label="Search MyInstants" autocomplete="off" enterkeyhint="search"></div>
+        <ul id="sound-results" class="sound-results" aria-label="Sounds found"></ul>
+        <p class="powered">Sounds from MyInstants · ▶ previews play only for you</p>
+      </section>
+      <p id="sound-error" class="error sb-error" role="alert"></p>
     </form>
   </dialog>
 
