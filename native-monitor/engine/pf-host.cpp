@@ -17,9 +17,11 @@
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
 //   in?, length?}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
-//   mute?, solo?, stereo?}; jam.arm {file: .wav | .flac, dry?: file} (file null: disarm); jam.record {on}; jam.state.
-//   Each answers the state; events "jam" (4x a second) and "take.done" {file, start, offset, length, latencySamples,
-//   dropped, underruns, dry?: {...}}: the take as a clip, placed by the round trip (and the plug-ins', for the processed take).
+//   mute?, solo?, stereo?}; jam.arm {file: .wav | .flac, dry?: file} (file null: disarm); jam.record {on}; jam.tempo {bpm?:
+//   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo); events
+//   "jam" (4x a second) and "take.done" {file, start, offset, length, latencySamples, dropped, underruns, passes: [{in, start,
+//   length}], dry?: {...}}: the take as clips, placed by the round trip (and the plug-ins', for the processed take); one pass
+//   per loop pass (the top-level clip is the last full one). The metronome's click is on the monitor outputs only.
 // pf-host --scan [--skip <file>]...: lists the VST3 effects in the standard folders as JSON lines on stdout
 //   ({"scanning": file}, then {"plugin": {...}} per effect, then {"done": true}) and quits. main.js runs it as its own
 //   process with a timeout, so a plug-in that crashes or hangs while scanned never takes down the engine or the call.
@@ -127,7 +129,17 @@ public:
     static constexpr int MAX_TRACKS = 16, RING = 1 << 16, CHUNK = 1024; // RING: ~1.4 s read ahead
     using Tracks = std::vector<std::unique_ptr<JamTrack>>;
 
-    explicit Jam (CriticalSection& l) : Thread ("pf-jam"), audioLock (l) { startThread (Thread::Priority::high); writerThread.startThread(); }
+    explicit Jam (CriticalSection& l) : Thread ("pf-jam"), audioLock (l)
+    {
+        for (int i = 0; i < CLICK; ++i) // the click: a decaying sine (1 ms), higher and louder on beat 1
+        {
+            const double e = std::exp (-i / 48.0), w = MathConstants<double>::twoPi * i / 48000.0;
+            accent[i] = (float) (e * std::cos (2000 * w));
+            tick[i] = (float) (0.6 * e * std::cos (1000 * w));
+        }
+        startThread (Thread::Priority::high);
+        writerThread.startThread();
+    }
     ~Jam() override { stopThread (2000); }
 
     // ----- message thread. Lock order: the stream lock (held by the streaming thread while it reads a chunk), then the
@@ -143,12 +155,7 @@ public:
     }
     void seek (int64 pos) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); resetAt (pos); }
     void setLoop (int64 start, int64 end) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); loopStart = start; loopEnd = end; resetAt (playhead); }
-    void play()
-    {
-        if (playing) return;
-        prefill();
-        playing = true;
-    }
+    void play() { if (playing) return; cue(); playing = true; }
     String arm (const File& file, const File& dry, int dryChannels)
     {
         if (recording) return "recording";
@@ -176,11 +183,11 @@ public:
     String record (int latency, int dryLatency)
     {
         if (take == nullptr) return "arm a take first";
-        if (loopEnd > loopStart) return "turn the loop off to record";
         if (recording) return {};
-        if (! playing) prefill();
-        const ScopedLock a (audioLock); // the first recorded block is the first played one (or the next one, punching in)
-        recStart = playhead; recorded = 0; dropped = 0; underrunsAtStart = underruns;
+        if (! playing) cue();
+        const ScopedLock a (audioLock);
+        // the first recorded sample is the one played at the record point: after the count-in, else the next block
+        recStart = countLeft > 0 ? countTo : playhead.load(); recorded = 0; dropped = 0; underrunsAtStart = underruns;
         takeLatency = latency; dryTakeLatency = dryLatency;
         playing = recording = true;
         return {};
@@ -193,11 +200,23 @@ public:
         take = nullptr; dryTake = nullptr; // flush what's left and close the files
         const auto clip = [this] (const File& f, int64 latency)
         {
-            // input sample k was played to at the playhead recStart + k, so it belongs `latency` earlier on the timeline;
-            // anything before the timeline's start is skipped with the clip's offset
-            const int64 start = recStart - latency, offset = jmax<int64> (0, -start);
-            return object ({ { "file", f.getFullPathName() }, { "start", start + offset }, { "offset", offset },
-                             { "length", recorded - offset }, { "latencySamples", latency } });
+            // file sample k was recorded with the playhead at q(k) (recStart + k, wrapping at the loop's end) and answers
+            // what was played `latency` samples earlier, q(k - latency): so each pass starts `latency` after its wrap in
+            // the file. The first pass skips what lies before the timeline (or the loop, recording inside it).
+            const bool looped = loopEnd > loopStart && recStart < loopEnd;
+            const int64 len = loopEnd - loopStart, start = recStart - latency;
+            const int64 in = jmax<int64> (0, (looped && recStart >= loopStart ? loopStart : 0) - start);
+            Array<var> passes;
+            const auto pass = [&] (int64 from, int64 at, int64 to) { if (to > from) passes.add (object ({ { "in", from }, { "start", at }, { "length", to - from } })); };
+            int64 b = looped ? loopEnd - recStart + latency : recorded; // the first wrap, in the file
+            pass (in, start + in, jmin (b, recorded));
+            for (; b < recorded; b += len) pass (b, loopStart, jmin (b + len, recorded));
+            if (passes.size() > 1 && (int64) passes.getLast()["length"] < 12000) passes.removeLast(); // a last pass under 0.25 s
+            var top; // the last full pass (old callers read one clip)
+            for (auto& p : passes) if (! looped || (int64) p["length"] == len) top = p;
+            if (top.isVoid()) top = passes.isEmpty() ? object ({ { "in", in }, { "start", start + in }, { "length", 0 } }) : passes.getLast();
+            return object ({ { "file", f.getFullPathName() }, { "start", top["start"] }, { "offset", top["in"] },
+                             { "length", top["length"] }, { "latencySamples", latency }, { "passes", passes } });
         };
         auto v = clip (takeFile, takeLatency);
         auto* o = v.getDynamicObject();
@@ -208,7 +227,13 @@ public:
         takeFile = dryFile = File();
         return v;
     }
-    var stop() { auto v = punchOut(); playing = false; return v; }
+    var stop()
+    {
+        auto v = punchOut();
+        playing = false;
+        if (countLeft > 0) seek (countTo); // stopped during the count-in: back at the record point
+        return v;
+    }
 
     bool loaded() const { return ! tracks.empty() || playing; }
     bool isRecording() const { return recording; }
@@ -218,15 +243,24 @@ public:
     var info()
     {
         return object ({ { "pos", playhead.load() }, { "playing", playing.load() }, { "recording", recording.load() }, { "armed", isArmed() },
-                         { "tracks", numTracks() }, { "underruns", underruns.load() },
-                         { "loop", loopEnd > loopStart ? object ({ { "start", loopStart }, { "end", loopEnd } }) : var() } });
+                         { "tracks", numTracks() }, { "underruns", underruns.load() }, { "counting", countLeft > 0 },
+                         { "loop", loopEnd > loopStart ? object ({ { "start", loopStart }, { "end", loopEnd } }) : var() },
+                         { "tempo", object ({ { "bpm", bpm.load() }, { "beats", beats.load() }, { "click", click.load() },
+                                              { "level", level.load() }, { "countIn", countIn.load() } }) } });
     }
 
+    // The metronome: a beat grid from timeline sample 0, clicked on the monitor outputs only (App checks the ranges).
+    std::atomic<double> bpm { 120 };
+    std::atomic<int> beats { 4 }, countIn { 0 }; // countIn: bars before the record (or play) point, from a stop
+    std::atomic<bool> click { false };
+    std::atomic<float> level { 0.5f };
+
     // ----- audio thread, under the engine's lock
-    // The timeline's next n samples, mixed and added into out (the track bus).
-    void play (AudioBuffer<float>& out, int n)
+    // The timeline's next n samples, mixed and added into out (the track bus), and the metronome into click.
+    void play (AudioBuffer<float>& out, float* clickOut, int n)
     {
         if (! playing) return;
+        metronome (clickOut, n);
         if (! tracks.empty())
         {
             int s1, n1, s2, n2;
@@ -266,24 +300,55 @@ public:
         }
         const int64 p = playhead + n;
         playhead = loopEnd > loopStart && playhead < loopEnd && p >= loopEnd ? loopStart + (p - loopEnd) : p;
+        countLeft = jmax<int64> (0, countLeft - n);
+    }
+    // Each sample's click from its timeline position (not a running count: exact across seeks and loop wraps). During a
+    // count-in it clicks even with the click off.
+    void metronome (float* c, int n)
+    {
+        const bool on = click;
+        const int last = on ? n : (int) jmin<int64> (n, countLeft);
+        const double spb = 2880000.0 / bpm; // samples per beat
+        const int bar = beats;
+        const float lv = level;
+        const bool wraps = loopEnd > loopStart && playhead < loopEnd;
+        const auto beat = [spb] (int64 k) { return (int64) std::llround ((double) k * spb); };
+        for (int i = 0; i < last; ++i)
+        {
+            int64 q = playhead + i;
+            if (wraps && q >= loopEnd) q = loopStart + (q - loopEnd);
+            auto k = (int64) std::floor ((double) q / spb);
+            if (beat (k) > q) --k; else if (beat (k + 1) <= q) ++k;
+            const int64 age = q - beat (k);
+            if (age < CLICK) c[i] += lv * (((k % bar) + bar) % bar == 0 ? accent : tick)[age];
+        }
     }
     // The take: the processed stereo (post) and the dry input, while recording.
     void capture (const AudioBuffer<float>& post, const AudioBuffer<float>& dry, int n)
     {
         if (! recording) return;
-        if (! take->write (post.getArrayOfReadPointers(), n)) dropped += n;
-        if (dryTake != nullptr && ! dryTake->write (dry.getArrayOfReadPointers(), n)) dropped += n;
-        recorded += n;
+        const int skip = (int) jmin<int64> (n, countLeft); // still counting in: from the record point on
+        if (skip == n) return;
+        const float* p[] = { post.getReadPointer (0, skip), post.getReadPointer (1, skip) };
+        const float* d[] = { dry.getReadPointer (0, skip), dry.getReadPointer (1, skip) };
+        if (! take->write (p, n - skip)) dropped += n - skip;
+        if (dryTake != nullptr && ! dryTake->write (d, n - skip)) dropped += n - skip;
+        recorded += n - skip;
     }
 
 private:
-    void resetAt (int64 pos) { fifo.reset(); fill = playhead = pos; owed = 0; } // under both locks
+    void resetAt (int64 pos) { fifo.reset(); fill = playhead = pos; owed = 0; countLeft = 0; } // under both locks
 
-    // From the playhead, with the read-ahead filled (up to 2 s): playing earlier would start with a gap
-    void prefill()
+    // From a stop: the count-in's bars before the playhead (the timeline is silent before 0), with the read-ahead filled
+    // (up to 2 s): playing earlier would start with a gap
+    void cue()
     {
-        seek (playhead);
+        const int64 at = playhead;
+        int64 pre = countIn > 0 ? std::llround (countIn * beats * 2880000.0 / bpm) : 0;
+        if (loopEnd > loopStart && at >= loopEnd) pre = jmin (pre, at - loopEnd); // past the loop: a count-in never wraps
+        seek (at - pre);
         for (int i = 0; i < 400 && ! tracks.empty() && fifo.getNumReady() < RING / 4; ++i) Thread::sleep (5);
+        countLeft = pre; countTo = at;
     }
 
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer (const File& f, int channels)
@@ -355,7 +420,10 @@ private:
     AbstractFifo fifo { RING };
     AudioBuffer<float> ring { 2 * MAX_TRACKS, RING };
     int64 fill = 0, owed = 0, loopStart = 0, loopEnd = 0;
-    std::atomic<int64> playhead { 0 };
+    std::atomic<int64> playhead { 0 }, countLeft { 0 }; // countLeft: samples of count-in still to play
+    int64 countTo = 0; // where the count-in ends (the record point)
+    static constexpr int CLICK = 240; // 5 ms
+    float accent[CLICK], tick[CLICK];
     std::atomic<bool> playing { false }, recording { false };
     std::atomic<int> underruns { 0 }, dropped { 0 };
     int underrunsAtStart = 0;
@@ -414,6 +482,7 @@ public:
         work.setSize (jmax (2, work.getNumChannels()), b);
         trackBuf.setSize (2, b);
         dryBuf.setSize (2, b);
+        clickBuf.setSize (1, b);
         for (auto* s : chain) prepareSlot (*s);
         transport.prepareToPlay (b, r);
         trackRing.clear();
@@ -440,7 +509,7 @@ public:
         const ScopedNoDenormals noDenormals; // the driver's thread may not flush them: a decaying tail would spike the CPU
         const auto t0 = Time::getHighResolutionTicks();
         const ScopedTryLock sl (lock);
-        if (! sl.isLocked() || n > work.getNumSamples() || n > trackBuf.getNumSamples() || n > dryBuf.getNumSamples()) // a chain swap, or a block bigger than prepared: never allocate here
+        if (! sl.isLocked() || n > work.getNumSamples() || n > trackBuf.getNumSamples() || n > dryBuf.getNumSamples() || n > clickBuf.getNumSamples()) // a chain swap, or a block bigger than prepared: never allocate here
         {
             for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr) FloatVectorOperations::clear (outs[c], n);
             return;
@@ -479,11 +548,12 @@ public:
         // The backing track, after the rack, at its own volume (transport.setGain); resampled to the device rate.
         AudioSourceChannelInfo info (&trackBuf, 0, n);
         transport.getNextAudioBlock (info);
-        jam.play (trackBuf, n); // the jam timeline on the track bus: monitored, and delayed for the call, like the track
+        clickBuf.clear (0, n);
+        jam.play (trackBuf, clickBuf.getWritePointer (0), n); // the jam timeline on the track bus: monitored, and delayed for the call, like the track
         finite (trackBuf);
 
-        // Hearing yourself: the guitar and the track on the chosen output pair, each ramped to its new gain over one
-        // block (no clicks). Every other output is silent.
+        // Hearing yourself: the guitar and the track (and the metronome, only here: never the call or a take) on the
+        // chosen output pair, each ramped to its new gain over one block (no clicks). Every other output is silent.
         const float g0 = gain, g1 = guitarTarget, h0 = tgain, h1 = trackTarget;
         for (int c = 0; c < numOut; ++c)
         {
@@ -492,10 +562,11 @@ public:
             if (side != 0 && side != 1) { FloatVectorOperations::clear (outs[c], n); continue; }
             const auto* g = buf.getReadPointer (side);
             const auto* t = trackBuf.getReadPointer (side);
+            const auto* k = clickBuf.getReadPointer (0);
             for (int i = 0; i < n; ++i)
             {
                 const float f = (float) i / (float) n;
-                outs[c][i] = jlimit (-1.0f, 1.0f, g[i] * (g0 + (g1 - g0) * f) + t[i] * (h0 + (h1 - h0) * f));
+                outs[c][i] = jlimit (-1.0f, 1.0f, g[i] * (g0 + (g1 - g0) * f) + (t[i] + k[i]) * (h0 + (h1 - h0) * f));
             }
             if (c < (int) outPeaks.size()) outPeaks[(size_t) c] = jmax (outPeaks[(size_t) c].load(), FloatVectorOperations::findMaximum (outs[c], n), -FloatVectorOperations::findMinimum (outs[c], n));
         }
@@ -636,7 +707,7 @@ private:
     int tw = 0;
     std::atomic<int> deviceLatency { 0 }, trackDelayNow { 0 };
     std::thread clock;
-    AudioBuffer<float> work { 2, 64 }, trackBuf { 2, 64 }, dryBuf { 2, 64 };
+    AudioBuffer<float> work { 2, 64 }, trackBuf { 2, 64 }, dryBuf { 2, 64 }, clickBuf { 1, 64 };
     MidiBuffer midi;
     double rate = 48000;
     int block = 0;
@@ -949,6 +1020,25 @@ private:
         auto& j = engine->jam;
         const auto pos = [&] (const var& v, int64 fallback) { return v.isVoid() ? fallback : (int64) v; };
         if (cmd == "state") return {};
+        if (cmd == "tempo") // any of {bpm, beats, click, level, countIn}; all checked before any is set
+        {
+            const struct { const char* key; double lo, hi; bool whole; } ranges[] = { { "bpm", 20, 300, false }, { "beats", 1, 12, true },
+                                                                                       { "level", 0, 1, false }, { "countIn", 0, 2, true } };
+            for (auto& r : ranges)
+            {
+                const auto& v = msg[r.key];
+                const double x = v;
+                if (msg.hasProperty (r.key) && (! (v.isInt() || v.isInt64() || v.isDouble()) || x < r.lo || x > r.hi || (r.whole && x != std::floor (x))))
+                    return String (r.key) + " must be " + (r.whole ? "a whole number " : "a number ") + String (r.lo) + "-" + String (r.hi);
+            }
+            if (msg.hasProperty ("click") && ! msg["click"].isBool()) return "click must be true or false";
+            if (msg.hasProperty ("bpm")) j.bpm = (double) msg["bpm"];
+            if (msg.hasProperty ("beats")) j.beats = (int) msg["beats"];
+            if (msg.hasProperty ("level")) j.level = (float) msg["level"];
+            if (msg.hasProperty ("countIn")) j.countIn = (int) msg["countIn"];
+            if (msg.hasProperty ("click")) j.click = (bool) msg["click"];
+            return {};
+        }
         if (cmd == "play") { j.play(); return {}; }
         if (cmd == "stop") { takeDone (j.stop()); return {}; }
         if (cmd == "mix")
