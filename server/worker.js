@@ -56,33 +56,16 @@ export default {
     // restarts every room and drops calls. A number, no names.
     // shortcut: open to anyone and asks each known room; put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
+    // App updates (electron-updater's generic provider, "publish" in the app's package.json): /update/<file> goes to that
+    // file of the public repo's latest release; GitHub redirects on to the asset, or 404s a file the release lacks.
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
-    if (file) return update(file, env);
+    if (file) return Response.redirect(`https://github.com/${REPO}/releases/latest/download/${file}`, 302);
     const room = pathname.match(/^\/room\/([a-z0-9-]{1,40})$/)?.[1];
     if (!room) return new Response('Ping Floyd room server. Rooms are at /room/<name>.', { status: 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
   },
 };
-
-// App updates (electron-updater's generic provider, see "publish" in the app's package.json): /update/<file> redirects
-// to that file of the private repo's latest release. Only latest-release files are reachable; the token never leaves here.
-// shortcut: two GitHub API calls per request (no cache), fine for a few friends; cache the release JSON if it grows.
-async function update(file, env) {
-  if (!env.GITHUB_TOKEN) return new Response('Updates are not set up on this server.', { status: 404 });
-  const gh = (url, accept) => fetch(url, {
-    headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: accept, 'User-Agent': 'ping-floyd-room-server' },
-    redirect: 'manual',
-  });
-  const release = await gh(`https://api.github.com/repos/${REPO}/releases/latest`, 'application/vnd.github+json');
-  if (!release.ok) return new Response(`GitHub said ${release.status}.`, { status: 502 });
-  const asset = (await release.json()).assets.find((a) => a.name === file);
-  if (!asset) return new Response(`${file} is not in the latest release.`, { status: 404 });
-  const download = await gh(asset.url, 'application/octet-stream'); // a redirect to a short-lived signed link
-  const location = download.headers.get('Location');
-  if (!location) return new Response(`GitHub said ${download.status}.`, { status: 502 });
-  return Response.redirect(location, 302);
-}
 
 const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))]
   .map((b) => b.toString(16).padStart(2, '0')).join('');
