@@ -236,7 +236,8 @@ function appendMessage(m) {
   li.append(who, time);
   const fileId = m.text.match(FILE_TAG)?.[1];
   if (fileId) { text.textContent = m.text.replace(FILE_TAG, ''); text.append(fileButton(m, fileId)); }
-  const images = imagesIn(m.text);
+  const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
+  const images = [...sent, ...imagesIn(m.text)].slice(0, MAX_PICS);
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const onlyLinks = images.length && !m.text.replace(/https:\/\/\S+/g, '').trim();
   if (!onlyLinks) li.append(text);
@@ -391,15 +392,35 @@ const gathered = (pc) => new Promise((r) => {
 
 setIcon($('file-btn'), 'paperclip', 'Send a file');
 $('file-btn').onclick = () => $('file-input').click();
-$('file-input').onchange = () => {
+$('file-input').onchange = async () => {
   const file = $('file-input').files[0];
   $('file-input').value = '';
   if (!file) return;
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
   const id = crypto.randomUUID();
   sharedFiles.set(id, file);
-  send({ t: 'chat', channel: state.channel, text: `📎 ${file.name} (${fileSize(file.size)})\n[file:${id}]` });
+  send({ t: 'chat', channel: state.channel, text: `📎 ${file.name} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
 };
+
+// A picture also goes in the chat as a small preview everyone sees, now and later (the room keeps the newest 20 per
+// channel): a JPEG of up to 800 px, under the room's 100 KB limit. The full file is still the Download.
+async function previewOf(file) {
+  if (!file.type.startsWith('image/')) return {};
+  try {
+    const bmp = await createImageBitmap(file);
+    for (const [max, q] of [[800, 0.75], [800, 0.55], [600, 0.55], [400, 0.5]]) {
+      const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+      const c = el('canvas', { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
+      const g = c.getContext('2d');
+      g.fillStyle = '#2b2d31'; // JPEG has no transparency
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(bmp, 0, 0, c.width, c.height);
+      const image = c.toDataURL('image/jpeg', q);
+      if (image.length <= 100000) return { image, w: c.width, h: c.height };
+    }
+  } catch {} // a picture this browser can't read (e.g. HEIC): just the file
+  return {};
+}
 
 function fileButton(m, id) {
   if (m.from === state.me) return el('span', { className: 'file-note', textContent: sharedFiles.has(id) ? 'Friends download it from you while you stay in the room.' : '' });
@@ -445,14 +466,15 @@ async function downloadFile(from, id, b) {
     parts.push(data);
     got += data.byteLength;
     if (got > meta.size) return fail('Download went wrong');
-    b.textContent = `Downloading ${Math.floor((got / meta.size) * 100)}%`;
+    const pct = `Downloading ${Math.floor((got / meta.size) * 100)}%`;
+    if (b.textContent !== pct) b.textContent = pct;
     if (got === meta.size) finish();
   };
   dc.onclose = () => fail('Connection lost');
   pc.onconnectionstatechange = () => pc.connectionState === 'failed' && fail("Couldn't connect");
   await pc.setLocalDescription();
   await gathered(pc);
-  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription } });
+  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription, voice: state.inVoice } });
 }
 
 // Signals for files: a friend asks for one of ours (want), or the sender answers our ask.
@@ -465,7 +487,11 @@ async function fileSignal(from, f) {
   try { await d.pc.setRemoteDescription(f.description); } catch { d.fail("Couldn't connect"); }
 }
 
-async function serveFile(from, { want, xfer, description }) {
+// While either side is in a call, a file goes at a steady ~2.4 Mbps: at full speed it fills the upload, and voice
+// waits behind it in the router's queue (choppy or cut). The call needs ~0.5 Mbps per friend.
+// shortcut: a fixed cap, slow for big files in a call; delay-based control (like LEDBAT) if that matters.
+const FILE_RATE_IN_CALL = 300 * 1024; // bytes per second
+async function serveFile(from, { want, xfer, description, voice }) {
   const file = sharedFiles.get(want);
   if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
@@ -475,10 +501,16 @@ async function serveFile(from, { want, xfer, description }) {
     const go = async () => {
       try {
         dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
+        let paced = 0, since = performance.now(); // bytes sent at the call rate, from when
         for (let off = 0; off < file.size; off += 1 << 20) {
           const buf = await file.slice(off, off + (1 << 20)).arrayBuffer();
           for (let i = 0; i < buf.byteLength; i += CHUNK) {
             if (dc.bufferedAmount > 8 << 20) await new Promise((r) => { dc.onbufferedamountlow = r; });
+            if (voice === true || state.inVoice) {
+              const ahead = (paced / FILE_RATE_IN_CALL) * 1000 - (performance.now() - since);
+              if (ahead > 20) await new Promise((r) => setTimeout(r, ahead));
+              paced += CHUNK;
+            } else { paced = 0; since = performance.now(); }
             dc.send(buf.slice(i, i + CHUNK));
           }
         }

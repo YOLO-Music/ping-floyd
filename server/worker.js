@@ -6,6 +6,11 @@ import { DurableObject } from 'cloudflare:workers';
 const CHANNELS = ['general', 'random'];
 const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
+const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
+const PIC_KEEP = 20; // previews kept per channel (older pictures stay as text): joining stays quick
+const side = (n) => Math.min(800, Math.max(1, Math.round(Number(n)) || 1));
+const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(m.image)
+  ? { image: m.image, w: side(m.w), h: side(m.h) } : {});
 const MAX_MESSAGE = 256 * 1024;
 
 const REPO = 'awgibson/ping-floyd';
@@ -112,8 +117,10 @@ export class Room extends DurableObject {
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
 
     if (msg.t === 'chat' && CHANNELS.includes(msg.channel) && typeof msg.text === 'string' && msg.text.trim()) {
-      const entry = { channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now() };
+      const entry = { channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg) };
       this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?)', msg.channel, JSON.stringify(entry));
+      if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
+        AND n < (SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL ORDER BY n DESC LIMIT 1 OFFSET ?)`, msg.channel, msg.channel, PIC_KEEP - 1);
       this.sql('DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)',
         msg.channel, msg.channel, KEEP);
       this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));

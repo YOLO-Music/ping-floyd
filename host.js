@@ -7,6 +7,11 @@ const { WebSocketServer } = require('ws');
 const CHANNELS = ['general', 'random'];
 const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
+const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
+const PIC_KEEP = 20; // previews kept per channel (older pictures stay as text): joining stays quick
+const side = (n) => Math.min(800, Math.max(1, Math.round(Number(n)) || 1));
+const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(m.image)
+  ? { image: m.image, w: side(m.w), h: side(m.h) } : {});
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const requirePassword = (p) => {
@@ -82,8 +87,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
       const me = members.get(id);
       if (msg.t === 'chat' && CHANNELS.includes(msg.channel) && typeof msg.text === 'string' && msg.text.trim()) {
-        const entry = { channel: msg.channel, from: id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now() };
-        history[msg.channel] = [...history[msg.channel], entry].slice(-KEEP);
+        const entry = { channel: msg.channel, from: id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg) };
+        const h = history[msg.channel] = [...history[msg.channel], entry].slice(-KEEP);
+        for (let i = h.length - 1, pics = 0; i >= 0; i--) if (h[i].image && ++pics > PIC_KEEP) { const { image, w, h: hh, ...rest } = h[i]; h[i] = rest; }
         save();
         broadcast({ t: 'chat', msg: entry });
       } else if (msg.t === 'voice') {
