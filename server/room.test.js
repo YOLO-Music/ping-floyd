@@ -400,3 +400,79 @@ test('profile pictures go to the room and later joiners, and go when their owner
   b.ws.close();
   c.ws.close();
 });
+
+test('soundboard: MyInstants search through a fake (parsed, cached, rationed); anyone edits the board (rationed); plays reach the same voice channel only', async () => {
+  const http = require('node:http');
+  const calls = [];
+  const page = (title, file) => `<div class="instant"><button class="small-button" onclick="play('/media/sounds/${file}', 'loader-1', 'x')"></button>
+    <a href="/en/instant/x/" class="instant-link link-secondary">${title}</a></div>`;
+  const fake = http.createServer((req, res) => {
+    calls.push(`${req.url} ${/Mozilla/.test(req.headers['user-agent'])}`);
+    if (req.url.includes('nothing')) { res.statusCode = 404; return res.end('no results'); } // MyInstants' "no results"
+    res.end(req.url.startsWith('/en/index/') ? page('VINE BOOM', 'vine-boom.mp3')
+      : page('BRUH &amp; co', 'bruh.mp3') + page('Elsewhere', '../x.mp3') + `<div class="instant"><button onclick="play('https://evil.example/a.mp3', 'l', 'x')"></button><a class="instant-link">Evil</a></div>`);
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const dev = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { MYINSTANTS: `http://127.0.0.1:${fake.address().port}` },
+    experimental: { disableExperimentalWarning: true },
+  });
+  const vine = { name: 'VINE BOOM', url: 'https://www.myinstants.com/media/sounds/vine-boom.mp3' };
+  const bruh = { name: 'BRUH & co', url: 'https://www.myinstants.com/media/sounds/bruh.mp3' };
+  try {
+    const a = client('sb', { port: dev.port });
+    await a.join('alice', 'pw');
+    assert.deepEqual((await a.next('welcome')).board, []);
+    a.send({ t: 'sounds', q: '' });
+    assert.deepEqual(await a.next('sounds'), { t: 'sounds', q: '', results: [vine] }); // the top list
+    a.send({ t: 'sounds', q: ' Bruh ' });
+    assert.deepEqual(await a.next('sounds'), { t: 'sounds', q: 'bruh', results: [bruh] }); // only real sound paths, our URL
+    a.send({ t: 'sounds', q: 'bruh' }); // cached
+    await a.next('sounds');
+    a.send({ t: 'sounds', q: 'nothing' });
+    assert.deepEqual((await a.next('sounds')).results, []);
+    assert.deepEqual(calls, ['/en/index/us/ true', '/en/search/?name=bruh true', '/en/search/?name=nothing true']);
+    for (let i = 0; i < 10; i++) a.send({ t: 'sounds', q: `q${i}` });
+    const answers = [];
+    for (let i = 0; i < 10; i++) answers.push(await a.next('sounds'));
+    assert.ok(answers.some((m) => /Slow down/.test(m.error ?? '')), 'rationed per address');
+
+    const b = client('sb', { port: dev.port });
+    await b.join('bob', 'pw');
+    await b.next('welcome');
+    a.send({ t: 'board', do: 'add', ...vine });
+    assert.deepEqual((await b.next('board')).sounds, [vine]);
+    a.send({ t: 'board', do: 'add', name: 'evil', url: 'https://evil.example/media/sounds/a.mp3' });
+    assert.equal(await noticeLike(a, /MyInstants/), "That isn't a MyInstants sound.");
+    a.send({ t: 'board', do: 'add', ...vine });
+    assert.match(await noticeLike(a, /already/), /already on the board/);
+    b.send({ t: 'board', do: 'add', ...bruh });
+    assert.deepEqual((await b.next('board')).sounds, [vine, bruh]);
+    b.send({ t: 'board', do: 'remove', ...vine }); // bob removes alice's sound: anyone may
+    assert.deepEqual((await b.next('board')).sounds, [bruh]);
+    a.send({ t: 'board', do: 'add', ...vine }); // the 6th change in 10 s from one address
+    assert.match(await noticeLike(a, /Slow down/), /soundboard/);
+
+    const c = client('sb', { port: dev.port }); // in the room, not in voice
+    await c.join('carol', 'pw');
+    assert.deepEqual((await c.next('welcome')).board, [bruh]);
+    a.send({ t: 'voice', joined: true });
+    b.send({ t: 'voice', joined: true });
+    let roster;
+    do roster = (await c.next('members')).members; while (roster.filter((m) => m.voice).length < 2);
+    a.send({ t: 'sound', url: vine.url }); // not on the board (any more): ignored
+    a.send({ t: 'sound', url: bruh.url, name: 'ignored: the board has the name' });
+    const got = await b.next('sound');
+    assert.deepEqual(got, { t: 'sound', from: got.from, ...bruh });
+    assert.equal((await a.next('sound')).url, bruh.url); // the sender hears it too
+    a.send({ t: 'sound', url: bruh.url });
+    assert.equal(await noticeLike(a, /moment/), 'Wait a moment between sounds.');
+    c.send({ t: 'sound', url: bruh.url }); // not in voice: ignored
+    assert.equal(await Promise.race([c.next('sound'), sleep(500).then(() => null)]), null); // and carol hears nothing
+    a.ws.close(); b.ws.close(); c.ws.close();
+  } finally {
+    await dev.stop();
+    fake.close();
+  }
+});

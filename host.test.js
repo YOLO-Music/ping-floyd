@@ -254,3 +254,80 @@ test('profile pictures go to the room and later joiners; null removes one; junk 
   b.ws.close();
   await host.close();
 });
+
+// A MyInstants search page as the site writes it (trimmed): one good result, then ones the parser must drop.
+const INSTANTS = `<div class="instants result-page">
+<div class="instant"><button class="small-button" onclick="play('/media/sounds/bruh.mp3', 'loader-1', 'bruh')" type="button"></button>
+<a href="/en/instant/bruh/" class="instant-link link-secondary">  BRUH &amp; co&#39;s  </a></div>
+<div class="instant"><button onclick="play('https://evil.example/x.mp3', 'loader-2', 'x')"></button><a class="instant-link link-secondary">Elsewhere</a></div>
+<div class="instant"><button onclick="play('/media/sounds/../../x.mp3', 'loader-3', 'x')"></button><a class="instant-link link-secondary">Up</a></div>
+<div class="instant"><button onclick="play('/media/sounds/untitled.mp3', 'loader-4', 'x')"></button></div>
+<div class="instant"><a class="instant-link link-secondary">No button</a></div>
+</div>`;
+const BRUH = { name: "BRUH & co's", url: 'https://www.myinstants.com/media/sounds/bruh.mp3' };
+
+test('soundboard: search (a fake MyInstants), anyone edits the board (kept in chat.json), plays go to the same voice channel', async () => {
+  const { parseSounds } = require('./rules');
+  assert.deepEqual(parseSounds(INSTANTS), [BRUH]);
+  assert.equal(parseSounds(INSTANTS.repeat(50).replace(/bruh\.mp3/g, () => `s${Math.random()}.mp3`)).length, 36); // one page at most
+  const calls = [];
+  const fake = require('http').createServer((req, res) => { calls.push(`${req.url} ${/Mozilla/.test(req.headers['user-agent'])}`); res.end(INSTANTS); });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  process.env.MYINSTANTS = `http://127.0.0.1:${fake.address().port}`;
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  try {
+    const a = client();
+    await a.join('alice', 'pw');
+    assert.deepEqual((await a.next('welcome')).board, []);
+    a.send({ t: 'sounds', q: ' Bruh Moment ' });
+    assert.deepEqual(await a.next('sounds'), { t: 'sounds', q: 'bruh moment', results: [BRUH] });
+    assert.deepEqual(calls, ['/en/search/?name=bruh%20moment true']);
+
+    const b = client();
+    await b.join('bob', 'pw');
+    await b.next('welcome');
+    a.send({ t: 'board', do: 'add', name: 'x', url: 'https://evil.example/media/sounds/x.mp3' });
+    assert.equal((await a.next('notice')).text, "That isn't a MyInstants sound.");
+    a.send({ t: 'board', do: 'add', ...BRUH });
+    assert.deepEqual((await b.next('board')).sounds, [BRUH]);
+    const vine = { name: 'vine', url: 'https://www.myinstants.com/media/sounds/vine-boom.mp3' };
+    a.send({ t: 'board', do: 'add', ...vine });
+    assert.deepEqual((await b.next('board')).sounds, [BRUH, vine]);
+    b.send({ t: 'board', do: 'remove', ...BRUH }); // bob removes alice's sound: anyone may
+    const seen = [];
+    for (let i = 0; i < 3; i++) seen.push((await a.next('board')).sounds.map((s) => s.name));
+    assert.deepEqual(seen, [[BRUH.name], [BRUH.name, 'vine'], ['vine']]);
+
+    a.send({ t: 'sound', url: vine.url }); // not in voice: ignored
+    a.send({ t: 'voice', joined: true });
+    b.send({ t: 'voice', joined: true });
+    let roster;
+    do roster = (await a.next('members')).members; while (!roster.every((m) => m.voice));
+    a.send({ t: 'sound', url: BRUH.url }); // not on the board: ignored
+    a.send({ t: 'sound', url: vine.url });
+    const wa = (await b.next('sound'));
+    assert.deepEqual([wa.name, wa.url], [vine.name, vine.url]);
+    assert.equal((await a.next('sound')).url, vine.url); // the sender hears it too
+    a.send({ t: 'sound', url: vine.url });
+    assert.equal((await a.next('notice')).text, 'Wait a moment between sounds.');
+    a.ws.close(); b.ws.close();
+    await host.close();
+
+    // the board survives a restart; chat.json keeps its channels as before
+    const saved = JSON.parse(fs.readFileSync(df, 'utf8'));
+    assert.deepEqual(saved['!board'], [vine]);
+    host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+    await host.ready;
+    const c = client();
+    await c.join('carol', 'pw');
+    const wc = await c.next('welcome');
+    assert.deepEqual([wc.board, wc.channels], [[vine], ['general', 'random']]);
+    c.ws.close();
+  } finally {
+    await host.close();
+    fake.close();
+    delete process.env.MYINSTANTS;
+  }
+});
