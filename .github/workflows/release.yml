@@ -1,8 +1,10 @@
 # Builds the installers on Windows, macOS and Linux runners and publishes a GitHub Release when:
+# - a push to main sets a package.json version that has no v<version> tag yet (the release creates the tag): the usual
+#   way, a merged PR that ran `npm version patch --no-git-tag-version`, or
+# - a v* tag is pushed, or
 # - you click "Run workflow" (Actions -> Release) on main with patch/minor/major: it commits the new version to main
-#   ("Release x.y.z", by github-actions) and releases that commit, or
-# - a push to main sets a package.json version that has no v<version> tag yet (the release creates the tag), or
-# - a v* tag is pushed.
+#   ("Release x.y.z", by github-actions) and releases that commit. Main requires PRs (the "main protec" ruleset), so this
+#   fails with an error unless GitHub Actions is a bypass actor of that ruleset.
 # Other pushes to main skip the build. "Run workflow" with "none" only builds (download the installers from the
 # run's artifacts). Installed apps pick up a release by themselves (electron-updater via the room server's /update).
 # After a release, the deploy job puts the room server and the web app live on Cloudflare.
@@ -52,8 +54,12 @@ jobs:
             git config user.name 'github-actions[bot]'
             git config user.email '41898283+github-actions[bot]@users.noreply.github.com'
             git commit -am "Release $version"
-            # a push by this workflow's token doesn't start another run, so this run builds and releases it
-            git push origin HEAD:main
+            # a push by this workflow's token doesn't start another run, so this run builds and releases it.
+            # The "main protec" ruleset requires pull requests, so this push fails unless GitHub Actions is a bypass actor.
+            git push origin HEAD:main || {
+              echo "::error::The main branch only takes pull requests, so this button can't commit \"Release $version\". Release with a PR instead: on a branch run 'npm version $BUMP --no-git-tag-version', commit package.json and package-lock.json, open a PR and merge it; that push to main builds and releases it. Or add GitHub Actions as a bypass actor of the 'main protec' ruleset (Settings > Rules > Rulesets). Run workflow with 'none' still only builds."
+              exit 1
+            }
             tag="v$version"; release=true; sha="$(git rev-parse HEAD)"
           elif [ "$GITHUB_REF_TYPE" = tag ]; then
             tag="$GITHUB_REF_NAME"; release=true

@@ -63,7 +63,7 @@ All of these come from two app copies on one Mac, driven over CDP, unless noted.
 - Owner wanted something less annoying than Tailscale. Chose a Cloudflare Worker + Durable Objects on their domain (ping.shittydev.com) over a quick tunnel (testing-only, new URL each time, still needs TURN) and port forwarding (CGNAT).
 - TURN pricing (Cloudflare pages + the owner's dashboard, Dec 2026): 1,000 GB/month free shared by TURN/SFU, then $0.05/GB egress; STUN free. Built without TURN; add the secrets only if a pair of friends can't connect.
 - Owner asked about making friends type the server URL to stop abuse: declined. The URL leaks anyway (traffic, DNS, cert logs). Protection is the free plan (cap, no bill), the room password + lockout, and TURN logins only after a correct password.
-- Owner keeps the GitHub repo private.
+- Owner kept the GitHub repo private (made public 2026-12-13).
 - Measured live: voice ~1 s; reconnect ~0.2 s after the server answered closes (was ~10 s: Chromium waited for the close frame). A deploy did not drop hibernated sockets.
 
 ## 2026-12-13: live latency for jamming (`npm run latency`)

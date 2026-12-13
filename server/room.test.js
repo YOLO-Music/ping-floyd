@@ -338,30 +338,15 @@ test('the web app is served at /, beside /room/<name>; other paths are 404', asy
   assert.equal((await fetch(url('/room/ok'))).status, 426);
 });
 
-test('/update/<file> needs the GITHUB_TOKEN secret, and only serves files of the latest release', async (t) => {
-  const res = await fetch(`http://127.0.0.1:${worker.port}/update/latest.yml`);
-  assert.equal(res.status, 404);
-  assert.match(await res.text(), /not set up/);
-  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/update/a%2Fb`)).status, 404); // not a file name
-
-  // The real lookup needs a token that can read the repo: GITHUB_TOKEN=$(gh auth token) npm test
-  if (!process.env.GITHUB_TOKEN) return t.diagnostic('GITHUB_TOKEN not set: skipped the GitHub part');
-  const withToken = await unstable_dev('worker.js', {
-    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { GITHUB_TOKEN: process.env.GITHUB_TOKEN },
-    experimental: { disableExperimentalWarning: true },
-  });
-  try {
-    const latest = await (await fetch('https://api.github.com/repos/awgibson/ping-floyd/releases/latest', {
-      headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } })).json();
-    const file = latest.assets[0].name;
-    const hit = await fetch(`http://127.0.0.1:${withToken.port}/update/${file}`, { redirect: 'manual' });
-    assert.equal(hit.status, 302, file);
-    assert.match(hit.headers.get('Location'), /^https:\/\//);
-    assert.doesNotMatch(hit.headers.get('Location'), new RegExp(process.env.GITHUB_TOKEN)); // the token stays on the server
-    assert.equal((await fetch(`http://127.0.0.1:${withToken.port}/update/nope.yml`)).status, 404);
-  } finally {
-    await withToken.stop();
+test('/update/<file> redirects to that file of the latest GitHub release; only plain file names', async () => {
+  const at = (p) => fetch(`http://127.0.0.1:${worker.port}${p}`, { redirect: 'manual' });
+  for (const file of ['latest.yml', 'PingFloyd-0.2.33-win-x64.exe.blockmap']) {
+    const res = await at(`/update/${file}`);
+    assert.equal(res.status, 302, file);
+    assert.equal(res.headers.get('Location'), `https://github.com/awgibson/ping-floyd/releases/latest/download/${file}`);
   }
+  assert.equal((await at('/update/a%2Fb')).status, 404); // not a file name
+  assert.equal((await at('/update/')).status, 404);
 });
 
 test('GIF search: members only, no key = a clear error; with a key: KLIPY results trimmed, cached, rationed', async () => {
