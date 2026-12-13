@@ -117,7 +117,7 @@ export async function driveLinked(room, name, nonce, code, error) {
   room.driveToken = { token: tok.access_token, until: Date.now() + (Number(tok.expires_in) || 3600) * 1000, folder };
   everyone(room, { t: 'drive', linked: true, email });
   everyone(room, { t: 'notice', text: `${pending.name} linked Google Drive${email ? ` (${email})` : ''}: jam recordings are stored there now.` });
-  return { status: 200, text: `Google Drive${email ? ` (${email})` : ''} is linked to the room ${name}. You can close this tab and go back to Ping Floyd.` };
+  return { status: 200, text: `Google Drive${email ? ` (${email})` : ''} is linked to the room ${name}. You can close this tab and go back to Ping Floyd. Didn't start this from Ping Floyd? Remove access at https://myaccount.google.com/connections` };
 }
 
 // A fresh access token (memory only, refreshed a minute before Google's hour runs out): { token, folder } or { error }.
@@ -140,6 +140,8 @@ async function refresh(room) {
   const res = await fetch(room.env.GOOGLE_TOKEN ?? 'https://oauth2.googleapis.com/token', { method: 'POST', signal: AbortSignal.timeout(15000),
     body: new URLSearchParams({ refresh_token: token, client_id: room.env.GOOGLE_CLIENT_ID, client_secret: room.env.GOOGLE_CLIENT_SECRET, grant_type: 'refresh_token' }) }).catch(() => null);
   const tok = (await res?.json().catch(() => null)) ?? {};
+  // unlinked or relinked while Google answered: this answer is about the old link, so neither keep it nor mark it broken
+  if ((await room.ctx.storage.get('drive'))?.enc !== link.enc) return { error: 'Google Drive was just changed. Try again.' };
   if (tok.error === 'invalid_grant') return broken();
   if (!res?.ok || !tok.access_token) return { error: BUSY };
   return (room.driveToken = { token: tok.access_token, until: Date.now() + (Number(tok.expires_in) || 3600) * 1000, folder: link.folder });
@@ -163,34 +165,56 @@ export async function startUpload(room, { name, size, type = 'application/octet-
   if (!Number.isInteger(size) || size < 1 || size > DRIVE.FILE_MAX) return { error: `A file can be up to ${DRIVE.FILE_MAX / 2 ** 30} GB.` };
   const r = await call(room, (folder) => ['/upload/drive/v3/files?uploadType=resumable', { method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': String(type).slice(0, 100), 'X-Upload-Content-Length': String(size) },
-    body: JSON.stringify({ name: String(name ?? 'take').slice(0, 100), parents: [folder] }) }]);
+    body: JSON.stringify({ name: String(name ?? 'take').slice(0, 100), parents: [folder], appProperties: { room: room.ctx.id.toString() } }) }]);
   if (r.error) return r;
   const url = r.res.headers.get('Location');
   return url ? { url } : { error: BUSY };
 }
-// The member's reported file: in the room's folder, the size announced, not trashed? { id, size } or { error }.
+
+// A drive.file token reaches every file the app made in that account (the same admin's other rooms too), so every file
+// id from a member is checked against this room's folder first: one metadata read.
+const META = (id) => `/drive/v3/files/${id}?fields=id,size,parents,trashed,mimeType,appProperties`;
+const inRoom = (f, folder) => !!folder && f?.mimeType !== 'application/vnd.google-apps.folder' && !!f?.parents?.includes(folder);
+const NOT_OURS = "That file isn't one of this room's recordings.";
+
+// The member's reported file: made for this room, in its folder, the size announced, not trashed? { id, size } or { error }.
+// The caller must also refuse an id already in the room's take list (a second take naming the same file).
 export async function verifyUpload(room, id, size) {
   if (!fileId(id)) return { error: 'That upload is unknown.' };
-  const r = await call(room, () => [`/drive/v3/files/${id}?fields=id,size,parents,trashed`]);
+  const r = await call(room, () => [META(id)]);
   if (r.error) return r;
   const f = (await r.res.json().catch(() => null)) ?? {};
-  if (f.trashed || !f.parents?.includes(r.folder) || Number(f.size) !== size) return { error: 'That upload is not the file announced.' };
+  if (f.trashed || !inRoom(f, r.folder) || f.appProperties?.room !== room.ctx.id.toString() || Number(f.size) !== size) return { error: 'That upload is not the file announced.' };
   return { id, size };
 }
-// A take or track deleted in the room: delete its file (one already gone is fine).
+// A take or track deleted in the room: its file goes to the Drive's trash (the admin can restore it for 30 days).
+// One already gone or trashed is fine; a file outside the room's folder is refused.
 export async function deleteFile(room, id) {
-  if (!fileId(id)) return {};
-  const r = await call(room, () => [`/drive/v3/files/${id}`, { method: 'DELETE' }]);
-  return r.error && !/gone/.test(r.error) ? r : {};
+  if (!fileId(id)) return { error: NOT_OURS };
+  const r = await call(room, () => [META(id)]);
+  if (r.error) return /gone/.test(r.error) ? {} : r;
+  const f = (await r.res.json().catch(() => null)) ?? {};
+  if (!inRoom(f, r.folder)) return { error: NOT_OURS };
+  if (f.trashed) return {};
+  const t = await call(room, () => [`/drive/v3/files/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }]);
+  return t.error && !/gone/.test(t.error) ? t : {};
 }
 
-// In the Worker: stream a file to a member who passed the jam app's key check, with a token from accessToken. The body
-// goes straight through (nothing buffered: the free plan's 128 MB and 10 ms of CPU), Range included.
-export async function streamFile(env, token, id, range) {
+// In the Worker: stream a file to a member who passed the jam app's key check, with { token, folder } from accessToken.
+// The file must be in the room's folder (a metadata read first). The body goes straight through (nothing buffered: the
+// free plan's 128 MB and 10 ms of CPU), Range included.
+export async function streamFile(env, { token, folder }, id, range) {
   const cors = { 'Access-Control-Allow-Origin': '*' };
-  if (!fileId(id)) return Response.json({ error: 'That recording is unknown.' }, { status: 404, headers: cors });
-  const res = await fetch(`${api(env)}/drive/v3/files/${id}?alt=media`, { headers: { Authorization: `Bearer ${token}`, ...(range && { Range: range }) } }).catch(() => null);
-  if (!res?.ok) return Response.json({ error: res ? await failure(res) : BUSY }, { status: res?.status === 404 ? 404 : 502, headers: cors });
+  const no = (status, error) => Response.json({ error }, { status, headers: cors });
+  if (!fileId(id)) return no(404, 'That recording is unknown.');
+  const get = (path, headers = {}) => fetch(api(env) + path, { headers: { ...headers, Authorization: `Bearer ${token}` } }).catch(() => null);
+  const m = await get(META(id));
+  if (!m?.ok) return no(m?.status === 404 ? 404 : 502, m ? await failure(m) : BUSY);
+  const f = (await m.json().catch(() => null)) ?? {};
+  if (!inRoom(f, folder)) return no(403, NOT_OURS);
+  if (f.trashed) return no(404, 'That recording is gone from Google Drive.');
+  const res = await get(`/drive/v3/files/${id}?alt=media`, range ? { Range: range } : {});
+  if (!res?.ok) return no(res?.status === 404 ? 404 : 502, res ? await failure(res) : BUSY);
   const headers = { ...cors, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, max-age=31536000, immutable' }; // ids are never reused
   for (const h of ['Content-Length', 'Content-Range', 'Accept-Ranges']) if (res.headers.has(h)) headers[h] = res.headers.get(h);
   return new Response(res.body, { status: res.status, headers });

@@ -28,6 +28,7 @@ function fakeGoogle() {
         return json(200, { access_token: g.mint(), expires_in: 3599, refresh_token: g.refresh, scope: g.scope, token_type: 'Bearer' });
       }
       g.refreshes = (g.refreshes ?? 0) + 1;
+      if (g.holdRefresh) await g.holdRefresh(); // a test unlinks meanwhile
       if (f.get('refresh_token') !== g.refresh || g.revoked) return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
       return json(200, { access_token: g.mint(), expires_in: 3599, scope: SCOPE });
     }
@@ -35,7 +36,7 @@ function fakeGoogle() {
     if (u.pathname === '/drive/v3/about') return json(200, { user: { emailAddress: 'admin@example.com' } });
     if (req.method === 'POST' && u.pathname === '/drive/v3/files') {
       const id = `folder-${++g.n}-abcdef`;
-      g.files.set(id, { folder: JSON.parse(body) });
+      g.files.set(id, { folder: JSON.parse(body), parents: ['root'], mimeType: 'application/vnd.google-apps.folder' });
       return json(200, { id });
     }
     if (req.method === 'POST' && u.pathname === '/upload/drive/v3/files' && u.searchParams.get('uploadType') === 'resumable') {
@@ -48,7 +49,8 @@ function fakeGoogle() {
     const id = u.pathname.match(/^\/drive\/v3\/files\/([\w-]+)$/)?.[1];
     const f = g.files.get(id);
     if (!f) return json(404, { error: { code: 404, errors: [{ reason: 'notFound' }] } });
-    if (req.method === 'DELETE') { g.files.delete(id); res.writeHead(204); return res.end(); }
+    if (req.method === 'DELETE') return json(500, { error: 'drive.js trashes, never deletes' });
+    if (req.method === 'PATCH') { Object.assign(f, JSON.parse(body)); return json(200, { id, trashed: f.trashed }); }
     if (u.searchParams.get('alt') === 'media') {
       // in two parts, the second only after g.release(): a reader that gets the first part proves nothing was buffered
       g.range = req.headers.range;
@@ -57,7 +59,7 @@ function fakeGoogle() {
       await new Promise((r) => { g.release = r; });
       return res.end(f.data.subarray(4));
     }
-    return json(200, { id, size: String(f.data?.length ?? 0), parents: f.parents ?? [], trashed: !!f.trashed });
+    return json(200, { id, size: String(f.data?.length ?? 0), parents: f.parents ?? [], trashed: !!f.trashed, mimeType: f.mimeType ?? 'audio/flac', appProperties: f.appProperties });
   });
   return g;
 }
@@ -132,7 +134,7 @@ test('link: admins only; state is one-time and bound to the room, the admin key 
 
   const ok = await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
   assert.equal(ok.status, 200);
-  assert.match(ok.text, /admin@example\.com.*band.*go back to Ping Floyd/);
+  assert.match(ok.text, /admin@example\.com.*band.*go back to Ping Floyd\. Didn't start this from Ping Floyd\? Remove access at https:\/\/myaccount\.google\.com\/connections/);
   assert.deepEqual(room.sent.filter((m) => m.to === 'everyone').slice(-2).map((m) => m.t === 'drive' ? m : m.text),
     [{ to: 'everyone', t: 'drive', linked: true, email: 'admin@example.com' }, 'alice linked Google Drive (admin@example.com): jam recordings are stored there now.']);
   const stored = room.kv.get('drive');
@@ -158,7 +160,7 @@ test('refresh, upload start (size and quota), verify, streamed download, delete'
   room.driveToken.until = Date.now(); // its hour is up
   const up = await d.startUpload(room, { name: 'take.flac', size: 10, type: 'audio/flac' });
   assert.deepEqual(up, { url: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=SESSION' });
-  assert.deepEqual(g.started, { meta: { name: 'take.flac', parents: [folder] }, size: 10, type: 'audio/flac' });
+  assert.deepEqual(g.started, { meta: { name: 'take.flac', parents: [folder], appProperties: { room: 'room-id-1' } }, size: 10, type: 'audio/flac' });
   assert.equal(g.refreshes, before + 3);
   assert.match((await d.startUpload(room, { size: 0 })).error, /up to 1 GB/);
   assert.match((await d.startUpload(room, { size: 2 ** 30 + 1 })).error, /up to 1 GB/);
@@ -168,15 +170,20 @@ test('refresh, upload start (size and quota), verify, streamed download, delete'
 
   // the member PUT the bytes to the session URL (straight to Google) and reports the file id
   const data = Buffer.from('fLaC and some audio');
-  g.files.set('file-take-123', { data, parents: [folder] });
-  g.files.set('file-elsewhere', { data, parents: ['someone-elses'] });
+  const mine = { room: 'room-id-1' };
+  g.files.set('file-take-123', { data, parents: [folder], appProperties: mine });
+  g.files.set('file-elsewhere', { data, parents: ['another-rooms-folder'], appProperties: { room: 'room-id-9' } }); // the same admin's other room
+  g.files.set('file-untagged', { data, parents: [folder] });
   assert.deepEqual(await d.verifyUpload(room, 'file-take-123', data.length), { id: 'file-take-123', size: data.length });
   assert.match((await d.verifyUpload(room, 'file-take-123', 999)).error, /not the file announced/);
   assert.match((await d.verifyUpload(room, 'file-elsewhere', data.length)).error, /not the file announced/);
+  assert.match((await d.verifyUpload(room, 'file-untagged', data.length)).error, /not the file announced/);
+  assert.match((await d.verifyUpload(room, folder, 0)).error, /not the file announced/);
   assert.match((await d.verifyUpload(room, 'nope-not-there', 1)).error, /gone/);
   assert.match((await d.verifyUpload(room, '../../about', 1)).error, /unknown/);
 
-  const res = await d.streamFile(env, (await d.accessToken(room)).token, 'file-take-123', 'bytes=0-');
+  const auth = await d.accessToken(room);
+  const res = await d.streamFile(env, auth, 'file-take-123', 'bytes=0-');
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('Access-Control-Allow-Origin'), '*');
   assert.equal(res.headers.get('Content-Length'), String(data.length));
@@ -187,14 +194,47 @@ test('refresh, upload start (size and quota), verify, streamed download, delete'
   let rest = '';
   for (let r; !(r = await reader.read()).done;) rest += Buffer.from(r.value);
   assert.equal(rest, ' and some audio');
-  const missing = await d.streamFile(env, (await d.accessToken(room)).token, 'nope-not-there');
+  const missing = await d.streamFile(env, auth, 'nope-not-there');
   assert.equal(missing.status, 404);
   assert.match((await missing.json()).error, /gone/);
-  assert.equal((await d.streamFile(env, 'at-forged', 'file-take-123')).status, 502);
+  assert.equal((await d.streamFile(env, { ...auth, token: 'at-forged' }, 'file-take-123')).status, 502);
+  for (const id of ['file-elsewhere', folder]) { // another room's file, or a folder: refused before any byte is read
+    const r = await d.streamFile(env, auth, id);
+    assert.equal(r.status, 403);
+    assert.match((await r.json()).error, /isn't one of this room's/);
+  }
 
+  for (const id of ['file-elsewhere', folder]) assert.match((await d.deleteFile(room, id)).error, /isn't one of this room's/);
+  assert.ok(!g.files.get('file-elsewhere').trashed && !g.files.get(folder).trashed);
   assert.deepEqual(await d.deleteFile(room, 'file-take-123'), {});
-  assert.ok(!g.files.has('file-take-123'));
-  assert.deepEqual(await d.deleteFile(room, 'file-take-123'), {}, 'already gone is fine');
+  assert.equal(g.files.get('file-take-123').trashed, true, 'trashed, not deleted: the admin can restore it');
+  assert.equal((await d.streamFile(env, auth, 'file-take-123')).status, 404);
+  assert.deepEqual(await d.deleteFile(room, 'file-take-123'), {}, 'already trashed is fine');
+  assert.deepEqual(await d.deleteFile(room, 'nope-not-there'), {}, 'already gone is fine');
+});
+
+test('refresh racing an unlink: the answer is dropped, not cached, and the link is not marked broken', async () => {
+  for (const revoked of [false, true]) {
+    const room = fakeRoom();
+    await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
+    const { folder } = room.kv.get('drive');
+    room.driveToken = null;
+    g.revoked = revoked;
+    let asked, release;
+    const held = new Promise((r) => { asked = r; });
+    g.holdRefresh = () => { asked(); return new Promise((r) => { release = r; }); };
+    const pending = d.accessToken(room);
+    await held; // Google has the refresh request
+    g.holdRefresh = null;
+    await d.driveMessage(room, 'me', alice, { t: 'drive', do: 'unlink' });
+    const sent = room.sent.length;
+    release();
+    assert.match((await pending).error, /just changed/);
+    assert.equal(room.driveToken, null);
+    assert.deepEqual(room.kv.get('drive'), { folder });
+    assert.equal(room.sent.length, sent, 'nobody told it broke');
+    g.revoked = false;
+  }
 });
 
 test('unlinked: a revoked token tells everyone and every call says relink; unlink keeps the folder for a relink', async () => {
