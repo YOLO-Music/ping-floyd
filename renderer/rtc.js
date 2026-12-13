@@ -194,6 +194,7 @@ const rtc = {
     const next = await this.getMic();
     if (!this.mic) { next.stream.getTracks().forEach((t) => t.stop()); this.stopParts(next.parts); return null; } // left meanwhile
     const track = next.stream.getAudioTracks()[0];
+    track.enabled = this.micOn; // before it goes on air: a muted user's new mix must not be heard while peers swap
     for (const peer of this.peers.values()) await peer.micSender?.replaceTrack(track);
     this.stopMic();
     ({ stream: this.mic, parts: this.mixParts } = next);
