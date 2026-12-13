@@ -100,6 +100,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('tone3000-sign-in', (e, url) => tone3000SignIn(BrowserWindow.fromWebContents(e.sender), url));
   ipcMain.handle('tone3000-sign-out', () => session.fromPartition(T3K_PARTITION).clearStorageData());
+  ipcMain.handle('tone3000-download', (_e, url, token) => tone3000Download(url, token));
   if (process.env.PF_TONE3000_BASE) [session.defaultSession, session.fromPartition(T3K_PARTITION)].forEach(fakeTone3000);
 
   ipcMain.handle('update-state', () => update);
@@ -193,17 +194,56 @@ function tone3000SignIn(parent, authorizeUrl) {
     });
     // -3 is ERR_ABORTED: our own preventDefault
     win.webContents.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => mainFrame && code !== -3 && finish({ error: 'TONE3000 is unreachable' }));
-    win.on('closed', () => resolve({ canceled: true })); // no-op once settled
+    const reloaded = () => finish({ canceled: true }); // the page that asked reloaded (a reconnect): its pick would go nowhere
+    parent?.webContents.once('did-start-loading', reloaded);
+    win.on('closed', () => {
+      resolve({ canceled: true }); // no-op once settled
+      if (parent && !parent.isDestroyed()) parent.webContents.off('did-start-loading', reloaded);
+    });
     win.loadURL(authorizeUrl).catch(() => {}); // failures arrive in did-fail-load
   });
 }
 
-// Test only (scripts/tone3000-e2e.js): answer https://www.tone3000.com from a fake server; pages and the CSP still see TONE3000.
+// A picked tone's model file, for renderer/tone3000.js -> { ok, status, text }. Here, not in the page: TONE3000 may serve
+// it from (or redirect to) another host, which the page's CSP doesn't allow. It starts on www.tone3000.com, follows only
+// https redirects, sends the user's token to www.tone3000.com only (never to a host it's sent on to), and stops at 10 MB.
+async function tone3000Download(url, token) {
+  for (let hops = 0; hops < 5; hops++) {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' || (!hops && u.origin !== T3K)) throw new Error(`refused to download from ${u.origin}`);
+    // net.request, not net.fetch: its redirect: 'manual' only cancels (Electron 45)
+    const { to, res } = await new Promise((resolve, reject) => {
+      const req = net.request({ url: u.href, redirect: 'manual' });
+      if (u.origin === T3K) req.setHeader('Authorization', `Bearer ${token}`);
+      req.on('redirect', (_status, _method, next) => resolve({ to: next })); // not followed here: the next hop is checked first
+      req.on('response', (r) => resolve({ res: r }));
+      req.on('error', reject);
+      setTimeout(() => { req.abort(); reject(new Error('timed out')); }, 60000);
+      req.end();
+    });
+    if (to) { url = to; continue; }
+    if (res.statusCode < 200 || res.statusCode > 299) return { ok: false, status: res.statusCode };
+    let size = 0;
+    const chunks = [];
+    for await (const c of res) {
+      if ((size += c.length) > 10e6) throw new Error('the model is over 10 MB'); // ends the download
+      chunks.push(c);
+    }
+    return { ok: true, status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') };
+  }
+  throw new Error('too many redirects');
+}
+
+// Test only (scripts/tone3000-e2e.js): answer https://www.tone3000.com, and https://files.test as another host it may send
+// downloads to, from a fake server; pages and the CSP still see TONE3000.
 function fakeTone3000(ses) {
+  const FILES = 'https://files.test';
   ses.protocol.handle('https', async (req) => {
-    if (!req.url.startsWith(`${T3K}/`)) return net.fetch(req, { bypassCustomProtocolHandlers: true });
+    const base = req.url.startsWith(`${T3K}/`) ? T3K : req.url.startsWith(`${FILES}/`) ? FILES : null;
+    if (!base) return net.fetch(req, { bypassCustomProtocolHandlers: true });
     const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await req.arrayBuffer();
-    return fetch(process.env.PF_TONE3000_BASE + req.url.slice(T3K.length), { method: req.method, headers: req.headers, body, redirect: 'manual' });
+    const to = process.env.PF_TONE3000_BASE + (base === FILES ? '/files' : '') + req.url.slice(base.length);
+    return fetch(to, { method: req.method, headers: req.headers, body, redirect: 'manual' });
   });
 }
 
