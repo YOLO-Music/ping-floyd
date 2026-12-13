@@ -556,7 +556,8 @@ test('profiles go to the room and later joiners, and leave with their owner; jun
   const wb = await b.next('welcome');
   assert.deepEqual(wb.profiles, { [wa.id]: { color: 'teal', about: 'bass' } });
   a.ws.close();
-  await b.next('members');
+  // b's own join also sends a roster, so wait for the one without alice (macOS CI got the join's first)
+  while ((await b.next('members')).members.some((m) => m.id === wa.id));
   const c = client();
   await c.join('carol', 'pw');
   assert.deepEqual((await c.next('welcome')).profiles, {});
