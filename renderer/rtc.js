@@ -157,6 +157,7 @@ const rtc = {
   async rebuildMic() {
     if (!this.mic) return null;
     const next = await this.getMic();
+    if (!this.mic) { next.stream.getTracks().forEach((t) => t.stop()); this.stopParts(next.parts); return null; } // left meanwhile
     const track = next.stream.getAudioTracks()[0];
     for (const peer of this.peers.values()) await peer.micSender?.replaceTrack(track);
     this.stopMic();
@@ -244,7 +245,7 @@ const rtc = {
     if (label) return typeof label.stream === 'string' && label.kind === 'camera' && this.remoteKinds.set(label.stream, 'camera');
     let peer = this.peers.get(from);
     if (!peer) {
-      if (!this.mic || !description) return; // not in voice
+      if (!this.mic || description?.type !== 'offer') return; // not in voice, or a stale answer: only an offer starts our end
       peer = this.createPeer(from);
     }
     const { pc } = peer;
@@ -413,7 +414,7 @@ const rtc = {
       error = e;
       video = back ? (await this.openCamera(back).catch(() => null))?.getVideoTracks()[0] : null;
     }
-    if (!this.camera) { video?.stop(); return null; } // stopped meanwhile
+    if (this.camera?.stream !== stream) { video?.stop(); return null; } // stopped (or restarted) meanwhile
     if (!video) { this.stopCamera(); throw error; }
     stream.removeTrack(old);
     stream.addTrack(video);

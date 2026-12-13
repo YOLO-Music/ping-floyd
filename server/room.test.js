@@ -98,6 +98,16 @@ test('a picture preview is kept with its message (valid JPEG data: URLs only), o
   a.ws.close(); b.ws.close();
 });
 
+test('the password lockout key: an IPv4 address, or an IPv6 /64', async () => {
+  const { lockoutKey } = await import('./ip.js');
+  assert.equal(lockoutKey('203.0.113.7'), '203.0.113.7');
+  assert.equal(lockoutKey('2001:db8:aa:bb:1:2:3:4'), '2001:db8:aa:bb::/64');
+  assert.equal(lockoutKey('2001:db8:aa:bb::9'), '2001:db8:aa:bb::/64'); // same /64, another address
+  assert.equal(lockoutKey('2001:DB8::1'), '2001:db8:0:0::/64');
+  assert.equal(lockoutKey('::1'), '0:0:0:0::/64');
+  assert.equal(lockoutKey('local'), 'local');
+});
+
 test('rooms are separate', async () => {
   const a = client('one');
   await a.join('alice', 'pw1');
