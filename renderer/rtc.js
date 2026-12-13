@@ -206,7 +206,7 @@ const rtc = {
       for (const node of [pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
       const tap = soloing ? (input.solo ? pre : null) : (input.listen ? gain : null);
       // a native strip is heard on the interface's own outputs, not here (the browser's output path is ~50 ms)
-      if (native) window.pingFloyd.native.call('monitor', { on: !!tap && !this.deaf }).catch(() => {});
+      if (native) window.pingFloyd.native.call('monitor', { on: !!tap && !this.deaf }).catch(() => {}); // the guitar and its backing track
       else tap?.connect(this.monitor);
     });
   },

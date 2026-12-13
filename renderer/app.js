@@ -2375,6 +2375,7 @@ function renderMixer() {
   streamTaps.forEach((s) => s.disconnect());
   streamTaps = [];
   meters = [];
+  trackLines = [];
   const mics = state.devices.filter((d) => d.kind === 'audioinput');
   const mixing = hasFaders(); // a guitar is always in Web Audio: it gets a fader
   const guitar = rtc.inputs.some((x) => x.type);
@@ -2407,16 +2408,19 @@ function renderMixer() {
     }
 
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }));
+    const top = input.type && nativeTop(input, n); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip
+    if (top) strip.classList.add('native');
     if (rtc.inputs.length > 1 || input.app) {
       const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: 'Remove input' });
       rm.onclick = () => changeInputs(() => { rtc.inputs.splice(i, 1); if (input.key && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: input.key }).catch(() => {}); });
       strip.append(rm);
     }
-    strip.append(body);
+    strip.append(...(top ? [top] : []), body);
     if (readout) strip.append(readout);
     // Listen and Solo change only what you hear yourself; Mute changes what friends hear
     strip.append(
-      lamp('listen', 'Listen', 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen)),
+      lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
+        : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen)),
       lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before fader and mute. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo)),
       mixing
         ? lamp('mute', 'Mute', 'Friends stop hearing this input.', input.muted, () => rtc.setInputMuted(i, !input.muted))
@@ -2536,8 +2540,11 @@ const GATE_MIN = -80; // dB at the threshold slider's left end
 function renderNoise() {
   lateLines = [];
   const rows = rtc.inputs.map((input, i) => {
-    if (input.app) return null;
     const n = i + 1;
+    if (input.app) { // the track you jam to belongs on the guitar strip: friends get it there in sync with you
+      return rtc.nativeOk && el('div', { className: 'noise-row' }, el('span', { className: 'noise-name', textContent: `Input ${n}` }),
+        el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on your guitar strip; it stays in sync for friends.' }));
+    }
     const head = [el('span', { className: 'noise-name', textContent: `Input ${n}` })];
     if (rtc.nativeOk || input.type) { // Guitar needs the native engine (pf-host); a saved guitar elsewhere can go back to Voice
       const type = el('select', { ariaLabel: `Input ${n} type`, title: 'Voice, or a guitar through your interface\'s ASIO driver and the TONE3000 plug-in' }, new Option('Voice', 'voice'), new Option('Guitar', 'guitar'));
@@ -2602,7 +2609,7 @@ function channelPick(input, n, both) {
 // ms to hear yourself (rtc.openNative). One guitar strip at a time (one interface). main.js saves the rack (channels,
 // effects, plug-in states) per strip (input.key) and restores it; the page only draws main's answer (part.native.rack).
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
-const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '' }; // devices: [{ type, name }], listed when the mixer opens
+const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event
 let lateLines = []; // the guitar row's latency and dropout lines, refreshed each second by drawMeters
 window.pingFloyd?.native?.available().then((ok) => {
   rtc.nativeOk = ok;
@@ -2645,7 +2652,11 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
-  if (ev.event === 'stats') {
+  if (ev.event === 'track') {
+    const was = nativeState.track;
+    nativeState.track = ev;
+    if (was?.playing !== ev.playing || was?.loop !== ev.loop || was?.name !== ev.name) renderMixer(); else trackLines.forEach((f) => f());
+  } else if (ev.event === 'stats') {
     if (ev.dropouts > (nativeState.stats?.dropouts ?? ev.dropouts)) nativeState.dropAt = performance.now(); // counts since the device opened
     nativeState.stats = ev; // drawn by the row's lateLines
   } else if (ev.event !== 'editor') {
@@ -2683,15 +2694,6 @@ function useNative(input) {
   input.native = { buffer: 64, ...input.native, type: d.type, device: d.name };
 }
 
-// Hear yourself as an on/off switch, saying where you hear it (the strip's Listen)
-function hearSwitch(input, i, where, title) {
-  const hear = el('button', { type: 'button', className: 'hear-switch hear', title },
-    el('i', { className: 'switch', ariaHidden: 'true' }), el('span', {}, el('b', { textContent: 'Hear yourself' }), el('small', { textContent: where })));
-  hear.setAttribute('aria-pressed', !!input.listen);
-  hear.onclick = () => { rtc.setListen(i, !input.listen); renderMixer(); };
-  return hear;
-}
-
 // A muted guitar says so in its row: the strip's small Mute lamp was missed and friends heard nothing
 function mutedLine(input, i, n) {
   if (!input.muted) return [];
@@ -2713,77 +2715,191 @@ function pickNative(input, name) {
 }
 
 function nativeRow(input, i, head) {
-  const n = i + 1, part = rtc.part(input), call = window.pingFloyd?.native.call;
+  const n = i + 1, part = rtc.part(input);
   if (!rtc.nativeOk) return el('div', { className: 'noise-row guitar-row' }, ...head, el('p', { className: 'hint', textContent: 'Guitar runs in the Windows desktop app for now. Make this input Voice, or remove it.' }));
-  const native = input.native ??= {};
-  const device = el('select', { ariaLabel: `Input ${n} ASIO device`, title: 'Your audio interface (its ASIO driver)' }, ...nativeOptions(input));
-  device.onchange = () => changeInputs(() => pickNative(input, device.value));
+  const native = input.native ??= {}, rack = part?.native?.rack;
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
     ...[64, 128, 256].map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
-  // the interface first, then the three steps: open the plug-in, hear yourself, play (friends hear the plug-in's sound)
-  const rack = part?.native?.rack;
-  const row = el('div', { className: 'noise-row guitar-row' }, ...head, el('label', {}, 'Interface ', device), ...routePicks(input, n, rack),
+  // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
+  const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []),
     el('label', {}, 'Buffer ', buffer), el('div', { className: 'row-break' }));
   if (!nativeState.devices?.length) {
     row.append(el('p', { className: 'strip-error', textContent: 'Guitar needs an audio interface with an ASIO driver.' }),
       el('p', { className: 'hint', textContent: 'Install your interface\'s driver from its maker (Focusrite, Behringer, PreSonus…), plug it in, then open the mixer again.' }));
     return row;
   }
-
-  if (rack?.ampOn === false) {
-    // a hardware amp: no TONE3000 step
-  } else if (part?.native?.missing) {
+  if (rack?.ampOn !== false && part?.native?.missing) {
     const check = el('button', { type: 'button', className: 'file-btn', textContent: 'Check again', ariaLabel: `Input ${n} check for TONE3000` });
     check.onclick = () => changeInputs(() => {});
     row.append(el('a', { className: 'file-btn primary big', href: T3K_PLUGIN, target: '_blank', textContent: 'Install the TONE3000 plug-in (free)' }), check,
       el('span', { textContent: 'Friends hear your dry guitar until it\'s installed.' }), el('div', { className: 'row-break' }));
-  } else if (part?.native) {
-    const open = el('button', { type: 'button', className: 'file-btn primary big', textContent: 'Open TONE3000', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp' });
-    open.onclick = () => call('editor', { show: true }).catch((e) => { nativeState.note = e.message; renderMixer(); });
-    row.append(open);
-  }
-  row.append(hearSwitch(input, i, 'on your interface\'s headphone output', 'Your sound through the plug-in on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'));
-  if (part?.native && !part.native.missing && rack?.ampOn !== false) row.append(el('span', { className: 'powered', textContent: 'Powered by TONE3000' }));
-  if (rack) row.append(...rackStrip(input, n, rack));
+  } else if (part?.native && rack?.ampOn !== false) row.append(el('span', { className: 'powered', textContent: 'Powered by TONE3000' }));
+  if (!part?.native) row.append(el('p', { className: 'hint', textContent: 'Your effects and backing track show on the strip once you\'re in voice.' }));
 
-  // the driver's own figures (in + out + the plug-in), not a cable measurement
+  // the driver's own figures (in + out + the plug-ins), not a cable measurement
   const late = el('p', { className: 'hint late' });
   const drops = el('p', { className: 'cpu-warn', hidden: true, textContent: 'Dropouts (clicks): pick a bigger buffer.' });
   const show = () => {
     const s = nativeState.stats?.open ? nativeState.stats : part?.native, ms = s?.roundTripMs;
     late.textContent = ms ? `You hear yourself ${ms.toFixed(1)} ms late: ${ms < 10 ? 'feels instant' : ms < 15 ? 'playable' : ms < 25 ? 'OK' : 'laggy'}` : '';
-    late.title = ms ? `The driver's figure at ${s.buffer} samples (in + out + plug-in), not a cable measurement` : '';
+    late.title = ms ? `The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
     const hide = performance.now() - nativeState.dropAt > 10000;
     if (drops.hidden && !hide) announce(drops.textContent);
     drops.hidden = hide;
   };
   show();
   lateLines.push(show);
-  row.append(late, drops, ...mutedLine(input, i, n));
+  row.append(late, drops);
+  if (rack) {
+    if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));
+    const slow = [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0);
+    if (slow.length) {
+      row.append(el('p', { className: 'cpu-warn', textContent: `Adds delay to what you hear: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.` }));
+    }
+  }
+  if (nativeState.track?.loaded) {
+    const sync = el('span', { className: 'track-sync', title: 'Friends get the track this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
+    trackLines.push(() => { sync.textContent = `Track synced (+${nativeState.track.syncMs.toFixed(1)} ms)`; });
+    row.append(sync);
+    if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Listen to hear yourself and the track.' }));
+  }
+  row.append(...mutedLine(input, i, n));
   const error = part?.error ?? nativeState.note;
   if (error) row.append(el('p', { className: 'strip-error', textContent: error }));
+  trackLines.forEach((f) => f());
   return row;
 }
 
-// The guitar's input (one, or a stereo pair kept stereo) and the output pair you hear it on, by the driver's names
-function routePicks(input, n, rack) {
-  if (!rack) return [];
-  const { inputNames: ins, outputNames: outs } = rack;
+// The guitar's input (one, or a stereo pair kept stereo) or the output pair you hear it on, by the driver's names
+function routePick(input, n, rack, which) {
   const pairs = (names) => names.slice(0, -1).flatMap((x, c) => (c % 2 ? [] : [new Option(`${x} + ${names[c + 1]}`, `${c},${c + 1}`)]));
-  const inPick = el('select', { ariaLabel: `Input ${n} input channels`, title: 'Where your guitar is plugged in: one input, or a stereo pair (kept stereo)' },
-    el('optgroup', { label: 'One input' }, ...ins.map((x, c) => new Option(x, `${c}`))), el('optgroup', { label: 'Stereo pair' }, ...pairs(ins)));
-  const outPick = el('select', { ariaLabel: `Input ${n} monitor outputs`, title: 'The outputs you hear yourself and the backing track on' }, ...pairs(outs));
-  inPick.value = rack.inputs.join(',');
-  outPick.value = rack.outputs.join(',');
-  const route = () => rackDo(input, 'route', { inputs: inPick.value.split(',').map(Number), outputs: outPick.value.split(',').map(Number) });
-  inPick.onchange = outPick.onchange = route;
-  return [el('label', {}, 'Input ', inPick), el('label', {}, 'Hear on ', outPick)];
+  const pick = which === 'inputs'
+    ? el('select', { ariaLabel: `Input ${n} input channels`, title: 'Where your guitar is plugged in: one input, or a stereo pair (kept stereo)' },
+      el('optgroup', { label: 'One input' }, ...rack.inputNames.map((x, c) => new Option(x, `${c}`))), el('optgroup', { label: 'Stereo pair' }, ...pairs(rack.inputNames)))
+    : el('select', { ariaLabel: `Input ${n} monitor outputs`, title: 'The outputs you hear yourself and the backing track on' }, ...pairs(rack.outputNames));
+  pick.value = rack[which].join(',');
+  pick.onchange = () => rackDo(input, 'route', { inputs: rack.inputs, outputs: rack.outputs, [which]: pick.value.split(',').map(Number) });
+  return pick;
 }
 
-// ---------- effects rack (native guitar)
-// PRE [effects] [+] → AMP [TONE3000 | none] → POST [effects] [+]. Every change goes through main.js, which answers with
-// the whole rack. Effects are any VST3 the user installed (pf-host --scan); the page picks them by uid, never by file.
+// ---------- the guitar's channel strip (native guitar)
+// Like a DAW mixer strip, top to bottom: the input, PRE inserts, the AMP slot, POST inserts, the backing track, Hear
+// (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
+// with the whole rack (part.native.rack). Effects are any VST3 the user installed (pf-host --scan), picked by uid.
+let drag = null; // the insert being dragged: { s, side, k }
+function nativeTop(input, n) {
+  const part = rtc.part(input), rack = part?.native?.rack;
+  if (!rack) return null;
+  const call = window.pingFloyd.native.call, oops = (e) => { nativeState.note = e.message; renderMixer(); };
+  const button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
+  // a drop lands before the slot it's on (or last, on +): one place along the chain, across the amp too
+  const dropAt = (side, idx) => ({
+    ondragover: (e) => { if (drag) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
+    ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+    ondrop: (e) => {
+      e.preventDefault();
+      const d = drag;
+      drag = null;
+      if (!d) return;
+      const index = d.side === side && d.k < idx ? idx - 1 : idx;
+      if (d.side !== side || index !== d.k) rackDo(input, 'move', { slot: d.s.slot, side, index });
+      else renderMixer();
+    },
+  });
+  const slot = (s, side, k) => {
+    const list = rack[side], other = side === 'pre' ? 'post' : 'pre';
+    const pos = (side === 'pre' ? k : rack.pre.length + k) + 1;
+    const move = (to, index) => () => rackDo(input, 'move', { slot: s.slot, side: to, index });
+    const led = button({ className: 'slot-led', ariaLabel: `${s.name} on`, title: s.bypass ? 'Bypassed: click to turn on' : 'On: click to bypass', onclick: () => rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass }) });
+    led.setAttribute('aria-pressed', !s.bypass);
+    const name = button({ className: 'slot-name', ariaLabel: `Insert ${pos}: ${s.name}, ${s.bypass ? 'bypassed' : 'on'}`, title: s.hasEditor ? `${s.name}: open its window (drag to move)` : `${s.name} has no window`,
+      disabled: !s.hasEditor, onclick: () => call('editor', { slot: s.slot, show: true }).catch(oops) }, s.name);
+    // the menu: what dragging does, for the keyboard too
+    const items = [
+      ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
+      ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
+      ['Move down', `Move ${s.name} down`, side === 'post' ? move('post', k + 1) : k + 1 < list.length ? move('pre', k + 1) : move('post', 0), side === 'post' && k === list.length - 1],
+      [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
+      ['Remove', `Remove ${s.name}`, () => rackDo(input, 'remove', { slot: s.slot })],
+    ];
+    const pop = el('div', { className: 'slot-pop', popover: 'auto', role: 'menu' }, ...items.map(([text, ariaLabel, onclick, disabled]) =>
+      button({ role: 'menuitem', ariaLabel, disabled: !!disabled, onclick: () => { pop.hidePopover(); onclick(); } }, text)));
+    const menu = button({ className: 'slot-menu', ariaLabel: `${s.name} options`, ariaHasPopup: 'menu', title: 'Replace, move, remove' }, '▾');
+    menu.popoverTargetElement = pop;
+    pop.ontoggle = (e) => {
+      menu.ariaExpanded = e.newState === 'open';
+      if (e.newState !== 'open') return;
+      const r = menu.getBoundingClientRect();
+      Object.assign(pop.style, { left: `${Math.min(r.left, innerWidth - pop.offsetWidth - 8)}px`, top: `${r.bottom + 2}px` });
+      pop.querySelector('button:not(:disabled)')?.focus();
+    };
+    return el('div', { className: `slot${s.bypass ? ' off' : ''}`, draggable: true, ondragstart: (e) => { drag = { s, side, k }; e.dataTransfer.setData('text/plain', String(s.slot)); }, ondragend: () => { drag = null; }, ...dropAt(side, k) },
+      led, name, menu, pop);
+  };
+  const inserts = (side) => {
+    const add = button({ className: 'slot-add', ariaLabel: `Add an effect ${side === 'pre' ? 'before' : 'after'} the amp`, title: side === 'pre' ? 'Before the amp: drive, compressor, wah…' : 'After the amp: chorus, delay, reverb…',
+      disabled: rack[side].length >= 6, onclick: () => openFx(input, side), ...dropAt(side, rack[side].length) }, '+');
+    return [el('b', { className: 'ins-label', textContent: side.toUpperCase() }), ...rack[side].map((s, k) => slot(s, side, k)), add];
+  };
+  const amp = el('select', { className: 'amp-pick', ariaLabel: `Input ${n} amp`, title: 'TONE3000\'s plug-in, or none when you play through a hardware amp or modeler' },
+    new Option('TONE3000', 'on', false, rack.ampOn), new Option('None (hardware amp)', 'off', false, !rack.ampOn));
+  amp.onchange = () => rackDo(input, 'amp', { on: amp.value === 'on' });
+  const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
+    : part.native.missing ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
+      : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { show: true }).catch(oops) }, 'TONE3000');
+  const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear`, title: 'What Listen plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
+    new Option('Guitar + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
+  hear.onchange = () => rackDo(input, 'hear', { mode: hear.value });
+  return el('div', { className: 'strip-top' },
+    el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
+    el('div', { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
+      ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
+        el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)), ...inserts('post')),
+    trackStrip(), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear));
+}
+
+// ---------- backing track (native guitar)
+// A song to play along to, picked in main's file dialog and played by pf-host after the rack: on your monitor outputs,
+// and in the call delayed by your round trip, so friends hear it in time with your playing ("Track synced").
+let trackLines = []; // refresh the time, position and sync readout from pf-host's track events (4x a second)
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+async function trackDo(args, file) {
+  try { nativeState.track = await window.pingFloyd.native.call(file ? 'trackFile' : 'track', args); nativeState.note = ''; } catch (e) { nativeState.note = e.message; }
+  renderMixer();
+}
+function trackStrip() {
+  const t = nativeState.track, button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
+  if (!t?.loaded) {
+    return el('div', { className: 'strip-track' }, button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): friends hear it in time with you', onclick: () => trackDo({}, true) }, '+ Backing track'));
+  }
+  const name = button({ className: 'track-name', ariaLabel: 'Change the backing track', title: `${t.name}: click to pick another song`, onclick: () => trackDo({}, true) }, t.name);
+  const play = button({ className: 'track-btn', ariaLabel: 'Backing track play', title: t.playing ? 'Pause' : 'Play', onclick: () => trackDo({ play: !t.playing }) }, t.playing ? '❚❚' : '▶');
+  play.setAttribute('aria-pressed', !!t.playing);
+  const loop = button({ className: 'track-btn', ariaLabel: 'Backing track loop', title: 'Play it again from the start when it ends', onclick: () => trackDo({ loop: !t.loop }) }, '⟳');
+  loop.setAttribute('aria-pressed', !!t.loop);
+  const remove = button({ className: 'track-btn', ariaLabel: 'Remove the backing track', title: 'Remove', onclick: () => trackDo({ unload: true }) }, '×');
+  const seek = el('input', { type: 'range', className: 'track-seek', min: 0, max: t.dur || 0, step: 0.1, value: t.pos, ariaLabel: 'Backing track position' });
+  const time = el('span', { className: 'track-time', ariaHidden: 'true' });
+  let dragging = false;
+  seek.oninput = () => { dragging = true; time.textContent = `${clock(+seek.value)} / ${clock(t.dur)}`; };
+  seek.onchange = () => { dragging = false; trackDo({ seek: +seek.value }); };
+  const volume = el('input', { type: 'range', className: 'track-seek', min: 0, max: 1, step: 0.01, value: t.volume, ariaLabel: 'Backing track volume', title: 'Its level for you and for friends' });
+  volume.setAttribute('aria-valuetext', `${Math.round(t.volume * 100)}%`);
+  volume.oninput = () => { volume.setAttribute('aria-valuetext', `${Math.round(volume.value * 100)}%`); window.pingFloyd.native.call('track', { volume: +volume.value }).catch(() => {}); };
+  trackLines.push(() => {
+    const now = nativeState.track;
+    if (!now?.loaded || dragging) return;
+    seek.max = now.dur;
+    seek.value = now.pos;
+    time.textContent = `${clock(now.pos)} / ${clock(now.dur)}`;
+    seek.setAttribute('aria-valuetext', `${clock(now.pos)} of ${clock(now.dur)}`);
+  });
+  return el('div', { className: 'strip-track', role: 'group', ariaLabel: 'Backing track' }, el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'TRACK' }), name),
+    el('div', { className: 'track-controls' }, play, loop, time, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
+}
+
+// ---------- effects (native guitar)
 const FREE_EFFECTS = [ // official download pages, for the empty rack
   ['BYOD (amps and pedals)', 'https://github.com/Chowdhury-DSP/BYOD/releases'],
   ['Dragonfly Reverb', 'https://github.com/michaelwillis/dragonfly-reverb/releases'],
@@ -2795,7 +2911,7 @@ const FREE_EFFECTS = [ // official download pages, for the empty rack
 ];
 const freeEffects = () => el('details', { className: 'free-fx' }, el('summary', { textContent: 'Get free effects' }),
   el('ul', {}, ...FREE_EFFECTS.map(([name, href]) => el('li', {}, el('a', { href, target: '_blank', textContent: name })))));
-const fx = { input: null, side: 'pre', list: null }; // the + dialog: for which strip and side; list: the scanned effects
+const fx = { input: null, side: 'pre', replace: null, list: null }; // the effects dialog: for which strip, side and insert; list: the scanned effects
 
 async function rackDo(input, cmd, args) {
   const part = rtc.part(input);
@@ -2807,51 +2923,9 @@ async function rackDo(input, cmd, args) {
   renderMixer();
 }
 
-function rackStrip(input, n, rack) {
-  const call = window.pingFloyd.native.call, { pre, post } = rack;
-  const button = (text, label, title, onclick, cls = 'fx-btn') => el('button', { type: 'button', className: cls, textContent: text, ariaLabel: label, title, onclick });
-  // left/right moves one place along the chain, across the amp at the ends
-  const moveTo = (side, k, d) => (side === 'pre'
-    ? (d < 0 ? ['pre', k - 1] : k + 1 < pre.length ? ['pre', k + 1] : ['post', 0])
-    : (d > 0 ? ['post', k + 1] : k > 0 ? ['post', k - 1] : ['pre', pre.length]));
-  const chip = (s, side, k) => {
-    const move = (d) => { const [to, index] = moveTo(side, k, d); rackDo(input, 'move', { slot: s.slot, side: to, index }); };
-    const name = button(s.name, `Open ${s.name}`, s.hasEditor ? `${s.name}'s window` : 'This effect has no window', () => call('editor', { slot: s.slot, show: true }).catch((e) => { nativeState.note = e.message; renderMixer(); }), 'fx-name');
-    name.disabled = !s.hasEditor;
-    const on = button('', `${s.name} on`, s.bypass ? 'Bypassed: click to turn on' : 'On: click to bypass', () => rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass }), 'fx-on');
-    on.setAttribute('aria-pressed', !s.bypass);
-    const left = button('‹', `Move ${s.name} earlier`, 'Earlier in the chain', () => move(-1));
-    const right = button('›', `Move ${s.name} later`, 'Later in the chain', () => move(1));
-    left.disabled = side === 'pre' && k === 0; // the ends of the chain; across the amp is a move
-    right.disabled = side === 'post' && k === post.length - 1;
-    return el('span', { className: `fx-chip${s.bypass ? ' off' : ''}` }, on, name, left, right, button('×', `Remove ${s.name}`, 'Remove', () => rackDo(input, 'remove', { slot: s.slot })));
-  };
-  const add = (side) => {
-    const b = button('+', `Add an effect ${side === 'pre' ? 'before' : 'after'} the amp`, side === 'pre' ? 'Before the amp: drive, compressor, wah…' : 'After the amp: chorus, delay, reverb…',
-      () => openFx(input, side), 'fx-btn fx-add');
-    b.disabled = rack[side].length >= 6;
-    return b;
-  };
-  const amp = el('select', { ariaLabel: `Input ${n} amp`, title: 'The amp: TONE3000\'s plug-in, or none when you play through a hardware amp or modeler' },
-    new Option('TONE3000', 'on', false, rack.ampOn), new Option('None (hardware amp)', 'off', false, !rack.ampOn));
-  amp.onchange = () => rackDo(input, 'amp', { on: amp.value === 'on' });
-  const arrow = () => el('span', { className: 'fx-arrow', textContent: '→', ariaHidden: 'true' });
-  const strip = el('div', { className: 'rack', role: 'group', ariaLabel: `Input ${n} effects` },
-    el('b', { textContent: 'PRE' }), ...pre.map((s, k) => chip(s, 'pre', k)), add('pre'), arrow(),
-    el('b', { textContent: 'AMP' }), amp, arrow(),
-    el('b', { textContent: 'POST' }), ...post.map((s, k) => chip(s, 'post', k)), add('post'));
-  const parts = [strip];
-  if (!pre.length && !post.length) parts.push(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));
-  const late = [...pre, ...post].filter((s) => s.latencySamples > 0);
-  if (late.length) {
-    parts.push(el('p', { className: 'cpu-warn', textContent: `Adds delay to what you hear: ${late.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.` }));
-  }
-  return parts;
-}
-
-function openFx(input, side) {
-  Object.assign(fx, { input, side });
-  $('fx-title').textContent = side === 'pre' ? 'Add an effect before the amp' : 'Add an effect after the amp';
+function openFx(input, side, replace = null) {
+  Object.assign(fx, { input, side, replace });
+  $('fx-title').textContent = replace ? `Replace ${replace.name}` : side === 'pre' ? 'Add an effect before the amp' : 'Add an effect after the amp';
   $('fx-search').value = '';
   $('fx-dialog').showModal();
   loadFx(false);
@@ -2864,6 +2938,14 @@ async function loadFx(rescan) {
   }
   drawFx();
 }
+// a pick: added at the end of its side, or in the replaced insert's place
+async function pickFx(p) {
+  $('fx-dialog').close();
+  const { input, side, replace } = fx, rack = rtc.part(input)?.native?.rack;
+  const index = replace ? rack?.[side].findIndex((s) => s.slot === replace.slot) : 6;
+  if (replace) await rackDo(input, 'remove', { slot: replace.slot });
+  rackDo(input, 'add', { side, index, uid: p.uid });
+}
 // the scanned effects, grouped by their VST3 category, filtered by the search
 function drawFx() {
   const q = $('fx-search').value.trim().toLowerCase();
@@ -2871,7 +2953,7 @@ function drawFx() {
   const hits = (fx.list ?? []).filter((p) => `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q));
   const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => a.localeCompare(b));
   $('fx-list').replaceChildren(...groups.map(([group, list]) => el('section', {}, el('h3', { textContent: group }),
-    ...list.map((p) => el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => { $('fx-dialog').close(); rackDo(fx.input, 'add', { side: fx.side, index: 6, uid: p.uid }); } },
+    ...list.map((p) => el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) },
       el('b', { textContent: p.name }), el('small', { textContent: p.vendor }))))));
   if (fx.list && !fx.list.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }), freeEffects());
   else if (fx.list && !hits.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No effect matches.' }));

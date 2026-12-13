@@ -2,8 +2,9 @@
 // It opens an audio interface (ASIO first; WASAPI / CoreAudio / ALSA through JUCE) and runs the guitar input through a
 // rack of hosted VST3 plug-ins in the driver callback: PRE effects -> the amp (TONE3000's plug-in, which the user
 // installs; optional) -> POST effects. It plays the result on an output pair of the interface when monitoring is on
-// (hearing yourself at the driver's latency), mixes a backing track in after the rack, and sends the same stereo to
-// the call, so friends hear track and guitar sample-aligned.
+// (hearing yourself at the driver's latency), mixes a backing track in after the rack, and sends both to the call:
+// the track there is delayed by the round trip (driver in + out + plug-ins), so friends hear it in time with what you
+// played to it.
 //
 // Protocol (one JSON object per line):
 //   stdin   commands  {"id": 1, "cmd": "open", ...}; closing stdin quits cleanly
@@ -12,13 +13,14 @@
 //   stdout  PCM only: the processed stereo, 16-bit 48 kHz interleaved, 10 ms chunks (renderer/app-audio.js's format)
 // Commands: list; open {type, device, output?, rate, buffer} (every channel); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
 //   close; load {path?} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
-//   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on};
+//   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
 // pf-host --scan [--skip <file>]...: lists the VST3 effects in the standard folders as JSON lines on stdout
 //   ({"scanning": file}, then {"plugin": {...}} per effect, then {"done": true}) and quits. main.js runs it as its own
 //   process with a timeout, so a plug-in that crashes or hangs while scanned never takes down the engine or the call.
-// Device type "null" has no audio I/O: an internal clock, 4 inputs carrying quiet test tones (110 Hz x channel number)
-// and 4 outputs that only feed the stats (tests, CI).
+// Device type "null" has no audio I/O: an internal clock, 4 inputs and 4 outputs (tests, CI). Inputs 1-2 are quiet test
+// tones (110 and 220 Hz); inputs 3-4 are outputs 1-2 coming back after the reported round trip (in + out latency, one
+// buffer each), like a player playing along exactly in time to what they hear.
 // Licence: AGPLv3 (see ../LICENSE.md): JUCE under its AGPLv3 option, the ASIO SDK under GPLv3.
 #define _CRT_SECURE_NO_WARNINGS // _open for NUL below
 #include <JuceHeader.h>
@@ -120,7 +122,11 @@ public:
     // output pair plays the monitor and the backing track.
     void setRoute (int i0, int i1, int o0) { const ScopedLock sl (lock); in0 = i0; in1 = i1; out0 = o0; }
 
-    void setMonitor (bool on) { monitorGain = on ? 1.0f : 0.0f; } // unity: no gain stage between the rack and your ears
+    // Monitoring: off (exact silence), the guitar and the track, or the track only (a hardware amp monitors the guitar
+    // itself). Unity: no gain stage between the rack and your ears.
+    void setMonitor (bool on, bool guitar) { trackTarget = on ? 1.0f : 0.0f; guitarTarget = on && guitar ? 1.0f : 0.0f; }
+    void setDeviceLatency (int samples) { deviceLatency = samples; } // the driver's input + output latency
+    int trackDelay() const { return trackDelayNow; }
 
     void prepare (double r, int b)
     {
@@ -130,8 +136,9 @@ public:
         trackBuf.setSize (2, b);
         for (auto* s : chain) prepareSlot (*s);
         transport.prepareToPlay (b, r);
+        trackRing.clear();
         last = 0;
-        gain = 0; // a reopened device starts silent: no first block ramping down from the old monitor gain
+        gain = tgain = 0; // a reopened device starts silent: no first block ramping down from the old monitor gain
     }
     void release()
     {
@@ -186,9 +193,9 @@ public:
         AudioSourceChannelInfo info (&trackBuf, 0, n);
         transport.getNextAudioBlock (info);
 
-        // Hearing yourself: the guitar on the chosen output pair, ramped to the new gain over one block (no clicks),
-        // plus the track (always: you play along to it). Every other output is silent.
-        const float g0 = gain, g1 = monitorGain;
+        // Hearing yourself: the guitar and the track on the chosen output pair, each ramped to its new gain over one
+        // block (no clicks). Every other output is silent.
+        const float g0 = gain, g1 = guitarTarget, h0 = tgain, h1 = trackTarget;
         for (int c = 0; c < numOut; ++c)
         {
             if (outs[c] == nullptr) continue;
@@ -196,17 +203,33 @@ public:
             if (side != 0 && side != 1) { FloatVectorOperations::clear (outs[c], n); continue; }
             const auto* g = buf.getReadPointer (side);
             const auto* t = trackBuf.getReadPointer (side);
-            for (int i = 0; i < n; ++i) outs[c][i] = jlimit (-1.0f, 1.0f, g[i] * (g0 + (g1 - g0) * (float) i / (float) n) + t[i]);
+            for (int i = 0; i < n; ++i)
+            {
+                const float f = (float) i / (float) n;
+                outs[c][i] = jlimit (-1.0f, 1.0f, g[i] * (g0 + (g1 - g0) * f) + t[i] * (h0 + (h1 - h0) * f));
+            }
             if (c < (int) outPeaks.size()) outPeaks[(size_t) c] = jmax (outPeaks[(size_t) c].load(), FloatVectorOperations::findMaximum (outs[c], n), -FloatVectorOperations::findMinimum (outs[c], n));
         }
-        gain = g1;
+        gain = g1; tgain = h1;
 
-        // The call: guitar + track, the same samples you hear.
+        // The call: guitar + track. You hear the track after the output latency, and what you play to it comes back
+        // after the input latency and the plug-ins': the track waits that long here, so both reach friends as you played.
+        int pl = 0;
+        for (auto* s : chain) pl += s->plugin->getLatencySamples();
+        const int d = jlimit (0, MAX_DELAY, deviceLatency.load() + pl);
+        trackDelayNow = d;
         for (int c = 0; c < 2; ++c)
         {
-            buf.addFrom (c, 0, trackBuf, c, 0, n);
-            FloatVectorOperations::clip (buf.getWritePointer (c), buf.getReadPointer (c), -1.0f, 1.0f, n);
+            auto* ring = trackRing.getWritePointer (c);
+            const auto* t = trackBuf.getReadPointer (c);
+            auto* o = buf.getWritePointer (c);
+            for (int i = 0; i < n; ++i)
+            {
+                ring[(tw + i) & TRACK_MASK] = t[i];
+                o[i] = jlimit (-1.0f, 1.0f, o[i] + ring[(tw + i - d) & TRACK_MASK]);
+            }
         }
+        tw = (tw + n) & TRACK_MASK;
         outPeak = jmax (outPeak.load(), buf.getMagnitude (0, 0, n));
         push (buf, n);
         ++callbacks;
@@ -227,8 +250,9 @@ public:
         return v;
     }
 
-    // The null device: an internal clock calling the callback with 4 test-tone inputs and 4 outputs. Catches up in
-    // bursts after each sleep (Windows sleeps in ~1-16 ms steps); the call's 20 ms buffer evens that out.
+    // The null device: an internal clock calling the callback with 4 inputs (2 test tones, then outputs 1-2 back after
+    // two blocks: its reported in + out latency) and 4 outputs. Catches up in bursts after each sleep (Windows sleeps
+    // in ~1-16 ms steps); the call's 20 ms buffer evens that out.
     void startClock (double r, int b)
     {
         stopClock();
@@ -236,7 +260,8 @@ public:
         clockRunning = true;
         clock = std::thread ([this, r, b]
         {
-            AudioBuffer<float> ins (NULL_CH, b), io (NULL_CH, b);
+            AudioBuffer<float> ins (NULL_CH, b), io (NULL_CH, b), lag1 (2, b), lag2 (2, b);
+            lag1.clear(); lag2.clear();
             double phase = 0;
             const auto start = Time::getMillisecondCounterHiRes();
             int64 done = 0;
@@ -245,11 +270,16 @@ public:
                 const auto due = (int64) ((Time::getMillisecondCounterHiRes() - start) * r / 1000.0);
                 for (int k = 0; done + b <= due && k < 100; ++k, done += b)
                 {
-                    for (int c = 0; c < NULL_CH; ++c)
+                    for (int c = 0; c < 2; ++c)
+                    {
                         for (int i = 0; i < b; ++i) ins.setSample (c, i, 0.05f * (float) std::sin ((phase + i) * MathConstants<double>::twoPi * 110.0 * (c + 1) / r));
+                        ins.copyFrom (c + 2, 0, lag2, c, 0, b);
+                    }
                     phase = std::fmod (phase + b, r); // every tone is a whole number of Hz: periodic over 1 s
                     io.clear();
                     audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), NULL_CH, io.getArrayOfWritePointers(), NULL_CH, b, {});
+                    std::swap (lag1, lag2);
+                    for (int c = 0; c < 2; ++c) lag1.copyFrom (c, 0, io, c, 0, b);
                 }
                 if (done + b <= due) done = due; // fell more than 100 blocks behind (a stalled machine): skip ahead
                 Thread::sleep (1);
@@ -306,8 +336,13 @@ private:
     std::vector<Slot*> chain;
     int in0 = 0, in1 = -1, out0 = 0;
     std::atomic<bool> clockRunning { false };
-    std::atomic<float> monitorGain { 0 };
-    float gain = 0;
+    std::atomic<float> guitarTarget { 0 }, trackTarget { 0 };
+    float gain = 0, tgain = 0;
+    // the track's delay line for the call: up to 200 ms
+    static constexpr int MAX_DELAY = 9600, TRACK_MASK = 16383;
+    AudioBuffer<float> trackRing { 2, TRACK_MASK + 1 };
+    int tw = 0;
+    std::atomic<int> deviceLatency { 0 }, trackDelayNow { 0 };
     std::thread clock;
     AudioBuffer<float> work { 2, 64 }, trackBuf { 2, 64 };
     MidiBuffer midi;
@@ -450,7 +485,7 @@ public:
         if (cmd == "rack") return reply (rack());
         if (cmd == "editor" && ! msg["show"] && msg["slot"].isVoid()) { for (auto& [k, w] : editors) w->setVisible (false); return reply (object ({})); } // all
         if (cmd == "editor") { const auto err = showEditor ((int) msg["slot"], (bool) msg["show"]); return err.isEmpty() ? reply (object ({})) : refuse (err); }
-        if (cmd == "monitor") { engine->setMonitor ((bool) msg["on"]); return reply (object ({})); }
+        if (cmd == "monitor") { engine->setMonitor ((bool) msg["on"], ! msg.hasProperty ("guitar") || (bool) msg["guitar"]); return reply (object ({})); }
         if (cmd == "getState" || cmd == "setState")
         {
             auto* s = slot ((int) msg["slot"]);
@@ -557,7 +592,7 @@ private:
     String track (const var& msg)
     {
         auto& t = engine->transport;
-        if (msg["unload"]) { t.stop(); t.setSource (nullptr); trackSource = nullptr; trackName = {}; return {}; }
+        if (msg["unload"]) { t.stop(); t.setSource (nullptr); trackBuffer = nullptr; trackSource = nullptr; trackName = {}; return {}; }
         if (msg["load"].isString())
         {
             const File f (msg["load"].toString());
@@ -566,8 +601,10 @@ private:
             auto src = std::make_unique<AudioFormatReaderSource> (reader, true);
             src->setLooping (trackSource && trackSource->isLooping());
             t.stop();
-            t.setSource (src.get(), 48000, &engine->readAhead, reader->sampleRate, 2); // resampled to the device's 48 kHz
-            trackSource = std::move (src); // the old one, after the transport let go of it
+            auto buffer = std::make_unique<BufferingAudioSource> (src.get(), engine->readAhead, false, 96000, 2);
+            t.setSource (buffer.get(), 0, nullptr, reader->sampleRate, 2); // resampled to the device's 48 kHz
+            trackBuffer = std::move (buffer); // the old ones, after the transport let go of them
+            trackSource = std::move (src);
             trackName = f.getFileName();
         }
         if (trackSource == nullptr) return "no track loaded";
@@ -577,7 +614,13 @@ private:
         if (msg.hasProperty ("play"))
         {
             if (! (bool) msg["play"]) t.stop();
-            else { if (t.hasStreamFinished()) t.setPosition (0); t.start(); }
+            else
+            {
+                if (t.hasStreamFinished()) t.setPosition (0);
+                AudioBuffer<float> probe (2, 8192); // the read-ahead holds the start: playing earlier inserts silence (the track would slip)
+                trackBuffer->waitForNextAudioBlockReady (AudioSourceChannelInfo (probe), 2000);
+                t.start();
+            }
         }
         return {};
     }
@@ -586,7 +629,8 @@ private:
         auto& t = engine->transport;
         if (trackSource == nullptr) return object ({ { "loaded", false } });
         return object ({ { "loaded", true }, { "name", trackName }, { "pos", t.getCurrentPosition() }, { "dur", t.getLengthInSeconds() },
-                         { "playing", t.isPlaying() }, { "loop", trackSource->isLooping() }, { "volume", t.getGain() } });
+                         { "playing", t.isPlaying() }, { "loop", trackSource->isLooping() }, { "volume", t.getGain() },
+                         { "syncMs", engine->trackDelay() / 48.0 } });
     }
 
     // ---------- the device
@@ -600,6 +644,7 @@ private:
         if (buffer < 16 || buffer > 4096) return "buffer must be 16-4096 frames";
         if (type == "null")
         {
+            engine->setDeviceLatency (2 * buffer);
             engine->startClock (rate, buffer);
             nullOpen = true; nullBuffer = buffer;
         }
@@ -621,6 +666,7 @@ private:
             auto* d = devices.getCurrentAudioDevice();
             if (d == nullptr) return "no device open";
             if (d->getCurrentSampleRate() != 48000.0) { const auto r = d->getCurrentSampleRate(); devices.closeAudioDevice(); return "the device runs at " + String (r) + " Hz, not 48000"; }
+            engine->setDeviceLatency (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples());
             devices.addAudioCallback (engine.get());
         }
         startTimer (250);
@@ -642,7 +688,7 @@ private:
     {
         stopTimer();
         engine->stopClock();
-        engine->setMonitor (false); // a reopened device starts silent: the app turns it on again
+        engine->setMonitor (false, false); // a reopened device starts silent: the app turns it on again
         engine->transport.stop();
         nullOpen = false;
         devices.removeAudioCallback (engine.get());
@@ -654,8 +700,8 @@ private:
         Array<var> sizes, ins, outs;
         if (nullOpen)
         {
-            for (int c = 1; c <= Engine::NULL_CH; ++c) { ins.add ("Test tone " + String (c)); outs.add ("Out " + String (c)); }
-            return object ({ { "type", "null" }, { "name", "Null (test tone)" }, { "rate", 48000 }, { "buffer", nullBuffer },
+            for (int c = 1; c <= Engine::NULL_CH; ++c) { ins.add (c <= 2 ? "Test tone " + String (c) : "Loopback " + String (c - 2)); outs.add ("Out " + String (c)); }
+            return object ({ { "type", "null" }, { "name", "Null (test tone)" }, { "rate", 48000 }, { "buffer", nullBuffer }, { "inLatency", nullBuffer }, { "outLatency", nullBuffer },
                              { "bufferSizes", Array<var> { 64, 128, 256 } }, { "inputNames", ins }, { "outputNames", outs },
                              { "roundTripMs", latencyMs() } });
         }
@@ -687,6 +733,7 @@ private:
         o->setProperty ("open", nullOpen || d != nullptr);
         o->setProperty ("roundTripMs", latencyMs());
         o->setProperty ("pluginLatencySamples", engine->latencySamples());
+        o->setProperty ("trackDelaySamples", engine->trackDelay());
         o->setProperty ("buffer", nullOpen ? nullBuffer : d ? d->getCurrentBufferSizeSamples() : 0);
         o->setProperty ("dropouts", nullOpen ? 0 : devices.getXRunCount()); // since the device opened
         o->setProperty ("cpu", nullOpen ? 0.0 : devices.getCpuUsage());
@@ -758,6 +805,7 @@ private:
     int lastId = 0, ticks = 0;
     std::map<int, std::unique_ptr<EditorWindow>> editors;
     std::unique_ptr<AudioFormatReaderSource> trackSource;
+    std::unique_ptr<BufferingAudioSource> trackBuffer;
     String trackName;
     bool nullOpen = false;
     int nullBuffer = 64;

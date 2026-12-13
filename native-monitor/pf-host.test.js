@@ -41,12 +41,14 @@ function start() {
   };
   const takePcm = () => { const b = Buffer.concat(pcm); pcm = []; return b; };
   const feed = async (ms) => { takePcm(); await sleep(ms); return takePcm(); };
-  return { p, send, event, takePcm, feed };
+  // the next event after the one under way (older ones are dropped): it covers only what happened from now on
+  const fresh = async (name) => { for (let i; (i = events.findIndex((x) => x.event === name)) >= 0;) events.splice(i, 1); await event(name); return event(name); };
+  return { p, send, event, takePcm, feed, fresh };
 }
 
 // a channel of 16-bit stereo PCM as numbers
 const side = (b, c) => Array.from({ length: Math.floor(b.length / 4) }, (_, i) => b.readInt16LE(i * 4 + c * 2));
-// its frequency, from rising zero crossings (the null device's inputs are 110 Hz x channel number)
+// its frequency, from rising zero crossings (the null device's inputs 1 and 2 are 110 and 220 Hz)
 const hz = (x) => { let n = 0; for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) n++; return Math.round((n * 48000) / x.length / 10) * 10; };
 // a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
 function clickWav(file, rate, seconds, every) {
@@ -89,12 +91,11 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('route', { inputs: [1], outputs: [0] })).ok);
     let b = await h.feed(500);
     assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [220, 220], 'input 2 alone');
-    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [2] })).ok);
+    assert.ok((await h.send('route', { inputs: [0, 1], outputs: [2] })).ok);
     assert.ok((await h.send('monitor', { on: true })).ok);
     b = await h.feed(500);
-    assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [330, 440], 'inputs 3 + 4 as a stereo pair');
-    await h.event('stats'); // the one spanning the change
-    const { outPeaks } = await h.event('stats');
+    assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [110, 220], 'inputs 1 + 2 as a stereo pair');
+    const { outPeaks } = await h.fresh('stats');
     assert.ok(outPeaks[0] === 0 && outPeaks[1] === 0 && outPeaks[2] > 0.01 && outPeaks[3] > 0.01, `monitor on outputs 3 + 4 only: ${outPeaks}`);
     assert.ok((await h.send('monitor', { on: false })).ok);
     assert.strictEqual((await h.send('route', { inputs: [99] })).ok, false, 'no such channel');
@@ -108,7 +109,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('stats')).ok, 'still answering after a bad line');
   });
 
-  await t.test('backing track: mixed into the feed, clicks exactly on time (48 kHz as is, 44.1 kHz resampled), transport', async () => {
+  await t.test('backing track: mixed into the feed, clicks exactly on time (48 kHz as is, 44.1 kHz resampled), never on the outputs while monitoring is off, transport', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-track-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     clickWav(path.join(dir, 'a.wav'), 48000, 3, 4800);
@@ -124,7 +125,9 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
       assert.ok(gaps.length >= 8 && gaps.every((g) => Math.abs(g - 4800) <= (f === 'a.wav' ? 0 : 1)), `${f}: clicks every 4800 samples in the feed: ${gaps}`);
       assert.deepStrictEqual(clicks(side(b, 1)), at, 'same on both sides');
       const ev = await h.event('track');
-      assert.ok(ev.playing && ev.pos > 0 && ev.loop, JSON.stringify(ev));
+      assert.ok(ev.playing && ev.pos > 0 && ev.loop && Math.abs(ev.syncMs - 128 / 48) < 0.01, JSON.stringify(ev));
+      const { outPeaks } = await h.fresh('stats');
+      assert.ok(outPeaks.every((x) => x === 0), `monitoring off: exact silence on every output: ${outPeaks}`);
     }
     const paused = await h.send('track', { play: false, seek: 2.5, loop: false });
     assert.ok(!paused.playing && Math.abs(paused.pos - 2.5) < 0.05 && !paused.loop, JSON.stringify(paused));
@@ -135,6 +138,28 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.strictEqual((await h.send('track', {})).playing, false, 'stops at the end without loop');
     assert.ok((await h.send('track', { unload: true })).ok);
     assert.strictEqual((await h.send('track', {})).ok, false, 'unloaded');
+  });
+
+  await t.test('backing track in sync for friends: the feed delays it by the round trip, so a player in time with it lines up exactly', async () => {
+    // inputs 3 + 4 are outputs 1 + 2 back after in + out latency (128 samples): the "guitar" plays the track exactly as heard
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-sync-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 'c.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok, 'track only: the guitar is not on the outputs (no loop)');
+    assert.ok((await h.send('track', { load: path.join(dir, 'c.wav'), volume: 0.5, loop: true, seek: 0, play: true })).ok);
+    await sleep(300);
+    const b = await h.feed(1500);
+    const x = side(b, 0), at = clicks(x);
+    const gaps = at.slice(1).map((v, i) => v - at[i]);
+    assert.ok(gaps.length >= 8 && gaps.every((g) => g === 4800), `one click every 4800 samples, not two 128 apart: ${gaps}`);
+    assert.ok(at.every((i) => x[i] > 27000), `each click is the track and the played-back track summed: ${at.map((i) => x[i])}`);
+    const stats = await h.fresh('stats');
+    assert.strictEqual(stats.trackDelaySamples, 128, 'delayed by the null device\'s in + out latency');
+    assert.ok(stats.outPeaks[0] > 0.4 && stats.outPeaks[2] === 0, `the track on the monitor outputs, not delayed there: ${stats.outPeaks}`);
+    await h.send('track', { unload: true });
+    await h.send('monitor', { on: false });
+    assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
   });
 
   const amp = !!ready.plugin && await h.send('load');
