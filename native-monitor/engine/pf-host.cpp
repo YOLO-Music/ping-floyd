@@ -280,7 +280,7 @@ public:
         _setmode (pcm, _O_BINARY);
         const int nul = _open ("NUL", _O_WRONLY);
 #else
-        const int nul = open ("/dev/null", O_WRONLY);
+        const int nul = ::open ("/dev/null", O_WRONLY); // App::open is the device command
 #endif
         if (nul >= 0) pf_dup2 (nul, 1);
         engine = std::make_unique<Engine> (pf_fdopen (pcm, "wb"));
