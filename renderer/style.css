@@ -386,6 +386,25 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 
 .master { flex-basis: 116px; background: linear-gradient(180deg, #383a42, #2f3138); border-left: 1px solid #44464d; }
 
+/* noise suppression and gate, under the console (app.js renderNoise) */
+.noise { padding: 0 20px 10px; display: grid; gap: 8px; }
+.noise .hint { margin: 0; }
+.noise-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; color: var(--muted); }
+.noise-name { color: var(--text); font-weight: 600; min-width: 52px; }
+.noise-row label { display: flex; align-items: center; gap: 6px; }
+.noise-row select { width: auto; }
+.gate-toggle input { width: auto; margin: 0; }
+.gate { display: flex; align-items: center; gap: 8px; flex: 1 1 220px; }
+.gate output { font-variant-numeric: tabular-nums; min-width: 48px; }
+/* the live level under the slider; the thumb is the threshold mark, the level turns green above it */
+.gate-level { position: relative; flex: 1; height: 18px; border-radius: 3px; background: var(--slot); overflow: hidden; }
+.gate-level i { position: absolute; inset: 0; background: var(--led-amber); opacity: .55; clip-path: inset(0 calc((1 - var(--level, 0)) * 100%) 0 0); }
+.gate-level.open i { background: var(--led-green); opacity: .8; }
+.gate-level input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; appearance: none; }
+.gate-level input::-webkit-slider-runnable-track { height: 100%; background: none; }
+.gate-level input::-webkit-slider-thumb { appearance: none; width: 4px; height: 18px; background: var(--text); border-radius: 1px; box-shadow: 0 0 0 1px #000; }
+.gate-level input:focus-visible { outline: 2px solid #00a8fc; outline-offset: 2px; }
+
 .mixer-foot { padding: 12px 20px 16px; border-top: 1px solid #2f3136; }
 .mixer-foot label { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
 .mixer-foot select { width: auto; flex: 1; max-width: 340px; }

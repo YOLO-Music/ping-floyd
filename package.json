@@ -75,6 +75,7 @@
     "ws": "^8.23.2"
   },
   "devDependencies": {
+    "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
   },

@@ -1272,7 +1272,7 @@ $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).the
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
-    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, ...noiseSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
@@ -1407,7 +1407,7 @@ function renderMixer() {
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
       body.append(el('div', { className: 'fader-slot' }, fader));
     } else {
-      body.append(el('p', { className: 'direct', textContent: 'Sent direct, no mixing delay. Add an input to mix.' }));
+      body.append(el('p', { className: 'direct', textContent: rtc.processed(input) ? 'Through Web Audio for noise processing (a little delay).' : 'Sent direct, no mixing delay. Add an input to mix.' }));
     }
 
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` });
@@ -1461,6 +1461,7 @@ function renderMixer() {
   if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic) });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
+  renderNoise();
 }
 
 const meterBuf = new Float32Array(512);
@@ -1490,6 +1491,65 @@ $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
   state.media.forEach(({ el }) => el && routeOutput(el));
 };
+
+// ---------- noise suppression
+// A row per mic input under the mixer's console: suppression Off / Standard / Strong, and the gate with its threshold
+// over a live level, like Discord's input sensitivity. Saved on the input (localStorage.inputs); music mode keeps its
+// own suppression choice (rtc.noise). Changes rebuild the mic through the queue; the threshold applies live.
+function noiseSaved(i) {
+  const ns = (v) => (['off', 'standard', 'strong'].includes(v) ? v : undefined);
+  const db = i?.threshold == null ? NaN : Number(i.threshold);
+  return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined };
+}
+const GATE_MIN = -80; // dB at the threshold slider's left end
+let gates = []; // [{ el, analyser, slider }] while the mixer is open
+
+function renderNoise() {
+  gates = [];
+  const rows = rtc.inputs.map((input, i) => {
+    if (input.app) return null;
+    const n = i + 1;
+    const key = rtc.stereo ? 'nsMusic' : 'ns';
+    const pick = el('select', { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
+      new Option('Off', 'off'), new Option('Standard', 'standard'), new Option('Strong (RNNoise)', 'strong'));
+    pick.value = input[key] ?? (rtc.stereo ? 'off' : 'standard');
+    pick.onchange = () => changeInputs(() => { input[key] = pick.value; });
+    const gate = el('input', { type: 'checkbox', checked: !!input.gate, ariaLabel: `Input ${n} noise gate` });
+    gate.onchange = () => changeInputs(() => { input.gate = gate.checked; });
+    const row = el('div', { className: 'noise-row' }, el('span', { className: 'noise-name', textContent: `Input ${n}` }),
+      el('label', {}, 'Noise suppression ', pick), el('label', { className: 'gate-toggle' }, gate, ' Noise gate'));
+    if (input.gate) {
+      const db = input.threshold ?? -50;
+      const out = el('output', { value: `${db} dB` });
+      const slider = el('input', { type: 'range', min: GATE_MIN, max: 0, step: 1, value: db, ariaLabel: `Input ${n} gate threshold`, title: 'Below this level friends hear silence' });
+      slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = `${slider.value} dB`; saveInputs(); };
+      const bar = el('div', { className: 'gate-level' }, el('i'), slider); // the level under the slider; its thumb marks the threshold
+      if (rtc.mixParts[i]?.level) gates.push({ el: bar, analyser: rtc.mixParts[i].level, slider });
+      row.append(el('div', { className: 'gate' }, bar, out));
+    }
+    return row;
+  }).filter(Boolean);
+  const note = rtc.noiseError ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
+    : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
+  $('noise').replaceChildren(...rows, el('p', { className: 'hint', textContent: note }));
+  drawGates();
+}
+
+const gateBuf = new Float32Array(512);
+let gateFrame = 0;
+function drawGates() {
+  cancelAnimationFrame(gateFrame);
+  if (!$('mixer').open || !gates.length) return;
+  for (const g of gates) {
+    g.analyser.getFloatTimeDomainData(gateBuf);
+    let sum = 0;
+    for (const v of gateBuf) sum += v * v;
+    const db = 10 * Math.log10(sum / gateBuf.length || 1e-12); // RMS, as the gate measures
+    g.el.style.setProperty('--level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)).toFixed(3));
+    g.el.classList.toggle('open', db > +g.slider.value);
+  }
+  gateFrame = requestAnimationFrame(drawGates);
+}
 
 // ---------- remote media ----------
 rtc.onRemoteStream = (peerId, stream) => {
