@@ -8,7 +8,7 @@ const { startHost } = require('./host');
 const { mungeOpus } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 
-const PORT = 17777;
+const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
 
 // Opens a client and returns { ws, next(type) } where next resolves with the next message of that type.

@@ -8,7 +8,9 @@ const WebSocket = require(path.join(ROOT, 'node_modules', 'ws'));
 const { TONE } = require('./e2e.js');
 const CHROME = process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
-const SITE = 'http://127.0.0.1:8799';
+// PF_PORT_OFFSET=<n> shifts every port, so several runs (parallel agents) don't collide
+const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);
+const SITE = `http://127.0.0.1:${P(8799)}`;
 const SHOTS = process.env.SHOTS;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -23,7 +25,7 @@ const klipy = require('http').createServer((req, res) => {
   res.end(JSON.stringify({ results: Array.from({ length: 6 }, (_, i) => ({ id: `${q || 'top'}${i}`, content_description: `${q || 'trending'} ${i}`,
     media_formats: { tinygif: { url: `https://static.klipy.com/ii/${q || 'top'}${i}/tiny.gif`, dims: [100, 100] },
       mediumgif: { url: `https://static.klipy.com/ii/${q || 'top'}${i}/medium.gif`, dims: [240, 180] } } })) }));
-}).listen(8798, '127.0.0.1');
+}).listen(P(8798), '127.0.0.1');
 // A fake MyInstants for the soundboard search: its HTML (a top list, or results for "bruh"); records what was asked.
 const instantsCalls = [];
 const instant = (title, file) => `<div class="instant"><button class="small-button" onclick="play('/media/sounds/${file}.mp3', 'loader-1', '${file}')" type="button"></button>
@@ -32,7 +34,7 @@ const instants = require('http').createServer((req, res) => {
   instantsCalls.push(req.url);
   res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('')
     : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
-}).listen(8797, '127.0.0.1');
+}).listen(P(8797), '127.0.0.1');
 // a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
 const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
 const check = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
@@ -75,18 +77,18 @@ async function tab(port) {
 const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 
 (async () => {
-  const wrangler = spawn('npx', ['wrangler', 'dev', '--port', '8799', '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')),
-    '--var', 'KLIPY_API_KEY:test', '--var', 'KLIPY_API:http://127.0.0.1:8798/v2', '--var', 'MYINSTANTS:http://127.0.0.1:8797'],
+  const wrangler = spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')),
+    '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`],
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
   const procs = [];
   try {
     for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) break; } catch {} await sleep(500); }
-    for (const port of [9511, 9512]) {
+    for (const port of [P(9511), P(9512)]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
         '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' }));
     }
-    const [A, B] = [await tab(9511), await tab(9512)];
+    const [A, B] = [await tab(P(9511)), await tab(P(9512))];
     for (const t of [A, B]) {
       // A: an iPhone 15-sized screen. B: a browser on a computer (can share a screen).
       if (t === A) {
