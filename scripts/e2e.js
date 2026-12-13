@@ -67,26 +67,51 @@ const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).j
 // Guitar input on X (in voice, mixer closed). Its interface is a stereo tone on In 1 only, silence on In 2. The test amp
 // is a valid one-tap Linear .nam model: ×0.1, so the amp's strip reads 20 dB under dry.
 const TEST_AMP = JSON.stringify({ version: '0.5.4', architecture: 'Linear', config: { receptive_field: 1, bias: false }, weights: [0.1], sample_rate: 48000 });
-async function guitarChecks(X) {
+// X: the page with the guitar (in voice, stereo on); Y (optional): a friend in the same call, to check what arrives.
+async function guitarChecks(X, Y) {
   const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
   const RMS = `await rtc.rebuilding; await wait(400); const a = rtc.mixParts[0].meter, b = new Float32Array(512); let s = 0;
     for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
   const loaded = `for (let k = 0; k < 50 && !rtc.mixParts[0]?.nam; k++) await wait(100);`;
+  // the sent mix's left and right RMS (dB) as lr
+  const LR = `await rtc.rebuilding; await wait(400); const sp = new ChannelSplitterNode(rtc.actx, { numberOfOutputs: 2 }); const ms = rtc.actx.createMediaStreamSource(rtc.mic); ms.connect(sp);
+    const an = [0, 1].map((c) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); sp.connect(a, c); return a; }); await wait(150);
+    const lr = an.map((a) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); let s = 0; for (const v of b) s += v * v; return +(10 * Math.log10(s / 2048 || 1e-12)).toFixed(1); }); ms.disconnect();`;
+  const input1 = (label, value, event = 'change') => `{ const c = $('noise').querySelector('[aria-label="Input 1 ${label}"]'); c.value = ${JSON.stringify(value)}; c.dispatchEvent(new Event('${event}')); }`;
+  const tile = await X(`${WAIT} $('mixer').showModal(); await fillDevices(); const tiles = [...$('strips').querySelectorAll('.strip.add')];
+    tiles.find((b) => /Add guitar/.test(b.textContent)).click(); await rtc.rebuilding; const g = rtc.inputs[1];
+    const r = { tiles: tiles.map((b) => b.textContent).join('|'), n: rtc.inputs.length, type: g?.type, channel: g?.channel, key: !!g?.key,
+      iface: !!$('noise').querySelector('[aria-label="Input 2 interface"]'), max: $('strips').querySelector('[aria-label="Input 2 level"]')?.max, inMeter: $('strips').children[1].querySelectorAll('.meter').length };
+    $('strips').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; r.after = rtc.inputs.length; $('mixer').close(); return r`);
+  check('the "Add guitar" tile adds a Guitar strip on In 1 with an Interface picker, an input meter and an +18 dB fader',
+    tile.tiles === '+Add input|🎸Add guitar|♪Add app' && tile.n === 2 && tile.type === 'guitar' && tile.channel === 0 && tile.key && tile.iface && tile.max === '18' && tile.inMeter === 2 && tile.after === 1, JSON.stringify(tile));
   const dry = await X(`${WAIT} window.realOpen = rtc.openInput; window.stereoBefore = rtc.stereo; const c = new AudioContext(); const o = new OscillatorNode(c, { frequency: 220 });
     const m = new ChannelMergerNode(c, { numberOfInputs: 2 }); o.connect(m, 0, 0); const d = new MediaStreamAudioDestinationNode(c, { channelCount: 2 });
     m.connect(d); o.start(); window.interfaceIn = d.stream;
     rtc.openInput = async () => new MediaStream([interfaceIn.getAudioTracks()[0].clone()]);
     $('mixer').showModal(); await fillDevices(); const type = $('noise').querySelector('[aria-label="Input 1 type"]');
     type.value = 'guitar'; type.dispatchEvent(new Event('change')); await wait(100);
-    ${RMS} return { rms, stereo: rtc.stereo, input: rtc.inputs[0], card: $('noise').querySelector('.tone-card')?.textContent, hint: $('noise').querySelector('.guitar-row .hint')?.textContent }`);
-  check('guitar strip: In 1 through Web Audio with no tone is the dry guitar; music mode on; latency estimate and tip shown',
-    dry.rms > -20 && dry.stereo && dry.input.type === 'guitar' && dry.input.channel === 0 && /dry guitar/.test(dry.card) && /≈ \d+ ms \(estimate\).*wired headphones/.test(dry.hint), JSON.stringify(dry));
+    ${RMS} renderMixer(); return { rms, stereo: rtc.stereo, input: rtc.inputs[0], card: $('noise').querySelector('.tone-card')?.textContent, hint: $('noise').querySelector('.guitar-row').textContent }`);
+  check('guitar strip: In 1 through Web Audio with no tone is the dry guitar; music mode on; latency yardstick and tip shown',
+    dry.rms > -20 && dry.stereo && dry.input.type === 'guitar' && dry.input.channel === 0 && /dry guitar/.test(dry.card)
+      && /≈ \d+ ms late \(estimate\): (playable|OK|laggy)\. Playable < 15 ms/.test(dry.hint) && /(direct monitor|wired headphones)/.test(dry.hint), JSON.stringify(dry));
+  // In 1 + 2 sums both to mono (the guitar only on In 1 here): centred, at In 1's level (it was hard left)
+  const both = await X(`${WAIT} ${input1('channel', 'both')} ${LR} const r = lr; ${input1('channel', '0')} await rtc.rebuilding; return r`);
+  check('In 1 + 2 with no amp: the guitar is centred, at its own level', Math.abs(both[0] - both[1]) < 0.5 && Math.abs(both[0] - dry.rms) < 1.5, `L/R ${both} dB, dry ${dry.rms.toFixed(1)}`);
   const amp = await X(`${WAIT} const file = $('noise').querySelector('[aria-label="Input 1 Load amp (.nam)"]'); const dt = new DataTransfer();
     dt.items.add(new File([${JSON.stringify(TEST_AMP)}], 'Test Amp.nam')); file.files = dt.files; file.dispatchEvent(new Event('change'));
     ${loaded} ${RMS} const saved = await toneDb('readonly', (s) => s.get(rtc.inputs[0].key));
     return { rms, error: rtc.mixParts[0].error ?? rtc.namError, card: $('noise').querySelector('.tone-card b')?.textContent, saved: saved?.model?.length, ls: localStorage.inputs.includes('Linear') }`);
   check('a .nam amp from a file changes the signal (the test model is 20 dB down), saved in IndexedDB, not localStorage',
     Math.abs(dry.rms - amp.rms - 20) < 2 && !amp.error && amp.card === 'Test Amp' && amp.saved === TEST_AMP.length && !amp.ls, `${dry.rms.toFixed(1)} -> ${amp.rms.toFixed(1)} dB ${JSON.stringify(amp)}`);
+  const knobs = await X(`${WAIT} const r = {}; ${input1('drive', 6, 'input')} { ${RMS} r.drive = rms; } ${input1('level', -12, 'input')} { ${RMS} r.level = rms; }
+    r.saved = JSON.parse(localStorage.inputs)[0]; ${input1('drive', 0, 'input')} ${input1('level', 0, 'input')} return r`);
+  check('Drive (the amp\'s input gain) +6 dB and Level (its output) −12 dB change the level; saved', Math.abs(knobs.drive - amp.rms - 6) < 1 && Math.abs(knobs.level - amp.rms + 6) < 1
+    && knobs.saved.drive === 6 && knobs.saved.level === -12, `${amp.rms.toFixed(1)} -> ${knobs.drive.toFixed(1)} -> ${knobs.level.toFixed(1)} dB`);
+  const gate = await X(`${WAIT} $('noise').querySelector('[aria-label="Input 1 noise gate"]').click(); ${loaded} await rtc.rebuilding; const p = rtc.mixParts[0];
+    const r = { before: !!p.gate && p.feed === p.gate, error: rtc.noiseError }; ${input1('gate threshold', 0, 'input')} { ${RMS} r.closed = rms; } ${input1('gate threshold', -80, 'input')} { ${RMS} r.open = rms; }
+    $('noise').querySelector('[aria-label="Input 1 noise gate"]').click(); ${loaded} await rtc.rebuilding; r.off = !rtc.mixParts[0].gate; return r`);
+  check('a guitar\'s noise gate sits before the amp: at 0 dB it sends silence, at −80 the amp\'s level', gate.before && !gate.error && gate.closed < -80 && Math.abs(gate.open - amp.rms) < 1 && gate.off, JSON.stringify(gate));
   // a cab: a one-sample impulse WAV (IrNode levels it to unity, so the amp's level stays)
   const cab = await X(`${WAIT} const amp0 = rtc.mixParts[0].nam, n = 4, v = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
     w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
@@ -111,6 +136,25 @@ async function guitarChecks(X) {
   const clear = await X(`${WAIT} $('noise').querySelector('[aria-label="Input 1 clear tone"]').click(); for (let k = 0; k < 50 && rtc.mixParts[0]?.nam; k++) await wait(100);
     ${RMS} return { rms, tone: rtc.inputs[0].tone, saved: await toneDb('readonly', (s) => s.get(rtc.inputs[0].key)) ?? null }`);
   check('Clear restores the dry guitar and forgets the tone', Math.abs(clear.rms - dry.rms) < 1 && clear.tone === null && clear.saved === null, JSON.stringify(clear));
+  // A hot guitar (0 dBFS peaks, fader +18 dB): the bus soft-clips, so what we send stays under full scale; the strip's clip LED lights
+  const hot = await X(`${WAIT} const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input')); requestAnimationFrame(drawMeters); await wait(600);
+    const a = new AnalyserNode(rtc.actx, { fftSize: 8192 }); const ms = rtc.actx.createMediaStreamSource(rtc.mic); ms.connect(a); await wait(200); const b = new Float32Array(8192); let peak = 0;
+    for (let k = 0; k < 5; k++) { a.getFloatTimeDomainData(b); for (const v of b) peak = Math.max(peak, Math.abs(v)); await wait(150); } ms.disconnect();
+    return { peak, lamp: $('strips').querySelector('.meter:not(.in)').classList.contains('clip') }`);
+  const RCV = `${WAIT} const p = [...rtc.peers.values()][0]; const tr = p.pc.getReceivers().find((r) => r.track.kind === 'audio').track; const a = rtc.audio();
+    const an = new AnalyserNode(a, { fftSize: 32768 }); const src = a.createMediaStreamSource(new MediaStream([tr])); src.connect(an); await wait(1000);
+    let pk = 0, full = 0, n = 0; const b = new Float32Array(32768); for (let k = 0; k < 4; k++) { an.getFloatTimeDomainData(b); for (const v of b) { const x = Math.abs(v); pk = Math.max(pk, x); full += x > 0.999; n++; } await wait(700); }
+    src.disconnect(); return { peak: +(20 * Math.log10(pk)).toFixed(2), full, n }`;
+  const got = Y ? await Y(RCV) : null;
+  await X(`const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));`);
+  check('a hot guitar (+18 dBFS into the bus) is soft-clipped: sent and received under full scale, clip LED lit',
+    hot.peak < 1 && hot.lamp && (!Y || (got.full === 0 && got.peak > -3)), JSON.stringify({ hot, got }));
+  // music mode: a Voice input picks its interface input too (a vocal mic on In 2 mustn't carry the guitar on In 1)
+  const voice = await X(`${WAIT} ${input1('type', 'voice')} await rtc.rebuilding; const r = { stereo: rtc.stereo, select: !!$('noise').querySelector('[aria-label="Input 1 channel"]') };
+    ${input1('channel', '1')} { ${LR} r.in2 = lr; } ${input1('channel', '0')} { ${LR} r.in1 = lr; } ${input1('channel', 'both')} { ${LR} r.both = lr; }
+    ${input1('type', 'guitar')} await rtc.rebuilding; r.back = rtc.inputs[0].channel; return r`);
+  check('music mode: a Voice input picks In 1 (centred) or In 2 (silent here); both stays stereo', voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80
+    && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10 && voice.back === 0, JSON.stringify(voice));
   // the engine can't load (a missing file stands in): joining voice still works, the strip sends the dry guitar and says why
   const failed = await X(`${WAIT} await guitarTone(0, { model: ${JSON.stringify(TEST_AMP)}, ir: null, meta: {} }); $('mixer').close(); $('leave-btn').click();
     rtc.namLoad = null; rtc.namModule = './vendor/nam/missing.js'; $('voice-channel').click();
@@ -273,7 +317,7 @@ if (require.main !== module) return;
     check('both off: the mic track itself is sent (direct, no Web Audio)', direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false
       && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
 
-    await guitarChecks(A); // ends back on a lone voice input, A rejoined
+    await guitarChecks(A, B); // ends back on a lone voice input, A rejoined
     for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
 
     // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
