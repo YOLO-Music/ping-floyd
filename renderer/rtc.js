@@ -683,22 +683,21 @@ Object.assign(rtc, {
     const { type = 'ASIO', device, buffer = 64 } = input.native ?? {};
     if (!device) throw new Error('Pick your interface');
     const open = await native.call('open', { type, device, buffer, inputs: [0, 1].includes(input.channel) ? [input.channel] : [0, 1] });
-    const plugin = await native.call('load').catch((e) => ({ error: `Sending your dry guitar: ${e.message}` }));
-    if (!plugin.missing && !plugin.error) {
-      const state = await this.loadNativeState(input).catch(() => null);
-      if (state) await native.call('setState', { state });
-    }
-    await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
-    const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
-    const stop = native.onPcm((chunk) => node.port.postMessage(chunk));
     this.nativeUsers++;
-    return {
-      node, native: { ...open, missing: !!plugin.missing }, error: plugin.error,
-      stop: () => {
-        stop();
-        node.disconnect();
-        if (--this.nativeUsers === 0) native.call('close').catch(() => {});
-      },
-    };
+    const release = () => { if (--this.nativeUsers === 0) native.call('close').catch(() => {}); };
+    try {
+      const plugin = await native.call('load').catch((e) => ({ error: `Sending your dry guitar: ${e.message}` }));
+      if (!plugin.missing && !plugin.error) {
+        const state = await this.loadNativeState(input).catch(() => null);
+        if (state) await native.call('setState', { state });
+      }
+      await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
+      const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
+      const stop = native.onPcm((chunk) => node.port.postMessage(chunk));
+      return { node, native: { ...open, missing: !!plugin.missing }, error: plugin.error, stop: () => { stop(); node.disconnect(); release(); } };
+    } catch (e) {
+      release();
+      throw e;
+    }
   },
 });

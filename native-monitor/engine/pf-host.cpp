@@ -397,6 +397,7 @@ private:
     {
         stopTimer();
         engine->stopClock();
+        engine->setMonitor (false, 0); // a reopened device starts silent: the app turns it on again
         nullOpen = false;
         devices.removeAudioCallback (engine.get());
         devices.closeAudioDevice();
