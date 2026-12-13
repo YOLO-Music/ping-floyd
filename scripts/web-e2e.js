@@ -310,8 +310,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       rooms: [...document.querySelectorAll('#rail-rooms button')].map((b) => b.getAttribute('aria-label') + (b.getAttribute('aria-current') === 'true' ? '*' : '')).join() }`);
     const railB = await where(B);
     const asked = await B.run(`let q = ''; window.confirm = (m) => { q = m; return false; }; $('rail-add').click();
-      $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); return { q, room: state.address, open: $('room-dialog').open }`);
-    check('computer: a rail of your rooms (this one current); joining another during a call asks first', railB.rail && railB.rooms === 'webtest*' && /leave the call in webtest/.test(asked.q) && asked.room === 'webtest' && asked.open,
+      $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); return { q, room: state.address, open: $('room-dialog').open, enterJoins: $('room-form').querySelector('button:not([type="button"])')?.value === 'join' }`);
+    check('computer: a rail of your rooms (this one current); joining another during a call asks first; Enter means Join', railB.rail && railB.rooms === 'webtest*' && /leave the call in webtest/.test(asked.q) && asked.room === 'webtest' && asked.open && asked.enterJoins,
       JSON.stringify({ railB, asked }));
     await B.run(`window.confirm = () => true; setTimeout(() => $('room-form').requestSubmit())`); await sleep(3000);
     const movedB = await where(B);

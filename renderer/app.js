@@ -304,16 +304,20 @@ function renderRail() {
   }));
 }
 function switchRoom(address, password) {
-  if (state.inVoice && !confirm(`You'll leave the call in ${roomId(state.address)}.`)) return;
-  localStorage.address = address; // the join screen shows this room if the switch fails
-  sessionStorage.retry = JSON.stringify({ address, password, voice: false, n: 0, switch: true });
-  state.ws = null; // so this room's socket closing during the reload doesn't rejoin it (ws.onclose)
-  location.reload();
+  const go = () => {
+    localStorage.address = address; // the join screen shows this room if the switch fails
+    sessionStorage.retry = JSON.stringify({ address, password, voice: false, n: 0, switch: true });
+    state.ws = null; // so this room's socket closing during the reload doesn't rejoin it (ws.onclose)
+    location.reload();
+  };
+  if (state.inVoice) askLeaveCall(roomId(state.address), go); else go();
 }
+// shortcut: the browser's own confirm() (blocks e2e tools, looks foreign); swap in the in-page ask() (#confirm-dialog) once it's merged
+function askLeaveCall(room, then) { if (confirm(`You'll leave the call in ${room}.`)) then(); }
 $('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
+$('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
 $('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
 $('room-form').onsubmit = (e) => {
-  if (e.submitter?.value === 'cancel') return;
   e.preventDefault();
   const address = $('room-address').value.trim();
   const bad = addressError(address) || (roomId(address) === roomId(state.address) ? 'You\'re in this room already.' : '');
