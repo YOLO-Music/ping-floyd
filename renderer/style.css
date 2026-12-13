@@ -72,6 +72,13 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .ptile.tappable:hover { filter: brightness(1.08); }
 .ptile .avatar { width: 30%; max-width: 72px; min-width: 40px; }
 .avatar { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--color, var(--accent)); color: #fff; font-weight: 700; font-size: 22px; }
+.avatar { overflow: hidden; padding: 0; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.avatar.mini { width: 22px; font-size: 11px; flex: none; }
+#members li { display: flex; align-items: center; gap: 8px; }
+.pic-row { display: flex; align-items: center; gap: 10px; }
+.pic-btn { width: 44px; font-size: 18px; }
+.me-pic { width: 26px; }
 .ptile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
 .ptile.has-video video { display: block; }
 .ptile.has-video .avatar { display: none; }
@@ -91,7 +98,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 
 .me-panel { margin-top: auto; background: #232428; padding: 8px; }
 .me-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.me-name { font-weight: 600; padding: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me-name { flex: 1; font-weight: 600; padding: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version { color: var(--muted); font-size: 11px; margin: 0 auto 0 0; }
 .card .version { margin: 0; text-align: center; }
 .update { color: var(--muted); font-size: 12px; margin-bottom: 8px; }

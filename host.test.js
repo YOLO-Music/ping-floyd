@@ -233,3 +233,24 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(p.queued, 960);
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });
+
+test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const pic = 'data:image/jpeg;base64,/9j/AA==';
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.pics, {});
+  a.send({ t: 'avatar', pic: 'javascript:alert(1)' });
+  a.send({ t: 'avatar', pic });
+  assert.deepEqual(await a.next('avatar'), { t: 'avatar', id: wa.id, pic });
+  const b = client();
+  await b.join('bob', 'pw');
+  assert.deepEqual((await b.next('welcome')).pics, { [wa.id]: pic });
+  a.send({ t: 'avatar', pic: null });
+  assert.deepEqual(await b.next('avatar'), { t: 'avatar', id: wa.id, pic: null });
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+});
