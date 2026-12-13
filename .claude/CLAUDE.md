@@ -105,6 +105,21 @@ Artifacts are named `PingFloyd-<version>-<os>-<arch>.<ext>`. Builds have no cert
 - `npm run e2e` passes on Windows 11 as is.
 - The Linux docker test needs Docker Desktop. The `.sh` scripts need Git Bash or WSL.
 
+## On a Mac (a testing session)
+CI builds and tests the Mac app on GitHub's Macs, but only with the null device. A session on a real Mac is for what CI can't do: real CoreAudio hardware, permission prompts, installing, updating. Changes still go through a branch and a PR (main requires PRs). Leave the jam branches (`jam-engine`, `jam-app`) alone unless asked: they are being built on Windows.
+- **Setup:** `xcode-select --install`, Node 22+, `brew install cmake ninja`, then `npm install` and `npm run native:build` (universal pf-host, ~1–2 min cold).
+- **Automated (no hardware):** `npm test` (pf-host's protocol on the null device) and `PF_NATIVE_NULL=1 npm run e2e` (two muted copies; its camera checks skip only when `CI` is set, so expect the camera prompt).
+- **With the owner and their interface** (Claude can't hear: the owner plays and says what they hear; read pf-host's `stats` and the row's latency line). Keep the monitor low. Never play test tones through the speakers.
+  1. Install the released dmg: right-click → *Open* works (ad-hoc signed); `codesign --verify --deep --strict` on the app.
+  2. The mic prompt appears once, for Ping Floyd. pf-host gets real input (not silence) through the app's permission, since it is a child process.
+  3. Add guitar: the interface is listed (CoreAudio, 48 kHz; set it in Audio MIDI Setup if not), input/monitor channels by name, Hear yourself, the latency line (expect < 10 ms at 64/128 frames), no dropouts.
+  4. TONE3000: VST3 found (or its AU fallback); its window opens in front of the app; no Dock icon for pf-host; sign-in inside the plug-in works; state survives a restart.
+  5. Effects: `--scan` lists installed VST3s; add, bypass, reorder, Rescan. A backing track plays, loops and seeks; "Track synced (+N ms)".
+  6. A friend (or the Windows PC in the same room) hears the guitar in stereo.
+  7. Quad Cortex over USB: listed, its input pairs by name.
+  8. Update: install the previous release's dmg; the **Download** button for the newer one appears and opens the right dmg.
+- Write what was found (with numbers) in `history.md`, fix by PR, and update the Status list below.
+
 ## Status (as of 2026-12-11)
 Verified on macOS (Apple Silicon), by measurement:
 - Chat, password, and history surviving a host restart.
