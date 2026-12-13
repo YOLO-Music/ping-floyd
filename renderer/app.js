@@ -587,8 +587,7 @@ function ask(text, yes, then) {
   const d = $('confirm-dialog');
   $('confirm-text').textContent = text;
   $('confirm-yes').textContent = yes;
-  d.returnValue = '';
-  d.onclose = () => d.returnValue === 'yes' && then();
+  $('confirm-yes').onclick = then; // on the click itself (the close event was sometimes missed); the form then closes the dialog
   d.showModal();
 }
 
