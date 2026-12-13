@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const http = require('node:http');
 const { createHash } = require('node:crypto');
 const { unstable_dev } = require('wrangler');
+const WS = require('ws'); // the built-in WebSocket can't set headers
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = 'http://127.0.0.1/oauth/google';
@@ -12,7 +13,7 @@ let d, g, env;
 
 // A fake Google: the token endpoint (code + PKCE, refresh) and the bits of the Drive API drive.js uses.
 function fakeGoogle() {
-  const g = { tokens: new Set(), refresh: 'rt-secret-1', revoked: false, challenge: null, scope: SCOPE, free: Infinity, files: new Map(), n: 0 };
+  const g = { tokens: new Set(), refresh: 'rt-secret-1', revoked: false, challenge: null, scope: SCOPE, free: Infinity, files: new Map(), n: 0, metaReads: [] };
   g.mint = () => { const t = `at-${++g.n}`; g.tokens.add(t); return t; };
   g.server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
@@ -59,6 +60,7 @@ function fakeGoogle() {
       await new Promise((r) => { g.release = r; });
       return res.end(f.data.subarray(4));
     }
+    g.metaReads.push(id);
     return json(200, { id, size: String(f.data?.length ?? 0), parents: f.parents ?? [], trashed: !!f.trashed, mimeType: f.mimeType ?? 'audio/flac', appProperties: f.appProperties });
   });
   return g;
@@ -162,8 +164,6 @@ test('refresh, upload start (size and quota), verify, streamed download, delete'
   assert.deepEqual(up, { url: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=SESSION' });
   assert.deepEqual(g.started, { meta: { name: 'take.flac', parents: [folder], appProperties: { room: 'room-id-1' } }, size: 10, type: 'audio/flac' });
   assert.equal(g.refreshes, before + 3);
-  assert.match((await d.startUpload(room, { size: 0 })).error, /up to 1 GB/);
-  assert.match((await d.startUpload(room, { size: 2 ** 30 + 1 })).error, /up to 1 GB/);
   g.free = 5;
   assert.match((await d.startUpload(room, { size: 10 })).error, /Drive is full/);
   g.free = Infinity;
@@ -269,12 +269,13 @@ test('unlinked: a revoked token tells everyone and every call says relink; unlin
 test('in the room server: /oauth/google and { t: "drive" } (admins link and unlink, members see the status)', async () => {
   const worker = await unstable_dev('worker.js', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true },
-    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '1000' },
+    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '1000', JAM_DRIVE_TICKET_MS: '1500' },
   });
   g.redirect = 'http://127.0.0.1:1/oauth/google';
   try {
-    const client = async (name) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${worker.port}/room/drv`);
+    const client = async (name, ip) => { // ip: as if from that address (uploads are rationed per address)
+      const url = `ws://127.0.0.1:${worker.port}/room/drv`;
+      const ws = ip ? new WS(url, { headers: { 'CF-Connecting-IP': ip } }) : new WebSocket(url);
       const inbox = [];
       let wake;
       ws.onmessage = ({ data }) => { inbox.push(JSON.parse(data)); wake?.(); };
@@ -328,6 +329,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     const t2 = await a.next('jamTicket');
     a.send({ t: 'jam', do: 'uploaded', ticket: t2.ticket, file: 'take-file-0001', req: 5 }); // the same file twice
     assert.match((await a.next('jamTicket')).error, /already in the room/);
+    assert.ok(!g.files.get('take-file-0001').trashed, 'a refused report never trashes a take in use');
     a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 9 });
     const t3 = await a.next('jamTicket'); // a Drive ticket can't put the bytes in the room's own storage (its caps)
     assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/drv/jam/${t3.ticket}`, { method: 'POST', body: bytes })).status, 403);
@@ -345,6 +347,61 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     a.send({ t: 'jam', do: 'delclip', song, track: track.id, clip: clip.id });
     for (let i = 0; i < 50 && !g.files.get('take-file-0001').trashed; i++) await new Promise((r) => setTimeout(r, 20));
     assert.equal(g.files.get('take-file-0001').trashed, true);
+
+    // tickets live in room storage: up to 4 open per member, each one use; a refused or expired report trashes its file
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (who, t, ok) => { let m; do m = await who.next(t); while (!ok(m)); return m; };
+    const c = await client('carol', '203.0.113.50');
+    const askTicket = async (who, req) => { who.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req }); return who.next('jamTicket'); };
+    const report = async (who, ticket, file, req) => { who.send({ t: 'jam', do: 'uploaded', ticket, file, req }); return who.next('jamTicket'); };
+    const ours = (id, size = bytes.length) => g.files.set(id, { data: bytes.slice(0, size), parents: [folder], appProperties: g.started.meta.appProperties });
+    const ct = [];
+    for (let i = 1; i <= 4; i++) ct.push((await askTicket(c, i)).ticket);
+    assert.ok(ct.every(Boolean));
+    assert.equal((await askTicket(c, 5)).error, 'You have 4 uploads going: wait for one to finish.');
+    ['carol-file-01', 'carol-file-02', 'carol-file-04'].forEach((id) => ours(id));
+    ours('carol-file-03', 10); // not the size announced
+    assert.equal((await report(c, ct[1], 'carol-file-02', 6)).blob, 'carol-file-02'); // the second ticket first
+    assert.equal((await report(c, ct[0], 'carol-file-01', 7)).blob, 'carol-file-01');
+    assert.match((await report(c, ct[2], 'carol-file-03', 8)).error, /not the file announced/);
+    assert.equal(g.files.get('carol-file-03').trashed, true);
+    await sleep(1600); // JAM_DRIVE_TICKET_MS
+    assert.equal((await report(c, ct[3], 'carol-file-04', 9)).error, 'That upload ticket expired.');
+    assert.equal(g.files.get('carol-file-04').trashed, true);
+    for (let i = 10; i < 14; i++) assert.ok((await askTicket(c, i)).ticket);
+    await sleep(1600);
+    assert.ok((await askTicket(c, 14)).ticket, 'expired tickets are not open');
+    assert.ok(!g.files.get('carol-file-01').trashed && !g.files.get('carol-file-02').trashed);
+
+    // a song with many Drive takes: 40 files trashed with its delete (one call each, no metadata read), the rest
+    // by the next jam message
+    a.send({ t: 'jam', do: 'new', name: 'Many' });
+    const many = (await until(a, 'jamSong', (m) => m.song.name === 'Many')).song.id;
+    a.send({ t: 'jam', do: 'addtrack', song: many });
+    const track1 = (await until(a, 'jamSong', (m) => m.song.id === many && m.song.tracks.length)).song.tracks[0].id;
+    const ids = [];
+    for (let k = 0; k < 5; k++) {
+      const m = await client(`m${k}`, `203.0.113.${k + 1}`);
+      for (let i = 0; i < 9; i++) {
+        m.send({ t: 'jam', do: 'upload', song: many, track: track1, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: i });
+        const { ticket } = await m.next('jamTicket');
+        const id = `many-file-${k}-${i}`;
+        ours(id);
+        assert.equal((await report(m, ticket, id, 100 + i)).blob, id);
+        ids.push(id);
+      }
+      m.ws.close();
+    }
+    const trashed = () => ids.filter((id) => g.files.get(id).trashed).length;
+    g.metaReads = [];
+    a.send({ t: 'jam', do: 'delsong', song: many });
+    for (let i = 0; i < 100 && trashed() < 40; i++) await sleep(20);
+    await sleep(200);
+    assert.equal(trashed(), 40);
+    a.send({ t: 'jam', do: 'open', song: many });
+    for (let i = 0; i < 100 && trashed() < 45; i++) await sleep(20);
+    assert.equal(trashed(), 45);
+    assert.deepEqual(g.metaReads.filter((id) => ids.includes(id)), []);
 
     b.send({ t: 'drive', do: 'unlink' });
     assert.equal((await b.next('notice')).text, 'Only room admins can do that.');

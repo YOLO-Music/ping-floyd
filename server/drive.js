@@ -3,8 +3,8 @@
 // The room's Durable Object keeps the refresh token, AES-GCM sealed with the DRIVE_KEY secret (AAD = the room's id, so a
 // sealed token can't be moved to another room); access tokens live in memory only. Members never hold a Google token:
 // the room starts a resumable upload and hands out only its session URL (startUpload), and downloads stream through the
-// Worker (streamFile) with a token the room gives it (accessToken). Secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-// DRIVE_KEY. Tests point GOOGLE_API and GOOGLE_TOKEN at a fake Google, and DRIVE_REDIRECT at the local server.
+// room's Durable Object (streamFile) with its token (accessToken). A file's size cap: rules.js JAM.DRIVE_MAX (jamChange).
+// Secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, DRIVE_KEY. Tests point GOOGLE_API and GOOGLE_TOKEN at a fake Google, and DRIVE_REDIRECT at the local server.
 //
 // Socket: { t: 'drive', do: 'status' } (anyone) → { t: 'drive', linked, email?, error? }; admins only: do 'link' →
 // { t: 'drive', url } (open it in the system browser: Google refuses embedded webviews), do 'unlink' → everyone gets
@@ -15,7 +15,7 @@
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
-export const DRIVE = { FILE_MAX: 2 ** 30, LINK_MS: 10 * 60000 }; // a take of an hour in 24-bit stereo FLAC is ~600 MB
+export const DRIVE = { LINK_MS: 10 * 60000 };
 export const UNLINKED = 'Google Drive was unlinked (its access was removed or ran out). A room admin must link it again.';
 const BUSY = 'Google Drive is not answering. Try again in a minute.';
 const api = (env) => env.GOOGLE_API ?? 'https://www.googleapis.com';
@@ -121,7 +121,7 @@ export async function driveLinked(room, name, nonce, code, error) {
 }
 
 // A fresh access token (memory only, refreshed a minute before Google's hour runs out): { token, folder } or { error }.
-// The jam app's download route asks the room for it, then the Worker streams the file (streamFile).
+// The room's jam download route gets it, then streams the file (streamFile).
 export function accessToken(room) {
   if (room.driveToken?.until > Date.now() + 60000) return room.driveToken;
   return (room.driveRefresh ??= refresh(room).finally(() => { room.driveRefresh = null; })); // one refresh at a time
@@ -160,9 +160,9 @@ async function call(room, make, again = true) {
 }
 
 // Upload: { url } (the resumable session; the member PUTs the bytes there in 256 KiB multiples, no Authorization, and
-// Google's last answer carries the file's id) or { error }. Then check what arrived with verifyUpload.
+// Google's last answer carries the file's id) or { error }. Then check what arrived with verifyUpload. The size is
+// checked by the caller (rules.js jamChange).
 export async function startUpload(room, { name, size, type = 'application/octet-stream' }) {
-  if (!Number.isInteger(size) || size < 1 || size > DRIVE.FILE_MAX) return { error: `A file can be up to ${DRIVE.FILE_MAX / 2 ** 30} GB.` };
   const r = await call(room, (folder) => ['/upload/drive/v3/files?uploadType=resumable', { method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': String(type).slice(0, 100), 'X-Upload-Content-Length': String(size) },
     body: JSON.stringify({ name: String(name ?? 'take').slice(0, 100), parents: [folder], appProperties: { room: room.ctx.id.toString() } }) }]);
@@ -188,19 +188,23 @@ export async function verifyUpload(room, id, size) {
   return { id, size };
 }
 // A take or track deleted in the room: its file goes to the Drive's trash (the admin can restore it for 30 days).
-// One already gone or trashed is fine; a file outside the room's folder is refused.
-export async function deleteFile(room, id) {
+// One already gone or trashed is fine; a file outside the room's folder is refused (a metadata read), unless the id is
+// known: one from the room's own takes (it passed verifyUpload), trashed with one call.
+export async function deleteFile(room, id, known = false) {
   if (!fileId(id)) return { error: NOT_OURS };
-  const r = await call(room, () => [META(id)]);
-  if (r.error) return /gone/.test(r.error) ? {} : r;
-  const f = (await r.res.json().catch(() => null)) ?? {};
-  if (!inRoom(f, r.folder)) return { error: NOT_OURS };
-  if (f.trashed) return {};
+  if (!known) {
+    const r = await call(room, () => [META(id)]);
+    if (r.error) return /gone/.test(r.error) ? {} : r;
+    const f = (await r.res.json().catch(() => null)) ?? {};
+    if (!inRoom(f, r.folder)) return { error: NOT_OURS };
+    if (f.trashed) return {};
+  }
   const t = await call(room, () => [`/drive/v3/files/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }]);
   return t.error && !/gone/.test(t.error) ? t : {};
 }
 
-// In the Worker: stream a file to a member who passed the jam app's key check, with { token, folder } from accessToken.
+// In the room's Durable Object (its jam download route): stream a file to a member who passed the key check, with
+// { token, folder } from accessToken.
 // The file must be in the room's folder (a metadata read first). The body goes straight through (nothing buffered: the
 // free plan's 128 MB and 10 ms of CPU), Range included.
 export async function streamFile(env, { token, folder }, id, range) {

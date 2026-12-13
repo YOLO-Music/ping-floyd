@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace */
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -155,7 +155,12 @@ $('jam-beats').onchange = () => canEdit() && jam.song && editSong({ beats: Numbe
 $('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
 $('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
-const mine = (who) => desktop && (who === myName() || amAdmin());
+// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256, or older items by my name, or I'm an admin
+const mine = (x) => desktop && (amAdmin() || (x.byKey ? x.byKey === jam.byKey : x.by === myName()));
+crypto.subtle.digest('SHA-256', new TextEncoder().encode(ownerKey())).then((h) => {
+  jam.byKey = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  if (jam.song) { jam.rows.clear(); $('jam-rows').replaceChildren(); renderSong(); }
+});
 
 // ---------- drawing
 function renderSong() {
@@ -165,7 +170,7 @@ function renderSong() {
   for (const [id, v] of [['jam-name', s.name], ['jam-bpm', s.bpm], ['jam-beats', s.beats]]) if (document.activeElement !== $(id)) $(id).value = v;
   for (const id of ['jam-name', 'jam-bpm', 'jam-beats']) $(id).readOnly = ro;
   $('jam-add-track').disabled = $('jam-import').disabled = ro;
-  $('jam-delete').hidden = !mine(s.by);
+  $('jam-delete').hidden = !mine(s);
   $('jam-delete').disabled = ro;
   paintLock();
   const box = $('jam-tracks');
@@ -184,7 +189,7 @@ function renderSong() {
   }));
   paintLoop();
   const rows = s.tracks.map((t, i) => {
-    const key = JSON.stringify([t, i, jam.pps, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, mine(t.by), t.clips.map((c) => mine(c.by))]);
+    const key = JSON.stringify([t, i, jam.pps, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, mine(t), t.clips.map(mine)]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || had.row.contains(document.activeElement) && document.activeElement.matches('input'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro);
@@ -241,7 +246,7 @@ function trackRow(t, i, ro) {
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
     toggle('s', 'S', 'Solo (only for you)', `Solo ${name}`, jam.solo.has(t.id), () => { jam.solo.has(t.id) ? jam.solo.delete(t.id) : jam.solo.add(t.id); applyMix(); renderSong(); }));
   if (desktop) ctl.append(toggle('r', 'R', 'Record your next take onto this track (else a new track)', `Record onto ${name}`, jam.armed === t.id, () => { jam.armed = jam.armed === t.id ? null : t.id; renderSong(); paintHow(); }, ro));
-  if (desktop && t.clips.every((c) => mine(c.by))) {
+  if (desktop && t.clips.every(mine)) {
     const del = el('button', { type: 'button', className: 'jam-del', textContent: '×', title: 'Delete this track', disabled: ro });
     del.setAttribute('aria-label', `Delete ${name}`);
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
@@ -268,7 +273,7 @@ function clipBox(t, c, color, ro, lane) {
   box.setAttribute('aria-valuemin', 1);
   box.setAttribute('aria-valuemax', Math.ceil((RATE * 3600) / bar()));
   if (ro) box.setAttribute('aria-readonly', 'true');
-  else box.setAttribute('aria-description', `Left and right arrows move it a beat (Shift: a bar, Alt: 10 ms)${mine(c.by) ? '; Delete deletes it' : ''}; the menu key for more.`);
+  else box.setAttribute('aria-description', `Left and right arrows move it a beat (Shift: a bar, Alt: 10 ms)${mine(c) ? '; Delete deletes it' : ''}; the menu key for more.`);
   const place = () => {
     w.style.left = `${px(c.start)}px`;
     box.setAttribute('aria-valuenow', barOf(c.start));
@@ -294,9 +299,9 @@ function clipBox(t, c, color, ro, lane) {
   if (!jam.peaks.has(c.blob)) bufferOf(c).then(() => drawWave(canvas, c, color)).catch((e) => jamStatus(`Couldn't load a take by ${c.by}: ${e.message}`));
   if (ro) { box.onpointerdown = (e) => seekAt(e, lane); return w; }
   const del = () => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
-  const items = () => [['Move to the playhead', () => moveClip(t, c, Math.max(0, Math.round(nowPos())))], ...(mine(c.by) ? [['Delete take', del]] : [])];
+  const items = () => [['Move to the playhead', () => moveClip(t, c, Math.max(0, Math.round(nowPos())))], ...(mine(c) ? [['Delete take', del]] : [])];
   const tools = el('div', { className: 'jam-clip-tools' });
-  if (mine(c.by)) {
+  if (mine(c)) {
     const x = el('button', { type: 'button', className: 'jam-tool', textContent: '×', title: 'Delete this take', onclick: del });
     x.setAttribute('aria-label', `Delete the take by ${c.by} at bar ${barOf(c.start)}`);
     tools.append(x);
@@ -319,7 +324,7 @@ function clipBox(t, c, color, ro, lane) {
       place();
       clearTimeout(jam.nudge.timer);
       jam.nudge.timer = setTimeout(commitNudge, 300);
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && mine(c.by)) {
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && mine(c)) {
       e.preventDefault();
       del();
     } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {

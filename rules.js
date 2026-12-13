@@ -215,14 +215,23 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, clips: [clip] }
 // a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane? }: positions in 48 kHz samples (pf-host's); the
 // clip plays its file from `in` for `length` at timeline `start`. A loop take has `lanes` (each pass: {start, in, length},
-// one file) and plays lanes[lane]. by: a member name (fine among friends).
+// one file) and plays lanes[lane]. by: a member name, shown; byKey: the SHA-256 (hex) of its maker's ownerKey (ownerKeyOf),
+// on songs, tracks and clips made since; it decides who may delete (items without one fall back to the name).
 // The record lock: one member records at a time (their socket's jamLock: {song, since}); while it's held, nobody else
 // can change anything. It goes with the recorder's socket (leave, disconnect, kick), so it can't outlive them.
 // A room with a linked Google Drive (server/drive.js) keeps its audio there: clips with drive: true (blob = the Drive file
 // id), up to DRIVE_MAX each, outside the room's caps; deleting them trashes the file.
-// ROOM_MAX: the free plan has 5 GB of Durable Object storage for the whole account; MEMBER_MAX: per name, per room.
-const JAM = { RATE: 48000, FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 * 2 ** 20, SONGS: 20, TRACKS: 16, CLIPS: 128, LANES: 32,
-  DRIVE_MAX: 2 ** 30, CHUNK: 2 ** 20, TICKET_MS: 5 * 60000, LOCK_MS: 30 * 60000, EXTS: ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff'] };
+// The room's own storage (no Drive), the owner's defaults (pending their answer: change them here): FILE_MAX a file,
+// ROOM_MAX a room (the free plan has 5 GB of Durable Object storage for the whole account), MEMBER_MAX per name, per room.
+const JAM = { FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 * 2 ** 20,
+  RATE: 48000, SONGS: 20, TRACKS: 16, CLIPS: 128, LANES: 32, CHUNK: 2 ** 20, LOCK_MS: 30 * 60000, EXTS: ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff'],
+  DRIVE_MAX: 2 ** 30, // a Drive file: an hour's take in 24-bit stereo FLAC is ~600 MB
+  // upload tickets: one use each, up to TICKETS open per member (back-to-back takes); a Drive upload may take a while
+  TICKETS: 4, TICKET_MS: 5 * 60000, DRIVE_TICKET_MS: 24 * 3600000 };
+// The app's ownerKey (in join): a random string it makes once per install; null when it isn't one. The servers keep only
+// its SHA-256 (hex), as the member's byKey.
+const ownerKeyOf = (k) => (typeof k === 'string' && /^[\w-]{22,64}$/.test(k) ? k : null);
+const byKeyOf = (me) => (me.byKey ? { byKey: me.byKey } : {});
 const HOUR = JAM.RATE * 3600; // the timeline's end
 const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
@@ -253,22 +262,25 @@ function jamLockOf(members, now = Date.now()) {
   return m ? { id: m.id, name: m.name, song: m.jamLock.song } : null;
 }
 // The roster's rec: the song a member is recording in (the record lock), so a leave or kick ends the banner too
-const recOf = (m) => m.jamLock?.song;
+const recOf = (m) => (m.jamLock && Date.now() - m.jamLock.since < JAM.LOCK_MS ? m.jamLock.song : undefined);
 // { t: 'jam', do, song?, ... } by member me on the room's songs, lock: jamLockOf (caps: { roomMax, memberMax }, tests make
 // them small): { song } (new or changed), { removed: id }, either with freed: [blob ids to delete], { upload } (an upload
 // may go ahead: the server hands out a ticket for it), { lock: {song, since} } or { unlock: true }, or { error }.
+// The lock is checked here, when a ticket is asked for, not when the bytes land (jamAdd): an upload ticketed before
+// someone took the lock (e.g. the last take, still uploading) may land during their take, and is accepted.
 function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = {}) {
   if (lock && lock.id !== me.id) return { error: `${lock.name} is recording: wait for the take.` };
   if (msg.do === 'unlock') return { unlock: true };
   if (msg.do === 'new') {
     if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
-    return { song: { id: crypto.randomUUID(), name: plain(msg.name, 40) || 'New song', bpm: bpmOf(msg.bpm) ?? 120, beats: jamInt(msg.beats, 1, 12) ?? 4, by: me.name, ts: now, changed: now, next: 1, tracks: [] } };
+    return { song: { id: crypto.randomUUID(), name: plain(msg.name, 40) || 'New song', bpm: bpmOf(msg.bpm) ?? 120, beats: jamInt(msg.beats, 1, 12) ?? 4, by: me.name, ...byKeyOf(me), ts: now, changed: now, next: 1, tracks: [] } };
   }
   const song = songs.find((s) => s.id === msg.song);
   if (!song) return { error: 'That song is gone.' };
   const track = song.tracks.find((t) => t.id === msg.track);
   const clip = track?.clips.find((c) => c.id === msg.clip);
-  const mine = (who) => who === me.name || me.admin;
+  // made by me (its byKey; an item from before byKey: its name), or I'm an admin
+  const mine = (x) => !!me.admin || (x.byKey ? x.byKey === me.byKey : x.by === me.name);
   const changed = (tracks, extra) => ({ song: { ...song, ...extra, tracks, changed: now } });
   const withTrack = (t, extra) => changed(song.tracks.map((x) => (x === track ? t : x)), extra);
   switch (msg.do) {
@@ -293,7 +305,7 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
     }
     case 'deltrack': // an empty track: anyone; else who recorded all of it, or an admin
       if (!track) return { error: 'That track is gone.' };
-      if (!track.clips.every((c) => mine(c.by))) return { error: 'Only an admin can delete a track with someone else\'s takes.' };
+      if (!track.clips.every(mine)) return { error: 'Only an admin can delete a track with someone else\'s takes.' };
       return { ...changed(song.tracks.filter((t) => t !== track)), ...freedOf(track.clips) };
     case 'clip': { // move it (its lanes with it), or play another lane
       if (!clip) return { error: 'That take is gone.' };
@@ -312,10 +324,10 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
     }
     case 'delclip':
       if (!clip) return { error: 'That take is gone.' };
-      if (!mine(clip.by)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
+      if (!mine(clip)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
       return { ...withTrack({ ...track, clips: track.clips.filter((c) => c !== clip) }), ...freedOf([clip]) };
     case 'delsong':
-      if (!mine(song.by)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
+      if (!mine(song)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
       return { removed: song.id, ...freedOf(clipsOf(song)) };
     case 'upload': { // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
       if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
@@ -336,7 +348,7 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
   }
   return { error: 'Unknown jam change.' };
 }
-const newTrack = (song, name, me) => ({ id: song.next, name: plain(name, 40) || `${me.name}'s track`, by: me.name, gain: 1, pan: 0, stereo: true, mute: false, clips: [] });
+const newTrack = (song, name, me) => ({ id: song.next, name: plain(name, 40) || `${me.name}'s track`, by: me.name, ...byKeyOf(me), gain: 1, pan: 0, stereo: true, mute: false, clips: [] });
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
 // a new one if it went meanwhile), or { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
 function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
@@ -348,11 +360,11 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
   const { start, in: at, length, lanes, lane, ext, size } = up;
-  const clip = { id: next++, blob, ext, by: me.name, size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }), ...(up.drive && { drive: true }) };
+  const clip = { id: next++, blob, ext, by: me.name, ...byKeyOf(me), size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }), ...(up.drive && { drive: true }) };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
   return { song: { ...song, next, changed: now, tracks } };
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, jamList, jamChange, jamAdd, jamLockOf, recOf });
+Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf });
