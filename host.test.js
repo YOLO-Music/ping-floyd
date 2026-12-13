@@ -450,12 +450,22 @@ test('vendored NAM engine files are the installed package\'s', () => {
   assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/nam/nam-engine.wasm')).equals(fs.readFileSync(path.join(pkg, 'dist/nam-engine.wasm'))));
 });
 
-test('a guitar input: no voice processing, both interface channels, never RNNoise or the gate', () => {
+test('a guitar input: no voice processing, both interface channels, never RNNoise; the gate only if picked', () => {
   const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
   const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
   const { audio } = rtc.micConstraints(guitar);
   assert.deepEqual([audio.echoCancellation, audio.noiseSuppression, audio.autoGainControl, audio.channelCount], [false, false, false, 2]);
-  assert.equal(rtc.processed(guitar), false);
+  assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: true });
+  assert.equal(rtc.processed({ ...guitar, gate: false }), false);
+});
+
+test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never past −1 dBFS', () => {
+  const curve = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nSOFT_CLIP`, {});
+  const at = (v) => curve[Math.round((v / 4 + 1) * 2048)]; // the bus gain 0.25 maps ±4 to the curve's ends
+  for (const v of [0, 0.125, 0.25, -0.25, 0.5, -0.5]) // on the curve's points assert.ok(Math.abs(at(v) - v) < 1e-6, `${v}`);
+  for (let k = 1; k < curve.length; k++) assert.ok(curve[k] >= curve[k - 1]); // flat only where float32 runs out, at the ends
+  assert.ok(Math.max(...curve) < 0.891 && Math.min(...curve) > -0.891);
+  assert.ok(Math.abs((curve[2305] - curve[2304]) / (4 / 2048) - 1) < 0.01); // no kink at the knee (index 2304 is −6 dBFS)
 });
 
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {

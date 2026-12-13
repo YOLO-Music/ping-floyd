@@ -86,7 +86,7 @@
       model,
       ir: null, // a tone has one format and the picker asks for NAM; amp+cab captures already include the cab
       meta: { toneId: Number(got.toneId), title: tone.title, creator: user.display_name || user.username, avatar: user.avatar_url ?? null,
-        license: tone.license, url: tone.url, modelName: m.name, source: 'tone3000' },
+        license: tone.license, url: tone.url, modelName: m.name, gear: tone.gear, source: 'tone3000' }, // gear: amp, amp-cab, pedal…
     };
   }
 

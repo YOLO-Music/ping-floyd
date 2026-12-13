@@ -6,6 +6,15 @@
 // each toggle grew the connection's description for good (11 slots after 10 shares vs 2; the room relay caps a message).
 const stopSenders = (pc, senders) => pc.getTransceivers().forEach((t) => senders.includes(t.sender) && t.stop());
 
+// The mix bus's soft clip (WaveShaperNode, no oversampling: no added delay; a DynamicsCompressorNode has 6 ms of
+// look-ahead). The bus gain 0.25 puts ±4 (+12 dBFS) at the curve's ends: bit-exact up to −6 dBFS, then a tanh knee to
+// −1 dBFS (0.89). WebRTC sends 16-bit, so anything over full scale was a hard clip for friends (a hot guitar: 904 pinned
+// samples), and Opus overshoots a clipped wave: a 1.0 ceiling still pinned 6,789 samples at the receiver.
+const SOFT_CLIP = Float32Array.from({ length: 4097 }, (_, k) => {
+  const u = 4 * (k / 2048 - 1), a = Math.abs(u);
+  return a < 0.5 ? u : Math.sign(u) * (0.5 + 0.39 * Math.tanh((a - 0.5) / 0.39)); // slope 1 at the knee: no kink
+});
+
 const rtc = {
   myId: null,
   // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
@@ -32,7 +41,7 @@ const rtc = {
 
   micConstraints(input) {
     // Stereo/music mode turns off all voice processing (it would collapse audio to mono and eat music).
-    // A guitar never gets any, and opens both interface channels (amp() picks the guitar's).
+    // A guitar never gets any, and opens both interface channels (pick() takes the guitar's).
     const guitar = input.type === 'guitar';
     const processing = !this.stereo && !guitar;
     return {
@@ -74,13 +83,18 @@ const rtc = {
     if (this.actx && this.actx.sinkId !== id) this.actx.setSinkId?.(id).catch((e) => console.warn('setSinkId', e));
   },
   part(input) { return this.mixParts.find((p) => p.input === input); }, // by input: mixParts keeps the old order until a rebuild ends
+  // one plain mic is sent as is: no Web Audio, so no bus soft clip and no added delay
+  direct() {
+    const [lone] = this.inputs;
+    return this.inputs.length === 1 && !lone.app && !lone.type && !this.processed(lone) && !(this.stereo && [0, 1].includes(lone.channel));
+  },
 
   async getMic() {
     const guitar = this.inputs.some((i) => i.type === 'guitar'); // a guitar in the call: music mode, no voice processing
     if (guitar && !this.stereo) this.guitarStereo = this.stereo = true;
     else if (!guitar && this.guitarStereo) this.guitarStereo = this.stereo = false; // the guitar turned it on: voice mode is back
     if (this.inputs.some((i) => this.processed(i))) await this.loadNoise(); // on failure processed() turns false
-    if (this.inputs.length === 1 && !this.inputs[0].app && !this.inputs[0].type && !this.processed(this.inputs[0])) {
+    if (this.direct()) {
       // sent direct; the Web Audio tap is only for listening to yourself
       const stream = await this.openInput(this.inputs[0]);
       const gain = new GainNode(this.audio());
@@ -90,6 +104,8 @@ const rtc = {
     this.audio().resume(); // not awaited: outside a tap (a reconnect) a browser holds it until one; voice must not wait
     const dest = this.actx.createMediaStreamDestination();
     dest.channelCount = 2; // mono inputs land in the center, stereo inputs stay stereo
+    const bus = new GainNode(this.actx, { gain: 0.25 });
+    bus.connect(new WaveShaperNode(this.actx, { curve: SOFT_CLIP })).connect(dest);
     const hasApp = this.inputs.some((i) => i.app);
     const parts = [];
     try {
@@ -102,11 +118,12 @@ const rtc = {
           : input.type === 'guitar' ? await this.openInput(input).then((stream) => ({ stream }), (e) => ({ error: e.message }))
             : { stream: await this.openInput(input) };
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
+        if (part.stream) src = this.pick(part.source = src, input, part);
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
         if (part.stream && input.type === 'guitar') src = await this.amp(src, input, part);
         if (hasApp && part.stream) src = src.connect(new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }));
         src?.connect(gain);
-        gain.connect(dest);
+        gain.connect(bus);
         gain.connect(meter);
         parts.push({ ...part, input, pre: src, gain, meter });
       }
@@ -137,12 +154,26 @@ const rtc = {
     return Math.max(0, 0.03 - output - input);
   },
 
+  // Which input of a 2-channel device: channel 0 = In 1, 1 = In 2 (mono). null: a guitar sums both to mono (centred, each
+  // at full level: a dry guitar on In 1 was hard left), any other input stays as it is (stereo in music mode). A voice
+  // input opens 2 channels only in music mode, so it picks only then: a vocal mic on In 2 no longer carries the guitar on In 1.
+  pick(src, input, part) {
+    const guitar = input.type === 'guitar';
+    const channels = [0, 1].includes(input.channel) ? [input.channel] : guitar ? [0, 1] : null;
+    if (!channels || !(guitar || this.stereo)) return src;
+    const pick = new GainNode(this.actx, { channelCount: 1, channelCountMode: 'explicit' });
+    const split = src.connect(new ChannelSplitterNode(this.actx, { numberOfOutputs: 2 }));
+    for (const ch of channels) split.connect(pick, ch); // two connections into one input add up
+    if (guitar) pick.connect(part.inMeter = new AnalyserNode(this.actx, { fftSize: 512 })); // the level before gate and amp
+    return pick; // a mono device has no In 2: that strip is silent
+  },
+
   stopParts(parts) {
-    for (const { stream, stop, pre, gain, source, rnnoise, gate, nam, namOut } of parts) {
+    for (const { stream, stop, pre, gain, source, feed, rnnoise, gate, nam, namOut } of parts) {
       stream?.getTracks().forEach((t) => t.stop()); stop?.(); pre?.disconnect(); gain.disconnect();
       if (namOut) nam.disconnect(namOut);
       if (nam && --nam.users === 0) { nam.model = null; nam.dispose().catch(() => {}); } // frees its wasm model and stops its worklet
-      [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
+      [source, feed, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it; feed: a kept amp's
       [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
     }
   },
@@ -497,7 +528,8 @@ Object.assign(rtc, {
 
   // Music mode keeps its own choice, default off, so Strong only colors music when picked there.
   noise(input) {
-    if (input.app || input.type === 'guitar') return { ns: 'off', gate: false };
+    if (input.app) return { ns: 'off', gate: false };
+    if (input.type === 'guitar') return { ns: 'off', gate: !!input.gate && !this.noiseError }; // the gate sits before the amp: hum and pickup noise between phrases
     const ns = (this.stereo ? input.nsMusic : input.ns) ?? (this.stereo ? 'off' : 'standard');
     if (this.noiseError) return { ns: ns === 'strong' ? 'standard' : ns, gate: false };
     return { ns, gate: !!input.gate };
@@ -522,7 +554,6 @@ Object.assign(rtc, {
   // slider sets the threshold and its level reads `level` (what the gate hears).
   denoise(src, input, part) {
     const { ns, gate } = this.noise(input);
-    part.source = src;
     if (ns === 'strong') {
       // one RNNoise per channel (only channels that arrive cost CPU): a stereo input stays stereo, even in voice mode
       const options = { processorOptions: { maxChannels: 2, wasmBinary: this.rnnoiseWasm } };
@@ -544,7 +575,7 @@ Object.assign(rtc, {
 });
 
 // ---------- guitar input
-// A strip of type 'guitar' (desktop app): its interface channel (channel 0 = In 1, 1 = In 2, null = both summed), a
+// A strip of type 'guitar' (desktop app): its interface channel (pick()), the optional gate (denoise()), a
 // Neural Amp Modeler amp (NamNode; vendor/nam/ is neural-amp-modeler-wasm's dist, host.test.js checks the copy), then a
 // cab IR (IrNode). Always through Web Audio, even alone: one more 128-frame hop (~3 ms). input.tone is
 // { model: .nam text | null, ir: WAV bytes | null, meta }, null for none (dry), undefined until loadTone (app.js,
@@ -570,12 +601,7 @@ Object.assign(rtc, {
   },
 
   async amp(src, input, part) {
-    if (input.channel === 0 || input.channel === 1) {
-      const pick = new GainNode(this.actx, { channelCount: 1, channelCountMode: 'explicit' });
-      src.connect(new ChannelSplitterNode(this.actx, { numberOfOutputs: 2 })).connect(pick, input.channel);
-      src = pick; // a mono device has no In 2: that strip is silent
-    }
-    part.source = src; // the amp's feed: stopParts unplugs it, since the next mix may keep the amp
+    part.feed = src; // the amp's feed: stopParts unplugs it, since the next mix may keep the amp
     if (input.tone === undefined) input.tone = (await this.loadTone(input).catch(() => null)) ?? null;
     const { model, ir } = input.tone ?? {};
     if (!model && !ir) return src;
@@ -588,7 +614,8 @@ Object.assign(rtc, {
         const kept = this.nams.get(input);
         const amp = part.nam = kept?.model === model ? kept : await this.within(nam.engine.createNode());
         amp.users = (amp.users ?? 0) + 1;
-        if (amp === kept) part.attach = () => part.source.connect(amp);
+        this.ampGains(amp, input);
+        if (amp === kept) part.attach = () => part.feed.connect(amp);
         else {
           await this.within(amp.loadModel(model));
           this.nams.set(input, Object.assign(amp, { model }));
@@ -607,5 +634,16 @@ Object.assign(rtc, {
       part.error = `${src === part.namOut ? 'No cab' : 'Sending your dry guitar'}: ${e.message}`;
     }
     return src;
+  },
+
+  // Drive (the amp's inputGain: how hard the model is hit) and Level (its outputGain), dB saved on the input; live.
+  ampGains(amp, input) {
+    amp.inputGain.setTargetAtTime(10 ** ((input.drive ?? 0) / 20), this.actx.currentTime, 0.01);
+    amp.outputGain.setTargetAtTime(10 ** ((input.level ?? 0) / 20), this.actx.currentTime, 0.01);
+  },
+  setAmpGain(i, key, db) {
+    this.inputs[i][key] = db;
+    const amp = this.part(this.inputs[i])?.nam;
+    if (amp) this.ampGains(amp, this.inputs[i]);
   },
 });
