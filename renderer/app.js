@@ -603,7 +603,8 @@ addEventListener('drop', (e) => {
 // Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
 $('chat-input').addEventListener('paste', (e) => {
   const file = e.clipboardData?.files[0];
-  if (!file) return; // plain text pastes as usual
+  // plain text pastes as usual; Excel and Word copy a picture of the text alongside it, and the text is what's meant
+  if (!file || e.clipboardData.getData('text/plain')) return;
   e.preventDefault();
   sendFile(file);
 });
