@@ -847,8 +847,9 @@ const NAME_FONTS = {
 const CHAT_FONTS = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
 const profiles = new Map(); // member id -> { color, font, about }
 const myProfile = () => { try { return JSON.parse(localStorage.profile ?? '{}'); } catch { return {}; } };
-// ids change every join: an older message's sender is whoever has that id now, else someone with that name
-const whoIs = (id, name) => (state.members.find((m) => m.id === id) ?? state.members.find((m) => m.name === name))?.id ?? id;
+// ids change every join (and host.js counts from 1 again after a restart, keeping the chat): an older message's sender
+// is the member with that id and name, else someone with that name, else nobody (never whoever has that id now)
+const whoIs = (id, name) => (state.members.find((m) => m.id === id && m.name === name) ?? state.members.find((m) => m.name === name))?.id;
 function paintName(node, p) {
   node.style.setProperty('color', NAME_COLORS[p.color] ?? '');
   node.style.setProperty('font-family', NAME_FONTS[p.font] ?? '');

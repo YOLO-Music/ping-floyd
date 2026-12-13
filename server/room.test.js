@@ -413,7 +413,11 @@ test('profiles are checked, go to the room and later joiners, go when their owne
 
   const b = client('profiles');
   await b.join('bob', 'pw');
-  assert.deepEqual((await b.next('welcome')).profiles, { [wa.id]: profile });
+  const wb = await b.next('welcome');
+  assert.deepEqual(wb.profiles, { [wa.id]: profile });
+  b.send({ t: 'profile', profile: { color: 'gold' } }); // same address within 2 s, but bob's first: taken
+  assert.deepEqual(await a.next('profile'), { t: 'profile', id: wb.id, profile: { color: 'gold' } });
+  await b.next('profile');
   a.send({ t: 'profile', profile: { color: 'red' } }); // within 2 s of the last: dropped
   a.send({ t: 'chat', channel: 'general', text: 'after' });
   await b.next('chat');
@@ -423,7 +427,7 @@ test('profiles are checked, go to the room and later joiners, go when their owne
   await b.next('members');
   const c = client('profiles');
   await c.join('carol', 'pw');
-  assert.deepEqual((await c.next('welcome')).profiles, {});
+  assert.deepEqual((await c.next('welcome')).profiles, { [wb.id]: { color: 'gold' } }); // alice's went with her
   b.ws.close();
   c.ws.close();
 });

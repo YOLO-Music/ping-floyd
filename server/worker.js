@@ -166,7 +166,9 @@ export class Room extends DurableObject {
       const profile = profileOf(msg.profile);
       const now = Date.now();
       this.profileTimes ??= new Map();
-      if (!profile || now - (this.profileTimes.get(me.ip) ?? 0) < 2000) return; // each change is a write
+      // each change is a write; a member's first is free (its join wrote too), so housemates joining together both show
+      if (!profile || (me.profiled && now - (this.profileTimes.get(me.ip) ?? 0) < 2000)) return;
+      if (!me.profiled) ws.serializeAttachment({ ...me, profiled: true });
       this.profileTimes.set(me.ip, now);
       this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
       this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
