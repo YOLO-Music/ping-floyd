@@ -2,6 +2,8 @@
 // bundles this file). One copy, so the two servers can't drift apart.
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
+const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
+const MAX_VOICE = 10;
 const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
 const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
@@ -72,18 +74,78 @@ function adminError(me, msg, target) {
   return null;
 }
 
-// /newchannel and /deletechannel: { channels, name } with the new list, or { error }.
+// /newchannel, /deletechannel (text) and /newvoice, /deletevoice: { channels, name } with the new list, or { error }.
 function channelChange(channels, msg) {
+  const voice = /voice$/.test(msg.do), tag = voice ? '🔊 ' : '#', max = voice ? MAX_VOICE : MAX_CHANNELS, kind = voice ? 'voice channel' : 'channel';
   const name = channelName(msg.name);
   if (!name) return { error: 'A channel name is letters, numbers, - or _, up to 24.' };
-  if (msg.do === 'newchannel') {
-    if (channels.includes(name)) return { error: `#${name} already exists.` };
-    if (channels.length >= MAX_CHANNELS) return { error: `A room can have ${MAX_CHANNELS} channels.` };
+  if (/^new/.test(msg.do)) {
+    if (channels.includes(name)) return { error: `${tag}${name} already exists.` };
+    if (channels.length >= max) return { error: `A room can have ${max} ${kind}s.` };
     return { name, channels: [...channels, name] };
   }
-  if (!channels.includes(name)) return { error: `There's no #${name}.` };
-  if (channels.length === 1) return { error: 'A room needs at least one channel.' };
+  if (!channels.includes(name)) return { error: `There's no ${tag}${name}.` };
+  if (channels.length === 1) return { error: `A room needs at least one ${kind}.` };
   return { name, channels: channels.filter((c) => c !== name) };
 }
 
-module.exports = { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange };
+// { t: 'voice', joined, channel }: the voice channel the member is in now, or false; undefined for one that doesn't
+// exist (ignored). Older apps send joined: true without a channel: the first one.
+const voiceOf = (msg, voiceChannels) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
+  : voiceChannels.includes(msg.channel) ? msg.channel : undefined);
+
+module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange };
+
+// ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
+const MYINSTANTS = 'https://www.myinstants.com';
+const SOUND_URL = /^https:\/\/www\.myinstants\.com\/media\/sounds\/[\w.%-]{1,200}\.mp3$/; // capped: the board goes out in every welcome
+const BOARD_MAX = 48;
+const SOUND_RESULTS = 36; // one MyInstants page
+// { name, url } with a MyInstants sound URL and a 1–40 character name, or null
+function soundOf(s) {
+  const name = String(s?.name ?? '').trim().slice(0, 40);
+  return name && typeof s?.url === 'string' && SOUND_URL.test(s.url) ? { name, url: s.url } : null;
+}
+// { t: 'board', do: 'add'|'remove', name, url } (anyone in the room may edit): { board } with the new list, or { error }
+function boardChange(board, msg) {
+  const sound = soundOf(msg);
+  if (!sound) return { error: "That isn't a MyInstants sound." };
+  const has = board.some((s) => s.url === sound.url);
+  if (msg.do === 'remove') return has ? { board: board.filter((s) => s.url !== sound.url) } : { error: "That sound isn't on the board." };
+  if (msg.do !== 'add') return { error: 'Unknown soundboard change.' };
+  if (has) return { error: "It's already on the board." };
+  if (board.length >= BOARD_MAX) return { error: `The board holds ${BOARD_MAX} sounds. Remove one first.` };
+  return { board: [...board, sound] };
+}
+const entity = (m, dec, hex, name) => {
+  const cp = dec ? Number(dec) : hex ? parseInt(hex, 16) : NaN;
+  return cp <= 0x10ffff ? String.fromCodePoint(cp) : { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' }[name] ?? m;
+};
+// A MyInstants search page -> [{ name, url }]. Each result is a div.instant with onclick="play('/media/sounds/x.mp3', …)"
+// and its title in a.instant-link. Only sound paths make a URL, and we build it, so the page can't point elsewhere.
+function parseSounds(html) {
+  const results = [];
+  for (const chunk of String(html).split('class="instant"').slice(1)) {
+    const path = /play\('([^']*)'/.exec(chunk)?.[1] ?? '';
+    const title = /class="instant-link[^"]*"[^>]*>([^<]*)</.exec(chunk)?.[1] ?? '';
+    const name = title.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, entity).replace(/\s+/g, ' ').trim().slice(0, 40); // as soundOf keeps it
+    const url = MYINSTANTS + path;
+    if (name && SOUND_URL.test(url) && !results.some((r) => r.url === url)) results.push({ name, url });
+    if (results.length >= SOUND_RESULTS) break;
+  }
+  return results;
+}
+// Search (q '' = the US top list). base: tests point it at a fake.
+async function searchSounds(q, base = MYINSTANTS) {
+  const url = q ? `${base}/en/search/?name=${encodeURIComponent(q.toWellFormed())}` : `${base}/en/index/us/`;
+  let res;
+  try {
+    // MyInstants answers browsers only
+    res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36' },
+      signal: AbortSignal.timeout(8000) });
+  } catch { return { error: 'MyInstants is not answering. Try again.' }; }
+  if (res.status === 404) return { results: [] }; // MyInstants' answer to a search with no results
+  if (!res.ok) return { error: `Sound search failed (${res.status}).` };
+  return { results: parseSounds(await res.text().catch(() => '')) };
+}
+Object.assign(module.exports, { soundOf, boardChange, parseSounds, searchSounds });
