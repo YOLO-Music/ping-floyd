@@ -106,7 +106,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .person-graph figcaption { font-variant-numeric: tabular-nums; }
 
 .me-panel { margin-top: auto; background: #232428; padding: 8px; }
-.me-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.me-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; } /* the version and Zoom on a second line: the name keeps the width */
 .me-name { flex: 1; font-weight: 600; padding: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version { color: var(--muted); font-size: 11px; margin: 0 auto 0 0; }
 .card .version { margin: 0; text-align: center; }
@@ -209,17 +209,11 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 .pin-item { display: block; width: 100%; text-align: left; background: var(--bg-2); color: var(--text); padding: 8px 10px; }
 .pin-item time { margin-left: 8px; font-size: 12px; color: var(--muted); }
 .pin-item span { display: block; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
-@media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
-}
-@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  /* phones: top right, beside the channel pills (the header is hidden there) */
-  .app #channels { padding-right: 56px; } /* .app: wins over the phone block's padding below */
-}
 
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
 .members li { padding: 4px 8px; color: var(--muted); }
 
-/* ---------- room switcher: your rooms in a rail at the far left, like Discord's servers (phones: a row on the People tab) ---------- */
+/* ---------- room switcher: your rooms in a rail at the far left, like Discord's servers (phones: in the drawer) ---------- */
 .rail { background: var(--bg-3); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; overflow-y: auto; min-height: 0; }
 .rail ul { display: grid; gap: 8px; }
 .rail-room, .rail-add { position: relative; width: 48px; height: 48px; padding: 0; border-radius: 50%; background: none; transition: border-radius .15s; }
@@ -229,7 +223,6 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 .rail-room::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0; background: var(--text); transform: translateY(-50%); transition: height .15s; }
 .rail-room:hover::before { height: 20px; }
 .rail-room[aria-current="true"]::before { height: 40px; }
-.rail-name { display: none; }
 .rail-add { background: var(--bg); color: var(--green); font-size: 24px; }
 .rail-add:hover { background: var(--green); color: #fff; border-radius: 16px; }
 .room-dialog { width: min(400px, 92vw); }
@@ -239,7 +232,8 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 
 /* web app (app.js adds .web without the desktop app) and phones */
 .web .desktop-only, body:not(.web) .web-only { display: none; }
-.tabs { display: none; }
+.tabs, .menu-btn, .voice-hint, .scrim { display: none; }
+.drawer { display: contents; } /* computers: the sidebar as it is; phones: a side drawer */
 /* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
    The sidebar, main column and voice panel become "display: contents", so their parts line up in one column
    (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js. */
@@ -252,23 +246,37 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
-  .server-name, .sidebar h2, #channel-title, #call-title, .update { display: none; }
-  body:not([data-tab="chat"]) :is(#channels, #messages, #chat-form) { display: none; }
-  body:not([data-tab="voice"]) :is(#voice-channels, #call-grid) { display: none; }
-  #voice-members { display: none; } /* phones: the grid instead */
+  #call-title, .update { display: none; }
+  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #pins-btn, #notify-btn, #search-btn) { display: none; }
+  body:not([data-tab="voice"]) #call-grid { display: none; }
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body[data-tab="people"] #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
 
+  /* the top bar on every tab: ☰ (a red dot while the Chat tab has one), then the channel (Chat) or the tab's name */
+  .chat-head { order: -1; flex: none; padding: env(safe-area-inset-top) 4px 0; }
+  .menu-btn { display: block; position: relative; padding: 10px; color: var(--text); }
+  body:has(.tabs .unread) .menu-btn::after { content: ""; position: absolute; top: 7px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--bg); }
+  .chat-head .channel-title { padding-left: 4px; }
+  .chat-head::after { flex: 1; padding: 12px 4px; font-weight: 700; }
+  body[data-tab="voice"] .chat-head::after { content: "Voice"; }
+  body[data-tab="people"] .chat-head::after { content: "People"; }
+  /* the drawer (app.js body.drawer-open: ☰ or a swipe from the left edge): the rooms rail and the channel list, as on a computer */
+  .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform .2s ease-out, visibility .2s; }
+  .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; }
+  .rail { left: 0; width: 72px; padding-top: calc(12px + env(safe-area-inset-top)); }
+  .drawer { left: 72px; width: min(300px, calc(100vw - 120px)); display: flex; flex-direction: column; overflow-y: auto; background: var(--bg-2); padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .6); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  .drawer-open .scrim { opacity: 1; pointer-events: auto; }
+  .server-name { min-height: calc(52px + env(safe-area-inset-top)); padding: calc(6px + env(safe-area-inset-top)) 8px 6px 16px; }
+  .drawer .channel { padding: 10px 8px; }
+  .drawer :is(h2 .link, .settings-btn, .dm-row .link) { min-width: 40px; min-height: 40px; }
+  .drawer .voice-members li { min-height: 40px; }
+  /* Voice tab, not in a call: a hint and a button that opens the drawer (the voice channels are there) */
+  body[data-tab="voice"]:not(.in-voice) .voice-hint { order: 2; flex: 1; display: grid; place-content: center; justify-items: center; gap: 4px; padding: 24px; color: var(--muted); text-align: center; }
+  .voice-hint button { padding: 12px 20px; }
+
   .me-row { order: 1; padding: 12px 16px; background: var(--bg-2); }
-  #channels { order: 1; display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px; border-bottom: 1px solid var(--bg-3); }
-  #channels li { flex: none; }
-  #channels .channel { width: auto; margin: 0; padding: 8px 14px; border-radius: 18px; background: var(--bg-2); }
-  #channels .channel[aria-current="true"] { background: var(--accent); color: #fff; }
-  #voice-channels { order: 1; }
-  #voice-channels .voice-channel { width: calc(100% - 24px); margin: 12px 12px 4px; padding: 14px; text-align: center; font-size: 17px; font-weight: 600; background: var(--bg-2); color: var(--text); }
-  #voice-channels .voice-channel:not(.mine) { background: var(--green); color: #fff; }
-  #voice-channels .voice-channel:not(.mine)::after { content: " · tap to join"; font-weight: 400; }
-  /* Voice tab: the call fills the space between the voice channels and the controls; Chat tab: only a screen share, above the chat */
+  /* Voice tab: the call fills the space between the top bar and the controls; Chat tab: only a screen share, above the chat */
   #call { order: 2; flex: 1; min-height: 0; height: auto; padding: 0 12px 8px; background: none; --strip: 80px; }
   body[data-tab="chat"] #call { flex: none; height: 34dvh; padding-top: 8px; }
   #call-grid { --ar: 1; } /* square tiles suit a tall screen */
@@ -289,17 +297,8 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
   .tabs button span { font-size: 11px; font-weight: 600; }
   .tabs button[aria-current="true"] { color: var(--text); box-shadow: inset 0 3px var(--accent); }
   .in-voice .tabs [data-tab="voice"] span { color: var(--green); }
-  /* room switcher: a row of your rooms on the People tab */
-  .rail { order: 0; flex: none; flex-direction: row; padding: 10px 12px; overflow: auto hidden; background: none; border-bottom: 1px solid var(--bg-3); }
-  body:not([data-tab="people"]) .rail { display: none; }
-  .rail ul { display: flex; gap: 8px; }
-  .rail-room, .rail-room:hover, .rail-room[aria-current="true"] { width: auto; height: auto; display: flex; align-items: center; gap: 8px; padding: 4px 14px 4px 4px; border-radius: 22px; background: var(--bg-2); white-space: nowrap; }
-  .rail-room[aria-current="true"] { background: var(--accent); }
-  .rail-room .avatar { width: 32px; font-size: 13px; border-radius: 50%; }
-  .rail-room::before { display: none; }
-  .rail-name { display: inline; }
-  .rail-add { flex: none; width: 40px; height: 40px; }
 }
+@media (prefers-reduced-motion: reduce) { .rail, .drawer, .scrim { transition: none; } }
 
 /* Computers, like Discord: in voice, your voice channel shows the call and a text channel shows its chat, one at a time, each filling
    the main column (body[data-view] from app.js; phones have their tabs instead). The query is the phone one, negated. */
@@ -313,7 +312,6 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 @media (pointer: coarse) and (max-height: 500px) {
   .call.sharing { flex-direction: row; }
   .call.sharing .call-grid { grid-auto-flow: row; grid-template-columns: max-content; overflow: hidden auto; }
-  body.in-voice #voice-channels { display: none; }
 }
 
 /* share dialog */
@@ -510,7 +508,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-foot select { width: auto; flex: 1; max-width: 340px; }
 
 
-/* ---------- direct messages (a list under the text channels; pills on the Chat tab on phones) and rename */
+/* ---------- direct messages (a list under the text channels; in the drawer on phones) and rename */
 .dm-row { display: flex; align-items: center; }
 .dm-row .channel { flex: 1; width: auto; min-width: 0; margin-right: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dm-row .link { color: var(--muted); font-size: 16px; margin: 0 8px 0 2px; }
@@ -520,13 +518,8 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 button.me-name { background: none; color: var(--text); text-align: left; min-width: 0; }
 button.me-name:hover { background: var(--bg-3); }
 .rename-input { flex: 1; min-width: 0; padding: 4px 6px; }
-@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  #dms { order: 1; display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px; border-bottom: 1px solid var(--bg-3); }
-  body:not([data-tab="chat"]) #dms { display: none; }
-  .dm-row { flex: none; }
-  #dms .channel { margin: 0; padding: 8px 14px; border-radius: 18px; background: var(--bg-2); }
-  #dms .channel[aria-current="true"] { background: var(--accent); color: #fff; }
-}
+.me-row :is(.me-name, .rename-input) { flex-basis: calc(100% - 34px); }
+.me-row .version { margin-left: 34px; } /* under the name */
 
 /* ---------- profiles: a picture beside each message (Discord-style), name colors and fonts, the profile dialog */
 .messages { font-family: var(--chat-font); } /* your own chat font; unset: the app's */
@@ -602,13 +595,8 @@ button.me-name:hover { background: var(--bg-3); }
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
   body[data-view="call"] .chat-head { display: none; }
 }
-/* phones: the bell and search sit at the right end of the channel strip on the Chat tab */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   #chat-input { font-size: 16px; }
-  .app { position: relative; }
-  .chat-head { position: absolute; top: 10px; right: 6px; z-index: 2; padding: 0; border: 0; background: var(--bg); }
-  body:not([data-tab="chat"]) .chat-head { display: none; }
-  #channels { padding-right: 88px; }
   .typing { left: 12px; }
 }
 
@@ -634,7 +622,3 @@ button.me-name:hover { background: var(--bg-3); }
 .settings-dialog .hint { margin: 4px 0 0; }
 .confirm-dialog { width: min(380px, 92vw); }
 .confirm-dialog p { margin: 0 0 12px; overflow-wrap: anywhere; }
-/* phones hide the room-name header: show it (with the gear) on the People tab */
-@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  body[data-tab="people"] .server-name { display: flex; }
-}
