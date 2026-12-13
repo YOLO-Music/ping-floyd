@@ -3,7 +3,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange } = require('./rules');
+const { CHANNELS, KEEP, SEND, PIC_KEEP, LIMITS, avatarOf, isChat, chatEntry, adminError, channelChange, nameFrom, renameError, dmEntry, limited } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -50,6 +50,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
+  const dmTimes = new Map(), renameTimes = new Map(); // ip -> recent times (LIMITS)
 
   // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
   function admin(me, msg) {
@@ -108,7 +109,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         }
         fails.delete(ip);
         id = nextId++;
-        members.set(id, { id, ws, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin: LOOPBACK.includes(ip), ip });
+        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
           t: 'welcome', id, channels: Object.keys(history),
           history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.slice(-SEND)])), pics: pics(),
@@ -137,6 +138,21 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+      } else if (msg.t === 'dm') {
+        const to = members.get(msg.to);
+        if (!to) return notice(ws, "They aren't in the room anymore.");
+        const entry = dmEntry(msg, me, to);
+        const error = entry && limited(dmTimes, ip, LIMITS.dm);
+        if (error) return notice(ws, error);
+        if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry })); // never stored
+      } else if (msg.t === 'rename') {
+        const name = nameFrom(msg.name);
+        const error = renameError(me, name, [...members.values()]) ?? limited(renameTimes, ip, LIMITS.rename);
+        if (error) return notice(ws, error);
+        const old = me.name;
+        me.name = name;
+        pushRoster();
+        broadcast({ t: 'notice', text: `${old} is now ${name}.` });
       }
     });
     ws.on('close', () => {

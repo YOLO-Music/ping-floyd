@@ -69,6 +69,8 @@
       </div>
       <h2 class="with-action">Text channels <button id="add-channel" type="button" class="link" title="New channel" aria-label="New channel" hidden>+</button></h2>
       <ul id="channels" class="channel-list"></ul>
+      <h2 id="dm-head" hidden>Direct messages</h2>
+      <ul id="dms" class="channel-list" hidden></ul>
       <h2>Voice</h2>
       <button id="voice-channel" class="channel">🔊 Lounge</button>
       <ul id="voice-members" class="voice-members"></ul>
@@ -89,7 +91,8 @@
         <div class="update" role="status" hidden></div>
         <div class="me-row">
           <button id="me-pic" type="button" class="avatar mini me-pic" title="Change your picture" aria-label="Change your profile picture"></button>
-          <span id="me-name" class="me-name"></span>
+          <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
+          <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
           <span class="version"></span>
           <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
         </div>
@@ -253,6 +256,7 @@
       </div>
       <div class="dialog-buttons">
         <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
+        <button id="person-dm" type="button" class="secondary" aria-label="Message">Message</button>
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
         <button value="close">Done</button>
       </div>

@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-import { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange } from '../rules.js';
+import { CHANNELS, KEEP, SEND, PIC_KEEP, LIMITS, avatarOf, isChat, chatEntry, adminError, channelChange, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -170,6 +170,20 @@ export class Room extends DurableObject {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
       this.send(ws, { t: 'gifs', q, pos, ...(await this.gifs(me.ip, q, pos)) }); // rationed per address: a stranger's many sockets share one ration
+    } else if (msg.t === 'dm') {
+      const to = this.members().find((m) => m.id === msg.to);
+      if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore." });
+      const entry = dmEntry(msg, me, to);
+      const error = entry && limited(this.dmTimes ??= new Map(), me.ip, LIMITS.dm);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
+    } else if (msg.t === 'rename') {
+      const name = nameFrom(msg.name);
+      const error = renameError(me, name, this.members()) ?? limited(this.renameTimes ??= new Map(), me.ip, LIMITS.rename);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      ws.serializeAttachment({ ...me, name });
+      this.pushRoster();
+      this.members().forEach((m) => this.send(m.ws, { t: 'notice', text: `${me.name} is now ${name}.` }));
     }
   }
 
@@ -219,7 +233,7 @@ export class Room extends DurableObject {
     // an admin's app keeps its key per room (localStorage) and sends it with every join
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
     const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
-    ws.serializeAttachment({ ...me, id, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin, keyHash: admin ? keyHash : null });
+    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = Object.fromEntries(channels.map((c) => [c, this.sql(

@@ -303,6 +303,28 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, 'ann')));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
+    // direct messages (live only): B opens one from ann's person card; ann, on the Voice tab, gets dots
+    const dmSent = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); $('person-dm').click();
+      $('chat-input').value = 'psst'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 700));
+      return { title: $('channel-title').textContent, texts: [...$('messages').children].map((li) => li.textContent), gif: $('gif-btn').hidden }`);
+    check('DM: Message on a person opens @ann, says DMs aren\'t saved, shows the sent copy', dmSent.title === '@ann' && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst') && dmSent.gif, JSON.stringify(dmSent));
+    const dmGot = await A.run(`const r = { tabDot: chatTab.classList.contains('unread'), pill: document.querySelector('#dms .dm.unread')?.textContent };
+      chatTab.click(); document.querySelector('#dms .dm').click(); const b = document.querySelector('#dms .dm').getBoundingClientRect();
+      return Object.assign(r, { title: $('channel-title').textContent, last: $('messages').lastChild.textContent,
+        read: !chatTab.classList.contains('unread') && !document.querySelector('#dms .unread'), onScreen: b.right <= 390 && b.bottom <= innerHeight })`);
+    await shot(A, 'web-9-dm-phone.png');
+    check('DM: the phone gets a dot on the Chat tab and on @bob; opening it shows the message and clears them', dmGot.tabDot && dmGot.pill === '@bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst') && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
+    // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
+    await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
+    await sleep(700);
+    const renamed = { B: await B.run(`return { me: $('me-name').textContent, field: $('name').value, saved: localStorage.name }`),
+      A: await A.run(`return { names: state.members.map((m) => m.name), title: $('channel-title').textContent, notice: $('messages').lastChild.textContent, people: Object.keys(JSON.parse(localStorage.people)) }`) };
+    check('rename: bob is bobby everywhere, kept for his reconnects; ann\'s volume for him follows', renamed.B.me === 'bobby' && renamed.B.field === 'bobby' && renamed.B.saved === 'bobby'
+      && renamed.A.names.includes('bobby') && renamed.A.title === '@bobby' && renamed.A.notice === 'bob is now bobby.' && renamed.A.people.includes('bobby') && !renamed.A.people.includes('bob'), JSON.stringify(renamed));
+    await B.run(`const ws = state.ws; state.ws = null; ws.close()`); // leaves without rejoining
+    await sleep(700);
+    const left = await A.run(`return { last: $('messages').lastChild.textContent, disabled: $('chat-input').disabled }`);
+    check('DM: when bobby leaves, the conversation says so and its message box is off', left.last === 'bobby left.' && left.disabled, JSON.stringify(left));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
