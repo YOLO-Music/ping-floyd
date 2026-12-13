@@ -190,6 +190,7 @@ function paintLock() {
   $('jam-lock').textContent = !l ? '' : l.id === state.me ? 'You are recording: the room hears you in voice. Nothing can change until you stop.'
     : `${l.name} is recording${where}. Nothing can change until they stop; join their voice channel to hear them live.`;
   $('jam-dialog').classList.toggle('locked', !!l);
+  if (!l && /is recording: wait/.test($('jam-status').textContent)) jamStatus(''); // a refusal from while it was locked
 }
 const pct = (g) => `${Math.round(g * 100)}%`;
 const panText = (p) => (Math.abs(p) < 0.01 ? 'Centre' : `${Math.round(Math.abs(p) * 100)}% ${p < 0 ? 'left' : 'right'}`);
@@ -668,9 +669,12 @@ async function gotTake(ev) {
   unlock();
   paintTransport();
   if (!ev.take) return;
-  // a pass per loop pass (one for a plain take, one file); the last full pass plays at first. None: stopped in the count-in
+  // a pass per loop pass (one for a plain take, one file); the last full pass plays at first (a stop mid-pass leaves a
+  // shorter last one). None: stopped in the count-in
   const passes = (Array.isArray(ev.passes) ? ev.passes : []).map((p) => ({ start: p.start, in: p.in, length: p.length }));
-  const place = passes.at(-1), lanes = passes.length > 1 ? passes : undefined, lane = lanes && lanes.length - 1;
+  const longest = Math.max(0, ...passes.map((p) => p.length));
+  const lanes = passes.length > 1 ? passes : undefined, lane = lanes && passes.findLastIndex((p) => p.length === longest);
+  const place = lanes ? passes[lane] : passes[0];
   if (!(place?.length >= RATE / 10)) { jamFile('drop', { take: ev.take }).catch(() => {}); return jamStatus('Stopped before the take began.'); }
   try {
     jamStatus('Uploading your take…');

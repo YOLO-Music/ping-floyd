@@ -292,16 +292,16 @@ async function jamChecks(A, B, hostDir) {
   const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
     r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; return r`);
-  check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full one playing), placed in the loop; the lock goes',
-    take.by === 'alice' && take.ext === 'flac' && take.lanes >= 2 && take.lane === take.lanes - 1 && take.start >= 0 && take.start < 4800 && Math.abs(take.length - 115200) < 4800
+  check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
+    take.by === 'alice' && take.ext === 'flac' && take.lanes >= 2 && take.lane >= take.lanes - 2 && take.start >= 0 && take.start < 4800 && Math.abs(take.length - 115200) < 4800
       && !take.rec && take.banner === '' && take.cached === 1 && take.status === '', JSON.stringify(take));
   const lanes = await B(`${WAITJ} await until(() => jam.song.tracks[1]?.clips.length && !$('jam-lock').textContent && document.querySelector('#jam-rows .jam-lanes'), 10000);
     const box = document.querySelectorAll('#jam-rows .jam-row')[1], passes = [...box.querySelectorAll('.jam-lanes button')];
-    const r = { passes: passes.length, lit: passes.findIndex((b) => b.getAttribute('aria-pressed') === 'true'), banner: $('jam-lock').textContent, rec: !!document.querySelector('#jams .jam-rec-dot') };
+    const r = { passes: passes.length, lit: passes.findIndex((b) => b.getAttribute('aria-pressed') === 'true'), banner: $('jam-lock').textContent, status: $('jam-status').textContent, rec: !!document.querySelector('#jams .jam-rec-dot') };
     passes[0].click(); await until(() => jam.song.tracks[1].clips[0].lane === 0); r.picked = jam.song.tracks[1].clips[0].lane; r.in = jam.song.tracks[1].clips[0].in; return r`);
   const picked = await A(`${WAITJ} await until(() => jam.song.tracks[1].clips[0].lane === 0); return jam.song.tracks[1].clips[0].lane`);
-  check('jam: bob sees the take with its passes (the last lit), the lock gone; he picks pass 1 and alice gets it',
-    lanes.passes === take.lanes && lanes.lit === take.lanes - 1 && lanes.banner === '' && !lanes.rec && lanes.picked === 0 && picked === 0, JSON.stringify({ lanes, picked }));
+  check('jam: bob sees the take with its passes (the last full one lit), the lock gone; he picks pass 1 and alice gets it',
+    lanes.passes === take.lanes && lanes.lit === take.lane && lanes.banner === '' && lanes.status === '' && !lanes.rec && lanes.picked === 0 && picked === 0, JSON.stringify({ lanes, picked }));
   await shot(A, 'e2e-jam-alice.png');
   await shot(B, 'e2e-jam-bob.png');
 
