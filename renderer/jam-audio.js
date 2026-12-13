@@ -53,7 +53,7 @@ const JamAudio = (() => {
     const serial = (Math.random() * 2 ** 32) >>> 0;
     const pages = [page([head], { serial, seq: 0, granule: 0, flags: 2 }), page([tags], { serial, seq: 1, granule: 0, flags: 0 })];
     const end = preskip + samples;
-    let granule = preskip;
+    let granule = 0; // a page's granule counts every sample of its packets, pre-skip included (RFC 7845 §4)
     for (let i = 0; i < packets.length;) {
       const batch = [];
       let segments = 0;

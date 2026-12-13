@@ -59,6 +59,8 @@ $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.openId !== id) { resetGains(); jam.solo.clear(); jam.pos = 0; jam.rows.clear(); $('jam-rows').replaceChildren(); }
+  // decoded audio is ~23 MB a stereo minute: keep only the last song's (every song's could run a phone tab out of memory)
+  if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
   jam.song = song;
   openDrawer(false); // phones: the list was in the drawer

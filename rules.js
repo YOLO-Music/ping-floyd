@@ -209,7 +209,7 @@ const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts })
 Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit });
 
 // ---------- jam room (renderer/jam.js): songs anyone adds takes to, each on their own time. Both servers keep the songs
-// (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_blobs; host.js:
+// (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.js:
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
 // A song: { id, name, bpm, by, ts, changed, next, backing?, tracks: [track] };
 // a track: { id, blob, label, by, offset (s), dur (s), gain, muted, size, ts }. by: a member name (fine among friends).
@@ -219,7 +219,7 @@ const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
 const bpmOf = (v) => (typeof v === 'number' && v >= 30 && v <= 300 ? Math.round(v) : undefined);
 const partsOf = (song) => [song.backing, ...song.tracks].filter(Boolean);
-// bytes stored in the room: what the 500 MB cap counts
+// bytes stored in the room (or by one name): what the caps count
 const jamUsed = (songs, by) => songs.reduce((n, s) => n + partsOf(s).reduce((m, t) => m + (by === undefined || t.by === by ? t.size ?? 0 : 0), 0), 0);
 // The room's and the member's budgets for size more bytes: an error, or null
 function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX } = {}) {
@@ -227,6 +227,8 @@ function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMB
   if (jamUsed(songs, me.name) + size > memberMax) return `You have ${MB(memberMax)} of recordings in this room: delete some of yours first.`;
   return null;
 }
+// Replacing a backing track deletes it, so it takes the right to delete it: its uploader or an admin
+const replaceError = (song, me, kind) => (kind === 'backing' && song.backing && song.backing.by !== me.name && !me.admin ? 'Only whoever uploaded the backing track (or an admin) can replace it.' : null);
 // welcome.jams and { t: 'jams' }: the list, without the tracks
 const jamList = (songs) => songs.map(({ id, name, bpm, by, ts, changed, tracks }) => ({ id, name, bpm, by, ts, changed, trackCount: tracks.length }));
 // { t: 'jam', do, song?, ... } by member me on the room's songs (caps: { roomMax, memberMax }, tests make them small): { song } (new or changed), { removed: id }, either with
@@ -267,6 +269,8 @@ function jamChange(songs, msg, me, { now = Date.now(), ...caps } = {}) {
     case 'upload': {
       const backing = msg.kind === 'backing';
       if (!backing && msg.kind !== 'take') return { error: 'Unknown upload.' };
+      const taken = replaceError(song, me, msg.kind);
+      if (taken) return { error: taken };
       if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > JAM.FILE_MAX) return { error: `A file can be up to ${MB(JAM.FILE_MAX)}.` };
       if (!backing && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} takes. Delete one first.` };
       const full = jamRoom(songs, msg.size, me, caps);
@@ -283,6 +287,8 @@ function jamAdd(songs, upload, blob, me, { now = Date.now(), ...caps } = {}) {
   const song = songs.find((s) => s.id === upload.song);
   if (!song) return { error: 'That song is gone.' };
   if (upload.kind === 'take' && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} takes. Delete one first.` };
+  const taken = replaceError(song, me, upload.kind); // someone else's backing may have arrived meanwhile
+  if (taken) return { error: taken };
   const full = jamRoom(songs, upload.size, me, caps);
   if (full) return { error: full };
   const { label, offset, dur, size } = upload;
@@ -293,4 +299,4 @@ function jamAdd(songs, upload, blob, me, { now = Date.now(), ...caps } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, jamUsed, jamList, jamChange, jamAdd });
+Object.assign(module.exports, { JAM, jamList, jamChange, jamAdd });

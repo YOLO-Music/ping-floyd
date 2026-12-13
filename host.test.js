@@ -747,6 +747,10 @@ test('jam rules: songs, edits (anyone), deletes (who made it, or an admin), uplo
   assert.deepEqual([add.song.backing.blob, add.song.backing.offset, add.freed], ['blob-b1', 0, []]);
   add = jamAdd([add.song], ask(200, 'backing').upload, 'blob-b2', alice);
   assert.deepEqual([add.song.backing.blob, add.song.backing.id, add.freed], ['blob-b2', 3, ['blob-b1']]);
+  // replacing deletes the old one: only its uploader or an admin, also when it arrived after the ticket
+  assert.match(ask(10, 'backing', [add.song]).error, /uploaded the backing/);
+  assert.match(jamAdd([add.song], ask(10, 'backing').upload, 'x', bob).error, /uploaded the backing/);
+  assert.ok(jamChange([add.song], { do: 'upload', song: s, kind: 'backing', size: 10 }, boss).upload);
   songs = [add.song];
   assert.deepEqual(jamList(songs), [{ id: s, name: 'Blues in A', bpm: 96, by: 'alice', ts: 5, changed: songs[0].changed, trackCount: 1 }]);
   assert.match(jamAdd([], ask(10).upload, 'x', bob).error, /gone/);
@@ -875,7 +879,7 @@ test('jam audio: Ogg Opus pages (CRC, lacing, granules), WAV, the recorder chunk
   assert.deepEqual(pages.map((p) => p.seq), pages.map((_, i) => i));
   assert.equal(pages.at(-1).flags, 4); // last page
   assert.equal(pages.at(-1).granule, 312 + 121 * 960 - 500); // trims the encoder's padding
-  assert.equal(pages[2].granule, 312 + 50 * 960); // 50 packets (1 s) per page
+  assert.equal(pages[2].granule, 50 * 960); // 50 packets (1 s) per page; starting at the pre-skip lost the take's last 6.5 ms in Chrome
   assert.equal(pages.slice(2).reduce((n, p) => n + p.lacing.filter((l) => l < 255).length, 0), 121);
   const head = Buffer.from(J.oggOpus(packets.slice(0, 2), { channels: 1, samples: 1920, head: Uint8Array.from([...Buffer.from('OpusHead'), 1, 1, 0x38, 1, 0x80, 0xbb, 0, 0, 0, 0, 0]) }));
   assert.equal(head.readUInt16LE(28 + 10), 312 + 0); // the encoder's own head is used as is…
