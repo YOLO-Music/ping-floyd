@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { spawn, execFileSync } = require('child_process');
-const { existsSync, mkdtempSync, writeFileSync, rmSync } = require('fs');
+const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('fs');
 const os = require('os');
 const path = require('path');
 
@@ -58,8 +58,27 @@ function clickWav(file, rate, seconds, every) {
   for (let i = 0; i < n; i += every) b.writeInt16LE(29000, 44 + i * 2);
   writeFileSync(file, b);
 }
-// where the clicks land in a channel: local peaks well above the test tone
-const clicks = (x) => x.reduce((a, v, i) => (v > 12000 && v >= (x[i - 1] ?? 0) && v > (x[i + 1] ?? 0) && (!a.length || i - a.at(-1) > 100) ? [...a, i] : a), []);
+// where the clicks land in a channel: local peaks well above the test tone (min 12000 in 16-bit, 0.35 in float)
+const clicks = (x, min = 12000) => x.reduce((a, v, i) => (v > min && v >= (x[i - 1] ?? 0) && v > (x[i + 1] ?? 0) && (!a.length || i - a.at(-1) > 100) ? [...a, i] : a), []);
+// a 32-bit float WAV (a take pf-host wrote) as one Float32Array per channel
+function readWav(file) {
+  const b = readFileSync(file);
+  let ch = 0, bits = 0, data;
+  for (let o = 12; o + 8 <= b.length; o += 8 + b.readUInt32LE(o + 4) + (b.readUInt32LE(o + 4) & 1)) {
+    const id = b.toString('ascii', o, o + 4);
+    if (id === 'fmt ') { ch = b.readUInt16LE(o + 10); bits = b.readUInt16LE(o + 22); }
+    if (id === 'data') data = b.subarray(o + 8, o + 8 + b.readUInt32LE(o + 4));
+  }
+  assert.strictEqual(bits, 32, `${file}: a float WAV`);
+  const frames = data.length / 4 / ch;
+  return Array.from({ length: ch }, (_, c) => Float32Array.from({ length: frames }, (_, i) => data.readFloatLE((i * ch + c) * 4)));
+}
+// where sounds start after 2000 quiet samples (the metronome's clicks start at full level)
+const onsets = (x, thr) => { const a = []; let quiet = Infinity; for (let i = 0; i < x.length; i++) { if (Math.abs(x[i]) > thr) { if (quiet > 2000) a.push(i); quiet = 0; } else quiet++; } return a; };
+// a take's clicks as timeline positions: file sample offset + k plays at start + k
+// a take that isn't a loop take is one clip: its one pass
+const one = (take) => { assert.strictEqual(take.passes.length, 1, JSON.stringify(take)); return take.passes[0]; };
+const takeClicks = (take, ch = 0) => { const c = one(take); return clicks(readWav(take.file)[ch], 0.35).map((k) => c.start + k - c.in); };
 
 test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
@@ -160,6 +179,326 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     await h.send('track', { unload: true });
     await h.send('monitor', { on: false });
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  await t.test('jam room: the timeline plays, and a take recorded to it lands sample-accurately (a take of a take too, a 44.1 kHz clip, punch in)', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-jam-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    clickWav(f('a.wav'), 48000, 3, 4800);
+    clickWav(f('c.wav'), 44100, 3, 4410);
+    const onA = (p) => (p - 2400) % 4800 === 0; // where a.wav's clicks are on the timeline
+    // a take: armed, recorded from `pos` for `ms`, stopped
+    const take = async (arm, pos, ms) => {
+      assert.ok((await h.send('jam.arm', arm)).ok);
+      assert.ok((await h.send('jam.seek', { pos })).ok);
+      const rec = await h.send('jam.record', { on: true });
+      assert.ok(rec.ok && rec.recording && rec.playing, JSON.stringify(rec));
+      await sleep(ms);
+      assert.ok((await h.send('jam.stop')).ok);
+      const done = await h.event('take.done');
+      t.diagnostic(`take ${path.basename(done.file)}: ${JSON.stringify(done.passes)}, underruns ${done.underruns}`);
+      assert.strictEqual(done.dropped, 0, 'nothing dropped on the way to disk');
+      return done;
+    };
+
+    assert.strictEqual((await h.send('jam.load', { tracks: [{ clips: [{ file: f('nope.wav'), start: 0 }] }] })).ok, false, 'a missing file is refused');
+    assert.strictEqual((await h.send('jam.load', { tracks: [{ clips: [{ file: 'a.wav', start: 0 }] }] })).ok, false, 'a relative path is refused');
+    assert.strictEqual((await h.send('jam.record', { on: true })).ok, false, 'nothing armed');
+    // track 1: a.wav from 2400 (a click every 4800); track 2: c.wav, 44.1 kHz, its first 0.1 s skipped, from 7000 (muted for now)
+    const loaded = await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }, { mute: true, clips: [{ file: f('c.wav'), start: 7000, in: 4800 }] }] });
+    assert.ok(loaded.ok && loaded.tracks === 2 && !loaded.playing, JSON.stringify(loaded));
+    // the player plays exactly what they hear: the timeline on outputs 1 + 2 comes back on inputs 3 + 4 after 128 samples
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+
+    const t1 = await take({ file: f('take1.flac'), dry: f('dry1.wav') }, 24000, 1500);
+    assert.deepStrictEqual([one(t1).start, one(t1).in, t1.latencySamples], [24000 - 128, 0, 128], 'placed one round trip before where it was recorded');
+    assert.ok(one(t1).length > 48000, JSON.stringify(t1));
+    assert.deepStrictEqual(t1.dry.passes, t1.passes);
+    assert.ok(t1.file === f('take1.flac') && existsSync(t1.file) && !existsSync(f('take1.flac.wav')), 'recorded as WAV, converted to FLAC, the WAV gone');
+    const dry = readWav(t1.dry.file);
+    assert.strictEqual(dry.length, 2, 'a stereo input pair: a stereo dry take');
+    const hits = takeClicks(t1.dry);
+    assert.ok(hits.length >= 8 && hits.every(onA), `every click of the take on the timeline's: ${hits}`);
+    assert.deepStrictEqual(takeClicks(t1.dry, 1), hits, 'both sides');
+
+    // another buffer size: another round trip (2 x 256), still in place
+    assert.ok((await h.send('open', { type: 'null', buffer: 256 })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+    const t2 = await take({ file: f('take2.wav') }, 48000, 1200);
+    assert.deepStrictEqual([one(t2).start, t2.latencySamples], [48000 - 512, 512]);
+    assert.ok(takeClicks(t2).length >= 6 && takeClicks(t2).every(onA), `at 256: ${takeClicks(t2)}`);
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+
+    // the 44.1 kHz clip, resampled; recorded from 0, so the take's first 128 samples (before the timeline) are skipped
+    assert.ok((await h.send('jam.mix', { track: 0, mute: true })).ok && (await h.send('jam.mix', { track: 1, mute: false })).ok);
+    const t3 = await take({ file: f('take3.wav') }, 0, 1200);
+    assert.deepStrictEqual([one(t3).start, one(t3).in], [0, 128]);
+    const errs = takeClicks(t3).map((p) => p - (7000 + 4800 * Math.round((p - 7000) / 4800)));
+    t.diagnostic(`44.1 kHz clip, click errors in samples: ${errs}`);
+    assert.ok(errs.length >= 6 && errs.every((e) => Math.abs(e) <= 2), `${errs}`);
+
+    // the take as a clip of a new timeline, recorded over again: its clicks still on a.wav's (no drift over generations)
+    assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: t1.file, start: one(t1).start, in: one(t1).in }] }] })).ok, 'the FLAC take loads');
+    const t4 = await take({ file: f('take4.wav') }, 30000, 1000);
+    assert.ok(takeClicks(t4).length >= 6 && takeClicks(t4).every(onA), `a take of the take: ${takeClicks(t4)}`);
+
+    // punch in and out while playing; the timeline is locked while recording
+    assert.ok((await h.send('jam.seek', { pos: 30000 })).ok && (await h.send('jam.play')).ok);
+    assert.ok((await h.send('jam.arm', { file: f('take5.wav') })).ok);
+    await sleep(300);
+    assert.ok((await h.send('jam.record', { on: true })).ok);
+    assert.strictEqual((await h.send('jam.seek', { pos: 0 })).ok, false, 'no seeking while recording');
+    assert.strictEqual((await h.send('jam.load', { tracks: [] })).ok, false, 'no new timeline while recording');
+    await sleep(800);
+    const out = await h.send('jam.record', { on: false });
+    assert.ok(out.ok && out.playing && !out.recording, JSON.stringify(out));
+    const t5 = await h.event('take.done');
+    assert.ok(one(t5).start > 30000 && takeClicks(t5).length >= 4 && takeClicks(t5).every(onA), `punched in: ${one(t5).start}: ${takeClicks(t5)}`);
+    assert.ok((await h.send('jam.stop')).ok);
+
+    // loop, mixer, disarm
+    assert.ok((await h.send('jam.loop', { start: 24000, end: 33600 })).ok);
+    assert.strictEqual((await h.send('jam.loop', { start: 0, end: 100 })).ok, false, 'a loop under 0.1 s');
+    assert.ok((await h.send('jam.arm', { file: f('take6.wav') })).ok && existsSync(f('take6.wav')));
+    assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.play')).ok);
+    await sleep(500);
+    const ev = await h.fresh('jam');
+    assert.ok(ev.playing && ev.pos >= 24000 && ev.pos < 33600 && ev.loop.end === 33600, `wraps at the loop's end: ${JSON.stringify(ev)}`);
+    const looped = clicks(side(await h.feed(600), 0));
+    assert.ok(looped.length >= 4 && looped.slice(1).every((v, i) => v - looped[i] === 4800), `one click every 4800 samples, across the loop seam too: ${looped}`);
+    assert.strictEqual((await h.send('jam.mix', { track: 3 })).ok, false, 'no such track');
+    assert.ok((await h.send('jam.arm', { file: null })).ok && !existsSync(f('take6.wav')), 'disarmed: the empty file goes');
+    assert.ok((await h.send('jam.loop', {})).ok && (await h.send('jam.stop')).ok && (await h.send('jam.load', { tracks: [] })).ok);
+    await h.send('monitor', { on: false });
+    assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  await t.test('jam room: loop recording: one file, a pass per loop, each placed with 0 samples of error (also across the wrap)', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-loop-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    clickWav(f('a.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok); // clicks at 2400 + 4800m
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+    // a click 64 samples after the loop's start and one 32 before its end: both inside the round trip (128), so each
+    // comes back after the wrap and must still belong to its own pass
+    const loop = { start: 26400 - 64, end: 40800 + 32 }, len = loop.end - loop.start, inLoop = [26400, 31200, 36000, 40800];
+    assert.ok((await h.send('jam.loop', loop)).ok);
+    assert.ok((await h.send('jam.arm', { file: f('loop.wav'), dry: f('loopdry.wav') })).ok);
+    assert.ok((await h.send('jam.seek', { pos: loop.start })).ok);
+    const rec = await h.send('jam.record', { on: true });
+    assert.ok(rec.ok && rec.recording && rec.loop, JSON.stringify(rec));
+    assert.strictEqual((await h.send('jam.loop', {})).ok, false, 'the loop is locked while recording');
+    await sleep(1700);
+    assert.ok((await h.send('jam.stop')).ok);
+    const done = await h.event('take.done');
+    t.diagnostic(`loop take: ${JSON.stringify(done.passes)}`);
+    assert.strictEqual(done.dropped, 0);
+    for (const take of [done, done.dry]) {
+      const { passes } = take, x = readWav(take.file)[0];
+      assert.ok(passes.length >= 4, `${passes.length} passes`);
+      assert.deepStrictEqual(passes[0], { in: 128, start: loop.start, length: len }, 'from the loop start: a full first pass, the round trip skipped');
+      passes.forEach((p, i) => {
+        if (i) assert.strictEqual(p.in, passes[i - 1].in + passes[i - 1].length, 'passes follow each other in the file');
+        assert.strictEqual(p.start, loop.start);
+        assert.ok(i < passes.length - 1 ? p.length === len : p.length >= 12000 && p.length <= len, `pass ${i}: ${p.length}`);
+        const hits = clicks(x.subarray(p.in, p.in + p.length), 0.35).map((k) => p.start + k);
+        if (p.length === len) assert.deepStrictEqual(hits, inLoop, `pass ${i}: every click in place`);
+        else assert.deepStrictEqual(hits, inLoop.slice(0, hits.length), `last pass ${i}: its clicks in place`);
+      });
+    }
+    assert.deepStrictEqual(done.dry.passes, done.passes, 'no plug-ins: the dry take has the same passes');
+    assert.ok((await h.send('jam.loop', {})).ok && (await h.send('jam.load', { tracks: [] })).ok);
+  });
+
+  await t.test('metronome: a click on each beat on the monitor outputs only (accent on beat 1), exact across loop wraps; never in the call or a take', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-click-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    for (const bad of [{ bpm: 19 }, { bpm: 301 }, { bpm: '120' }, { beats: 0 }, { beats: 13 }, { beats: 2.5 }, { level: 1.5 }, { level: -0.1 }, { countIn: 3 }, { countIn: 1.5 }, { click: 'yes' }, { bpm: 100, beats: 0 }])
+      assert.strictEqual((await h.send('jam.tempo', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
+    assert.deepStrictEqual((await h.send('jam.state')).tempo, { bpm: 120, beats: 4, click: false, level: 0.5, countIn: 0 }, 'the defaults, unchanged by the refusals');
+    const tempo = await h.send('jam.tempo', { bpm: 120, beats: 4, click: true, level: 0.75 });
+    assert.deepStrictEqual(tempo.tempo, { bpm: 120, beats: 4, click: true, level: 0.75, countIn: 0 });
+    // the player's input is the monitor output coming back: a take of it shows where on the timeline the click sounded
+    assert.ok((await h.send('jam.load', { tracks: [] })).ok);
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+    const heard = (take, x, from = 0, to = x.length) => onsets(x.subarray(from, to), 0.2).map((k) => ({ at: one(take).start + from + k - one(take).in, v: x[from + k] }));
+    const level = ({ at, v }) => Math.abs(v - ((at / 24000) % 4 === 0 ? 0.75 : 0.45)) < 1e-3; // beat 1: full level, the rest 0.6x
+
+    assert.ok((await h.send('jam.arm', { file: f('m1.wav') })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 30000 })).ok);
+    assert.ok((await h.send('jam.record', { on: true })).ok);
+    await sleep(2700);
+    assert.ok((await h.send('jam.stop')).ok);
+    const m1 = await h.event('take.done');
+    const beats = heard(m1, readWav(m1.file)[0]);
+    t.diagnostic(`clicks: ${beats.map((b) => `${b.at}:${b.v.toFixed(2)}`)}`);
+    assert.ok(beats.length >= 4 && beats.every((b) => b.at % 24000 === 0), `on the beat, to the sample: ${beats.map((b) => b.at)}`);
+    assert.ok(beats.some((b) => (b.at / 24000) % 4 === 0) && beats.every(level), 'beat 1 accented');
+
+    // in a loop: the same clicks in every pass (the grid comes from the playhead, not a count)
+    assert.ok((await h.send('jam.loop', { start: 94000, end: 130000 })).ok);
+    assert.ok((await h.send('jam.arm', { file: f('m2.wav') })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 94000 })).ok);
+    assert.ok((await h.send('jam.record', { on: true })).ok);
+    await sleep(2600);
+    assert.ok((await h.send('jam.stop')).ok);
+    const m2 = await h.event('take.done'), x2 = readWav(m2.file)[0];
+    assert.ok(m2.passes.filter((p) => p.length === 36000).length >= 3, JSON.stringify(m2.passes));
+    for (const p of m2.passes) {
+      const hits = onsets(x2.subarray(p.in, p.in + p.length), 0.2).map((k) => ({ at: p.start + k, v: x2[p.in + k] }));
+      assert.deepStrictEqual(hits.map((b) => b.at), [96000, 120000].slice(0, hits.length), `pass at ${p.in}`);
+      assert.ok(hits.length === (p.length === 36000 ? 2 : hits.length) && hits.every(level), `pass at ${p.in}: ${JSON.stringify(hits)}`);
+    }
+    assert.ok((await h.send('jam.loop', {})).ok);
+
+    // the guitar alone (no loopback): no click in the call's PCM or in the take, but on the monitor outputs
+    assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true })).ok);
+    assert.ok((await h.send('jam.arm', { file: f('m3.wav') })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.record', { on: true })).ok);
+    const pcm = await h.feed(1500);
+    const { outPeaks } = await h.fresh('stats');
+    assert.ok((await h.send('jam.stop')).ok);
+    const m3 = await h.event('take.done');
+    const peak = (x) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    assert.ok(peak(side(pcm, 0)) < 3000 && peak(side(pcm, 1)) < 3000, `the call: only the 0.05 test tone: ${peak(side(pcm, 0))}`);
+    assert.ok(peak(readWav(m3.file)[0]) < 0.1, 'the take: only the test tone');
+    assert.ok(outPeaks[0] > 0.4 && outPeaks[1] > 0.4, `the click on the monitor outputs: ${outPeaks}`);
+    // monitoring off: the click is off too
+    assert.ok((await h.send('monitor', { on: false })).ok && (await h.send('jam.play')).ok);
+    const off = await h.fresh('stats');
+    assert.ok(off.outPeaks.every((x) => x === 0), `monitor off: exact silence: ${off.outPeaks}`);
+    assert.ok((await h.send('jam.stop')).ok);
+  });
+
+  await t.test('count-in: countIn bars of clicks before the record point (click off or not), then recording exactly there', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-count-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    clickWav(f('a.wav'), 48000, 3, 4800);
+    const P = 108000, L = 2 * 3 * (60 / 240) * 48000; // 3 bars of 3/4 at 240 bpm; 2 bars of count-in: 72000 samples
+    assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: P }] }] })).ok); // clicks at P + 4800m
+    assert.ok((await h.send('jam.tempo', { bpm: 240, beats: 3, click: false, level: 0.75, countIn: 2 })).ok);
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+
+    // jam.play counts in too; stopped during the count-in, the playhead goes back to where it was
+    assert.ok((await h.send('jam.seek', { pos: P })).ok);
+    const play = await h.send('jam.play');
+    assert.ok(play.playing && play.counting && play.pos >= P - L && play.pos < P, JSON.stringify(play));
+    assert.ok((await h.send('jam.stop')).ok);
+    const stopped = await h.send('jam.state');
+    assert.ok(stopped.pos === P && !stopped.counting && !stopped.playing, JSON.stringify(stopped));
+
+    assert.ok((await h.send('jam.arm', { file: f('c1.wav') })).ok);
+    await sleep(100);
+    h.takePcm();
+    const rec = await h.send('jam.record', { on: true });
+    assert.ok(rec.recording && rec.counting && rec.pos >= P - L && rec.pos < P, JSON.stringify(rec));
+    await sleep(2600);
+    const pcm = h.takePcm();
+    assert.ok((await h.send('jam.stop')).ok);
+    const done = await h.event('take.done');
+    assert.deepStrictEqual([one(done).start, one(done).in], [P - 128, 0], 'placed as without a count-in');
+    const hits = takeClicks(done);
+    assert.ok(hits[0] === P && hits.length >= 6 && hits.every((p) => (p - P) % 4800 === 0), `recording began at the record point: ${hits}`);
+    // the call (the loopback carries the monitor): the count-in's clicks, then the timeline's first click at the record point
+    const x = side(pcm, 0), on = onsets(x, 0.2 * 32768);
+    t.diagnostic(`call onsets: ${on.slice(0, 8).map((i, k) => (k ? i - on[0] : 0))}`);
+    assert.deepStrictEqual(on.slice(0, 7).map((i) => i - on[0]), [0, 1, 2, 3, 4, 5, 6].map((k) => k * 12000), 'six beats of count-in, then the record point');
+    assert.strictEqual(on[6] - on[0], L, 'the count-in is countIn x beats x 60/bpm x 48000 samples');
+    assert.ok(x[on[0]] > 24000 && x[on[3]] > 24000 && [1, 2, 4, 5].every((k) => x[on[k]] < 16000), `accent on each bar's first beat: ${on.slice(0, 6).map((i) => x[i])}`);
+
+    // a new loop or timeline during a count-in: back at the record point, never left in the pre-roll
+    assert.ok((await h.send('jam.seek', { pos: P })).ok && (await h.send('jam.play')).counting);
+    const looped = await h.send('jam.loop', { start: P, end: P + 96000 });
+    assert.ok(looped.ok && !looped.counting && looped.pos >= P && looped.pos < P + 96000, JSON.stringify(looped));
+    assert.ok((await h.send('jam.stop')).ok && (await h.send('jam.loop', {})).ok);
+    assert.ok((await h.send('jam.seek', { pos: P })).ok && (await h.send('jam.play')).counting);
+    const loaded = await h.send('jam.load', { tracks: [] });
+    assert.ok(loaded.ok && !loaded.counting && !loaded.playing && loaded.pos === P, JSON.stringify(loaded));
+
+    assert.ok((await h.send('jam.tempo', { countIn: 0, click: false })).ok && (await h.send('jam.load', { tracks: [] })).ok);
+    await h.send('monitor', { on: false });
+    assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  await t.test('jam room: arm never touches an existing file; adjust shifts placement exactly; a mono route gives a mono dry take; bad commands refused', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-arm-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    clickWav(f('a.wav'), 48000, 3, 4800);
+    const onA = (p) => (p - 2400) % 4800 === 0;
+    writeFileSync(f('mine.wav'), 'mine');
+    writeFileSync(f('x.flac.wav'), 'mine');
+    for (const arm of [{ file: f('mine.wav') }, { file: f('t.wav'), dry: f('mine.wav') }, { file: f('same.wav'), dry: f('same.wav') }, { file: f('x.flac') }])
+      assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
+    assert.ok(readFileSync(f('mine.wav'), 'utf8') === 'mine' && readFileSync(f('x.flac.wav'), 'utf8') === 'mine', 'existing files untouched');
+    assert.ok(!existsSync(f('t.wav')) && !existsSync(f('same.wav')), 'what a refused arm made is gone');
+    for (const adjust of [48001, -48001, 1.5, '5', true])
+      assert.strictEqual((await h.send('jam.arm', { file: f('adj.wav'), adjust })).ok, false, `adjust ${adjust} refused`);
+
+    // adjust: added to the compensation, so placement moves by exactly that many samples
+    assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+    const take = async (arm) => {
+      assert.ok((await h.send('jam.arm', arm)).ok);
+      assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
+      await sleep(700);
+      assert.ok((await h.send('jam.stop')).ok);
+      return h.event('take.done');
+    };
+    for (const adjust of [100, -50]) {
+      const a = await take({ file: f(`adj${adjust}.wav`), adjust });
+      assert.deepStrictEqual([one(a).start, a.latencySamples], [24000 - 128 - adjust, 128 + adjust]);
+      const hits = takeClicks(a);
+      assert.ok(hits.length >= 4 && hits.every((p) => onA(p + adjust)), `adjust ${adjust}: every click moved by exactly that: ${hits}`);
+    }
+
+    // one input routed: a mono dry take
+    assert.ok((await h.send('route', { inputs: [2], outputs: [0, 1] })).ok);
+    const m = await take({ file: f('m.wav'), dry: f('mdry.wav') });
+    assert.strictEqual(readWav(m.dry.file).length, 1, 'a 1-channel dry file');
+    assert.ok(takeClicks(m.dry).length >= 4 && takeClicks(m.dry).every(onA), `${takeClicks(m.dry)}`);
+    assert.strictEqual(readWav(m.file).length, 2, 'the processed take stays stereo');
+
+    for (const [cmd, args] of [
+      ['jam.load', { tracks: [1, null, { clips: [null, 5] }] }], ['jam.load', { tracks: [1] }], ['jam.load', { tracks: [null] }],
+      ['jam.load', { tracks: [{ clips: [null] }] }], ['jam.load', { tracks: [{ clips: [5] }] }], ['jam.load', { tracks: [{ clips: 'x' }] }],
+      ['jam.load', { tracks: 'x' }], ['jam.load', {}], ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: '0' }] }] }],
+      ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 0, length: 'all' }] }] }], ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 0, in: [] }] }] }],
+      ['jam.seek', { pos: '5' }], ['jam.seek', { pos: null }], ['jam.seek', {}], ['jam.seek', { pos: -1 }], ['jam.seek', { pos: {} }],
+      ['jam.loop', { start: 'a', end: 96000 }], ['jam.loop', { start: 0, end: '96000' }],
+      ['jam.mix', { track: '0', gain: 1 }], ['jam.mix', {}], ['jam.mix', { track: 99 }],
+      ['jam.arm', { file: 5 }], ['jam.arm', { file: 'rel.wav' }], ['jam.arm', { file: f('a.mp3') }], ['jam.arm', { file: f('ok.wav'), dry: 7 }],
+    ]) assert.strictEqual((await h.send(cmd, args)).ok, false, `refused: ${cmd} ${JSON.stringify(args)}`);
+    assert.ok((await h.send('jam.state')).tracks === 1, 'the timeline unchanged');
+    assert.ok((await h.send('stats')).ok, 'still answering');
+    assert.ok((await h.send('jam.load', { tracks: [] })).ok);
+    await h.send('monitor', { on: false });
+    assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  await t.test('jam room: closing the device mid-take keeps the take so far', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-close-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'close.flac');
+    assert.ok((await h.send('jam.arm', { file })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await sleep(1000);
+    assert.ok((await h.send('close')).ok);
+    const done = await h.event('take.done');
+    assert.ok(done.file === file && existsSync(file) && !existsSync(file + '.wav') && one(done).length > 24000, JSON.stringify(done));
+    assert.ok((await h.send('jam.load', { tracks: [] })).ok, 'the timeline unlocked');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   });
 
   const amp = !!ready.plugin && await h.send('load');
@@ -264,4 +603,26 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     h.p.stdin.end();
     assert.strictEqual(await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 10000))]), 0);
   });
+});
+
+test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-crash-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('route', { inputs: [0, 1] })).ok);
+  assert.ok((await h.send('jam.arm', { file: path.join(dir, 'crash.flac') })).ok);
+  const t0 = Date.now();
+  assert.ok((await h.send('jam.record', { on: true })).ok);
+  await sleep(3200);
+  const exited = new Promise((r) => h.p.once('exit', r));
+  h.p.kill('SIGKILL');
+  await exited;
+  const secs = (Date.now() - t0) / 1000;
+  const x = readWav(path.join(dir, 'crash.flac.wav')); // the FLAC take records to this WAV until punch-out
+  t.diagnostic(`${x[0].length} frames kept of ~${Math.round(secs * 48000)}`);
+  assert.ok(x.length === 2 && x[0].length >= (secs - 1.6) * 48000 && x[0].length <= secs * 48000, `${x[0].length} frames after ${secs} s`);
+  assert.strictEqual(hz(Array.from(x[0].subarray(0, 48000), (v) => v * 32768)), 110, 'the test tone, readable');
 });
