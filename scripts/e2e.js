@@ -204,6 +204,49 @@ async function guitarChecks(X, Y) {
     failed.inVoice && failed.sent && failed.stereoBack && Math.abs(failed.rms - dry.rms) < 1 && /dry guitar/.test(failed.error), JSON.stringify(failed));
 }
 
+// The native guitar engine (main.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
+// device (internal clock, a 110 Hz test tone, no audio I/O). The strip offers it, streams it into the mix and to Y,
+// saves the plug-in state, survives pf-host being killed, and closes the device when it goes. xPid: X's Electron.
+async function nativeChecks(X, Y, xPid) {
+  const ok = await X('return rtc.nativeOk');
+  if (!ok) return console.log('SKIP  native guitar engine (pf-host not built: npm run native:build)');
+  const METER = `await rtc.rebuilding; await wait(600); const a = rtc.part(rtc.inputs[0])?.meter, b = new Float32Array(512); let s = 0;
+    for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
+  const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+  const on = await X(`${WAIT} $('mixer').showModal(); await fillDevices(); const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);
+    q('type').value = 'guitar'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding;
+    const r = { engines: [...q('engine').options].map((o) => o.textContent).join('|'), defaultEngine: rtc.inputs[0].engine ?? 'app' };
+    q('engine').value = 'native'; q('engine').dispatchEvent(new Event('change')); await rtc.rebuilding;
+    const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input'));
+    ${METER} renderMixer(); const part = rtc.part(rtc.inputs[0]);
+    Object.assign(r, { rms, device: q('ASIO device')?.value, buffer: q('buffer')?.value, latency: $('noise').querySelector('.guitar-row .hint')?.textContent,
+      open: !!q('open TONE3000'), get: !!$('noise').querySelector('a[href*="tone3000.com/plugin"]'), error: part?.error, native: part?.native, inApp: !!q('Load amp (.nam)') });
+    q('engine').focus(); return r`);
+  check('native engine: offered beside In-app (In-app stays the default with no real interface); the null device streams its tone through pf-host into the mix; latency readout; Open TONE3000 or the download link; no in-app amp controls',
+    on.engines === 'Native (ASIO)|In-app' && on.defaultEngine === 'app' && on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error
+      && /You hear yourself \d+\.\d ms late at 64 samples/.test(on.latency) && (on.open || on.get) && !on.inApp, JSON.stringify(on));
+  const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
+  check('native engine: friends receive it', sent > 0.005, `energy +${sent.toFixed(4)}`);
+  const hear = await X(`${WAIT} $('noise').querySelector('.guitar-row .hear').click(); await wait(200); const r = { listen: rtc.inputs[0].listen, pressed: $('noise').querySelector('.guitar-row .hear').getAttribute('aria-pressed') };
+    $('noise').querySelector('.guitar-row .hear').click(); return r`);
+  check('native engine: Hear yourself toggles (monitoring on the interface)', hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
+  if (on.open) {
+    const saved = await X(`${WAIT} for (let k = 0; k < 80 && !(await toneDb('readonly', (s) => s.get('native:' + rtc.inputs[0].key))); k++) await wait(100);
+      return !!(await toneDb('readonly', (s) => s.get('native:' + rtc.inputs[0].key)))`);
+    check('native engine: the plug-in state is saved for the strip', saved);
+  }
+  // pf-host dies: main.js restarts it with the same device, and the mix plays again (the call never dropped)
+  require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
+    `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);
+  const back = await X(`${WAIT} await wait(2500); ${METER} return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('noise').querySelector('.guitar-row .strip-error')?.textContent ?? '' }`);
+  check('native engine: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
+  const off = await X(`${WAIT} const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);
+    const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
+    q('type').value = 'voice'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding; await wait(300);
+    const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') }; $('mixer').close(); return r`);
+  check('native engine: Voice again closes the device', off.users === 0 && off.stats.open === false, JSON.stringify({ users: off.users, open: off.stats.open }));
+}
+
 module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
 if (require.main !== module) return;
 
@@ -356,6 +399,8 @@ if (require.main !== module) return;
       && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
 
     await guitarChecks(A, B); // ends back on a lone voice input, A rejoined
+    for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
+    await nativeChecks(A, B, procs[0].pid); // ends back on a lone voice input
     for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
 
     // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
