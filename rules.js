@@ -54,8 +54,9 @@ function channelChange(channels, msg) {
 
 // A name (join and rename): trimmed, up to 32 characters; '' when there's nothing left.
 const nameFrom = (s) => String(s ?? '').trim().slice(0, 32);
-// { t: 'rename', name } (name already through nameFrom): the error to send back, or null. Names are unique in a room
-// (case aside): apps save each person's volume by name, and /kick picks a person by name.
+// { t: 'rename', name } (name already through nameFrom): the error to send back, or null. A rename can't take the name of
+// someone here (case aside): apps save each person's volume by name, and /kick picks a person by name.
+// shortcut: joins don't check this (a reconnect can meet its own not-yet-closed socket); check there if duplicates bite.
 function renameError(me, name, members) {
   if (!name) return 'A name needs at least one character.';
   if (name === me.name) return "That's already your name.";
@@ -69,7 +70,7 @@ const dmEntry = (msg, me, to) => (to.id !== me.id && typeof msg.text === 'string
 
 // Per-address limits (a stranger can open many sockets): n per ms. limited() counts one and returns the error, or null.
 const LIMITS = {
-  dm: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' },
+  message: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' }, // DMs; chat on the room server (each its own count)
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
 };
 function limited(times, key, { n, ms, error }) {

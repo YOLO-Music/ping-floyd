@@ -134,12 +134,9 @@ export class Room extends DurableObject {
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
 
     if (isChat(msg, await this.channels())) {
-      // 10 messages in 2 s per address: friends never hit it; a script would use up the free plan's daily writes
-      const now = Date.now();
-      this.chatTimes ??= new Map();
-      const times = (this.chatTimes.get(me.ip) ?? []).filter((t) => now - t < 2000);
-      if (times.length >= 10) return this.send(ws, { t: 'notice', text: 'Slow down: too many messages at once.' });
-      this.chatTimes.set(me.ip, [...times, now]);
+      // per address: friends never hit it; a script would use up the free plan's daily writes
+      const error = limited(this.chatTimes ??= new Map(), me.ip, LIMITS.message);
+      if (error) return this.send(ws, { t: 'notice', text: error });
       const entry = chatEntry(msg, me);
       const [{ n }] = this.sql('INSERT INTO chat (channel, msg) VALUES (?, ?) RETURNING n', msg.channel, JSON.stringify(entry));
       if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
@@ -174,7 +171,7 @@ export class Room extends DurableObject {
       const to = this.members().find((m) => m.id === msg.to);
       if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore." });
       const entry = dmEntry(msg, me, to);
-      const error = entry && limited(this.dmTimes ??= new Map(), me.ip, LIMITS.dm);
+      const error = entry && limited(this.dmTimes ??= new Map(), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error });
       if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
     } else if (msg.t === 'rename') {

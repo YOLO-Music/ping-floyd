@@ -455,9 +455,11 @@ test('rename: trimmed, unique (case aside), rate limited per address; the roster
   b.send({ t: 'rename', name: 'Bobby' }); // another address: its own limit
   assert.equal(await noticeLike(a, /bob is now/), 'bob is now Bobby.');
   // the new name is in the socket's attachment: it survives the room sleeping, and a later joiner sees it
-  const c = client('names');
+  const c = client('names', { ip: '203.0.113.5' }); // alice's address: a new socket shares her limit
   await c.join('carol', 'pw');
   await c.next('welcome');
   assert.deepEqual((await c.next('members')).members.map((m) => m.name), ['Alicia', 'Bobby', 'carol']);
+  c.send({ t: 'rename', name: 'Cee' });
+  assert.match(await noticeLike(c, /Wait/), /Wait a few seconds/);
   a.ws.close(); b.ws.close(); c.ws.close();
 });

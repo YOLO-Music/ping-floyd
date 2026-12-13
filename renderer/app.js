@@ -1032,7 +1032,10 @@ function gotDm(m) {
   renderDms();
 }
 // The list (sidebar; a row of pills on the Chat tab on phones), and the title and message box while one is open.
+let shownDm = null;
 function renderDms() {
+  if (shownDm !== state.dm && shownDm !== null) $('chat-input').value = ''; // a half-typed DM must not go to a channel or someone else
+  shownDm = state.dm;
   const open = dms.get(state.dm);
   if (open && dmVisible(state.dm)) open.unread = false;
   $('dm-head').hidden = $('dms').hidden = !dms.size;

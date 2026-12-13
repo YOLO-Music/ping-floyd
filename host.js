@@ -142,7 +142,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         const to = members.get(msg.to);
         if (!to) return notice(ws, "They aren't in the room anymore.");
         const entry = dmEntry(msg, me, to);
-        const error = entry && limited(dmTimes, ip, LIMITS.dm);
+        const error = entry && limited(dmTimes, ip, LIMITS.message);
         if (error) return notice(ws, error);
         if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry })); // never stored
       } else if (msg.t === 'rename') {
