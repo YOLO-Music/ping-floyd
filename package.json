@@ -1,12 +1,12 @@
 {
   "name": "ping-floyd",
-  "version": "0.2.34",
+  "version": "0.2.36",
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit host.test.js fx-install.test.js native-monitor/pf-host.test.js",
+    "test": "node --test --test-force-exit host.test.js fx-install.test.js mac-update.test.js native-monitor/pf-host.test.js",
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
@@ -22,6 +22,7 @@
       "preload.js",
       "host.js",
       "fx-install.js",
+      "mac-update.js",
       "rules.js",
       "drive-upload.js",
       "renderer/**"
