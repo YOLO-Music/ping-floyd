@@ -102,7 +102,7 @@ app.whenReady().then(() => {
   createWindow();
   const check = () => checkForUpdates().catch((e) => console.warn('update check', e.message));
   check();
-  setInterval(check, 6 * 60 * 60 * 1000); // like Discord: an app left open for days still finds updates
+  setInterval(check, 30 * 60 * 1000); // an app left open finds a release within half an hour (a small file; releases come often)
 });
 
 // Updates come from the room server (server/worker.js, /update). Windows and Linux download in the background, check
