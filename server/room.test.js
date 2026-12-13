@@ -197,6 +197,64 @@ test('ban keeps that address out until unban; not yourself or your own connectio
   a.ws.close(); housemate.ws.close(); back.ws.close();
 });
 
+test('message ids, reactions, replies, edits, deletes (own, or an admin), pins', async () => {
+  const a = client('msgs'); // the room's maker: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('msgs');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const chat = async () => (await Promise.all([a.next('chat'), b.next('chat')]))[0].msg;
+  const update = async () => (await Promise.all([a.next('update'), b.next('update')]))[0].msg; // both see each change
+
+  a.send({ t: 'chat', channel: 'general', text: 'one' });
+  const one = await chat();
+  b.send({ t: 'chat', channel: 'general', text: 'two', reply: { id: one.id, name: 'alice', text: 'x'.repeat(500) } });
+  const two = await chat();
+  assert.deepEqual([two.id - one.id, two.reply.id, two.reply.name, two.reply.text.length], [1, one.id, 'alice', 100]);
+
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '🔥' });
+  assert.deepEqual((await update()).reactions, { '🔥': ['bob'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '🔥' });
+  assert.deepEqual((await update()).reactions, {});
+  b.send({ t: 'react', channel: 'random', id: one.id, emoji: '🔥' }); // the wrong channel
+  assert.equal((await b.next('notice')).text, 'That message is gone.');
+
+  b.send({ t: 'edit', channel: 'general', id: one.id, text: 'mine' });
+  assert.match((await b.next('notice')).text, /only edit your own/);
+  b.send({ t: 'delete', channel: 'general', id: one.id });
+  assert.match((await b.next('notice')).text, /only delete your own/);
+  b.send({ t: 'edit', channel: 'general', id: two.id, text: 'two!' });
+  assert.deepEqual([await update()].map((m) => [m.text, m.edited, m.reply.id]), [['two!', true, one.id]]);
+
+  b.send({ t: 'pin', channel: 'general', id: one.id, pinned: true });
+  assert.equal((await update()).pinned, true);
+  a.send({ t: 'delete', channel: 'general', id: two.id }); // bob's: alice is an admin
+  assert.deepEqual(await update(), { id: two.id, channel: 'general', deleted: true });
+
+  // a later join gets the edits but not the deleted message; the pins come on request
+  const c = client('msgs');
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual(wc.history.general.map((m) => [m.id, m.text, !!m.pinned]), [[one.id, 'one', true]]);
+  c.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await c.next('pins')).msgs.map((m) => m.id), [one.id]);
+  a.send({ t: 'chat', channel: 'general', text: 'three' });
+  assert.equal((await chat()).id, two.id + 1); // the deleted id isn't reused
+  c.ws.close(); a.ws.close(); b.ws.close();
+});
+
+test('message changes are rate limited per address', async () => {
+  const a = client('slow');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  a.send({ t: 'chat', channel: 'general', text: 'hi' });
+  const { id } = (await a.next('chat')).msg;
+  for (let i = 0; i < 11; i++) a.send({ t: 'react', channel: 'general', id, emoji: '👍' });
+  assert.equal((await a.next('notice')).text, 'Slow down: too many changes at once.');
+  a.ws.close();
+});
+
 test('chat is rate limited per address', async () => {
   const a = client('flood');
   await a.join('alice', 'pw');
