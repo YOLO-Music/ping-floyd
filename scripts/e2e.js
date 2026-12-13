@@ -276,10 +276,18 @@ async function jamChecks(A, B, hostDir) {
     $('jam-play').click(); await until(() => !jam.eng.playing); r.stopped = !jam.eng.playing; r.how = $('jam-how').textContent; return r`);
   check('jam: with a Guitar strip the song plays through pf-host (its track bus: the interface and the call), and Record is on',
     guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how), JSON.stringify(guitar));
+  // main's trust boundary: the page names files only by blob or take id and a known extension, uploads only to Google's
+  // upload API, and pf-host loads only files that are in the cache
+  const trust = await A(`const no = async (f) => { try { await f(); return 'accepted'; } catch (e) { return e.message; } }, up = '..' + String.fromCharCode(92) + '..' + String.fromCharCode(92) + 'x';
+    return { up: await no(() => window.pingFloyd.jamFile('get', { blob: up, ext: 'flac' })), ext: await no(() => window.pingFloyd.jamFile('get', { blob: 'a', ext: 'exe' })),
+      drive: await no(() => window.pingFloyd.jamFile('drive', { url: 'https://evil/x', blob: 'a', ext: 'flac' })),
+      load: await no(() => window.pingFloyd.native.call('jam.load', { tracks: [{ clips: [{ blob: 'nope', ext: 'flac' }] }] })) }`);
+  check('jam: main refuses a path out of the cache, an unknown extension, an upload anywhere but Google\'s, and a clip that isn\'t cached',
+    /No such clip/.test(trust.up) && /No such clip/.test(trust.ext) && /Not a Google Drive/.test(trust.drive) && /downloaded/.test(trust.load), JSON.stringify(trust));
 
   // a loop over bar 1 (2.4 s at 100 BPM), a bar of count-in, about two and a half passes
   const started = await A(`${WAITJ} $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
-    $('jam-loop-from').value = 1; $('jam-loop-to').value = 2; $('jam-loop-to').dispatchEvent(new Event('change')); $('jam-loop').click();
+    $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); $('jam-loop').click();
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(500);
     return { state: jam.rec?.state, mine: lockOf()?.id === state.me, counting: $('jam-bar').textContent, banner: $('jam-lock').textContent, label: $('jam-rec').textContent }`);
   const locked = await B(`${WAITJ} await until(() => $('jam-lock').textContent); const r = { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent,
@@ -302,6 +310,12 @@ async function jamChecks(A, B, hostDir) {
   const picked = await A(`${WAITJ} await until(() => jam.song.tracks[1].clips[0].lane === 0); return jam.song.tracks[1].clips[0].lane`);
   check('jam: bob sees the take with its passes (the last full one lit), the lock gone; he picks pass 1 and alice gets it',
     lanes.passes === take.lanes && lanes.lit === take.lane && lanes.banner === '' && lanes.status === '' && !lanes.rec && lanes.picked === 0 && picked === 0, JSON.stringify({ lanes, picked }));
+  // a tempo change moves the loop's bars in pf-host (and the click with them)
+  const tempo = await A(`${WAITJ} $('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
+    await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));
+    return { bpm: jam.song.bpm, loop: jam.eng?.loop, want: loopRange() }`);
+  check('jam: a BPM edit with Loop on moves pf-host\'s loop to the new bar (bar 1 at 120 BPM: 96000 samples)',
+    tempo.bpm === 120 && tempo.loop?.start === 0 && tempo.loop?.end === 96000 && JSON.stringify(tempo.loop) === JSON.stringify(tempo.want), JSON.stringify(tempo));
   await shot(A, 'e2e-jam-alice.png');
   await shot(B, 'e2e-jam-bob.png');
 

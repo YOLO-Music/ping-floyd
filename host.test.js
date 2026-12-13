@@ -902,9 +902,11 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
   }
 });
 
-test('jam: a take goes to Google Drive in 5 MiB pieces with Content-Range, resuming from what Google says it has', async () => {
+test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Range, resuming from what Google says it has', async () => {
   const { driveUpload, PIECE } = require('./drive-upload');
   const bytes = new Uint8Array(PIECE * 2 + 1000).map((_, i) => i & 255);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-drive-')), 'take.flac');
+  fs.writeFileSync(file, bytes);
   const got = new Uint8Array(bytes.length), seen = [];
   let have = -1;
   const fake = async (url, { method, body, headers }) => { // Google: keeps only half of the first piece
@@ -917,9 +919,20 @@ test('jam: a take goes to Google Drive in 5 MiB pieces with Content-Range, resum
     if (have + 1 < total) return new Response(null, { status: 308, headers: { Range: `bytes=0-${have}` } });
     return Response.json({ id: 'file-id-123456' });
   };
-  assert.equal(await driveUpload('https://x/session', bytes, { fetch: fake }), 'file-id-123456');
+  assert.equal(await driveUpload('https://x/session', file, { fetch: fake }), 'file-id-123456');
   assert.deepEqual(got, bytes);
   assert.deepEqual(seen.map((s) => s[2]), [`bytes 0-${PIECE - 1}/${bytes.length}`, `bytes ${PIECE / 2}-${PIECE * 1.5 - 1}/${bytes.length}`,
     `bytes ${PIECE * 1.5}-${bytes.length - 1}/${bytes.length}`]);
-  await assert.rejects(driveUpload('https://x/session', bytes, { fetch: async () => Response.json({ error: 'no' }, { status: 403 }) }), /refused the upload \(403\)/);
+  await assert.rejects(driveUpload('https://x/session', file, { fetch: async () => Response.json({ error: 'no' }, { status: 403 }) }), /refused the upload \(403\)/);
+});
+
+test('jam: a take plays its last full pass (a short first pass punched in mid-loop, a short last one cut by Stop)', () => {
+  const { takePlace } = require('./renderer/jam-pass');
+  const p = (start, at, length) => ({ start, in: at, length, extra: 1 });
+  assert.deepEqual(takePlace([]), { place: undefined });
+  assert.deepEqual(takePlace([p(4800, 100, 96000)]), { place: { start: 4800, in: 100, length: 96000 } });
+  const loop = [p(60000, 0, 55200), p(0, 55200, 115200), p(0, 170400, 115200), p(0, 285600, 30000)];
+  const got = takePlace(loop);
+  assert.deepEqual([got.lane, got.place, got.lanes.length, got.lanes[0]], [2, { start: 0, in: 170400, length: 115200 }, 4, { start: 60000, in: 0, length: 55200 }]);
+  assert.equal(takePlace([p(0, 0, 115200), p(0, 115200, 115200)]).lane, 1);
 });

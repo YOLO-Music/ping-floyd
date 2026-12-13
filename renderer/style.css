@@ -750,8 +750,15 @@ button.me-name:hover { background: var(--bg-3); }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }
 .jam-zoom { display: inline-flex; gap: 2px; }
 .jam-zoom .jam-pill { padding: 6px 11px; }
-.jam-offset input { width: 5.5em; padding: 2px 4px; border: 1px solid #1e1f22; border-radius: 3px; background: #1e1f22; color: inherit; font: inherit; }
-.jam-rec { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 4px; background: #3a3c42; color: var(--text); font-weight: 700; }
+.jam-pop { margin: 0; padding: 12px 14px; border: 1px solid #000; border-radius: 6px; background: var(--strip); color: var(--text); box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+.jam-pop .hint { margin: 6px 0 0; }
+#jam-settings { font-size: 18px; line-height: 1; }
+.jam-recbox { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
+.jam-rec-why { font-size: 12px; color: var(--muted); }
+.jam-pending { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: 13px; color: #f0b232; }
+.jam-pending[hidden] { display: none; }
+.jam-count-long { display: none; }
+.jam-rec { display: inline-flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 4px; background: #3a3c42; color: var(--text); font-weight: 700; }
 .jam-rec::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--led-red); }
 .jam-rec[aria-pressed="true"] { background: var(--led-red); animation: jam-rec 1s ease-in-out infinite; }
 .jam-rec[aria-pressed="true"]::before { background: #fff; border-radius: 2px; }
@@ -776,7 +783,18 @@ button.me-name:hover { background: var(--bg-3); }
 .jam-ruler { height: 28px; background-color: var(--slot); cursor: pointer; }
 .jam-ruler span { position: absolute; top: 7px; padding-left: 4px; font: 11px ui-monospace, Consolas, monospace; color: var(--muted); pointer-events: none; }
 .jam-loop-band { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, #00a8fc 25%, transparent); border-inline: 2px solid #00a8fc; pointer-events: none; }
-.jam-clip { position: absolute; top: 6px; bottom: 6px; display: flex; flex-direction: column; overflow: hidden; border-radius: 4px; cursor: grab; touch-action: pan-y;
+.jam-clipw { position: absolute; top: 6px; bottom: 6px; display: flex; flex-direction: column; }
+.jam-clipw:hover, .jam-clipw:focus-within { z-index: 2; }
+.jam-clip-tools { position: absolute; top: 2px; right: 2px; display: none; gap: 2px; }
+.jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
+.jam-tool { min-width: 22px; height: 20px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .65); color: #fff; font-size: 13px; line-height: 1; }
+.jam-tool:hover { background: #000; filter: none; }
+.jam-menu { margin: 0; position: fixed; inset: auto; padding: 4px; border: 1px solid #000; border-radius: 6px; background: var(--strip); box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+.jam-menu button { display: block; width: 100%; padding: 6px 12px; text-align: left; background: none; color: var(--text); font-size: 13px; border-radius: 4px; }
+.jam-menu button:is(:hover, :focus) { background: #00a8fc; color: #00222e; filter: none; }
+.jam-tracks.looping .jam-lane:not(.jam-ruler)::before { content: ""; position: absolute; top: 0; bottom: 0; left: var(--loop-l); width: var(--loop-w);
+  background: color-mix(in srgb, #00a8fc 9%, transparent); border-inline: 1px solid color-mix(in srgb, #00a8fc 45%, transparent); pointer-events: none; }
+.jam-clip { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 4px; cursor: grab; touch-action: pan-y;
   background: color-mix(in srgb, var(--c) 20%, transparent); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); }
 .jam-clip:active { cursor: grabbing; }
 .jam-clip canvas { display: block; flex: 1; min-height: 0; height: 100%; }
@@ -804,9 +822,19 @@ button.me-name:hover { background: var(--bg-3); }
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .jam-head { padding: 8px 8px 8px 12px; gap: 6px; }
   .jam-name { font-size: 17px; }
-  .jam-transport { padding: 8px 12px; }
+  .jam-transport { padding: 6px 10px; gap: 6px; }
+  .jam-play { width: 36px; height: 36px; }
+  .jam-lcd { padding: 3px 8px; gap: 6px; }
+  .jam-time { min-width: 62px; font-size: 17px; }
+  .jam-field input { width: 44px; }
+  .jam-pill { padding: 5px 9px; }
   .jam-row { display: block; }
-  .jam-head-cell { width: var(--view, 100vw); border-right: 0; padding: 6px 12px; }
+  .jam-head-cell { width: var(--view, 100vw); border-right: 0; padding: 3px 10px; gap: 2px; }
+  .jam-faders { grid-template-columns: 1fr 64px; }
+  .jam-label { font-size: 13px; padding: 2px 5px; }
   .jam-ruler-row .jam-head-cell { display: none; }
-  .jam-lane { height: 60px; }
+  .jam-ruler { height: 28px; }
+  .jam-lane { height: 56px; }
+  .jam-count { display: none; }
+  .jam-count-long { display: inline; font-size: 11px; color: var(--muted); }
 }

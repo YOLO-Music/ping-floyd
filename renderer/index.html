@@ -506,20 +506,25 @@
       <span class="jam-loopbox">
         <button id="jam-loop" type="button" class="jam-pill" aria-pressed="false" title="Loop the bars below (record a loop: a take per pass)"><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg>Loop</button>
         <label class="jam-field"><span>Bars</span><input id="jam-loop-from" type="number" min="1" max="999" step="1" value="1" aria-label="Loop from bar"></label>
-        <label class="jam-field"><span>to</span><input id="jam-loop-to" type="number" min="2" max="1000" step="1" value="5" aria-label="Loop to bar (not included)"></label>
+        <label class="jam-field"><span>–</span><input id="jam-loop-to" type="number" min="1" max="999" step="1" value="4" aria-label="Loop through bar (included)"></label>
       </span>
       <button id="jam-snap" type="button" class="jam-pill desktop-only" aria-pressed="true" title="Moving a take snaps to whole beats (hold Alt or Shift to move freely)">Snap</button>
       <span class="jam-zoom"><button id="jam-zoom-out" type="button" class="jam-pill" title="Zoom out" aria-label="Zoom out">−</button><button id="jam-zoom-in" type="button" class="jam-pill" title="Zoom in" aria-label="Zoom in">+</button></span>
-      <button id="jam-rec" type="button" class="jam-rec desktop-only" aria-pressed="false">Record</button>
+      <button id="jam-settings" type="button" class="jam-icon desktop-only" popovertarget="jam-settings-pop" title="Recording settings" aria-label="Recording settings">⚙</button>
+      <div id="jam-settings-pop" class="jam-pop" popover>
+        <label class="jam-field" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface doesn't report. Saved for this interface."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
+        <p class="hint">+ moves your takes earlier. Saved for this interface.</p>
+      </div>
+      <span class="jam-recbox desktop-only"><span id="jam-rec-why" class="jam-rec-why"></span><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button></span>
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
     </div>
     <div class="jam-setup desktop-only">
       <button id="jam-add-track" type="button" class="jam-pill">+ Track</button>
       <label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import a file<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3"></label>
-      <label class="jam-pill jam-offset" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface doesn't report. Saved for this interface.">Recording offset <input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"> ms</label>
       <span id="jam-how" class="jam-how"></span>
     </div>
     <p id="jam-status" class="jam-status" role="status"></p>
+    <div id="jam-pending" class="jam-pending desktop-only" hidden><span id="jam-pending-text"></span><button id="jam-pending-up" type="button" class="jam-pill">Upload your last take</button><button id="jam-pending-drop" type="button" class="link">Discard</button></div>
     <div id="jam-tracks" class="jam-tracks">
       <div class="jam-row jam-ruler-row"><div class="jam-head-cell"></div><div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead"><div id="jam-loop-band" class="jam-loop-band" hidden></div></div></div>
       <div id="jam-rows"></div>
@@ -530,6 +535,7 @@
   <script src="rtc.js"></script>
   <script src="highlight.js"></script>
   <script src="app.js"></script>
+  <script src="jam-pass.js"></script>
   <script src="jam.js"></script>
 </body>
 </html>

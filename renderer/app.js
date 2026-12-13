@@ -197,6 +197,8 @@ function urlFor(address) {
 
 // A room admin's key, kept per room: the room server knows admins only by it.
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
+// who made what (jam songs and takes), per install: 32 random url-safe characters; the servers keep only its hash
+const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
 $('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
@@ -211,7 +213,7 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)] }));
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey() }));
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);
@@ -2681,8 +2683,8 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
-  if (ev.event === 'jam' || ev.event === 'take.done') return window.gotJamEngine?.(ev); // jam.js
-  if (['restarting', 'restarted', 'closed'].includes(ev.event)) window.gotJamEngine?.(ev);
+  window.gotJamEngine?.(ev); // jam.js sees every engine event (its own, restarts, errors, stats)
+  if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
@@ -2690,7 +2692,6 @@ function nativeEvent(ev) {
   } else if (ev.event === 'stats') {
     if (ev.dropouts > (nativeState.stats?.dropouts ?? ev.dropouts)) nativeState.dropAt = performance.now(); // counts since the device opened
     nativeState.stats = ev; // drawn by the row's lateLines
-    window.gotJamEngine?.(ev); // the interface is open: the song's Record can go
   } else if (ev.event !== 'editor') {
     nativeState.note = { restarting: 'The guitar engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
     if (ev.event === 'restarted' || ev.event === 'closed') nativeState.stats = null;
