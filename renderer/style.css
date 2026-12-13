@@ -737,7 +737,7 @@ button.me-name:hover { background: var(--bg-3); }
 .jam-time { min-width: 84px; font: 600 22px/1 ui-monospace, "SF Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
 .jam-barbeat { min-width: 44px; font: 13px ui-monospace, Consolas, monospace; opacity: .8; }
 .jam-field { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-.jam-field input { width: 58px; padding: 5px 6px; text-align: center; font-variant-numeric: tabular-nums; }
+.jam-field input { width: 48px; padding: 5px 4px; text-align: center; font-variant-numeric: tabular-nums; }
 .jam-field select { width: auto; padding: 5px 6px; text-transform: none; letter-spacing: 0; color: var(--text); }
 .jam-field input[readonly] { background: none; width: 40px; padding: 0; }
 .jam-loopbox { display: inline-flex; align-items: center; gap: 6px; }
