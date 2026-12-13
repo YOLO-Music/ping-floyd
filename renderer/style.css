@@ -432,7 +432,6 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
           mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 4px);
 }
 .master .meter { width: 16px; }
-.meter.in { width: 5px; } /* a guitar's level before the amp */
 /* peak hold (1 s) as a bright line, and a clip LED on top that lights for 1 s at full scale */
 .meter::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; bottom: calc(var(--peak, 0) * 100% - 2px); background: rgba(255, 255, 255, .7); }
 .meter::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 4px; z-index: 1; background: #4a1d1d; }
@@ -512,25 +511,14 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .gate-level input::-webkit-slider-thumb { appearance: none; width: 4px; height: 18px; background: var(--text); border-radius: 1px; box-shadow: 0 0 0 1px #000; }
 .gate-level:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; } /* its own ring is clipped by the bar */
 
-/* guitar input (app.js guitarRow): file buttons as small console keys, the tone card as a strip of console tape */
+/* the native guitar row (app.js nativeRow): buttons as small console keys */
 .file-btn {
   padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: 600; cursor: pointer;
   background: #3a3c42; color: var(--text); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .3);
 }
 .file-btn:hover { background: #45474e; }
-a.file-btn { text-decoration: none; } /* the native engine's TONE3000 download link */
+a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .file-btn.primary { background: var(--accent); color: #fff; }
-.file-btn:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; }
-/* a file input stays focusable (not hidden): Tab reaches it inside its label */
-label.file-btn { position: relative; }
-.file-btn input { position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; }
-.tone-card {
-  flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 5px 10px;
-  background: var(--tape); color: var(--ink); border-radius: 1px; box-shadow: 0 1px 2px rgba(0, 0, 0, .5);
-}
-.tone-card b { font: 15px/1.1 "Marker Felt", "Segoe Print", "Comic Neue", cursive; }
-.tone-card .file-btn { margin-left: auto; }
-.tone-card .powered { flex-basis: 100%; font-size: 11px; opacity: .75; color: var(--ink); }
 .guitar-row .strip-error, .guitar-row .hint { flex-basis: 100%; width: auto; margin: 0; }
 .cpu-warn { flex-basis: 100%; margin: 0; font-size: 11px; line-height: 1.35; color: #fa777c; }
 .cpu-warn[hidden] { display: none; }
@@ -552,9 +540,6 @@ label.file-btn { position: relative; }
 .hear-switch[aria-pressed="true"] .switch::after { left: 18px; }
 .guitar-row .late { font-size: 13px; color: var(--text); }
 .muted-line { flex-basis: 100%; margin: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: #fa777c; }
-.native-tip { flex-basis: 100%; margin: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--text); }
-.amp-knob output { font-variant-numeric: tabular-nums; min-width: 52px; }
-.amp-knob input { width: 96px; margin: 0; }
 
 .mixer-foot { padding: 12px 20px 16px; border-top: 1px solid #2f3136; }
 .mixer-foot label { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
@@ -675,6 +660,3 @@ button.me-name:hover { background: var(--bg-3); }
 .settings-dialog .hint { margin: 4px 0 0; }
 .confirm-dialog { width: min(380px, 92vw); }
 .confirm-dialog p { margin: 0 0 12px; overflow-wrap: anywhere; }
-.t3k-dialog { width: min(420px, 92vw); text-align: center; }
-.t3k-logo { width: min(280px, 100%); margin: 4px 0 12px; }
-.t3k-dialog a { color: var(--text); }

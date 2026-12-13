@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss: https://www.tone3000.com; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1e1f22">
@@ -459,24 +459,9 @@
     </form>
   </dialog>
 
-  <!-- before the first TONE3000 sign-in (tone3000.js); TONE3000's logo, unchanged, as its design rules ask -->
-  <dialog id="t3k-dialog" class="card t3k-dialog" aria-labelledby="t3k-text">
-    <form method="dialog">
-      <img class="t3k-logo" src="vendor/tone3000/tone3000-logo.svg" alt="TONE3000">
-      <p id="t3k-text">Ping Floyd uses TONE3000 for amp and cab tones. Sign in with your free TONE3000 account.</p>
-      <p>A TONE3000 window opens: sign in, pick a tone, and it loads on your guitar.</p>
-      <p><a href="https://www.tone3000.com" target="_blank" rel="noopener">Powered by TONE3000</a></p>
-      <div class="dialog-buttons">
-        <button value="cancel" class="secondary">Cancel</button>
-        <button id="t3k-continue" value="continue" autofocus>Sign in</button>
-      </div>
-    </form>
-  </dialog>
-
   <script src="sdp.js"></script>
   <script src="rtc.js"></script>
   <script src="highlight.js"></script>
-  <script src="tone3000.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

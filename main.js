@@ -111,11 +111,6 @@ app.whenReady().then(() => {
     return nativeRun(String(cmd), args && typeof args === 'object' ? args : {});
   });
 
-  ipcMain.handle('tone3000-sign-in', (e, url) => tone3000SignIn(BrowserWindow.fromWebContents(e.sender), url));
-  ipcMain.handle('tone3000-sign-out', () => session.fromPartition(T3K_PARTITION).clearStorageData());
-  ipcMain.handle('tone3000-download', (_e, url, token) => tone3000Download(url, token));
-  if (process.env.PF_TONE3000_BASE) [session.defaultSession, session.fromPartition(T3K_PARTITION)].forEach(fakeTone3000);
-
   ipcMain.handle('update-state', () => update);
   // Restart now (silent install, then relaunch), or on mac open the new dmg. The URL is ours, never the page's.
   ipcMain.handle('install-update', () => (update.url ? shell.openExternal(update.url)
@@ -179,89 +174,6 @@ function listApps() {
   }));
 }
 
-// TONE3000 sign-in and tone picker (renderer/tone3000.js): TONE3000's own pages in a sandboxed modal window on its
-// own session, never in the app window. It ends on the registered loopback callback, caught before it loads (no server).
-const T3K = 'https://www.tone3000.com';
-const T3K_PARTITION = 'persist:tone3000'; // persist: TONE3000 keeps you signed in between launches (else an email code each time)
-const T3K_CALLBACK = 'http://127.0.0.1:47877/tone3000/callback';
-function tone3000SignIn(parent, authorizeUrl) {
-  // the page may only open TONE3000's sign-in, never another address
-  if (typeof authorizeUrl !== 'string' || !authorizeUrl.startsWith(`${T3K}/api/v1/oauth/authorize?`)) return { error: 'not a TONE3000 sign-in address' };
-  const ses = session.fromPartition(T3K_PARTITION);
-  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); // Electron grants mic, camera, etc. by default
-  ses.setPermissionCheckHandler(() => false); // else enumerateDevices() hands the page every mic, camera and output by name
-  // not modal on a Mac: there a modal window is a sheet with no close button (closing it is how you cancel)
-  const win = new BrowserWindow({
-    parent, modal: process.platform !== 'darwin', width: 1000, height: 760, title: 'TONE3000', autoHideMenuBar: true, backgroundColor: '#000000',
-    webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true }, // no preload: no window.pingFloyd
-  });
-  return new Promise((resolve) => {
-    const finish = (result) => { resolve(result); if (!win.isDestroyed()) win.close(); };
-    const guard = (e, url) => {
-      if (url.split(/[?#]/)[0] === T3K_CALLBACK) { e.preventDefault(); finish(Object.fromEntries(new URL(url).searchParams)); }
-      else if (!/^https:\/\/(www\.)?tone3000\.com(\/|$)/i.test(url)) e.preventDefault();
-    };
-    win.webContents.on('will-navigate', guard);
-    win.webContents.on('will-redirect', guard);
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
-      return { action: 'deny' };
-    });
-    // -3 is ERR_ABORTED: our own preventDefault
-    win.webContents.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => mainFrame && code !== -3 && finish({ error: 'TONE3000 is unreachable' }));
-    const reloaded = () => finish({ canceled: true }); // the page that asked reloaded (a reconnect): its pick would go nowhere
-    parent?.webContents.once('did-start-loading', reloaded);
-    win.on('closed', () => {
-      resolve({ canceled: true }); // no-op once settled
-      if (parent && !parent.isDestroyed()) parent.webContents.off('did-start-loading', reloaded);
-    });
-    win.loadURL(authorizeUrl).catch(() => {}); // failures arrive in did-fail-load
-  });
-}
-
-// A picked tone's model file, for renderer/tone3000.js -> { ok, status, text }. Here, not in the page: TONE3000 may serve
-// it from (or redirect to) another host, which the page's CSP doesn't allow. It starts on www.tone3000.com, follows only
-// https redirects, sends the user's token to www.tone3000.com only (never to a host it's sent on to), and stops at 10 MB.
-async function tone3000Download(url, token) {
-  for (let hops = 0; hops < 5; hops++) {
-    const u = new URL(url);
-    if (u.protocol !== 'https:' || (!hops && u.origin !== T3K)) throw new Error(`refused to download from ${u.origin}`);
-    // net.request, not net.fetch: its redirect: 'manual' only cancels (Electron 45)
-    const { to, res } = await new Promise((resolve, reject) => {
-      const req = net.request({ url: u.href, redirect: 'manual' });
-      if (u.origin === T3K) req.setHeader('Authorization', `Bearer ${token}`);
-      req.on('redirect', (_status, _method, next) => resolve({ to: next })); // not followed here: the next hop is checked first
-      req.on('response', (r) => resolve({ res: r }));
-      req.on('error', reject);
-      setTimeout(() => { req.abort(); reject(new Error('timed out')); }, 60000);
-      req.end();
-    });
-    if (to) { url = to; continue; }
-    if (res.statusCode < 200 || res.statusCode > 299) return { ok: false, status: res.statusCode };
-    let size = 0;
-    const chunks = [];
-    for await (const c of res) {
-      if ((size += c.length) > 10e6) throw new Error('the model is over 10 MB'); // ends the download
-      chunks.push(c);
-    }
-    return { ok: true, status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') };
-  }
-  throw new Error('too many redirects');
-}
-
-// Test only (scripts/tone3000-e2e.js): answer https://www.tone3000.com, and https://files.test as another host it may send
-// downloads to, from a fake server; pages and the CSP still see TONE3000.
-function fakeTone3000(ses) {
-  const FILES = 'https://files.test';
-  ses.protocol.handle('https', async (req) => {
-    const base = req.url.startsWith(`${T3K}/`) ? T3K : req.url.startsWith(`${FILES}/`) ? FILES : null;
-    if (!base) return net.fetch(req, { bypassCustomProtocolHandlers: true });
-    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await req.arrayBuffer();
-    const to = process.env.PF_TONE3000_BASE + (base === FILES ? '/files' : '') + req.url.slice(base.length);
-    return fetch(to, { method: req.method, headers: req.headers, body, redirect: 'manual' });
-  });
-}
-
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };
 
 app.on('window-all-closed', () => app.quit());
@@ -271,13 +183,31 @@ app.on('will-quit', nativeStop);
 // pf-host runs the interface (ASIO) and the TONE3000 plug-in in the driver's callback. Commands go to its stdin as JSON
 // lines, replies and events come back on stderr, and its stdout is the processed stereo as 16-bit 48 kHz PCM, sent to
 // the page like Add app's chunks (app-audio.js). Started on demand. After a crash it is restarted with the last device,
-// plug-in state and monitoring (the call goes on: the page's worklet plays silence meanwhile).
+// plug-in state and monitoring (the call goes on: the page's worklet plays silence meanwhile). The plug-in's state (the
+// tone) is saved per guitar strip (the page's input.key) in userData/racks/<key>.json and restored when it opens.
 // A test copy (--mute-audio, which doesn't reach pf-host) or PF_NATIVE_NULL gets only pf-host's null device (no audio
 // I/O, a test tone) and never a real interface: nothing a test runs can play through speakers.
 const NATIVE_TEST = !!process.env.PF_NATIVE_NULL || process.argv.includes('--mute-audio');
 const NATIVE_EXE = process.platform === 'win32' ? [app.isPackaged && path.join(process.resourcesPath, 'pf-host.exe'),
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe')].find((f) => f && fs.existsSync(f)) : null;
-const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, loaded: null, wasLoaded: false, state: null, monitor: null, crashes: [] };
+const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, loaded: null, wasLoaded: false, monitor: null, crashes: [],
+  key: null, rack: {}, applied: false }; // rack: { amp: base64 state } of the strip with that key
+const RACK_KEY = /^[\w-]{1,64}$/;
+const rackFile = (key) => path.join(app.getPath('userData'), 'racks', `${key}.json`);
+function rackSave() {
+  if (!native.key) return;
+  const f = rackFile(native.key);
+  try {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(`${f}.tmp`, JSON.stringify(native.rack));
+    fs.renameSync(`${f}.tmp`, f); // never a half-written file
+  } catch (e) { nativeSend({ event: 'error', message: `Your guitar settings weren't saved: ${e.message}` }); }
+}
+// The saved rack into the running plug-in (after load: on open, and after a crash)
+async function rackApply() {
+  native.applied = true;
+  if (typeof native.rack.amp === 'string') await nativeCmd('setState', { state: native.rack.amp }).catch((e) => console.warn('rack', e.message));
+}
 const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native.owner.send('native-event', ev);
 
 function nativeStart() {
@@ -303,11 +233,11 @@ function nativeStart() {
   });
   proc.stdin.on('error', () => {}); // it died: 'exit' handles that
   proc.on('exit', (code) => nativeExit(proc, code));
-  // the plug-in's state (its tone) changes in its own window: fetch it now and then for the page to save, and to restore after a crash
+  // the plug-in's state (its tone) changes in its own window: fetch it now and then to save, and to restore after a crash
   native.poll = setInterval(async () => {
-    if (!native.wasLoaded || native.proc !== proc) return;
+    if (!native.applied || native.proc !== proc) return;
     const { state } = await nativeCmd('getState').catch(() => ({}));
-    if (state && state !== native.state) nativeSend({ event: 'state', state: native.state = state });
+    if (state && state !== native.rack.amp) { native.rack.amp = state; rackSave(); }
   }, 5000);
   return native.ready;
 }
@@ -364,9 +294,26 @@ async function nativeRun(cmd, args = {}) {
       throw e;
     });
   }
-  if (cmd === 'setState') {
-    if (typeof args.state !== 'string' || args.state === native.state) return {};
-    native.state = args.state;
+  // the strip's saved rack (input.key), applied once per running engine
+  if (cmd === 'restore') {
+    const key = String(args.key);
+    if (!RACK_KEY.test(key)) throw new Error('Bad guitar strip key.');
+    if (native.key === key && native.applied) return { restored: true };
+    let rack = null;
+    try { rack = JSON.parse(fs.readFileSync(rackFile(key), 'utf8')); } catch {} // none yet
+    Object.assign(native, { key, rack: rack && typeof rack === 'object' ? rack : {} });
+    await rackApply();
+    return { restored: !!rack };
+  }
+  if (cmd === 'forget') { // the strip was removed
+    if (!RACK_KEY.test(String(args.key))) throw new Error('Bad guitar strip key.');
+    if (native.key === args.key) Object.assign(native, { key: null, rack: {}, applied: false });
+    return fs.promises.rm(rackFile(args.key), { force: true });
+  }
+  if (cmd === 'setState') { // a state saved by an older version (the page's IndexedDB)
+    if (typeof args.state !== 'string' || !native.applied) return {};
+    native.rack.amp = args.state;
+    rackSave();
     return nativeCmd('setState', { state: args.state });
   }
   if (cmd === 'monitor') return nativeCmd('monitor', native.monitor = { on: !!args.on });
@@ -380,13 +327,13 @@ function nativeExit(proc, code) {
   clearInterval(native.poll);
   native.proc = null;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
-  const { open, state, wasLoaded } = native;
-  Object.assign(native, { opened: null, loaded: null, wasLoaded: false });
+  const { open, wasLoaded, applied } = native;
+  Object.assign(native, { opened: null, loaded: null, wasLoaded: false, applied: false });
   if (!open || native.quitting) return;
   native.crashes = native.crashes.filter((t) => Date.now() - t < 60000);
   if (native.crashes.push(Date.now()) > 3) {
     native.open = null;
-    return nativeSend({ event: 'error', message: 'The guitar engine keeps stopping. Pick In-app, or check your interface\'s driver.' });
+    return nativeSend({ event: 'error', message: 'The guitar engine keeps stopping. Check your interface\'s driver, or take out the last effect you added.' });
   }
   nativeSend({ event: 'restarting', code });
   setTimeout(async () => {
@@ -394,7 +341,7 @@ function nativeExit(proc, code) {
     try {
       await nativeRun('open', open);
       if (wasLoaded) await nativeRun('load');
-      if (state) { native.state = null; await nativeRun('setState', { state }); }
+      if (wasLoaded && applied) await rackApply();
       if (native.monitor) await nativeRun('monitor', native.monitor); // as it is now: a Deafen may have come meanwhile
       nativeSend({ event: 'restarted' });
     } catch (e) { nativeSend({ event: 'error', message: `The guitar engine stopped and couldn't restart: ${e.message}` }); }

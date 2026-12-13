@@ -441,22 +441,11 @@ test('vendored noise suppressor files are the installed package\'s', () => {
   assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
 });
 
-test('vendored NAM engine files are the installed package\'s', () => {
-  const pkg = path.join(__dirname, 'node_modules/neural-amp-modeler-wasm');
-  const read = (f) => fs.readFileSync(f).toString('latin1').replace(/\r\n/g, '\n');
-  for (const [mine, theirs] of [['index.js', 'dist/index.js'], ['nam-worklet.js', 'dist/nam-worklet.js'], ['LICENSE', 'LICENSE']]) {
-    assert.equal(read(path.join(__dirname, 'renderer/vendor/nam', mine)), read(path.join(pkg, theirs)), mine);
-  }
-  assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/nam/nam-engine.wasm')).equals(fs.readFileSync(path.join(pkg, 'dist/nam-engine.wasm'))));
-});
-
-test('a guitar input: no voice processing, both interface channels, never RNNoise; the gate only if picked', () => {
+test('a guitar input is never voice-processed (its sound comes from pf-host)', () => {
   const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
   const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
-  const { audio } = rtc.micConstraints(guitar);
-  assert.deepEqual([audio.echoCancellation, audio.noiseSuppression, audio.autoGainControl, audio.channelCount], [false, false, false, 2]);
-  assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: true });
-  assert.equal(rtc.processed({ ...guitar, gate: false }), false);
+  assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
+  assert.equal(rtc.processed(guitar), false);
 });
 
 test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never past −1 dBFS', () => {
@@ -735,21 +724,3 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
   }
 });
 
-test('TONE3000: PKCE challenge, authorize URL, callback checks', async () => {
-  const { challengeOf, authorizeUrl, callbackResult, REDIRECT } = require('./renderer/tone3000');
-  const verifier = require('crypto').randomBytes(32).toString('base64url');
-  assert.equal(await challengeOf(verifier), require('crypto').createHash('sha256').update(verifier).digest('base64url')); // S256, base64url without =
-  const url = new URL(authorizeUrl('chal', 'st'));
-  assert.equal(url.origin + url.pathname, 'https://www.tone3000.com/api/v1/oauth/authorize'); // main.js accepts only this prefix
-  assert.deepEqual(Object.fromEntries(url.searchParams), {
-    client_id: 't3k_pub_0HSTl-iX8RxwyI0IJnQ9wxOxIWvXMRHk', redirect_uri: REDIRECT, response_type: 'code', code_challenge: 'chal',
-    code_challenge_method: 'S256', state: 'st', prompt: 'select_tone', gears: 'amp_amp-cab', format: 'nam', architecture: '2', menubar: 'true',
-  });
-  assert.deepEqual(callbackResult({ code: 'c', state: 'st', tone_id: '42' }, 'st'), { code: 'c', toneId: '42' });
-  assert.equal(callbackResult({ canceled: true }, 'st'), null); // window closed
-  assert.equal(callbackResult({ canceled: 'true', code: 'c', state: 'st' }, 'st'), null); // TONE3000's close button
-  assert.throws(() => callbackResult({ code: 'c', state: 'other', tone_id: '42' }, 'st'), /another sign-in/);
-  assert.throws(() => callbackResult({ code: 'c', state: 'st', tone_id: '../me' }, 'st'), /no tone/);
-  assert.throws(() => callbackResult({ error: 'access_denied' }, 'st'), /canceled/);
-  assert.throws(() => callbackResult({ error: 'TONE3000 is unreachable' }, 'st'), /unreachable/);
-});
