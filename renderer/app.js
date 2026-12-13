@@ -265,8 +265,9 @@ function handle(msg) {
       renderMembers();
       renderVoice();
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
-      // offers, so theirs accept them (after a switch, an older roster could still have us in the last channel)
-      if (state.inVoice && sameVoice(msg.members.find((m) => m.id === state.me))) rtc.syncPeers([...now]);
+      // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
+      // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
+      if (state.inVoice) rtc.syncPeers(sameVoice(msg.members.find((m) => m.id === state.me)) ? [...now] : []);
       return;
     }
     case 'avatar':
@@ -280,8 +281,9 @@ function handle(msg) {
       return;
     case 'signal':
       if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
-      // calls only with people in our voice channel: anyone else must not get our mic by sending an offer
-      return state.members.some((m) => m.id === msg.from && sameVoice(m)) && rtc.handleSignal(msg.from, msg.data);
+      // calls only with people in our voice channel: anyone else must not get our mic by sending an offer. The room must
+      // have us there too: until it does, an offer is a late one from before our switch
+      return [msg.from, state.me].every((id) => sameVoice(state.members.find((m) => m.id === id))) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
     case 'voiceChannels':
@@ -1044,6 +1046,10 @@ async function joinVoice(channel) {
     return alert(`Could not use your microphone: ${e.message}`);
   } finally {
     state.joiningVoice = false;
+  }
+  if (!state.voiceChannels.includes(channel)) { // deleted while the mic was opening: the room ignores a join to it
+    $('leave-btn').click();
+    return notice('That voice channel was deleted.');
   }
   state.inVoice = true;
   state.voice = channel;
