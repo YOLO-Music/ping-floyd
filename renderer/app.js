@@ -951,24 +951,27 @@ function applyMicState() {
 }
 
 // Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
+// Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume.
 let people = {};
 try {
   const saved = JSON.parse(localStorage.people ?? '{}');
   for (const [name, p] of Object.entries(saved ?? {})) {
-    people[name] = { volume: Math.min(1, Math.max(0, Number.isFinite(+p?.volume) ? +p.volume : 1)), muted: !!p?.muted };
+    const level = (v) => Math.min(1, Math.max(0, Number.isFinite(+v) ? +v : 1));
+    people[name] = { volume: level(p?.volume), muted: !!p?.muted, shareVolume: level(p?.shareVolume), shareMuted: !!p?.shareMuted };
   }
 } catch { people = {}; } // bad saved value: everyone at 100%
-const person = (name) => people[name] ?? { volume: 1, muted: false };
+const person = (name) => ({ volume: 1, muted: false, shareVolume: 1, shareMuted: false, ...people[name] });
 function setPerson(name, change) {
   people[name] = { ...person(name), ...change };
   localStorage.people = JSON.stringify(people);
   state.media.forEach(applyVolume);
 }
-// What you hear of one stream: Deafen and that person's mute win, else their volume.
+// What you hear of one stream: Deafen wins, then that person's mute and volume (for a screen share: the share's own).
 function applyVolume(m) {
   if (m.camera || m.el?.dataset.local) return; // cameras have no sound; never play our own shared audio back to us
   const p = person(nameOf(m.peerId));
-  const v = state.deafened || p.muted ? 0 : p.volume;
+  const [muted, volume] = m.tile ? [p.shareMuted, p.shareVolume] : [p.muted, p.volume];
+  const v = state.deafened || muted ? 0 : volume;
   if (m.gain) m.gain.gain.value = v;
   else { m.el.volume = v; m.el.muted = v === 0; }
 }
@@ -1222,11 +1225,30 @@ function addTile(key, stream, label, peerId, { local = false } = {}) {
   const cap = document.createElement('figcaption');
   cap.textContent = label;
   tile.append(video, cap);
+  if (!local) tile.append(shareSound(peerId));
   $('stage').append(tile);
   $('stage').hidden = false;
   showCall();
   state.media.set(key, { el: video, tile, peerId });
   return tile;
+}
+
+// The volume and mute on a share's tile: only what you hear of that share, not their voice.
+function shareSound(peerId) {
+  const name = () => nameOf(peerId);
+  const mute = el('button', { type: 'button', className: 'share-mute' });
+  const volume = el('input', { type: 'range', min: 0, max: 100, step: 5, className: 'share-volume', title: 'Stream volume' });
+  volume.setAttribute('aria-label', 'Stream volume');
+  const show = () => {
+    const p = person(name());
+    volume.value = Math.round(p.shareVolume * 100);
+    setIcon(mute, p.shareMuted ? 'volume-x' : 'volume-2', p.shareMuted ? 'Unmute stream' : 'Mute stream');
+    setPressed(mute, p.shareMuted);
+  };
+  mute.onclick = () => { setPerson(name(), { shareMuted: !person(name()).shareMuted }); show(); };
+  volume.oninput = () => { setPerson(name(), { shareVolume: volume.value / 100, shareMuted: false }); show(); };
+  show();
+  return el('div', { className: 'share-sound' }, mute, volume);
 }
 
 function removeMedia(key) {
