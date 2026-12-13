@@ -2,6 +2,7 @@
   --bg: #313338; --bg-2: #2b2d31; --bg-3: #1e1f22; --text: #dbdee1; --muted: #949ba4;
   --accent: #5865f2; --green: #23a559; --red: #da373c;
   color-scheme: dark;
+  overscroll-behavior-x: none; /* a sideways swipe is the drawer's: Chrome took it as Back and left the page */
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
