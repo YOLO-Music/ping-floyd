@@ -32,7 +32,8 @@ function zip(entries) {
 }
 
 const files = {
-  '/good.zip': zip([['pkg/Foo.vst3/', null], ['pkg/Foo.vst3/Contents/x86_64-win/Foo.vst3', 'plug-in code', true], ['pkg/Foo.clap', 'not wanted'], ['pkg/Other.vst3/Contents/x', 'not wanted']]),
+  '/good.zip': zip([['pkg/Foo.vst3/', null], ['pkg/Foo.vst3/Contents/x86_64-win/Foo.vst3', 'plug-in code', true], ['pkg/Foo.clap', 'not wanted'],
+    ['pkg/Other.vst3/Contents/x', 'not wanted'], ['zz/Foo.vst3/Contents/x86_64-win/Foo.vst3', 'a second copy']]),
   '/dotdot.zip': zip([['Foo.vst3/Contents/x', 'ok'], ['Foo.vst3/../../../escaped.txt', 'pwned']]),
   '/absolute.zip': zip([['Foo.vst3/Contents/x', 'ok'], ['/abs.txt', 'pwned']]),
   '/link.zip': zip([['Foo.vst3/Contents/x', 'ok'], ['Foo.vst3/l', '../../..', 'link']]),

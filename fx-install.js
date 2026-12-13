@@ -92,11 +92,13 @@ async function fromDmg(dmg, x, work) {
   } finally { await run('hdiutil', ['detach', mnt, '-force']).catch(() => {}); }
 }
 
-// The wanted bundles (<name>.vst3, wherever they sit in x, not inside another bundle), link-free, moved into dest
+// The wanted bundles (<name>.vst3, wherever they sit in x, not inside another bundle), link-free, moved into dest. The
+// first copy wins (BYOD's pkg holds BYOD.vst3 twice).
 function pick(x, wanted, dest) {
   const names = wanted.map((w) => `${w}.vst3`);
   for (const rel of fs.readdirSync(x, { recursive: true })) {
-    if (!names.includes(path.basename(rel)) || path.dirname(rel).includes('.vst3') || !fs.lstatSync(path.join(x, rel)).isDirectory()) continue;
+    if (!names.includes(path.basename(rel)) || path.dirname(rel).includes('.vst3') || fs.existsSync(path.join(dest, path.basename(rel)))
+      || !fs.lstatSync(path.join(x, rel)).isDirectory()) continue;
     noLinks(path.join(x, rel));
     fs.renameSync(path.join(x, rel), path.join(dest, path.basename(rel)));
   }
