@@ -1,14 +1,14 @@
 {
   "name": "ping-floyd",
-  "version": "0.2.31",
+  "version": "0.2.32",
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test host.test.js",
+    "test": "node --test --test-force-exit host.test.js",
     "dist": "electron-builder",
-    "e2e": "node scripts/e2e.js",
+    "e2e": "node scripts/e2e.js && node scripts/tone3000-e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
     "latency": "node scripts/latency.js"
   },
@@ -78,7 +78,8 @@
   "devDependencies": {
     "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "electron": "^45.7.0",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "neural-amp-modeler-wasm": "4.1.0"
   },
   "allowScripts": {
     "electron-winstaller": false

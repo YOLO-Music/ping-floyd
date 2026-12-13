@@ -32,11 +32,13 @@ const rtc = {
 
   micConstraints(input) {
     // Stereo/music mode turns off all voice processing (it would collapse audio to mono and eat music).
-    const processing = !this.stereo;
+    // A guitar never gets any, and opens both interface channels (amp() picks the guitar's).
+    const guitar = input.type === 'guitar';
+    const processing = !this.stereo && !guitar;
     return {
       audio: {
         deviceId: input.id ? { exact: input.id } : undefined,
-        channelCount: this.stereo ? 2 : 1,
+        channelCount: this.stereo || guitar ? 2 : 1,
         sampleRate: 48000,
         echoCancellation: processing,
         noiseSuppression: this.noise(input).ns === 'standard', // the browser's own: on in voice mode unless changed
@@ -50,8 +52,10 @@ const rtc = {
       return await navigator.mediaDevices.getUserMedia(this.micConstraints(input));
     } catch (e) {
       if (e.name !== 'OverconstrainedError' || !input.id) throw e;
-      input.id = ''; // saved device is unplugged: use the system default
-      return navigator.mediaDevices.getUserMedia(this.micConstraints(input));
+      // A guitar never falls back: the laptop mic through an amp sends the room, distorted
+      if (input.type === 'guitar') throw new Error('Interface not connected');
+      // a voice uses the system default, and keeps the saved id for when it's plugged back in (ondevicechange)
+      return navigator.mediaDevices.getUserMedia(this.micConstraints({ ...input, id: '' }));
     }
   },
 
@@ -59,17 +63,29 @@ const rtc = {
   // through Web Audio into one stereo track.
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
-    return (this.actx ??= new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }));
+    if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); }
+    return this.actx;
   },
+  // The "Play friends through" device (app.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
+  // what we send (measured: the MediaStreamDestination's sine stays continuous across sink changes).
+  outputId: '',
+  setOutput(id) {
+    this.outputId = id;
+    for (const ctx of [this.actx, this.jamCtx]) if (ctx && ctx.sinkId !== id) ctx.setSinkId?.(id).catch((e) => console.warn('setSinkId', e));
+  },
+  part(input) { return this.mixParts.find((p) => p.input === input); }, // by input: mixParts keeps the old order until a rebuild ends
 
   async getMic() {
+    const guitar = this.inputs.some((i) => i.type === 'guitar'); // a guitar in the call: music mode, no voice processing
+    if (guitar && !this.stereo) this.guitarStereo = this.stereo = true;
+    else if (!guitar && this.guitarStereo) this.guitarStereo = this.stereo = false; // the guitar turned it on: voice mode is back
     if (this.inputs.some((i) => this.processed(i))) await this.loadNoise(); // on failure processed() turns false
-    if (this.inputs.length === 1 && !this.inputs[0].app && !this.processed(this.inputs[0])) {
+    if (this.inputs.length === 1 && !this.inputs[0].app && !this.inputs[0].type && !this.processed(this.inputs[0])) {
       // sent direct; the Web Audio tap is only for listening to yourself
       const stream = await this.openInput(this.inputs[0]);
       const gain = new GainNode(this.audio());
       this.actx.createMediaStreamSource(stream).connect(gain);
-      return { stream, parts: [{ gain, pre: gain }] };
+      return { stream, parts: [{ input: this.inputs[0], stream, gain, pre: gain }] };
     }
     this.audio().resume(); // not awaited: outside a tap (a reconnect) a browser holds it until one; voice must not wait
     const dest = this.actx.createMediaStreamDestination();
@@ -80,16 +96,19 @@ const rtc = {
       for (const input of this.inputs) {
         const gain = new GainNode(this.actx, { gain: input.muted ? 0 : input.gain });
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
-        // an app that's closed (or Windows 10) becomes a silent strip showing why, instead of blocking voice
+        // an app that's closed (or Windows 10), or a guitar's missing interface, becomes a silent strip showing why,
+        // instead of blocking voice
         const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message }))
-          : { stream: await this.openInput(input) };
+          : input.type === 'guitar' ? await this.openInput(input).then((stream) => ({ stream }), (e) => ({ error: e.message }))
+            : { stream: await this.openInput(input) };
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
+        if (part.stream && input.type === 'guitar') src = await this.amp(src, input, part);
         if (hasApp && part.stream) src = src.connect(new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }));
         src?.connect(gain);
         gain.connect(dest);
         gain.connect(meter);
-        parts.push({ ...part, pre: src, gain, meter });
+        parts.push({ ...part, input, pre: src, gain, meter });
       }
     } catch (e) {
       this.stopParts(parts);
@@ -119,8 +138,10 @@ const rtc = {
   },
 
   stopParts(parts) {
-    for (const { stream, stop, pre, gain, source, rnnoise, gate } of parts) {
+    for (const { stream, stop, pre, gain, source, rnnoise, gate, nam, namOut } of parts) {
       stream?.getTracks().forEach((t) => t.stop()); stop?.(); pre?.disconnect(); gain.disconnect();
+      if (namOut) nam.disconnect(namOut);
+      if (nam && --nam.users === 0) { nam.model = null; nam.dispose().catch(() => {}); } // frees its wasm model and stops its worklet
       [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
       [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
     }
@@ -128,6 +149,7 @@ const rtc = {
 
   async startMic() {
     ({ stream: this.mic, parts: this.mixParts } = await this.getMic());
+    this.mixParts.forEach((p) => p.attach?.());
     this.applyMicOn();
     this.applyMonitor();
     return this.mic;
@@ -135,16 +157,17 @@ const rtc = {
 
   setListen(i, on) { this.inputs[i].listen = on; this.applyMonitor(); },
   setSolo(i, on) { this.inputs[i].solo = on; this.applyMonitor(); },
-  // What you hear yourself on this computer's default output; never sent. Listen = the strip after its fader and
-  // mute. While any strip is soloed you hear only soloed strips, before fader and mute (console PFL), so you can
-  // check an input before bringing it up. Friends' mix is untouched.
+  // What you hear yourself on the output you play friends through (setOutput); never sent. Listen = the strip after its
+  // fader and mute. While any strip is soloed you hear only soloed strips, before fader and mute (console PFL), so you
+  // can check an input before bringing it up. Friends' mix is untouched. Deafen (deaf) silences it too.
   applyMonitor() {
     this.monitor ??= new GainNode(this.audio());
+    this.monitor.gain.value = this.deaf ? 0 : 1;
     this.monitor.connect(this.actx.destination);
     const soloing = this.inputs.some((x) => x.solo);
-    this.mixParts.forEach(({ pre, gain }, i) => {
+    this.mixParts.forEach(({ input, pre, gain }) => {
       for (const node of [pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
-      const tap = soloing ? (this.inputs[i].solo ? pre : null) : (this.inputs[i].listen ? gain : null);
+      const tap = soloing ? (input.solo ? pre : null) : (input.listen ? gain : null);
       tap?.connect(this.monitor);
     });
   },
@@ -154,15 +177,16 @@ const rtc = {
   setGain(i, value) { this.inputs[i].gain = value; this.applyGain(i); },
   setInputMuted(i, muted) { this.inputs[i].muted = muted; this.applyGain(i); },
   applyGain(i) {
-    const part = this.mixParts[i];
+    const part = this.part(this.inputs[i]);
     const target = this.inputs[i].muted ? 0 : this.inputs[i].gain;
     part?.gain.gain.setTargetAtTime(target, this.actx.currentTime, 0.01); // 10 ms glide, no zipper clicks
   },
 
-  // One rebuild at a time: an older rebuild finishing last would put a stale mix on air.
+  // One rebuild at a time: an older rebuild finishing last would put a stale mix on air. One waiting is enough: it reads
+  // this.inputs when it starts (rapid toggles would each reload a model, a stall of all our sound).
   restartMic() {
-    const run = () => this.rebuildMic();
-    return (this.rebuilding = (this.rebuilding ?? Promise.resolve()).then(run, run));
+    const run = () => { this.queued = null; return this.rebuildMic(); };
+    return (this.queued ??= this.rebuilding = (this.rebuilding ?? Promise.resolve()).then(run, run));
   },
 
   async rebuildMic() {
@@ -170,9 +194,12 @@ const rtc = {
     const next = await this.getMic();
     if (!this.mic) { next.stream.getTracks().forEach((t) => t.stop()); this.stopParts(next.parts); return null; } // left meanwhile
     const track = next.stream.getAudioTracks()[0];
+    track.enabled = this.micOn; // before it goes on air: a muted user's new mix must not be heard while peers swap
     for (const peer of this.peers.values()) await peer.micSender?.replaceTrack(track);
     this.stopMic();
     ({ stream: this.mic, parts: this.mixParts } = next);
+    // a kept amp's new feed (amp()), plugged in only once the old one is out: both at once drive it 6 dB hot
+    this.mixParts.forEach((p) => p.attach?.());
     this.applyMicOn();
     this.applyMonitor();
     this.peers.forEach((p) => this.tune(p));
@@ -472,7 +499,7 @@ Object.assign(rtc, {
 
   // Music mode keeps its own choice, default off, so Strong only colors music when picked there.
   noise(input) {
-    if (input.app) return { ns: 'off', gate: false };
+    if (input.app || input.type === 'guitar') return { ns: 'off', gate: false };
     const ns = (this.stereo ? input.nsMusic : input.ns) ?? (this.stereo ? 'off' : 'standard');
     if (this.noiseError) return { ns: ns === 'strong' ? 'standard' : ns, gate: false };
     return { ns, gate: !!input.gate };
@@ -513,7 +540,7 @@ Object.assign(rtc, {
   // live, no rebuild
   setThreshold(i, db) {
     this.inputs[i].threshold = db;
-    const param = this.mixParts[i]?.gate?.parameters.get('threshold');
+    const param = this.part(this.inputs[i])?.gate?.parameters.get('threshold');
     if (param) param.value = db;
   },
 });
@@ -524,7 +551,7 @@ Object.assign(rtc, {
 // channel that never retransmits (like UDP) on each call, and plays it with our own small jitter buffer
 // (jam-audio.js). Only between two people who both turned it on (each only sends to a friend it hears jam audio
 // from, plus a probe a second). Their WebRTC audio keeps flowing as the fallback; app.js mutes it while jam audio
-// arrives (applyVolume via jamGain). Playback has its own AudioContext so it can go to the chosen output (setSinkId).
+// arrives (applyVolume via jamGain). Playback has its own AudioContext (on the chosen output, setOutput).
 Object.assign(rtc, {
   jam: false,
   jamFrames: 128,
@@ -536,6 +563,7 @@ Object.assign(rtc, {
     if (on && !this.jamSend) {
       const actx = this.audio();
       this.jamCtx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+      this.setOutput(this.outputId);
       await Promise.all([actx.audioWorklet.addModule('jam-audio.js'), this.jamCtx.audioWorklet.addModule('jam-audio.js')]);
       this.jamIn = new GainNode(actx);
       this.jamSend = new AudioWorkletNode(actx, 'jam-send', { numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit', processorOptions: { frames: this.jamFrames } });
@@ -595,5 +623,72 @@ Object.assign(rtc, {
   jamClose(peer) {
     peer?.jamPlay?.port.postMessage('stop');
     peer?.jamVol?.disconnect();
+  },
+});
+
+// ---------- guitar input
+// A strip of type 'guitar' (desktop app): its interface channel (channel 0 = In 1, 1 = In 2, null = both summed), a
+// Neural Amp Modeler amp (NamNode; vendor/nam/ is neural-amp-modeler-wasm's dist, host.test.js checks the copy), then a
+// cab IR (IrNode). Always through Web Audio, even alone: one more 128-frame hop (~3 ms). input.tone is
+// { model: .nam text | null, ir: WAV bytes | null, meta }, null for none (dry), undefined until loadTone (app.js,
+// IndexedDB) has read it. If the engine or the tone can't load, the strip sends the dry guitar and shows why; joining
+// voice never waits more than 5 s on it.
+Object.assign(rtc, {
+  namModule: './vendor/nam/index.js',
+  namError: null,
+  loadTone: async () => null, // (input) -> its saved tone; app.js sets it
+  irs: new WeakMap(), // IR bytes -> decoded AudioBuffer
+  nams: new WeakMap(), // input -> its NamNode (.model; .users: the mixes using it), kept across rebuilds
+
+  within(promise, ms = 5000) {
+    return Promise.race([promise, new Promise((_, fail) => setTimeout(() => fail(new Error(`took over ${ms / 1000} s`)), ms))]);
+  },
+
+  // { NamEngine, IrNode, …, engine } once; null (and namError) if it can't load here
+  loadNam() {
+    return (this.namLoad ??= this.within((async () => {
+      const lib = await import(this.namModule);
+      return { ...lib, engine: await lib.NamEngine.attach(this.audio(), { assetBaseUrl: 'vendor/nam/' }) }; // our 48 kHz: A2 models need it
+    })()).catch((e) => { this.namError = e.message; this.namLoad = null; console.warn('amp engine unavailable', e); return null; })); // the next rebuild tries again (a slow first load: cold disk, antivirus)
+  },
+
+  async amp(src, input, part) {
+    if (input.channel === 0 || input.channel === 1) {
+      const pick = new GainNode(this.actx, { channelCount: 1, channelCountMode: 'explicit' });
+      src.connect(new ChannelSplitterNode(this.actx, { numberOfOutputs: 2 })).connect(pick, input.channel);
+      src = pick; // a mono device has no In 2: that strip is silent
+    }
+    part.source = src; // the amp's feed: stopParts unplugs it, since the next mix may keep the amp
+    if (input.tone === undefined) input.tone = (await this.loadTone(input).catch(() => null)) ?? null;
+    const { model, ir } = input.tone ?? {};
+    if (!model && !ir) return src;
+    try {
+      const nam = await this.loadNam();
+      if (!nam) throw new Error(`the amp engine couldn't load (${this.namError})`);
+      if (model) {
+        // A rebuild keeps the amp of the mix on air: a model loads on the audio thread and stalls all our sound
+        // (100-300 ms, the library says). The new feed is plugged in (attach) once the old mix is stopped.
+        const kept = this.nams.get(input);
+        const amp = part.nam = kept?.model === model ? kept : await this.within(nam.engine.createNode());
+        amp.users = (amp.users ?? 0) + 1;
+        if (amp === kept) part.attach = () => part.source.connect(amp);
+        else {
+          await this.within(amp.loadModel(model));
+          this.nams.set(input, Object.assign(amp, { model }));
+          src.connect(amp);
+        }
+        src = part.namOut = amp.connect(new GainNode(this.actx)); // this mix's own: stopping the old mix leaves the new one's
+      }
+      if (ir) {
+        if (!this.irs.has(ir)) this.irs.set(ir, await this.actx.decodeAudioData(ir.slice(0))); // decoding detaches its input
+        const cab = new nam.IrNode(this.actx);
+        cab.load(this.irs.get(ir));
+        src.connect(cab.input);
+        src = cab.output;
+      }
+    } catch (e) {
+      part.error = `${src === part.namOut ? 'No cab' : 'Sending your dry guitar'}: ${e.message}`;
+    }
+    return src;
   },
 });

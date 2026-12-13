@@ -474,6 +474,23 @@ test('vendored noise suppressor files are the installed package\'s', () => {
   assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
 });
 
+test('vendored NAM engine files are the installed package\'s', () => {
+  const pkg = path.join(__dirname, 'node_modules/neural-amp-modeler-wasm');
+  const read = (f) => fs.readFileSync(f).toString('latin1').replace(/\r\n/g, '\n');
+  for (const [mine, theirs] of [['index.js', 'dist/index.js'], ['nam-worklet.js', 'dist/nam-worklet.js'], ['LICENSE', 'LICENSE']]) {
+    assert.equal(read(path.join(__dirname, 'renderer/vendor/nam', mine)), read(path.join(pkg, theirs)), mine);
+  }
+  assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/nam/nam-engine.wasm')).equals(fs.readFileSync(path.join(pkg, 'dist/nam-engine.wasm'))));
+});
+
+test('a guitar input: no voice processing, both interface channels, never RNNoise or the gate', () => {
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
+  const { audio } = rtc.micConstraints(guitar);
+  assert.deepEqual([audio.echoCancellation, audio.noiseSuppression, audio.autoGainControl, audio.channelCount], [false, false, false, 2]);
+  assert.equal(rtc.processed(guitar), false);
+});
+
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
@@ -589,7 +606,8 @@ test('profiles go to the room and later joiners, and leave with their owner; jun
   const wb = await b.next('welcome');
   assert.deepEqual(wb.profiles, { [wa.id]: { color: 'teal', about: 'bass' } });
   a.ws.close();
-  await b.next('members');
+  // b's own join also sends a roster, so wait for the one without alice (macOS CI got the join's first)
+  while ((await b.next('members')).members.some((m) => m.id === wa.id));
   const c = client();
   await c.join('carol', 'pw');
   assert.deepEqual((await c.next('welcome')).profiles, {});
@@ -738,4 +756,23 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
     fake.close();
     delete process.env.MYINSTANTS;
   }
+});
+
+test('TONE3000: PKCE challenge, authorize URL, callback checks', async () => {
+  const { challengeOf, authorizeUrl, callbackResult, REDIRECT } = require('./renderer/tone3000');
+  const verifier = require('crypto').randomBytes(32).toString('base64url');
+  assert.equal(await challengeOf(verifier), require('crypto').createHash('sha256').update(verifier).digest('base64url')); // S256, base64url without =
+  const url = new URL(authorizeUrl('chal', 'st'));
+  assert.equal(url.origin + url.pathname, 'https://www.tone3000.com/api/v1/oauth/authorize'); // main.js accepts only this prefix
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    client_id: 't3k_pub_0HSTl-iX8RxwyI0IJnQ9wxOxIWvXMRHk', redirect_uri: REDIRECT, response_type: 'code', code_challenge: 'chal',
+    code_challenge_method: 'S256', state: 'st', prompt: 'select_tone', gears: 'amp_amp-cab', format: 'nam', architecture: '2', menubar: 'true',
+  });
+  assert.deepEqual(callbackResult({ code: 'c', state: 'st', tone_id: '42' }, 'st'), { code: 'c', toneId: '42' });
+  assert.equal(callbackResult({ canceled: true }, 'st'), null); // window closed
+  assert.equal(callbackResult({ canceled: 'true', code: 'c', state: 'st' }, 'st'), null); // TONE3000's close button
+  assert.throws(() => callbackResult({ code: 'c', state: 'other', tone_id: '42' }, 'st'), /another sign-in/);
+  assert.throws(() => callbackResult({ code: 'c', state: 'st', tone_id: '../me' }, 'st'), /no tone/);
+  assert.throws(() => callbackResult({ error: 'access_denied' }, 'st'), /canceled/);
+  assert.throws(() => callbackResult({ error: 'TONE3000 is unreachable' }, 'st'), /unreachable/);
 });
