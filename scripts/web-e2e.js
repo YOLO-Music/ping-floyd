@@ -193,7 +193,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     // the grid: a tile per person (an initial, no sliders); tap someone for their volume, only for you
     const grid = await A.run(`const tiles = [...$('call-grid').children]; const tileOf = (n) => voiceTiles.get(state.members.find((m) => m.name === n).id).tile;
       const bob = tileOf('bob'); const me = tileOf('ann');
-      const r = { tiles: tiles.length, cols: getComputedStyle($('call-grid')).gridTemplateColumns.split(' ').length, initial: bob.querySelector('.avatar').textContent,
+      const tb = [...$('call-grid').children].map((e) => e.getBoundingClientRect()), gb = $('call-grid').getBoundingClientRect(); const fits = tb.every((x, i) => x.top >= gb.top - 1 && x.bottom <= gb.bottom + 1 && tb.every((y, j) => i >= j || x.right <= y.left + 1 || y.right <= x.left + 1 || x.bottom <= y.top + 1 || y.bottom <= x.top + 1));
+      const r = { tiles: tiles.length, fits, initial: bob.querySelector('.avatar').textContent,
         sliders: $('call-grid').querySelectorAll('input').length, meTappable: me.classList.contains('tappable') };
       bob.click(); r.open = $('person-dialog').open; r.name = $('person-name').textContent;
       const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'bob' && (m.el || m.gain));
@@ -205,7 +206,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await shot(A, 'web-3b-person-dialog.png');
     await A.run(`$('person-dialog').close()`);
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their volume, only for you',
-      grid.tiles === 2 && grid.cols === 2 && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob'
+      grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob'
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1, JSON.stringify(grid));
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
@@ -250,10 +251,10 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('the computer sees ann\'s camera in her tile', seenOnB?.frames > 0, JSON.stringify(seenOnB));
     const stage = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click(); const g = $('call-grid').getBoundingClientRect();
       return { videos: $('call-grid').querySelectorAll('.ptile.has-video').length, overflow: document.documentElement.scrollWidth,
-        cols: getComputedStyle($('call-grid')).gridTemplateColumns.split(' ').length, onScreen: g.bottom <= $('voice-bar').getBoundingClientRect().top + 1 }`);
+        fits: (() => { const tb = [...$('call-grid').children].map((e) => e.getBoundingClientRect()), gb = $('call-grid').getBoundingClientRect(); const fits = tb.every((x, i) => x.top >= gb.top - 1 && x.bottom <= gb.bottom + 1 && tb.every((y, j) => i >= j || x.right <= y.left + 1 || y.right <= x.left + 1 || x.bottom <= y.top + 1 || y.bottom <= x.top + 1)); return fits; })(), onScreen: g.bottom <= $('voice-bar').getBoundingClientRect().top + 1 }`);
     await sleep(1000);
     await shot(A, 'web-8-cameras-phone.png');
-    check('phone Voice tab: both cameras in the grid, two across, above the call controls', stage.videos === 2 && stage.overflow <= 390 && stage.cols === 2 && stage.onScreen, JSON.stringify(stage));
+    check('phone Voice tab: both cameras in the grid, fitted without overlap, above the call controls', stage.videos === 2 && stage.overflow <= 390 && stage.fits && stage.onScreen, JSON.stringify(stage));
     const flip = await A.run(`const before = rtc.camera.stream.getVideoTracks()[0]; const id = rtc.camera.stream.id;
       await flipCamera(voiceTiles.get(state.me).flip);
       const after = rtc.camera?.stream.getVideoTracks()[0];

@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#1e1f22">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="version" content="dev">
   <meta name="build" content="dev"> <!-- the web deploy stamps it and the file links below (?v=) -->
   <link rel="stylesheet" href="style.css">
 </head>
@@ -29,6 +30,8 @@
     <symbol id="i-phone-off" viewBox="0 0 24 24"><path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/></symbol>
     <symbol id="i-sliders-vertical" viewBox="0 0 24 24"><path d="M10 8h4"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M17 16h4"/><path d="M19 12V3"/><path d="M19 21v-5"/><path d="M3 14h4"/><path d="M5 10V3"/><path d="M5 21v-7"/></symbol>
     <symbol id="i-switch-camera" viewBox="0 0 24 24"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></symbol>
+    <symbol id="i-minimize-2" viewBox="0 0 24 24"><path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/></symbol>
+    <symbol id="i-maximize-2" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
   <main id="connect" class="connect">
@@ -84,8 +87,11 @@
     </nav>
 
     <section class="main">
-      <div id="call-grid" class="call-grid" hidden></div>
-      <div id="stage" class="stage" hidden></div>
+      <div id="call" class="call" hidden>
+        <div id="stage" class="stage" hidden></div>
+        <div id="call-grid" class="call-grid" hidden></div>
+        <button id="call-size" type="button" class="call-size icon-btn"></button>
+      </div>
       <header id="channel-title" class="channel-title"></header>
       <ol id="messages" class="messages" aria-live="polite"></ol>
       <form id="chat-form" class="chat-form">

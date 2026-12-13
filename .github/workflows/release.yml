@@ -140,10 +140,13 @@ jobs:
           npm test
           # stamp the web app with this build, so phones load matching files and notice new versions (checkBuild in app.js)
           B=$(git rev-parse --short HEAD)
+          V=$(node -p "require('../package.json').version")
           sed -i -e "s/<meta name=\"build\" content=\"dev\">/<meta name=\"build\" content=\"$B\">/" \
+            -e "s/<meta name=\"version\" content=\"dev\">/<meta name=\"version\" content=\"$V\">/" \
             -e "s/href=\"style.css\"/href=\"style.css?v=$B\"/" -e "s/src=\"\(sdp\|rtc\|app\)\.js\"/src=\"\1.js?v=$B\"/" ../renderer/index.html
           grep -q "content=\"$B\"" ../renderer/index.html
           grep -q "app.js?v=$B" ../renderer/index.html
+          grep -q "content=\"$V\"" ../renderer/index.html
           npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

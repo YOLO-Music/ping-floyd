@@ -59,6 +59,8 @@ function renderUpdate(u) {
   });
 }
 window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
+// The web app shows the release it was deployed with (stamped by the deploy, like <meta name="build">)
+if (!desktop) renderUpdate({ current: document.querySelector('meta[name="version"]')?.content ?? 'dev' });
 
 // The web app stays on the deployed version: phones keep tabs for days and can restore one with old files. The deploy
 // stamps <meta name="build"> (and ?v= on the script and style links, so a page always gets its own files). When the tab
@@ -455,11 +457,38 @@ function renderVoice() {
     tiles.push(t.tile);
   }
   if (!sameChildren($('voice-members'), rows)) $('voice-members').replaceChildren(...rows);
-  if (!sameChildren($('call-grid'), tiles)) $('call-grid').replaceChildren(...tiles);
-  $('call-grid').hidden = !tiles.length || !(phoneLayout.matches || (state.inVoice && cams.size));
-  $('call-grid').dataset.count = Math.min(tiles.length, 9);
+  $('call-grid').hidden = !tiles.length || !(phoneLayout.matches || state.inVoice);
+  if (!sameChildren($('call-grid'), tiles)) { $('call-grid').replaceChildren(...tiles); fitGrid(); }
+  showCall();
   if ($('person-dialog').open) showPerson();
 }
+
+// The call area holds the screen shares and the grid; with a share up, the grid is a strip under it (style.css).
+function showCall() {
+  const sharing = !$('stage').hidden;
+  $('call').hidden = !sharing && $('call-grid').hidden;
+  $('call').classList.toggle('sharing', sharing);
+}
+// Like Discord: the column count that gives the biggest tiles with all of them in view (they scroll only past ~120 px).
+function fitGrid() {
+  const g = $('call-grid'), n = g.children.length, gap = 8;
+  const ar = parseFloat(getComputedStyle(g).getPropertyValue('--ar')) || 16 / 9;
+  let best = 0, cols = 1;
+  for (let c = 1; c <= n; c++) {
+    const rows = Math.ceil(n / c);
+    const w = Math.min((g.clientWidth - gap * (c - 1)) / c, ((g.clientHeight - gap * (rows - 1)) / rows) * ar);
+    if (w > best) { best = w; cols = c; }
+  }
+  g.style.setProperty('--cols', cols);
+  g.style.setProperty('--tile-w', `${Math.floor(Math.max(best, 120))}px`);
+}
+new ResizeObserver(fitGrid).observe($('call-grid'));
+const callSizeIcon = () => setIcon($('call-size'), ...($('call').classList.contains('small') ? ['maximize-2', 'Bigger call view'] : ['minimize-2', 'Smaller call view']));
+$('call').classList.toggle('small', localStorage.callSize === 'small');
+callSizeIcon();
+$('call-size').onclick = () => { localStorage.callSize = $('call').classList.toggle('small') ? 'small' : 'big'; callSizeIcon(); };
+// iPhone Safari can put only a video itself in full screen (webkitEnterFullscreen), not an element
+const fullScreen = (v) => (v.requestFullscreen ? v.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen?.());
 
 // One person's volume and mute, only for you (tap their tile or name).
 let personId = null;
@@ -490,7 +519,7 @@ $('person-mute').onclick = () => { if (personName()) setPerson(personName(), { m
 $('person-full').onclick = () => {
   const v = voiceTiles.get(personId)?.video;
   $('person-dialog').close();
-  if (v?.requestFullscreen) v.requestFullscreen(); else v?.webkitEnterFullscreen?.(); // iPhone: only the video's own
+  if (v) fullScreen(v);
 };
 
 // ---------- voice ----------
@@ -842,12 +871,13 @@ function addTile(key, stream, label, peerId, { local = false, camera = false } =
   if (!local) routeOutput(video);
   if (local) video.dataset.local = '1';
   video.title = 'Click for full screen';
-  video.onclick = () => video.requestFullscreen();
+  video.onclick = () => fullScreen(video);
   const cap = document.createElement('figcaption');
   cap.textContent = label;
   tile.append(video, cap);
   $('stage').append(tile);
   $('stage').hidden = false;
+  showCall();
   state.media.set(key, { el: video, tile, peerId });
   return tile;
 }
@@ -863,6 +893,7 @@ function removeMedia(key) {
   (m.tile ?? m.el).remove();
   state.media.delete(key);
   $('stage').hidden = !$('stage').children.length;
+  showCall();
 }
 
 // ---------- screen share ----------
@@ -945,6 +976,7 @@ function cameraError(e) {
     : 'Camera access was blocked. Allow the camera for this site in your browser\'s settings.';
   if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'No camera found.';
   if (e.name === 'NotReadableError') return 'The camera is busy in another app, or turned off.';
+  if (e.name === 'AbortError') return 'The camera didn\'t start in time. Close other apps that use it, then pick it again.';
   return `Could not open the camera: ${e.message}`;
 }
 function cameraChoice() {
@@ -964,8 +996,15 @@ async function fillCameras() {
   $('camera-device').replaceChildren(...cams.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId, false, d.deviceId === current)));
 }
 
-async function showPreview() {
+// One open at a time: opening a webcam again before the last open finished timed out ("Timeout starting video source",
+// Logitech BRIO on Windows); queued opens that a newer choice replaced are skipped.
+let cameraQueue = Promise.resolve();
+function showPreview() {
   const turn = ++previewTurn;
+  return (cameraQueue = cameraQueue.then(() => openPreview(turn)));
+}
+async function openPreview(turn) {
+  if (turn !== previewTurn || !$('camera-dialog').open) return;
   stopPreview(); // phones can't open a second camera while one is open
   $('camera-start').disabled = true;
   $('camera-error').textContent = '';
