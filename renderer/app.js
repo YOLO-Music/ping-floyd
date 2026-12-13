@@ -310,25 +310,33 @@ function viewImage(pic) {
 $('viewer').onclick = (e) => { if (e.target !== $('viewer-link')) $('viewer').close(); };
 $('viewer').onclose = () => { $('viewer-img').removeAttribute('src'); };
 
-const gifCache = new Map(); // search -> results, for this session
+const gifCache = new Map(); // search + page -> { results, next }, for this session
 let gifQuery = '';
 let gifTimer = 0;
-function searchGifs(q) {
+// pos: where the next page starts (More GIFs), '' for the first
+function searchGifs(q, pos = '') {
   gifQuery = q;
   $('gif-error').textContent = '';
-  if (gifCache.has(q)) return showGifs(gifCache.get(q));
-  $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'Searching…' }));
-  send({ t: 'gifs', q });
+  const hit = gifCache.get(`${q}\n${pos}`);
+  if (hit) return showGifs(hit, !!pos);
+  if (!pos) $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'Searching…' }));
+  send({ t: 'gifs', q, pos });
 }
 function gotGifs(msg) {
-  if (msg.results) gifCache.set(msg.q, msg.results);
+  const page = { results: msg.results, next: msg.next };
+  if (msg.results) gifCache.set(`${msg.q}\n${msg.pos ?? ''}`, page);
   if (msg.q !== gifQuery || !$('gif-dialog').open) return;
-  if (msg.error) { $('gif-results').replaceChildren(); $('gif-error').textContent = msg.error; return; }
-  showGifs(msg.results);
+  if (msg.error) {
+    if (msg.pos) $('gif-results').querySelector('.gif-more')?.remove(); else $('gif-results').replaceChildren(); // keep what's shown
+    $('gif-error').textContent = msg.error;
+    return;
+  }
+  showGifs(page, !!msg.pos);
 }
-function showGifs(results) {
-  if (!results.length) return $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'No GIFs found.' }));
-  $('gif-results').replaceChildren(...results.map((r) => {
+function showGifs({ results, next }, more) {
+  if (!results.length && !more) return $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'No GIFs found.' }));
+  $('gif-results').querySelector('.gif-more')?.remove();
+  const picks = results.map((r) => {
     const b = el('button', { type: 'button', className: 'gif-pick', title: r.title || 'GIF' });
     b.setAttribute('aria-label', r.title || 'GIF');
     b.append(el('img', { src: r.preview, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer' }));
@@ -343,7 +351,13 @@ function showGifs(results) {
       $('gif-dialog').close();
     };
     return b;
-  }));
+  });
+  if (more) $('gif-results').append(...picks); else { $('gif-results').replaceChildren(...picks); $('gif-results').scrollTop = 0; }
+  if (!next) return;
+  // a button, not endless scrolling: each page is a KLIPY search, and those are rationed
+  const b = el('button', { type: 'button', className: 'secondary gif-more', textContent: 'More GIFs' });
+  b.onclick = () => { b.disabled = true; b.textContent = 'Loading…'; searchGifs(gifQuery, next); };
+  $('gif-results').append(b);
 }
 $('gif-btn').onclick = () => {
   $('gif-search').value = '';

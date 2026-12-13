@@ -191,7 +191,7 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
   const calls = [];
   const fake = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
-    calls.push(`${u.pathname} ${u.searchParams.get('q') ?? ''} key=${u.searchParams.get('key')}`);
+    calls.push(`${u.pathname} ${u.searchParams.get('q') ?? ''} key=${u.searchParams.get('key')}${u.searchParams.has('pos') ? ` pos=${u.searchParams.get('pos')}` : ''}`);
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ results: [
       { id: '1', content_description: 'a cat', media_formats: {
@@ -219,11 +219,14 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
     const trending = await next('gifs');
     assert.deepEqual(trending.results, [{ title: 'a cat', preview: 'https://static.klipy.com/ii/abc/tiny.gif',
       url: 'https://static.klipy.com/ii/abc/medium.gif', w: 320, h: 240 }]);
+    assert.equal(trending.next, '1'); // where More GIFs continues
     ws.send(JSON.stringify({ t: 'gifs', q: '  Cat ' }));
     assert.equal((await next('gifs')).q, 'cat');
     ws.send(JSON.stringify({ t: 'gifs', q: 'cat' })); // cached: no new call
     await next('gifs');
-    assert.deepEqual(calls, ['/v2/featured  key=k123', '/v2/search cat key=k123']);
+    ws.send(JSON.stringify({ t: 'gifs', q: 'cat', pos: '1' })); // More GIFs: the next page, its own cache entry
+    assert.equal((await next('gifs')).pos, '1');
+    assert.deepEqual(calls, ['/v2/featured  key=k123', '/v2/search cat key=k123', '/v2/search cat key=k123 pos=1']);
     for (let i = 0; i < 12; i++) ws.send(JSON.stringify({ t: 'gifs', q: `q${i}` }));
     const answers = [];
     for (let i = 0; i < 12; i++) answers.push(await next('gifs'));
