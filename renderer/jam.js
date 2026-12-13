@@ -437,7 +437,7 @@ function paintHead() {
   const pos = Math.max(0, nowPos());
   $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
   $('jam-time').textContent = clock(pos / RATE);
-  $('jam-bar').textContent = `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+  $('jam-bar').textContent = engPlaying() && jam.eng.counting ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
 }
 function paintTransport() {
   const on = playing() || !!jam.rec;
@@ -467,7 +467,7 @@ function paintHow() {
 const eng = (fn) => (jam.queue = jam.queue.catch(() => {}).then(fn)); // one command chain at a time
 function engState(r) {
   if (!r || typeof r !== 'object') return;
-  jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, loop: r.loop ?? null, at: performance.now() };
+  jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
   paintTransport();
 }
 function engError(e) { jamStatus(`Guitar engine: ${e.message}`); paintTransport(); }
@@ -631,6 +631,9 @@ async function record() {
   try {
     await eng(async () => {
       await engineSync();
+      // takes start on a bar line (the metronome's grid starts at 0): the loop's start, else the playhead's bar (with Snap)
+      const from = jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos();
+      if (!engPlaying()) engState(await ncall('jam.seek', { pos: Math.round(from) }));
       jam.rec.take = (await ncall('jam.arm', {})).take;
       engState(await ncall('jam.record', { on: true }));
     });
@@ -656,16 +659,17 @@ async function gotTake(ev) {
   unlock();
   paintTransport();
   if (!ev.take) return;
-  // a loop take: a pass per lane (one file), the last one playing
+  // a loop take: a pass per lane (one file); the last full pass plays (pf-host's top-level clip)
   const lanes = Array.isArray(ev.passes) && ev.passes.length > 1 ? ev.passes.map((p) => ({ start: p.start, in: p.in, length: p.length })) : undefined;
-  const place = lanes ? lanes.at(-1) : { start: ev.start, in: ev.offset ?? 0, length: ev.length };
+  const place = { start: ev.start, in: ev.offset ?? 0, length: ev.length }; // length 0: stopped during the count-in
+  const lane = lanes && Math.max(0, lanes.findIndex((l) => l.start === place.start && l.in === place.in));
   if (!(place.length >= RATE / 10)) { jamFile('drop', { take: ev.take }).catch(() => {}); return jamStatus('Stopped before the take began.'); }
   try {
     jamStatus('Uploading your take…');
     const bytes = await jamFile('take', { take: ev.take });
-    const blob = await upload(rec.song, { track: rec.track, ext: 'flac', size: bytes.byteLength, ...place, ...(lanes && { lanes }) }, bytes);
+    const blob = await upload(rec.song, { track: rec.track, ext: 'flac', size: bytes.byteLength, ...place, ...(lanes && { lanes, lane }) }, bytes);
     await jamFile('keep', { take: ev.take, blob });
-    jamStatus(ev.dropped > 0 ? 'Saved, but your disk fell behind: the take has gaps.' : '');
+    jamStatus(ev.dropped > 0 ? 'Saved, but your disk fell behind: the take has gaps, and what came after a gap is out of time.' : '');
   } catch (e) {
     jamStatus(`Your take wasn't saved: ${e.message}`); // shortcut: the file stays in userData/takes; offer a retry if this bites
   }

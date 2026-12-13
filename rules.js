@@ -323,7 +323,8 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
       if (!place || lanes?.some((l) => !l)) return { error: 'That take has no place on the timeline.' };
       const full = jamRoom(songs, msg.size, me, caps);
       if (full) return { error: full };
-      return { upload: { song: song.id, track: track?.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, ...place, ...(lanes?.length && { lanes }) } };
+      const lane = lanes && (jamInt(msg.lane, 0, lanes.length - 1) ?? lanes.length - 1); // the pass that plays: the last full one
+      return { upload: { song: song.id, track: track?.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, ...place, ...(lanes?.length && { lanes, lane }) } };
     }
   }
   return { error: 'Unknown jam change.' };
@@ -339,8 +340,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   let track = song.tracks.find((t) => t.id === up.track), next = song.next;
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
-  const { start, in: at, length, lanes, ext, size } = up;
-  const lane = lanes && lanes.length - 1; // a loop take plays its last pass
+  const { start, in: at, length, lanes, lane, ext, size } = up;
   const clip = { id: next++, blob, ext, by: me.name, size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }) };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];

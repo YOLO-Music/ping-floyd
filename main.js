@@ -558,7 +558,7 @@ async function jamRun(cmd, a) {
   }
   if (cmd === 'record') return nativeCmd('jam.record', { on: jamBool(a.on) });
   if (cmd === 'tempo') { // the metronome: on the monitor only, never in the call or the take
-    return nativeCmd('jam.tempo', { bpm: jamNum(a.bpm, 30, 300, 120), beats: jamInt(a.beats, 1, 12, 4), click: jamBool(a.click), level: jamNum(a.level, 0, 1, 0.5), countIn: jamInt(a.countIn, 0, 4, 0) });
+    return nativeCmd('jam.tempo', { bpm: jamNum(a.bpm, 20, 300, 120), beats: jamInt(a.beats, 1, 12, 4), click: jamBool(a.click), level: jamNum(a.level, 0, 1, 0.5), countIn: jamInt(a.countIn, 0, 2, 0) });
   }
   if (cmd === 'mix') {
     const m = { track: jamInt(a.track, 0, 15, -1) };
