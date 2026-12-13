@@ -1,6 +1,6 @@
 {
   "name": "ping-floyd",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "main": "main.js",
