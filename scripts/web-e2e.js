@@ -103,6 +103,22 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
 
+    // Room settings on the phone: ann made the room, so she's its admin; the gear is on the People tab (no header on Chat)
+    const setA = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const r = {};
+      const tab = (t) => document.querySelector('.tabs [data-tab="' + t + '"]').click();
+      r.chatTab = !$('settings-btn').checkVisibility(); tab('people'); r.peopleTab = $('settings-btn').checkVisibility();
+      $('settings-btn').click(); const box = $('settings-dialog').getBoundingClientRect(); r.fits = box.left >= 0 && box.right <= 390;
+      $('set-password').value = 'pw2'; $('set-password2').value = 'pw3'; $('set-password-form').requestSubmit(); r.mismatch = $('settings-status').textContent;
+      $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await wait(700);
+      r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
+      $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit(); await wait(700);
+      r.back = savedRoom('webtest')?.password; $('set-unban').click(); await wait(500); r.unban = $('settings-status').textContent;
+      r.voice = $('set-voice-section').hidden === !Array.isArray(state.voiceChannels);
+      $('settings-dialog').close(); tab('chat'); return r`);
+    check('phone room settings: gear on the People tab, fits, password changed (confirm field) and saved, unban, replies shown',
+      setA.chatTab && setA.peopleTab && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
+    check('a member who is not admin sees no gear and no claim (the room has an admin)', await B.run(`return $('settings-btn').hidden && $('claim-btn').hidden`));
+
     // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
     const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
     await B.run(`const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
