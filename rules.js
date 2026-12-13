@@ -55,7 +55,7 @@ module.exports = { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, 
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
-const SOUND_URL = /^https:\/\/www\.myinstants\.com\/media\/sounds\/[\w.%-]+\.mp3$/;
+const SOUND_URL = /^https:\/\/www\.myinstants\.com\/media\/sounds\/[\w.%-]{1,200}\.mp3$/; // capped: the board goes out in every welcome
 const BOARD_MAX = 48;
 const SOUND_RESULTS = 36; // one MyInstants page
 // { name, url } with a MyInstants sound URL and a 1–40 character name, or null
@@ -85,7 +85,7 @@ function parseSounds(html) {
   for (const chunk of String(html).split('class="instant"').slice(1)) {
     const path = /play\('([^']*)'/.exec(chunk)?.[1] ?? '';
     const title = /class="instant-link[^"]*"[^>]*>([^<]*)</.exec(chunk)?.[1] ?? '';
-    const name = title.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, entity).replace(/\s+/g, ' ').trim().slice(0, 60);
+    const name = title.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, entity).replace(/\s+/g, ' ').trim().slice(0, 40); // as soundOf keeps it
     const url = MYINSTANTS + path;
     if (name && SOUND_URL.test(url) && !results.some((r) => r.url === url)) results.push({ name, url });
     if (results.length >= SOUND_RESULTS) break;
@@ -94,7 +94,7 @@ function parseSounds(html) {
 }
 // Search (q '' = the US top list). base: tests point it at a fake.
 async function searchSounds(q, base = MYINSTANTS) {
-  const url = q ? `${base}/en/search/?name=${encodeURIComponent(q)}` : `${base}/en/index/us/`;
+  const url = q ? `${base}/en/search/?name=${encodeURIComponent(q.toWellFormed())}` : `${base}/en/index/us/`;
   let res;
   try {
     // MyInstants answers browsers only

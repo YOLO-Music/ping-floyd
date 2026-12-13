@@ -1234,7 +1234,7 @@ function stopSound(audio) {
 }
 const stopSounds = () => playing.forEach(stopSound);
 function gotSound(msg) {
-  if (!state.inVoice || state.deafened) return;
+  if (!state.inVoice || state.deafened || person(nameOf(msg.from)).muted) return; // Mute for me covers their sounds too
   notice(`🔊 ${nameOf(msg.from)} played ${msg.name}`);
   playSound(msg.url, msg.name);
 }

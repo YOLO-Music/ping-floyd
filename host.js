@@ -3,7 +3,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange } = require('./rules');
+const { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds, soundOf } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -13,7 +13,6 @@ const requirePassword = (p) => {
   return String(p);
 };
 
-const { boardChange, searchSounds, soundOf } = require('./rules'); // the soundboard
 const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
 
 // host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
@@ -55,6 +54,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
+  const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
 
   // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
   function admin(me, msg) {
@@ -151,11 +151,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         board = change.board;
         save();
         broadcast({ t: 'board', sounds: board });
-      } else if (msg.t === 'sound') { // to the sender's voice channel, one per 2 s per member
+      } else if (msg.t === 'sound') { // to the sender's voice channel, one per 2 s per address
         const sound = me.voice && board.find((s) => s.url === msg.url);
         if (!sound) return;
-        if (Date.now() - (me.soundAt ?? 0) < 2000) return notice(ws, 'Wait a moment between sounds.');
-        me.soundAt = Date.now();
+        if (Date.now() - (soundAt.get(ip) ?? 0) < 2000) return notice(ws, 'Wait a moment between sounds.');
+        soundAt.set(ip, Date.now());
         members.forEach((m) => m.voice === me.voice && send(m.ws, { t: 'sound', from: id, ...sound }));
       }
     });
