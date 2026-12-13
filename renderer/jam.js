@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, JamAudio */
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, JamAudio */
 // ---------- jam room: songs friends build on their own time (rules.js jamChange). Anyone makes a song, uploads a backing
 // track and records takes over it; everyone in the room sees the song change live and plays the mix. The desktop app
 // records, uploads and edits; the web app (phones) only listens. Audio goes over HTTP (an upload ticket from the
@@ -17,7 +17,6 @@ const jam = {
   click: localStorage.jamClick === 'on', snap: true, solo: new Set(),
   rec: null, take: null, calibrating: false, reqs: new Map(), nextReq: 1, encoded: null, rows: new Map(),
 };
-const myName = () => state.members.find((m) => m.id === state.me)?.name ?? '';
 const beatLen = () => 60 / (jam.song?.bpm ?? 120);
 const barLen = () => 4 * beatLen(); // 4/4
 const parts = () => (jam.song ? [jam.song.backing, ...jam.song.tracks].filter(Boolean) : []);
@@ -28,14 +27,14 @@ const jamStatus = (text) => { $('jam-status').textContent = text; };
 const chansOf = (buf) => Array.from({ length: buf.numberOfChannels }, (_, k) => buf.getChannelData(k));
 
 // ---------- the list (sidebar; phones: a row on the Chat tab), with a dot on songs changed since you last opened them
-const seenKey = () => `jamSeen:${roomId(state.address)}`;
-function seenAll() { try { return JSON.parse(localStorage[seenKey()] ?? '{}'); } catch { return {}; } }
+const jamSeenKey = () => `jamSeen:${roomId(state.address)}`;
+function seenAll() { try { return JSON.parse(localStorage[jamSeenKey()] ?? '{}'); } catch { return {}; } }
 function markSeen(song) {
   const all = seenAll();
   if ((all[song.id] ?? 0) >= song.changed) return;
   for (const id of Object.keys(all)) if (!jam.list.some((s) => s.id === id)) delete all[id];
   all[song.id] = song.changed;
-  localStorage[seenKey()] = JSON.stringify(all);
+  localStorage[jamSeenKey()] = JSON.stringify(all);
   renderJams();
 }
 function gotJams(list, key) {
@@ -62,7 +61,8 @@ function openSong(id, song = null) {
   if (jam.openId !== id) { resetGains(); jam.solo.clear(); jam.pos = 0; jam.rows.clear(); $('jam-rows').replaceChildren(); }
   jam.openId = id;
   jam.song = song;
-  if (!$('jam-dialog').open) $('jam-dialog').showModal();
+  openDrawer(false); // phones: the list was in the drawer
+  if (!$('jam-dialog').open) { $('jam-dialog').showModal(); $('jam-play').focus(); } // not the name: it would stop updating
   $('jam-warn').hidden = !(desktop && state.inVoice);
   jamStatus('');
   if (song) { markSeen(song); renderSong(); } else {
@@ -80,6 +80,7 @@ function closeSong() {
 $('jam-close').onclick = closeSong;
 $('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); closeSong(); }); // Escape
 $('jam-dialog').addEventListener('close', () => {
+  if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile
   stopPlayback();
   if (jam.rec) stopRecording(true);
   jam.take = null;
@@ -492,7 +493,7 @@ async function keepTake() {
     jam.encoded = kind;
     if (bytes.length > JAM_FILE_MAX) throw new Error('That take is over 20 MB. Record a shorter one.');
     jamStatus('Uploading…');
-    const blob = await upload('take', bytes, { label: `Take ${jam.song.next}`, offset: take.offset, dur: take.buffer.duration });
+    const blob = await upload('take', bytes, { label: `Take ${jam.song.tracks.length + 1}`, offset: take.offset, dur: take.buffer.duration });
     jam.buffers.set(blob, Promise.resolve(take.buffer));
     jam.peaks.set(blob, take.peaks);
     cacheBytes(blob, bytes);
@@ -600,3 +601,4 @@ $('jam-calibrate').onclick = async () => {
     paintLatency();
   }
 };
+if (state.jamStart) gotJams(...state.jamStart); // the welcome came while this file was loading

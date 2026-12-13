@@ -159,8 +159,8 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
       $('menu-btn').click(); await wait(400); [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click(); await wait(400);
       Object.assign(r, { closed: !isOpen() && !on($('drawer')), tab: document.body.dataset.tab, title: $('channel-title').textContent, box: on($('chat-form')) });
       $('menu-btn').click(); await wait(400); $('channels').querySelector('.channel').click(); await wait(400); r.back = $('channel-title').textContent; return r`);
-    check('phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list like a computer\'s, inside the screen, tap targets ≥ 40 px',
-      drawer.closed && drawer.menu && drawer.open === 'all on screen' && drawer.heads === 'Text channels,Voice channels' && drawer.taps && drawer.rail === 72 && drawer.right <= 390 - 48
+    check('phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (with Jams) like a computer\'s, inside the screen, tap targets ≥ 40 px',
+      drawer.closed && drawer.menu && drawer.open === 'all on screen' && drawer.heads === 'Text channels,Voice channels,Jams' && drawer.taps && drawer.rail === 72 && drawer.right <= 390 - 48
         && drawer.expanded === 'true' && drawer.room === 'webtest' && drawer.label === 'W', JSON.stringify(drawer));
     check('phone: the scrim closes the drawer; picking a channel there closes it and shows that channel on the Chat tab',
       picked.scrim && picked.closed && picked.tab === 'chat' && picked.title === '# random' && picked.box && picked.back === '# general', JSON.stringify(picked));
@@ -406,6 +406,34 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await B.run(`$('sound-dialog').close()`);
     check('soundboard: anyone can remove a sound with Edit (bob removes ann\'s)', edit.tab === 'true' && edit.shown && edit.label === 'Done' && after.board === 0 && after.buttons === 0 && after.add === '+ Add', JSON.stringify({ edit, after }));
     check('soundboard: MyInstants was asked once per search', instantsCalls.join() === '/en/index/us/,/en/search/?name=bruh', instantsCalls.join());
+    // jam room (experimental), web side: listening only. A song with a backing track is made through the protocol (the
+    // web app has no record/upload controls; the desktop e2e records); the phone opens it, sees the waveform and plays it.
+    const jamMade = await B.run(`send({ t: 'jam', do: 'new', name: 'Web jam', bpm: 100 });
+      for (let i = 0; i < 40 && !jam.song; i++) await new Promise((r) => setTimeout(r, 100));
+      const rate = 48000, tone = new Float32Array(rate * 2).map((_, i) => Math.sin(i / 20) * 0.5);
+      const blob = await upload('backing', JamAudio.wav([tone], rate), { label: 'Drone', dur: 2 });
+      for (let i = 0; i < 40 && !jam.song.backing; i++) await new Promise((r) => setTimeout(r, 100));
+      return { open: $('jam-dialog').open, blob: jam.song.backing?.blob === blob, rec: getComputedStyle($('jam-rec')).display, note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+    await shot(B, 'web-10-jam-computer.png');
+    check('jam (web): a browser on a computer has no Record or upload controls, only "Record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.note !== 'none', JSON.stringify(jamMade));
+    const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
+      b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
+      Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly,
+        dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('Record in the desktop app'),
+        controls: [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility()).map((e) => e.getAttribute('aria-label') ?? e.textContent).join() });
+      const head = document.querySelector('#jam-rows .jam-head-cell').getBoundingClientRect(), play = $('jam-play').getBoundingClientRect();
+      r.fits = document.documentElement.scrollWidth <= 390 && head.right <= 391 && play.bottom < innerHeight && $('jam-dialog').getBoundingClientRect().width <= 390;
+      $('jam-play').click(); await new Promise((res) => setTimeout(res, 800));
+      r.playing = !!jam.playing && jam.playing.sources.length >= 1 && jam.ctx.state === 'running' && nowPos() > 0.3; r.label = $('jam-play').getAttribute('aria-label');
+      return r`);
+    await shot(A, 'web-10-jam-phone.png');
+    const paused = await A.run(`$('jam-play').click(); const r = { stopped: !jam.playing, at: jam.pos }; $('jam-close').click(); r.closed = !$('jam-dialog').open; return r`);
+    check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only, fitting 390 px, with its waveform; Play plays the mix, Pause stops',
+      jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
+        && !/Record|Delete|Calibrate|Volume|Mute/.test(jamA.controls) && jamA.fits && jamA.playing && jamA.label === 'Pause' && paused.stopped && paused.at > 0.3 && paused.closed, JSON.stringify({ jamA, paused }));
+    await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
+    check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
+      && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab

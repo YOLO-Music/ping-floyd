@@ -42,13 +42,21 @@ async function page(port, tries = 60) {
         let n = 0;
         const pending = new Map();
         ws.on('message', (raw) => { const m = JSON.parse(raw); pending.get(m.id)?.(m); });
-        return async (expr) => {
+        const run = async (expr) => {
           const id = ++n;
           ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true } }));
           const m = await new Promise((r) => pending.set(id, r));
           if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description);
           return m.result?.result?.value;
         };
+        run.shot = async (file) => { // SHOTS=<folder> saves screenshots
+          if (!process.env.SHOTS) return;
+          const id = ++n;
+          ws.send(JSON.stringify({ id, method: 'Page.captureScreenshot', params: { format: 'png' } }));
+          const m = await new Promise((r) => pending.set(id, r));
+          fs.writeFileSync(path.join(process.env.SHOTS, file), Buffer.from(m.result.data, 'base64'));
+        };
+        return run;
       }
     } catch {} // not up yet
     await sleep(500);
@@ -62,6 +70,7 @@ const TONE = `const c = new AudioContext(); const o = c.createOscillator(); cons
 const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => {
   if (r.type === 'inbound-rtp' && r.kind === '${kind}') out.push({ mid: r.mid, bytes: r.bytesReceived, energy: r.totalAudioEnergy, w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond });
 }); return out;`;
+const shot = (run, file) => run.shot(file);
 const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
 
 module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
@@ -313,6 +322,49 @@ if (require.main !== module) return;
     await A(`admin('deletevoice', { name: 'jam' })`);
     await sleep(800);
     check('deleting a voice channel takes its people out of voice', !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)));
+    // jam room (experimental): alice makes a song and uploads a backing track, bob records a take over it with the fake mic,
+    // keeps it (Opus), alice hears both and moves it a beat, bob deletes it; the audio sits in the host's jam folder
+    const WAITJ = `const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
+    const jamDir = path.join(procs[0].dir, 'jam');
+    const made = await A(`${WAITJ} $('add-jam').click(); await until(() => jam.song);
+      $('jam-name').value = 'E2E song'; $('jam-name').dispatchEvent(new Event('change')); $('jam-bpm').value = 100; $('jam-bpm').dispatchEvent(new Event('change'));
+      const tone = new Float32Array(48000 * 8).map((_, i) => Math.sin(i / 15) * 0.3), dt = new DataTransfer();
+      dt.items.add(new File([JamAudio.wav([tone, tone], 48000)], 'Backing.wav')); $('jam-backing-file').files = dt.files; $('jam-backing-file').dispatchEvent(new Event('change'));
+      await until(() => jam.song.backing && jam.song.bpm === 100 && jam.song.name === 'E2E song');
+      return { open: $('jam-dialog').open, backing: jam.song.backing?.label, dur: jam.song.backing?.dur, status: $('jam-status').textContent }`);
+    check('jam: + makes a song and opens it; rename, BPM 100 and a backing track (a wav file) upload through the host', made.open && made.backing === 'Backing' && Math.abs(made.dur - 8) < 0.01, JSON.stringify(made));
+    const rec = await B(`${WAITJ} await until(() => jam.list.some((s) => s.name === 'E2E song' && s.trackCount === 1)); const b = document.querySelector('#jams .jam-song');
+      const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.backing && jam.peaks.size);
+      r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length;
+      $('jam-rec').click(); await wait(1000); r.counting = $('jam-bar').textContent; await wait(3500);
+      r.recording = !!jam.rec && jam.playing?.sources.length >= 2; r.label = $('jam-rec').textContent; $('jam-rec').click();
+      await until(() => jam.take); r.take = jam.take && { dur: jam.take.buffer.duration, offset: jam.take.offset, latency: jam.take.latency };
+      r.takeRow = !!document.querySelector('#jam-rows .jam-take'); document.querySelector('.jam-keep').click();
+      await until(() => jam.song.tracks.length === 1 && !jam.take, 15000); r.encoded = jam.encoded; r.track = jam.song.tracks[0]; r.status = $('jam-status').textContent; return r`);
+    check('jam: bob sees the song with a dot (gone once open); Record counts in a bar, then plays the backing while recording; Stop gives a take to Keep (Opus)',
+      rec.dot && !rec.dotAfter && rec.rows === 1 && rec.counting === 'count-in' && rec.recording && rec.label === 'Stop' && rec.take?.dur > 1 && rec.takeRow
+        && rec.encoded === 'opus' && rec.track?.by === 'bob' && Math.abs(rec.track.dur - rec.take.dur) < 0.01, JSON.stringify(rec));
+    const jamHeard = await A(`${WAITJ} await until(() => jam.song.tracks.length === 1 && jam.peaks.has(jam.song.tracks[0].blob)); const t = jam.song.tracks[0];
+      const buf = await bufferOf(t.blob); const r = { rows: document.querySelectorAll('#jam-rows .jam-row').length, dur: buf.duration, peaks: jam.peaks.get(t.blob).some((v) => v > 0) };
+      $('jam-play').click(); await wait(600); r.sources = jam.playing?.sources.length; $('jam-play').click();
+      const clip = document.querySelector('#jam-rows .jam-row:last-child .jam-clip'), x = clip.getBoundingClientRect().left + 5, y = clip.getBoundingClientRect().top + 5, step = beatLen() * jam.pps;
+      r.offset = t.offset; const ev = (type, dx) => clip.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, clientX: x + dx, clientY: y }));
+      ev('pointerdown', 0); ev('pointermove', step * 0.4); ev('pointermove', step * 1.1); ev('pointerup', step * 1.1); return r`);
+    const moved = await B(`${WAITJ} const o = ${rec.track?.offset ?? 0}; await until(() => Math.abs(jam.song.tracks[0].offset - o - 0.6) < 0.002); return jam.song.tracks[0].offset - o`);
+    check("jam: alice gets bob's take (decoded, waveform), plays both, and drags it one beat later (snapped): bob sees +0.6 s",
+      jamHeard.rows === 2 && Math.abs(jamHeard.dur - rec.take?.dur) < 0.05 && jamHeard.peaks && jamHeard.sources >= 2 && Math.abs(moved - 0.6) < 0.002, JSON.stringify({ jamHeard, moved }));
+    await shot(A, 'e2e-jam-alice.png');
+    const files = fs.readdirSync(jamDir).length;
+    const cached = await B(`${WAITJ} const f = jam.fetches; $('jam-close').click(); jam.buffers.clear(); jam.peaks.clear(); document.querySelector('#jams .jam-song').click();
+      await until(() => jam.song && jam.peaks.size === 2); const r = { again: jam.fetches - f };
+      $('jam-calibrate').click(); await until(() => !jam.calibrating, 10000); r.calibrate = $('jam-status').textContent;
+      document.querySelector('#jam-rows .jam-row:last-child .jam-del').click(); $('confirm-yes').click(); await until(() => !jam.song.tracks.length); r.left = jam.song.tracks.length; return r`);
+    await sleep(500);
+    check('jam: a reopened song comes from the local cache (no downloads); Calibrate reports; bob deletes his take and the host deletes its file',
+      cached.again === 0 && /Calibrated|Couldn't hear/.test(cached.calibrate) && cached.left === 0 && files === 2 && fs.readdirSync(jamDir).length === 1, JSON.stringify({ cached, files, after: fs.readdirSync(jamDir).length }));
+    check('jam: nothing about it went to chat', !(await A(`return [...document.querySelectorAll('#messages li')].some((li) => /E2E song|take/i.test(li.textContent))`)));
+    await A(`$('jam-close').click()`);
+    await B(`$('jam-close').click()`);
   } catch (e) {
     check('run', false, e.message);
   } finally {
