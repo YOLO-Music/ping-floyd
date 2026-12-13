@@ -18,6 +18,19 @@ const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX
 const AVATAR_MAX = 40000;
 const avatarOf = (pic) => (pic === null ? null : typeof pic === 'string' && pic.length <= AVATAR_MAX && JPEG.test(pic) ? pic : undefined);
 
+// A little profile ({ t: 'profile', profile }): name color and font (keys of the app's NAME_COLORS/NAME_FONTS), about me.
+// Unknown or invalid fields are dropped; undefined when it isn't an object (ignored).
+const NAME_COLORS = ['red', 'orange', 'gold', 'lime', 'green', 'teal', 'sky', 'blue', 'violet', 'purple', 'pink', 'silver'];
+const NAME_FONTS = ['serif', 'mono', 'rounded', 'hand', 'narrow'];
+const ABOUT_MAX = 190;
+// control characters become spaces (no newlines, no right-to-left overrides); capped by characters, not UTF-16 units
+const plain = (s, max) => (typeof s === 'string' ? [...s.replace(/[\p{Cc}‪-‮⁦-⁩]+/gu, ' ').trim()].slice(0, max).join('').trim() : '');
+function profileOf(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return undefined;
+  const about = plain(p.about, ABOUT_MAX);
+  return { ...(NAME_COLORS.includes(p.color) && { color: p.color }), ...(NAME_FONTS.includes(p.font) && { font: p.font }), ...(about && { about }) };
+}
+
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
 const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, 4000), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
 
@@ -94,7 +107,7 @@ function channelChange(channels, msg) {
 const voiceOf = (msg, voiceChannels) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
   : voiceChannels.includes(msg.channel) ? msg.channel : undefined);
 
-module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange };
+module.exports = { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';

@@ -264,6 +264,25 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const own = await A.run(`return { me: !!$('me-pic').querySelector('img'), saved: (localStorage.pic ?? '').length }`);
     check('a profile picture reaches the room: cropped to 128 px, in the list and on the call tile', pic.list === 'data:image/jpeg;base64,' && pic.size === '128x128' && pic.tile && own.me && own.saved > 0,
       JSON.stringify({ ...pic, ...own }));
+    // a little profile: ann's own picture opens her Profile dialog; she picks a name color, font and about me, and
+    // a chat font only she sees. bob sees her picture beside her message, her name in that color and font, her card.
+    const mine = await A.run(`$('me-pic').click(); const r = { open: $('profile-dialog').open, colors: document.getElementsByName('name-color').length };
+      document.querySelector('input[name="name-color"][value="teal"]').click();
+      $('profile-font').value = 'mono'; $('profile-about').value = 'Bass, mostly.'; $('chat-font').value = 'serif';
+      $('profile-dialog').dispatchEvent(new Event('input'));
+      const box = $('profile-dialog').getBoundingClientRect(); r.fits = box.left >= 0 && box.right <= 390;
+      r.chatFont = getComputedStyle($('messages')).fontFamily; $('profile-dialog').close();
+      $('chat-input').value = 'profile check'; $('chat-form').requestSubmit(); return r`);
+    await sleep(1000);
+    const card = await B.run(`const li = [...document.querySelectorAll('#messages li')].filter((l) => l.querySelector('p')?.textContent === 'profile check').at(-1);
+      const who = li.querySelector('strong'); const r = { pic: li.querySelector('.msg-avatar img')?.src.slice(0, 23), color: getComputedStyle(who).color,
+        font: getComputedStyle(who).fontFamily, chatFont: getComputedStyle($('messages')).fontFamily };
+      who.click(); r.about = $('person-dialog').open && $('person-about').textContent; r.cardColor = getComputedStyle($('person-name')).color;
+      $('person-dialog').close(); return r`);
+    check('a profile: picture beside the message, name in its color (teal) and font for others, about me on the card; chat font only for its owner',
+      mine.open && mine.colors === 13 && mine.fits && /Georgia/.test(mine.chatFont) && card.pic === 'data:image/jpeg;base64,' && card.color === 'rgb(45, 212, 191)'
+        && /monospace/.test(card.font) && card.about === 'Bass, mostly.' && card.cardColor === 'rgb(45, 212, 191)' && !/Georgia/.test(card.chatFont),
+      JSON.stringify({ ...mine, ...card }));
     // a newer deploy while in a call: a "tap to reload" button, not a reload (the served page says build "dev")
     const stale = await A.run(`document.querySelector('meta[name="build"]').content = 'old1'; await checkBuild();
       const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };

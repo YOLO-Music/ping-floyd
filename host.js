@@ -3,7 +3,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
@@ -53,6 +53,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
   const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
+  const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
   const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin }));
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
@@ -132,7 +133,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         members.set(id, { id, ws, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
           t: 'welcome', id, channels: Object.keys(history), voiceChannels,
-          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)])), pics: pics(), board,
+          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)])), pics: pics(), profiles: profiles(), board,
         });
         return pushRoster();
       }
@@ -151,6 +152,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {
         me.pic = msg.pic;
         broadcast({ t: 'avatar', id, pic: msg.pic });
+      } else if (msg.t === 'profile' && profileOf(msg.profile)) {
+        me.profile = profileOf(msg.profile);
+        broadcast({ t: 'profile', id, profile: me.profile });
       } else if (msg.t === 'signal' && members.has(msg.to)) {
         send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
       } else if (msg.t === 'admin') {

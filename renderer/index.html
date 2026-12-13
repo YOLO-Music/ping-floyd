@@ -101,7 +101,7 @@
         </div>
         <div class="update" role="status" hidden></div>
         <div class="me-row">
-          <button id="me-pic" type="button" class="avatar mini me-pic" title="Change your picture" aria-label="Change your profile picture"></button>
+          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
           <span id="me-name" class="me-name"></span>
           <span class="version"></span>
           <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
@@ -268,6 +268,7 @@
         <div id="person-avatar" class="avatar"></div>
         <div><h3 id="person-name"></h3><span id="person-latency" class="hint"></span></div>
       </div>
+      <p id="person-about" class="person-about" hidden></p>
       <div id="person-voice">
         <label class="person-volume">Volume <output id="person-volume-out"></output>
           <input id="person-volume" type="range" min="0" max="100" step="5">
@@ -293,6 +294,41 @@
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
         <button value="close">Done</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="profile-dialog" class="card profile-dialog" aria-labelledby="profile-title">
+    <form method="dialog">
+      <h2 id="profile-title">Your profile</h2>
+      <div class="person-head">
+        <button id="profile-pic" type="button" class="avatar" title="Change your picture" aria-label="Change your profile picture"></button>
+        <div><h3 id="profile-preview"></h3><button id="profile-pic-remove" type="button" class="link" hidden>Remove picture</button></div>
+      </div>
+      <fieldset>
+        <legend>Name color</legend>
+        <div id="profile-colors" class="swatches"></div>
+      </fieldset>
+      <label>Name font
+        <select id="profile-font">
+          <option value="">Default</option>
+          <option value="serif">Serif</option>
+          <option value="mono">Mono</option>
+          <option value="rounded">Rounded</option>
+          <option value="hand">Handwritten</option>
+          <option value="narrow">Narrow</option>
+        </select>
+      </label>
+      <label>About me <textarea id="profile-about" maxlength="190" rows="3"></textarea></label>
+      <p class="hint">Everyone in the room sees these.</p>
+      <label>Chat font (only for you)
+        <select id="chat-font">
+          <option value="">Default</option>
+          <option value="serif">Serif</option>
+          <option value="mono">Mono</option>
+          <option value="readable">Easy to read</option>
+        </select>
+      </label>
+      <div class="dialog-buttons"><button value="close">Done</button></div>
     </form>
   </dialog>
 
