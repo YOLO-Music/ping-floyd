@@ -11,6 +11,7 @@ let worker;
 test.before(async () => {
   worker = await unstable_dev('worker.js', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20) }, // a small jam cap, to reach it
     experimental: { disableExperimentalWarning: true },
   });
 });
@@ -691,4 +692,97 @@ test('voice channels: join one (older apps: the first), admins add/delete (membe
   assert.deepEqual((await c.next('welcome')).voiceChannels, ['lounge', 'late']); // kept in storage
   c.ws.close();
   await until(async () => (await busy()) === before);
+});
+
+test('jam room: songs, upload tickets (size, quota, rate), upload + download with the member key, edits, permissions, delete frees the audio', async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamr${p}`, init);
+  const a = client('jamr');
+  await a.join('alice', 'pw'); // made the room: its admin
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.jams, []);
+  assert.match(wa.jamKey, /^[\w-]{36}$/);
+  const b = client('jamr');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  // the next message of a type that passes ok (each change sends the song and the list to everyone, the changer too)
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+
+  b.send({ t: 'jam', do: 'new', name: 'Blues', bpm: 90 });
+  const made = await a.next('jamSong');
+  assert.deepEqual([made.song.name, made.song.bpm, made.song.by, made.from, made.created], ['Blues', 90, 'bob', wb.id, true]);
+  const s = made.song.id;
+  assert.deepEqual((await a.next('jams')).jams.map((j) => [j.name, j.trackCount]), [['Blues', 0]]);
+
+  // a ticket: refused past 20 MB, past the room's cap (3 MB in this test); else a one-time ticket for that size
+  const ticket = async (c, size, kind = 'take', req = 1) => { c.send({ t: 'jam', do: 'upload', song: s, kind, size, label: 'Riff', offset: 0.5, dur: 2, req }); return c.next('jamTicket'); };
+  assert.deepEqual(await ticket(b, 21 * 2 ** 20, 'take', 7), { t: 'jamTicket', req: 7, error: 'A file can be up to 20 MB.' });
+  assert.match((await ticket(b, 4 * 2 ** 20)).error, /storage is full \(3 MB\)/);
+  const big = new Uint8Array(1.5 * 2 ** 20).map((_, i) => (i * 7) & 255); // two 1 MB rows
+  const { ticket: t1 } = await ticket(b, big.length);
+  assert.equal((await http(`/jam/${t1}x`, { method: 'POST', body: big })).status, 403);
+  const up = await http(`/jam/${t1}`, { method: 'POST', body: big });
+  assert.equal(up.status, 200);
+  assert.equal(up.headers.get('access-control-allow-origin'), '*');
+  const { blob } = await up.json();
+  assert.equal((await http(`/jam/${t1}`, { method: 'POST', body: big })).status, 403); // one use
+  const song = (await until(a, 'jamSong', (m) => m.song.tracks?.length)).song;
+  assert.deepEqual(song.tracks.map((t) => [t.blob, t.label, t.by, t.offset, t.dur, t.size]), [[blob, 'Riff', 'bob', 0.5, 2, big.length]]);
+  await until(a, 'jams', (m) => m.jams[0]?.trackCount === 1);
+
+  const get = (id, key) => http(`/jam/blob/${id}${key === undefined ? '' : `?key=${key}`}`);
+  assert.equal((await get(blob)).status, 403);
+  assert.equal((await get(blob, 'wrong')).status, 403);
+  const down = await get(blob, wa.jamKey);
+  assert.equal(down.status, 200);
+  assert.deepEqual([down.headers.get('cache-control'), down.headers.get('etag')], ['public, max-age=31536000, immutable', `"${blob}"`]);
+  assert.deepEqual(new Uint8Array(await down.arrayBuffer()), big);
+
+  const { ticket: t2 } = await ticket(a, 1000, 'backing'); // a short body is refused, and spends its ticket
+  assert.equal((await http(`/jam/${t2}`, { method: 'POST', body: new Uint8Array(10) })).status, 400);
+  const { ticket: t3 } = await ticket(a, 2 ** 20, 'backing');
+  assert.equal((await http(`/jam/${t3}`, { method: 'POST', body: new Uint8Array(2 ** 20) })).status, 200);
+  assert.match((await ticket(a, 2 ** 20)).error, /storage is full/); // 2.5 MB of 3 used
+
+  // anyone edits; deletes: whoever recorded it or an admin
+  a.send({ t: 'jam', do: 'track', song: s, track: 1, offset: 3.75, gain: 0.8, muted: true, label: 'Bob riff' });
+  const t = (await until(b, 'jamSong', (m) => m.song.tracks?.[0]?.muted)).song.tracks[0];
+  assert.deepEqual([t.offset, t.gain, t.muted, t.label], [3.75, 0.8, true, 'Bob riff']);
+  b.send({ t: 'jam', do: 'edit', song: s, bpm: 120, name: 'Blues in E' });
+  assert.deepEqual((({ name, bpm }) => [name, bpm])((await until(a, 'jamSong', (m) => m.song.bpm === 120)).song), ['Blues in E', 120]);
+  b.send({ t: 'jam', do: 'deltrack', song: s, track: 2 }); // alice's backing
+  assert.match(await noticeLike(b, /recorded/), /Only whoever recorded it/);
+  b.send({ t: 'jam', do: 'deltrack', song: s, track: 1 }); // his own take: gone, and its rows with it
+  assert.ok((await until(a, 'jamSong', (m) => m.song.tracks?.length === 0)).song.backing);
+  assert.equal((await get(blob, wa.jamKey)).status, 404);
+  assert.ok((await ticket(a, 2 ** 20)).ticket, 'the freed space is free again');
+
+  // a later member gets the list in welcome, and the song on open
+  const c = client('jamr');
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual(wc.jams.map((j) => [j.name, j.bpm, j.by, j.trackCount]), [['Blues in E', 120, 'bob', 0]]);
+  c.send({ t: 'jam', do: 'open', song: s });
+  const backing = (await c.next('jamSong')).song.backing;
+  assert.equal(backing.by, 'alice');
+  assert.equal((await get(backing.blob, wc.jamKey)).status, 200);
+  c.send({ t: 'jam', do: 'delsong', song: s });
+  assert.match(await noticeLike(c, /made the song/), /Only whoever made the song/);
+  a.send({ t: 'jam', do: 'delsong', song: s }); // an admin
+  assert.deepEqual((await until(c, 'jamSong', (m) => m.song.deleted)).song, { id: s, deleted: true });
+  await until(c, 'jams', (m) => !m.jams.length);
+  assert.equal((await get(backing.blob, wc.jamKey)).status, 404); // its audio went with it
+  c.ws.close();
+  assert.equal((await get(backing.blob, wc.jamKey)).status, 403); // a key is good only while its member is here
+
+  // uploads are rationed per address: 10 tickets a minute
+  const d = client('jamr', { ip: '198.51.100.9' });
+  await d.join('dan', 'pw');
+  await d.next('welcome');
+  d.send({ t: 'jam', do: 'new', name: 'Rationed' });
+  const s2 = (await d.next('jamSong')).song.id;
+  const answers = [];
+  for (let i = 0; i < 11; i++) { d.send({ t: 'jam', do: 'upload', song: s2, kind: 'take', size: 10, req: i }); answers.push(await d.next('jamTicket')); }
+  assert.ok(answers.slice(0, 10).every((m) => m.ticket));
+  assert.match(answers[10].error, /too many uploads/);
+  a.ws.close(); b.ws.close(); d.ws.close();
 });

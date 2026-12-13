@@ -701,3 +701,98 @@ button.me-name:hover { background: var(--bg-3); }
 .settings-dialog .hint { margin: 4px 0 0; }
 .confirm-dialog { width: min(380px, 92vw); }
 .confirm-dialog p { margin: 0 0 12px; overflow-wrap: anywhere; }
+/* ---------- jam room (jam.js): the song list in the sidebar, and a song filling the window */
+.jam-badge { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 9px; letter-spacing: .06em; background: color-mix(in srgb, #f0b232 22%, transparent); color: #f0b232; vertical-align: middle; }
+#jams-head { justify-content: flex-start; }
+#jams-head .link { margin-left: auto; }
+.jam-song { display: flex; align-items: center; gap: 6px; }
+.jam-song-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jam-song.unread { color: var(--text); font-weight: 700; }
+.jam-song.unread .jam-song-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
+.jam-count { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--bg-3); color: var(--muted); font-variant-numeric: tabular-nums; }
+.jam-empty { padding: 4px 16px; font-size: 13px; color: var(--muted); }
+
+.jam { width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); }
+.jam[open] { display: flex; flex-direction: column; }
+.jam-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--bg-3); }
+.jam-name { flex: 1; min-width: 0; font-size: 20px; font-weight: 700; background: none; padding: 6px 8px; border-radius: 6px; }
+.jam-name:not([readonly]):is(:hover, :focus) { background: var(--bg-3); }
+.jam-bpm { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.jam-bpm input { width: 70px; padding: 6px 8px; text-align: center; font-variant-numeric: tabular-nums; }
+.jam-bpm input[readonly] { width: 44px; background: none; padding: 0; }
+.jam-icon { background: none; color: var(--muted); padding: 8px; border-radius: 8px; }
+.jam-icon:hover { color: var(--text); background: var(--bg-2); filter: none; }
+#jam-delete:hover { color: var(--red); }
+.jam-experimental { margin: 0; padding: 4px 16px; font-size: 12px; color: var(--muted); background: var(--bg-2); }
+.jam-experimental .jam-badge { margin: 0 4px 0 0; }
+.jam-transport { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px; background: var(--bg-2); }
+.jam-play { width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+.jam-play .icon { width: 18px; height: 18px; fill: currentColor; }
+.jam-time { min-width: 84px; font: 600 22px/1 ui-monospace, "SF Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+.jam-barbeat { min-width: 64px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.jam-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px; background: var(--bg-3); color: var(--muted); font-size: 13px; font-weight: 600; }
+.jam-pill:hover { color: var(--text); filter: none; }
+.jam-pill[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 30%, var(--bg-3)); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+.jam-pill .icon { width: 16px; height: 16px; margin: 0; }
+.jam-zoom { display: inline-flex; gap: 2px; }
+.jam-zoom .jam-pill { padding: 6px 11px; }
+.jam-rec { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 999px; background: var(--bg-3); color: var(--text); font-weight: 700; }
+.jam-rec::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--red); }
+.jam-rec[aria-pressed="true"] { background: var(--red); animation: jam-rec 1s ease-in-out infinite; }
+.jam-rec[aria-pressed="true"]::before { background: #fff; border-radius: 2px; }
+@keyframes jam-rec { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--red) 40%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .jam-rec[aria-pressed="true"] { animation: none; } }
+.jam-note { margin-left: auto; font-size: 13px; color: var(--muted); }
+.jam-setup { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 8px 16px; border-bottom: 1px solid var(--bg-3); }
+.jam-setup label { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.jam-setup select { width: auto; max-width: 260px; padding: 6px 8px; font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--text); }
+.jam-latency { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#jam-backing { margin-left: auto; }
+.jam-warn { margin: 0; padding: 8px 16px; font-size: 13px; color: #f0b232; background: color-mix(in srgb, #f0b232 14%, var(--bg)); }
+.jam-status { margin: 0; padding: 6px 16px; font-size: 13px; color: var(--muted); }
+.jam-status:empty { display: none; }
+/* the tracks: one scroll box; names stick to the left, the ruler to the top; lanes show bar and beat lines (--bar, --beat
+   from jam.js) and the playhead (--ph) */
+.jam-tracks { --head: 240px; flex: 1; min-height: 0; overflow: auto; }
+.jam-row { display: flex; width: max-content; min-width: 100%; border-bottom: 1px solid var(--bg-3); }
+.jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; align-content: center; gap: 6px; padding: 8px 10px 8px 14px;
+  background: var(--bg-2); border-right: 1px solid var(--bg-3); box-shadow: inset 3px 0 var(--c, transparent); }
+.jam-ruler-row { position: sticky; top: 0; z-index: 3; }
+.jam-ruler-row .jam-head-cell { z-index: 4; padding: 0; }
+.jam-lane { position: relative; flex: none; width: var(--lane); height: 64px;
+  background-image: repeating-linear-gradient(to right, rgba(255,255,255,.08) 0 1px, transparent 1px var(--bar)), repeating-linear-gradient(to right, rgba(255,255,255,.03) 0 1px, transparent 1px var(--beat)); }
+.jam-lane::after { content: ""; position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--ph, 0); width: 2px; background: #fff; opacity: .8; pointer-events: none; }
+.jam-ruler { height: 28px; background-color: var(--bg-2); cursor: pointer; }
+.jam-ruler span { position: absolute; top: 7px; padding-left: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; }
+.jam-clip { position: absolute; top: 6px; bottom: 6px; overflow: hidden; border-radius: 6px; cursor: grab; touch-action: pan-y;
+  background: color-mix(in srgb, var(--c) 20%, transparent); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); }
+.jam-clip:active { cursor: grabbing; }
+.jam-clip canvas { display: block; height: 100%; }
+.jam-row.muted .jam-clip { opacity: .35; }
+.jam-take .jam-clip { border-style: dashed; border-width: 2px; }
+.jam-take .jam-head-cell { background: color-mix(in srgb, var(--red) 10%, var(--bg-2)); }
+.jam-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.jam-label { flex: 1; min-width: 0; padding: 2px 4px; border-radius: 4px; background: none; font-weight: 600; }
+.jam-label:not([readonly]):is(:hover, :focus) { background: var(--bg-3); }
+.jam-who { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--c); }
+.jam-ctl { display: flex; align-items: center; gap: 4px; }
+.jam-ctl input[type="range"] { flex: 1; min-width: 0; padding: 0; accent-color: var(--c); }
+.jam-tog { width: 26px; height: 26px; padding: 0; border-radius: 6px; background: var(--bg-3); color: var(--muted); font-size: 12px; font-weight: 700; }
+.jam-tog.m[aria-pressed="true"] { background: var(--red); color: #fff; }
+.jam-tog.s[aria-pressed="true"] { background: #f0b232; color: #111; }
+.jam-del { padding: 2px 6px; background: none; color: var(--muted); font-size: 18px; line-height: 1; }
+.jam-del:hover { color: var(--red); filter: none; }
+.jam-keep, .jam-discard { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.jam-keep { background: var(--green); }
+.jam-discard { background: var(--bg-3); color: var(--text); }
+.jam-tracks .jam-empty { padding: 24px 16px; }
+/* phones (listening only): each row's name above its lane, the name kept in view while the lanes scroll sideways */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .jam-head { padding: 8px 8px 8px 12px; gap: 6px; }
+  .jam-name { font-size: 17px; }
+  .jam-transport { padding: 8px 12px; }
+  .jam-row { display: block; }
+  .jam-head-cell { width: var(--view, 100vw); border-right: 0; padding: 6px 12px; }
+  .jam-ruler-row .jam-head-cell { display: none; }
+  .jam-lane { height: 56px; }
+}

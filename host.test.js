@@ -724,3 +724,197 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
   }
 });
 
+test('jam rules: songs, edits (anyone), deletes (who made it, or an admin), upload limits, quota', () => {
+  const { JAM, jamChange, jamAdd, jamList } = require('./rules');
+  const alice = { name: 'alice' }, bob = { name: 'bob' }, boss = { name: 'eve', admin: true };
+  const made = jamChange([], { do: 'new', name: '  Blues in A\n', bpm: 96.4 }, alice, { now: 5 }).song;
+  assert.deepEqual({ ...made, id: typeof made.id }, { id: 'string', name: 'Blues in A', bpm: 96, by: 'alice', ts: 5, changed: 5, next: 1, tracks: [] });
+  assert.equal(jamChange([], { do: 'new', bpm: 999 }, alice).song.bpm, 120); // out of range: the default
+  assert.equal(jamChange([], { do: 'new' }, alice).song.name, 'New song');
+  assert.match(jamChange(Array(JAM.SONGS).fill(made), { do: 'new' }, alice).error, /20 songs/);
+  let songs = [made];
+  const s = made.id;
+  assert.match(jamChange(songs, { do: 'edit', song: 'nope', bpm: 100 }, bob).error, /gone/);
+  assert.match(jamChange(songs, { do: 'edit', song: s, bpm: 10 }, bob).error, /30 to 300/);
+  assert.match(jamChange(songs, { do: 'edit', song: s, name: ' ' }, bob).error, /needs a name/);
+  assert.deepEqual((({ name, bpm }) => ({ name, bpm }))(jamChange(songs, { do: 'edit', song: s, bpm: 140 }, bob).song), { name: 'Blues in A', bpm: 140 });
+
+  // uploads: an integer size of 1 byte … 20 MB; takes up to 24; the room's total stays under its cap
+  const ask = (size, kind = 'take', list = songs, opts) => jamChange(list, { do: 'upload', song: s, kind, size, label: 'Riff', offset: 1.5, dur: 4 }, bob, opts);
+  assert.match(ask(0).error, /up to 20 MB/);
+  assert.match(ask(JAM.FILE_MAX + 1).error, /up to 20 MB/);
+  assert.match(ask(1.5).error, /up to 20 MB/);
+  assert.match(ask('100').error, /up to 20 MB/);
+  assert.match(ask(10, 'drums').error, /Unknown upload/);
+  assert.deepEqual(ask(1000).upload, { song: s, kind: 'take', size: 1000, label: 'Riff', offset: 1.5, dur: 4 });
+  let add = jamAdd(songs, ask(1000).upload, 'blob-1', bob, { now: 9 });
+  songs = [add.song];
+  assert.deepEqual(add.song.tracks, [{ id: 1, blob: 'blob-1', label: 'Riff', by: 'bob', offset: 1.5, dur: 4, gain: 1, muted: false, size: 1000, ts: 9 }]);
+  assert.equal(add.song.changed, 9);
+  assert.match(ask(600, 'take', songs, { roomMax: 1500 }).error, /storage is full/);
+  assert.ok(ask(500, 'take', songs, { roomMax: 1500 }).upload);
+  assert.match(ask(600, 'take', songs, { memberMax: 1500 }).error, /of recordings in this room/); // bob's own 1000 + 600
+  assert.ok(jamChange(songs, { do: 'upload', song: s, kind: 'take', size: 600 }, alice, { memberMax: 1500 }).upload); // alice has none
+  assert.match(jamAdd(songs, ask(600).upload, 'x', bob, { roomMax: 1500 }).error, /storage is full/); // filled up meanwhile
+  const full = { ...songs[0], tracks: Array(JAM.TRACKS).fill(songs[0].tracks[0]) };
+  assert.match(ask(10, 'take', [full]).error, /24 takes/);
+  assert.ok(ask(10, 'backing', [full]).upload); // a backing track isn't a take
+  // a backing track; a new one replaces it (its blob is freed)
+  add = jamAdd(songs, ask(300, 'backing').upload, 'blob-b1', alice);
+  assert.deepEqual([add.song.backing.blob, add.song.backing.offset, add.freed], ['blob-b1', 0, []]);
+  add = jamAdd([add.song], ask(200, 'backing').upload, 'blob-b2', alice);
+  assert.deepEqual([add.song.backing.blob, add.song.backing.id, add.freed], ['blob-b2', 3, ['blob-b1']]);
+  // replacing deletes the old one: only its uploader or an admin, also when it arrived after the ticket
+  assert.match(ask(10, 'backing', [add.song]).error, /uploaded the backing/);
+  assert.match(jamAdd([add.song], ask(10, 'backing').upload, 'x', bob).error, /uploaded the backing/);
+  assert.ok(jamChange([add.song], { do: 'upload', song: s, kind: 'backing', size: 10 }, boss).upload);
+  songs = [add.song];
+  assert.deepEqual(jamList(songs), [{ id: s, name: 'Blues in A', bpm: 96, by: 'alice', ts: 5, changed: songs[0].changed, trackCount: 1 }]);
+  assert.match(jamAdd([], ask(10).upload, 'x', bob).error, /gone/);
+
+  // anyone moves, levels, mutes and names a take (clamped); junk is ignored
+  const t = jamChange(songs, { do: 'track', song: s, track: 1, offset: -99, gain: 7, muted: 'yes', label: ' Solo ' }, alice).song.tracks[0];
+  assert.deepEqual([t.offset, t.gain, t.muted, t.label], [-30, 2, false, 'Solo']);
+  assert.equal(jamChange(songs, { do: 'track', song: s, track: 3, muted: true }, bob).song.backing.muted, true);
+  assert.match(jamChange(songs, { do: 'track', song: s, track: 99, gain: 1 }, bob).error, /gone/);
+  // deletes: the recorder or an admin; the song: its maker or an admin; their audio is freed
+  assert.match(jamChange(songs, { do: 'deltrack', song: s, track: 1 }, alice).error, /whoever recorded/);
+  assert.deepEqual([jamChange(songs, { do: 'deltrack', song: s, track: 1 }, bob).song.tracks, jamChange(songs, { do: 'deltrack', song: s, track: 1 }, bob).freed], [[], ['blob-1']]);
+  const noBacking = jamChange(songs, { do: 'deltrack', song: s, track: 3 }, boss);
+  assert.deepEqual([noBacking.song.backing, noBacking.freed, noBacking.song.tracks.length], [undefined, ['blob-b2'], 1]);
+  assert.match(jamChange(songs, { do: 'delsong', song: s }, bob).error, /whoever made/);
+  assert.deepEqual(jamChange(songs, { do: 'delsong', song: s }, alice), { removed: s, freed: ['blob-b2', 'blob-1'] });
+  assert.deepEqual(jamChange(songs, { do: 'delsong', song: s }, boss).removed, s);
+  assert.match(jamChange(songs, { do: 'nope', song: s }, boss).error, /Unknown/);
+});
+
+test('jam room on the host: songs, ticketed HTTP upload, download with the member key, files on disk, delete', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
+  const df = path.join(dir, 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const base = `http://127.0.0.1:${PORT}`;
+  try {
+    const a = client();
+    await a.join('alice', 'pw');
+    const wa = await a.next('welcome');
+    assert.deepEqual(wa.jams, []);
+    assert.match(wa.jamKey, /^[\w-]{36}$/);
+    const b = client();
+    await b.join('bob', 'pw');
+    const wb = await b.next('welcome');
+    assert.notEqual(wa.jamKey, wb.jamKey);
+
+    a.send({ t: 'jam', do: 'new', name: 'Song', bpm: 100 });
+    const made = await b.next('jamSong');
+    assert.equal(made.from, wa.id);
+    assert.equal(made.created, true);
+    const s = made.song.id;
+    assert.deepEqual((await b.next('jams')).jams.map((j) => [j.name, j.trackCount]), [['Song', 0]]);
+    await a.next('jamSong'); // alice's own copy
+
+    const bytes = Buffer.from(Array.from({ length: 3000 }, (_, i) => i & 255));
+    b.send({ t: 'jam', do: 'upload', song: s, kind: 'take', size: 2 * 2 ** 20 * 11, req: 1 });
+    assert.deepEqual(await b.next('jamTicket'), { t: 'jamTicket', req: 1, error: 'A file can be up to 20 MB.' });
+    b.send({ t: 'jam', do: 'upload', song: s, kind: 'take', size: bytes.length, label: 'Bass', offset: 2, dur: 1, req: 2 });
+    const { ticket, req } = await b.next('jamTicket');
+    assert.equal(req, 2);
+    const bad = await fetch(`${base}/jam/${ticket}x`, { method: 'POST', body: bytes });
+    assert.equal(bad.status, 403);
+    const up = await fetch(`${base}/jam/${ticket}`, { method: 'POST', body: bytes });
+    assert.equal(up.status, 200);
+    assert.equal(up.headers.get('access-control-allow-origin'), '*');
+    const { blob } = await up.json();
+    const song = (await a.next('jamSong')).song;
+    await b.next('jamSong');
+    assert.deepEqual(song.tracks.map((t) => [t.blob, t.label, t.by, t.offset, t.size]), [[blob, 'Bass', 'bob', 2, 3000]]);
+    assert.equal((await fetch(`${base}/jam/${ticket}`, { method: 'POST', body: bytes })).status, 403); // one use
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'jam', blob)), bytes); // a file beside chat.json
+
+    const get = (key) => fetch(`${base}/jam/blob/${blob}${key ? `?key=${key}` : ''}`);
+    assert.equal((await get()).status, 403);
+    assert.equal((await get('nope')).status, 403);
+    const down = await get(wa.jamKey);
+    assert.equal(down.status, 200);
+    assert.match(down.headers.get('cache-control'), /immutable/);
+    assert.deepEqual(Buffer.from(await down.arrayBuffer()), bytes);
+    // a short body is refused (and its ticket is spent)
+    b.send({ t: 'jam', do: 'upload', song: s, kind: 'backing', size: 10, req: 3 });
+    const t3 = (await b.next('jamTicket')).ticket;
+    assert.equal((await fetch(`${base}/jam/${t3}`, { method: 'POST', body: Buffer.alloc(5) })).status, 400);
+    assert.equal((await fetch(`${base}/nope`)).status, 404); // other HTTP: no crash
+
+    a.send({ t: 'jam', do: 'track', song: s, track: 1, offset: 4.25, gain: 0.5 });
+    const moved = (await b.next('jamSong')).song.tracks[0];
+    assert.deepEqual([moved.offset, moved.gain], [4.25, 0.5]);
+    a.send({ t: 'jam', do: 'deltrack', song: s, track: 1 }); // alice didn't record it, but the host's own socket is admin here
+    assert.deepEqual((await b.next('jamSong')).song.tracks, []);
+    for (let i = 0; i < 20 && fs.existsSync(path.join(dir, 'jam', blob)); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!fs.existsSync(path.join(dir, 'jam', blob)), 'the file is deleted with its take');
+    assert.equal((await get(wa.jamKey)).status, 404);
+    a.ws.close(); b.ws.close();
+    await host.close();
+
+    // the songs survive a restart (chat.json "!jam")
+    host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+    await host.ready;
+    const c = client();
+    await c.join('carol', 'pw');
+    const wc = await c.next('welcome');
+    assert.deepEqual([wc.jams.map((j) => j.name), wc.channels], [['Song'], ['general', 'random']]);
+    c.send({ t: 'jam', do: 'open', song: s });
+    assert.equal((await c.next('jamSong')).song.bpm, 100);
+    c.send({ t: 'jam', do: 'delsong', song: s });
+    assert.deepEqual((await c.next('jamSong')).song, { id: s, deleted: true });
+    c.ws.close();
+  } finally {
+    await host.close();
+  }
+});
+
+test('jam audio: Ogg Opus pages (CRC, lacing, granules), WAV, the recorder chunks put back, peaks, calibration clicks', () => {
+  const J = require('./renderer/jam-audio');
+  assert.equal(J.crc(Buffer.from('123456789')), 0x89a1897f); // CRC-32 poly 04c11db7, init 0, not reflected, no final xor
+  const packets = [{ data: new Uint8Array(300).fill(1), samples: 960 }, ...Array.from({ length: 120 }, (_, i) => ({ data: new Uint8Array(40).fill(i), samples: 960 }))];
+  const ogg = Buffer.from(J.oggOpus(packets, { channels: 2, samples: 121 * 960 - 500 }));
+  const pages = [];
+  for (let at = 0; at < ogg.length;) {
+    assert.equal(ogg.toString('latin1', at, at + 4), 'OggS');
+    const n = ogg[at + 26], lacing = [...ogg.subarray(at + 27, at + 27 + n)];
+    const len = 27 + n + lacing.reduce((a, b) => a + b, 0);
+    const p = Buffer.from(ogg.subarray(at, at + len));
+    const crc = p.readUInt32LE(22);
+    p.writeUInt32LE(0, 22);
+    assert.equal(J.crc(p), crc, `page ${pages.length} CRC`);
+    pages.push({ flags: p[5], granule: Number(p.readBigInt64LE(6)), seq: p.readUInt32LE(18), lacing, body: p.subarray(27 + n) });
+    at += len;
+  }
+  assert.equal(pages[0].body.toString('latin1', 0, 8), 'OpusHead');
+  assert.deepEqual([pages[0].flags, pages[0].body[9], pages[0].body.readUInt16LE(10)], [2, 2, 312]); // first page, stereo, pre-skip
+  assert.equal(pages[1].body.toString('latin1', 0, 8), 'OpusTags');
+  assert.deepEqual(pages[2].lacing.slice(0, 3), [255, 45, 40]); // a 300-byte packet is 255 + 45
+  assert.deepEqual(pages.map((p) => p.seq), pages.map((_, i) => i));
+  assert.equal(pages.at(-1).flags, 4); // last page
+  assert.equal(pages.at(-1).granule, 312 + 121 * 960 - 500); // trims the encoder's padding
+  assert.equal(pages[2].granule, 50 * 960); // 50 packets (1 s) per page; starting at the pre-skip lost the take's last 6.5 ms in Chrome
+  assert.equal(pages.slice(2).reduce((n, p) => n + p.lacing.filter((l) => l < 255).length, 0), 121);
+  const head = Buffer.from(J.oggOpus(packets.slice(0, 2), { channels: 1, samples: 1920, head: Uint8Array.from([...Buffer.from('OpusHead'), 1, 1, 0x38, 1, 0x80, 0xbb, 0, 0, 0, 0, 0]) }));
+  assert.equal(head.readUInt16LE(28 + 10), 312 + 0); // the encoder's own head is used as is…
+  assert.equal(Number(head.readBigInt64LE(head.lastIndexOf('OggS') + 6)), 0x138 + 1920); // …and its pre-skip counts
+
+  const w = Buffer.from(J.wav([Float32Array.of(0, 1, -1), Float32Array.of(0.5, 0, 0)], 48000));
+  assert.deepEqual([w.toString('latin1', 0, 4), w.toString('latin1', 8, 16), w.readUInt16LE(22), w.readUInt32LE(24), w.readUInt32LE(40)], ['RIFF', 'WAVEfmt ', 2, 48000, 12]);
+  assert.deepEqual([w.readInt16LE(44), w.readInt16LE(46), w.readInt16LE(48), w.readInt16LE(52)], [0, 16383, 32767, -32767]);
+
+  const chunks = [{ frame: 100, data: [Float32Array.of(1, 2, 3, 4), Float32Array.of(5, 6, 7, 8)] }, { frame: 104, data: [Float32Array.of(9, 10)] }];
+  assert.deepEqual(J.assemble(chunks, 102, 108).map((c) => [...c]), [[3, 4, 9, 10, 0, 0], [7, 8, 9, 10, 0, 0]]); // a mono chunk fills both
+  assert.deepEqual([...J.peaks([Float32Array.of(0.25, -0.5, 0.125, 0.75)], 4, 2)], [0.5, 0.75]);
+
+  // five clicks heard 12.3 ms late over a little noise; silence (or noise alone) is not a measurement
+  const rate = 48000, rec = new Float32Array(rate * 3).map(() => (Math.random() - 0.5) * 0.01);
+  const clicks = [0.3, 0.7, 1.1, 1.5, 1.9].map((s) => Math.round(s * rate) + 1000);
+  for (const f of clicks) for (let i = 0; i < 200; i++) rec[f - 1000 + Math.round(0.0123 * rate) + i] += Math.sin(i / 3) * Math.exp(-i / 60) * 0.6;
+  assert.ok(Math.abs(J.clickDelay(rec, 1000, clicks, rate) - 0.0123) < 0.0003, String(J.clickDelay(rec, 1000, clicks, rate)));
+  assert.equal(J.clickDelay(new Float32Array(rate * 3), 1000, clicks, rate), null);
+  assert.equal(J.clickDelay(rec.map(() => (Math.random() - 0.5) * 0.5), 1000, clicks, rate), null);
+});
