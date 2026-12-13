@@ -131,6 +131,7 @@ Verified on macOS (Apple Silicon), by measurement:
 - Screen share at 1670×1078, ~58 fps.
 - Input mixer: summing, faders, per-input mute, stereo, removal; output device routing (VB-Cable).
 - First launch of the packaged app.
+- 2026-12-13: `npm test`, the editors and `PF_NATIVE_NULL=1 npm run e2e` (58/58) on a real Mac; the 0.2.33 dmg's signature; 0.2.32 offering the 0.2.33 Download.
 
 Verified on Windows 11 (x64), by measurement:
 - `npm test` and `npm run e2e` pass: voice connects in ~0.9 s, stereo 510 kbps, screen share 1920×1080.
@@ -164,7 +165,7 @@ GIFs verified (2026-12-12, Linux cloud session) against a fake KLIPY: server tes
 - A call over real Tailscale between two homes.
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
 - Linux on a real Wayland desktop (the PipeWire portal picker).
-- Self-update on Linux (AppImage) and the mac Download button.
+- Self-update on Linux (AppImage), and clicking the mac Download button (it shows and its URL resolves: history.md, first real-Mac session).
 - The web app on real phones (iPhone Safari, Android Chrome), including voice with the screen locked, the home-screen install, and the iPhone loudspeaker fix (the owner heard friends only from the earpiece on iPhone Safari before it). Verified only in headless Chrome at 390×844 (2026-12-12): join, chat, voice with audio, mixer, leave, no page errors.
 
 ## Backlog / ideas discussed (not started)
