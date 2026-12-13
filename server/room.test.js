@@ -153,3 +153,65 @@ test('/update/<file> needs the GITHUB_TOKEN secret, and only serves files of the
     await withToken.stop();
   }
 });
+
+test('GIF search: members only, no key = a clear error; with a key: KLIPY results trimmed, cached, rationed', async () => {
+  const stranger = client('gifs');
+  await stranger.send({ t: 'gifs', q: 'cat' }); // not joined: ignored (it would be a join attempt)
+  const a = client('gifs');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  a.send({ t: 'gifs', q: 'cat' });
+  const none = await a.next('gifs');
+  assert.equal(none.q, 'cat');
+  assert.match(none.error, /isn't set up/);
+  a.ws.close(); stranger.ws.close();
+
+  // a fake KLIPY (its Tenor-style v2 API): one result, one ad-like entry without media, counting calls
+  const http = require('node:http');
+  const calls = [];
+  const fake = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    calls.push(`${u.pathname} ${u.searchParams.get('q') ?? ''} key=${u.searchParams.get('key')}`);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ results: [
+      { id: '1', content_description: 'a cat', media_formats: {
+        tinygif: { url: 'https://static.klipy.com/ii/abc/tiny.gif', dims: [120, 90] },
+        mediumgif: { url: 'https://static.klipy.com/ii/abc/medium.gif', dims: [320, 240] } } },
+      { id: 'ad', type: 'ad' },
+    ], next: '1' }));
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const keyed = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { KLIPY_API_KEY: 'k123', KLIPY_API: `http://127.0.0.1:${fake.address().port}/v2` },
+    experimental: { disableExperimentalWarning: true },
+  });
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${keyed.port}/room/gifs`);
+    const inbox = [];
+    let wake;
+    ws.onmessage = ({ data }) => { inbox.push(JSON.parse(data)); wake?.(); };
+    const next = async (t) => { for (;;) { const i = inbox.findIndex((m) => m.t === t); if (i >= 0) return inbox.splice(i, 1)[0]; await new Promise((r) => { wake = r; }); } };
+    await new Promise((r) => { ws.onopen = r; });
+    ws.send(JSON.stringify({ t: 'join', name: 'bob', password: 'pw' }));
+    await next('welcome');
+    ws.send(JSON.stringify({ t: 'gifs', q: '' }));
+    const trending = await next('gifs');
+    assert.deepEqual(trending.results, [{ title: 'a cat', preview: 'https://static.klipy.com/ii/abc/tiny.gif',
+      url: 'https://static.klipy.com/ii/abc/medium.gif', w: 320, h: 240 }]);
+    ws.send(JSON.stringify({ t: 'gifs', q: '  Cat ' }));
+    assert.equal((await next('gifs')).q, 'cat');
+    ws.send(JSON.stringify({ t: 'gifs', q: 'cat' })); // cached: no new call
+    await next('gifs');
+    assert.deepEqual(calls, ['/v2/featured  key=k123', '/v2/search cat key=k123']);
+    for (let i = 0; i < 12; i++) ws.send(JSON.stringify({ t: 'gifs', q: `q${i}` }));
+    const answers = [];
+    for (let i = 0; i < 12; i++) answers.push(await next('gifs'));
+    assert.ok(answers.some((m) => /Slow down/.test(m.error ?? '')), 'rationed per member');
+    assert.ok(calls.length <= 10, `${calls.length} calls to KLIPY in a minute`);
+    ws.close();
+  } finally {
+    await keyed.stop();
+    fake.close();
+  }
+});

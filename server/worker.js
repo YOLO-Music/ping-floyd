@@ -10,6 +10,36 @@ const MAX_MESSAGE = 256 * 1024;
 
 const REPO = 'awgibson/ping-floyd';
 
+// GIF search (KLIPY, its Tenor-style v2 API). The key is a server secret (KLIPY_API_KEY), so it never ships in the app,
+// and only room members can search: it goes over the room's socket. A test key allows ~100 searches an hour in all,
+// so results are cached per room and each member gets a few searches a minute (the app also waits for a typing pause).
+const KLIPY = 'https://api.klipy.com/v2';
+const GIF_LIMIT = 24; // results per search
+const GIF_CACHE_MS = 30 * 60 * 1000;
+const GIF_PER_MINUTE = 10; // per member
+async function searchGifs(env, q) {
+  if (!env.KLIPY_API_KEY) return { error: "GIF search isn't set up on this server yet." };
+  const url = new URL(`${env.KLIPY_API ?? KLIPY}/${q ? 'search' : 'featured'}`); // KLIPY_API: tests point it at a fake
+  for (const [k, v] of Object.entries({ key: env.KLIPY_API_KEY, client_key: 'ping-floyd', limit: GIF_LIMIT,
+    media_filter: 'tinygif,mediumgif,gif', contentfilter: 'medium', ...(q && { q }) })) url.searchParams.set(k, v);
+  let res;
+  try { res = await fetch(url, { signal: AbortSignal.timeout(8000) }); } catch { return { error: 'GIF search is not answering. Try again.' }; }
+  if (res.status === 429) return { error: 'Too many GIF searches for now. Try again in a while.' };
+  if (!res.ok) return { error: `GIF search failed (${res.status}).` };
+  const body = await res.json().catch(() => ({}));
+  const results = [];
+  for (const r of Array.isArray(body.results) ? body.results : []) {
+    const f = r?.media_formats ?? {};
+    const full = f.mediumgif ?? f.gif;
+    const small = f.tinygif ?? full;
+    if (typeof full?.url !== 'string' || typeof small?.url !== 'string') continue; // e.g. an ad
+    const [w, h] = Array.isArray(full.dims) ? full.dims.map(Number) : [];
+    results.push({ title: String(r.content_description ?? r.title ?? '').slice(0, 100), preview: small.url, url: full.url,
+      w: w > 0 ? w : undefined, h: h > 0 ? h : undefined });
+  }
+  return { results };
+}
+
 export default {
   fetch(req, env) {
     const { pathname } = new URL(req.url);
@@ -93,7 +123,28 @@ export class Room extends DurableObject {
     } else if (msg.t === 'signal') {
       const to = this.members().find((m) => m.id === msg.to);
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
+    } else if (msg.t === 'gifs') {
+      const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
+      this.send(ws, { t: 'gifs', q, ...(await this.gifs(me.id, q)) });
     }
+  }
+
+  // In memory: a sleeping room forgets the cache, which only costs a search.
+  async gifs(member, q) {
+    const now = Date.now();
+    this.gifCache ??= new Map();
+    const hit = this.gifCache.get(q);
+    if (hit && now - hit.at < GIF_CACHE_MS) return hit.found;
+    this.gifTimes ??= new Map();
+    const times = (this.gifTimes.get(member) ?? []).filter((t) => now - t < 60000);
+    if (times.length >= GIF_PER_MINUTE) return { error: 'Slow down a little: too many GIF searches this minute.' };
+    this.gifTimes.set(member, [...times, now]);
+    const found = await searchGifs(this.env, q);
+    if (found.results) {
+      if (this.gifCache.size > 200) this.gifCache.delete(this.gifCache.keys().next().value);
+      this.gifCache.set(q, { at: now, found });
+    }
+    return found;
   }
 
   async join(ws, me, msg) {

@@ -84,8 +84,16 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .messages strong { margin-right: 8px; }
 .messages time { color: var(--muted); font-size: 12px; }
 .messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-form { padding: 0 16px 20px; }
-.chat-form input { background: #383a40; padding: 12px; }
+.chat-form { padding: 0 16px 20px; display: flex; gap: 8px; }
+.chat-form input { background: #383a40; padding: 12px; flex: 1; min-width: 0; }
+.gif-btn { padding: 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .5px; background: #383a40; color: var(--muted); }
+.messages img.gif { display: block; max-width: min(100%, 320px); max-height: 260px; width: auto; height: auto; object-fit: contain; border-radius: 6px; margin-top: 4px; background: #2b2d31; }
+#gif-dialog { width: min(560px, 94vw); }
+#gif-search { width: 100%; padding: 10px 12px; background: #1e1f22; }
+.gif-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; max-height: 55vh; min-height: 120px; overflow-y: auto; margin: 8px 0; }
+.gif-pick { padding: 0; background: #2b2d31; border-radius: 6px; overflow: hidden; aspect-ratio: 1; }
+.gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.powered { margin-right: auto; align-self: center; font-size: 12px; color: #949ba4; }
 
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
 .members li { padding: 4px 8px; color: var(--muted); }
@@ -127,6 +135,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
   .members { padding: 8px 16px; }
   .members li { padding: 8px 0; font-size: 16px; }
   .chat-form { order: 4; padding: 8px 12px; }
+  .gif-results { grid-template-columns: repeat(3, 1fr); }
   /* in a call, the controls stay at the bottom on every tab */
   #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: #232428; }
   .voice-bar .buttons { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); } /* one row: Mute, Deafen, Camera, (Speaker,) Mixer, Leave */

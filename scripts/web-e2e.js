@@ -12,6 +12,18 @@ const SITE = 'http://127.0.0.1:8799';
 const SHOTS = process.env.SHOTS;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
+const TINY_GIF = 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // 1×1
+// A fake KLIPY (Tenor-style v2 API) for the room server's GIF search; it records what was asked.
+const klipyCalls = [];
+const klipy = require('http').createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const q = u.searchParams.get('q') ?? '';
+  klipyCalls.push(`${u.pathname} ${q}`);
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ results: Array.from({ length: 6 }, (_, i) => ({ id: `${q || 'top'}${i}`, content_description: `${q || 'trending'} ${i}`,
+    media_formats: { tinygif: { url: `https://static.klipy.com/ii/${q || 'top'}${i}/tiny.gif`, dims: [100, 100] },
+      mediumgif: { url: `https://static.klipy.com/ii/${q || 'top'}${i}/medium.gif`, dims: [240, 180] } } })) }));
+}).listen(8798, '127.0.0.1');
 const check = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
 
 async function tab(port) {
@@ -24,6 +36,11 @@ async function tab(port) {
         let n = 0; const pending = new Map(); const errors = [];
         ws.on('message', (raw) => {
           const m = JSON.parse(raw);
+          // GIF hosts aren't reachable from a test: answer them with a small GIF
+          if (m.method === 'Fetch.requestPaused') {
+            ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }], body: TINY_GIF } }));
+          }
           if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
           pending.get(m.id)?.(m);
         });
@@ -34,6 +51,7 @@ async function tab(port) {
           return m.result?.result?.value;
         };
         await cdp('Runtime.enable');
+        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }] });
         return { cdp, run, errors };
       }
     } catch {}
@@ -44,7 +62,8 @@ async function tab(port) {
 const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 
 (async () => {
-  const wrangler = spawn('npx', ['wrangler', 'dev', '--port', '8799', '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'))],
+  const wrangler = spawn('npx', ['wrangler', 'dev', '--port', '8799', '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')),
+    '--var', 'KLIPY_API_KEY:test', '--var', 'KLIPY_API:http://127.0.0.1:8798/v2'],
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
   const procs = [];
   try {
@@ -83,6 +102,32 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await sleep(700);
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
+
+    // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
+    const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 30 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
+      const trending = document.querySelectorAll('.gif-pick').length;
+      $('gif-search').value = 'cat'; $('gif-search').dispatchEvent(new Event('input'));
+      for (let i = 0; i < 40 && !document.querySelector('.gif-pick img[src*="/cat0/"]'); i++) await new Promise((r) => setTimeout(r, 100));
+      const found = document.querySelectorAll('.gif-pick img[src*="/cat"]').length;
+      return { trending, found, powered: $('gif-dialog').textContent.includes('Powered by KLIPY'), error: $('gif-error').textContent,
+        overflow: $('gif-dialog').scrollWidth > $('gif-dialog').clientWidth }`);
+    await shot(A, 'web-2b-gif-picker-phone.png');
+    check('GIF picker: trending, then search results after a pause, with KLIPY credit', pick.trending === 6 && pick.found === 6 && pick.powered && !pick.error && !pick.overflow, JSON.stringify(pick));
+    await A.run(`document.querySelector('.gif-pick').click()`);
+    await sleep(1200);
+    const seen = await B.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('img.gif');
+      return img && { src: img.src, w: img.getAttribute('width'), h: img.getAttribute('height'), loaded: img.complete && img.naturalWidth > 0, text: !!li.querySelector('p'), dialogOpen: false }`);
+    check('a picked GIF arrives as the GIF (no link text), sized before it loads', seen?.src.startsWith('https://static.klipy.com/ii/cat0/medium.gif') && seen.w === '240' && seen.h === '180' && seen.loaded && !seen.text, JSON.stringify(seen));
+    check('the picker closes after sending, and KLIPY was asked once per search', !(await A.run(`return $('gif-dialog').open`)) && klipyCalls.join() === '/v2/featured ,/v2/search cat', klipyCalls.join());
+    await B.run(`$('chat-input').value = 'lol https://giphy.com/gifs/funny-cat-JIX9t2j0ZTN9S'; $('chat-form').requestSubmit();`);
+    await sleep(800);
+    const pasted = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('img.gif');
+      return { text: li.querySelector('p')?.textContent, src: img?.src, loaded: img?.complete && img.naturalWidth > 0 }`);
+    check('a pasted Giphy page link shows its GIF under the text', pasted.src === 'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif' && pasted.loaded && /^lol /.test(pasted.text), JSON.stringify(pasted));
+    await B.run(`$('chat-input').value = 'https://example.com/x.gif'; $('chat-form').requestSubmit();`);
+    await sleep(800);
+    check('images from other sites stay a plain link', await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return !li.querySelector('img') && li.querySelector('p').textContent === 'https://example.com/x.gif'`));
+    await shot(A, 'web-2c-gif-in-chat-phone.png');
 
     const join = await A.run(`document.querySelector('.tabs [data-tab="voice"]').click(); const b = $('voice-channel');
       return { shown: getComputedStyle(b).display !== 'none', text: getComputedStyle(b, '::after').content, bg: getComputedStyle(b).backgroundColor }`);
@@ -195,6 +240,7 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('run', false, e.message);
   } finally {
     procs.forEach((p) => p.kill());
+    klipy.close();
     if (process.platform === 'win32') spawn('taskkill', ['/pid', String(wrangler.pid), '/t', '/f'], { stdio: 'ignore' });
     else try { process.kill(-wrangler.pid); } catch {}
     await sleep(1500);

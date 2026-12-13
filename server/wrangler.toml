@@ -1,4 +1,5 @@
 # Deploy: cd server && npx wrangler deploy. TURN (optional): npx wrangler secret put TURN_KEY_ID, then TURN_KEY_API_TOKEN.
+# GIF search (optional): npx wrangler secret put KLIPY_API_KEY (or the KLIPY_API_KEY repo secret; the release's deploy sets it).
 # App updates (/update/*): npx wrangler secret put GITHUB_TOKEN, a fine-grained token for this repo only, Contents: read-only.
 name = "ping-floyd"
 main = "worker.js"

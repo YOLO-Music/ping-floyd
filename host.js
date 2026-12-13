@@ -91,6 +91,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
         pushRoster();
       } else if (msg.t === 'signal' && members.has(msg.to)) {
         send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
+      } else if (msg.t === 'gifs') {
+        // the search key lives on the room server only; pasted GIF links still show here
+        send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
       }
     });
     ws.on('close', () => {

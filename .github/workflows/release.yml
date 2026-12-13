@@ -139,6 +139,9 @@ jobs:
           npm ci
           npm test
           npx wrangler deploy
+          # GIF search key, from the repo secret (Settings > Secrets > Actions); skipped when it isn't set
+          if [ -n "$KLIPY_API_KEY" ]; then printf '%s' "$KLIPY_API_KEY" | npx wrangler secret put KLIPY_API_KEY; fi
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          KLIPY_API_KEY: ${{ secrets.KLIPY_API_KEY }}

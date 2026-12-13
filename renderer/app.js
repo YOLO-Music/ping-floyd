@@ -168,6 +168,8 @@ function handle(msg) {
       return;
     case 'signal':
       return rtc.handleSignal(msg.from, msg.data);
+    case 'gifs':
+      return gotGifs(msg);
   }
 }
 
@@ -204,10 +206,98 @@ function appendMessage(m) {
   time.textContent = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const text = document.createElement('p');
   text.textContent = m.text; // never innerHTML: text comes from other people
-  li.append(who, time, text);
+  li.append(who, time);
+  const gif = gifIn(m.text);
+  if (!gif || m.text.trim() !== gif.link) li.append(text); // a message that is only a GIF link shows just the GIF
+  if (gif) {
+    const img = el('img', { className: 'gif', src: gif.src, alt: 'GIF', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+    if (gif.w && gif.h) { img.width = gif.w; img.height = gif.h; } // reserves its space, so the chat doesn't jump
+    // still scroll if the size wasn't known
+    img.onload = () => { if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight; };
+    img.onerror = () => { img.remove(); if (!text.isConnected) li.append(text); }; // gone or blocked: show the link
+    li.append(img);
+  }
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
+
+// ---------- GIFs ----------
+// A GIF link in a message shows as the GIF, only from these image hosts (also the CSP's img-src):
+// KLIPY (static.klipy.com/ii/…, from the picker), Giphy (media*.giphy.com, i.giphy.com) and Tenor (media/c.tenor.com).
+// A Giphy page link (giphy.com/gifs/name-ID) becomes its GIF. Size hints: ?ww=&hh= (the picker adds them, like Bluesky).
+function gifIn(text) {
+  const link = text.match(/https:\/\/\S+/)?.[0];
+  if (!link || link.length > 500) return null;
+  let u;
+  try { u = new URL(link); } catch { return null; }
+  const host = u.hostname;
+  let src = null;
+  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) src = u.href;
+  else if (/^(media\d?|i)\.giphy\.com$/.test(host) && /\.(gif|webp)$/.test(u.pathname)) src = u.href;
+  else if ((host === 'media.tenor.com' || host === 'c.tenor.com') && /\.(gif|webp)$/.test(u.pathname)) src = u.href;
+  else if (/^(www\.)?giphy\.com$/.test(host)) {
+    const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
+    if (id) src = `https://media.giphy.com/media/${id}/giphy.gif`;
+  }
+  if (!src) return null;
+  const size = (k) => { const n = Number(u.searchParams.get(k)); return n > 0 && n < 5000 ? n : 0; };
+  return { link, src, w: size('ww'), h: size('hh') };
+}
+
+const gifCache = new Map(); // search -> results, for this session
+let gifQuery = '';
+let gifTimer = 0;
+function searchGifs(q) {
+  gifQuery = q;
+  $('gif-error').textContent = '';
+  if (gifCache.has(q)) return showGifs(gifCache.get(q));
+  $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'Searching…' }));
+  send({ t: 'gifs', q });
+}
+function gotGifs(msg) {
+  if (msg.results) gifCache.set(msg.q, msg.results);
+  if (msg.q !== gifQuery || !$('gif-dialog').open) return;
+  if (msg.error) { $('gif-results').replaceChildren(); $('gif-error').textContent = msg.error; return; }
+  showGifs(msg.results);
+}
+function showGifs(results) {
+  if (!results.length) return $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'No GIFs found.' }));
+  $('gif-results').replaceChildren(...results.map((r) => {
+    const b = el('button', { type: 'button', className: 'gif-pick', title: r.title || 'GIF' });
+    b.setAttribute('aria-label', r.title || 'GIF');
+    b.append(el('img', { src: r.preview, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer' }));
+    b.onclick = () => {
+      let link = r.url;
+      try {
+        const u = new URL(r.url);
+        if (r.w && r.h) { u.searchParams.set('ww', r.w); u.searchParams.set('hh', r.h); }
+        link = u.href;
+      } catch {}
+      send({ t: 'chat', channel: state.channel, text: link });
+      $('gif-dialog').close();
+    };
+    return b;
+  }));
+}
+$('gif-btn').onclick = () => {
+  $('gif-search').value = '';
+  $('gif-dialog').showModal();
+  searchGifs(''); // trending
+  if (matchMedia('(pointer: fine)').matches) $('gif-search').focus(); // phones: don't pop the keyboard over the GIFs
+};
+// wait for a pause in typing: the server's GIF searches are rationed
+$('gif-search').oninput = () => {
+  clearTimeout(gifTimer);
+  const q = $('gif-search').value.trim().toLowerCase();
+  gifTimer = setTimeout(() => searchGifs(q.length >= 2 ? q : ''), 600);
+};
+$('gif-search').onkeydown = (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); // the dialog form would close
+  clearTimeout(gifTimer);
+  const q = $('gif-search').value.trim().toLowerCase();
+  searchGifs(q.length >= 2 ? q : '');
+};
 
 $('chat-form').onsubmit = (e) => {
   e.preventDefault();

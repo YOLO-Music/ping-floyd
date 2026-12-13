@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; connect-src ws: wss:; img-src 'self' data:; media-src 'self' blob: mediastream:">
+        content="default-src 'self'; connect-src ws: wss:; img-src 'self' data: https://static.klipy.com https://*.giphy.com https://media.tenor.com https://c.tenor.com; media-src 'self' blob: mediastream:">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1e1f22">
@@ -87,6 +87,7 @@
       <ol id="messages" class="messages" aria-live="polite"></ol>
       <form id="chat-form" class="chat-form">
         <input id="chat-input" autocomplete="off" maxlength="4000" aria-label="Message">
+        <button id="gif-btn" type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF">GIF</button>
       </form>
     </section>
 
@@ -187,6 +188,18 @@
       <div class="dialog-buttons">
         <button value="cancel" class="secondary">Cancel</button>
         <button id="camera-start" type="button" disabled>Turn on</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="gif-dialog" class="card">
+    <form method="dialog">
+      <input id="gif-search" type="search" placeholder="Search GIFs" aria-label="Search GIFs" autocomplete="off" enterkeyhint="search">
+      <p id="gif-error" class="error" role="alert"></p>
+      <div id="gif-results" class="gif-results"></div>
+      <div class="dialog-buttons">
+        <span class="powered">Powered by KLIPY</span>
+        <button value="cancel" class="secondary">Close</button>
       </div>
     </form>
   </dialog>
