@@ -197,6 +197,8 @@ function urlFor(address) {
 
 // A room admin's key, kept per room: the room server knows admins only by it.
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
+// who made what (jam songs and takes), per install: 32 random url-safe characters; the servers keep only its hash
+const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
 $('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
@@ -211,7 +213,7 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)] }));
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey() }));
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);
@@ -251,7 +253,12 @@ function handle(msg) {
     case 'key':
       localStorage[keyFor(state.address)] = msg.key;
       return;
+    case 'drive': // the room's Google Drive for jam audio (server/drive.js): its status, or the sign-in page for an admin
+      if (msg.url) { window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; } // desktop: main opens the browser
+      else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
+      return renderAdmin();
     case 'notice':
+      window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
       return notice(msg.text);
     case 'channels':
       state.channels = msg.channels;
@@ -264,6 +271,8 @@ function handle(msg) {
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address, $('password').value);
       state.joined = true;
+      state.drive = null;
+      if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
       state.me = msg.id;
       rtc.myId = msg.id;
       state.channels = msg.channels;
@@ -284,6 +293,8 @@ function handle(msg) {
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       gotProfiles(msg.profiles);
       state.board = msg.board ?? []; // the soundboard
+      state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
+      window.gotJams?.(...state.jamStart);
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
       renderVoiceChannels();
       { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster, as muted, deafened
@@ -309,6 +320,7 @@ function handle(msg) {
       state.members = msg.members;
       renderMembers();
       renderVoice();
+      window.gotJamRoster?.(); // the record lock (rec)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
@@ -351,6 +363,12 @@ function handle(msg) {
       return renderBoard();
     case 'sound':
       return gotSound(msg);
+    case 'jams': // the jam room (jam.js)
+      return window.gotJams?.(msg.jams);
+    case 'jamSong':
+      return window.gotJamSong?.(msg);
+    case 'jamTicket':
+      return window.gotJamTicket?.(msg);
     case 'voiceChannels':
       state.voiceChannels = msg.voiceChannels;
       if (state.voice && !msg.voiceChannels.includes(state.voice)) { // ours was deleted: the room has us out of voice
@@ -732,7 +750,7 @@ function renderAdmin() {
   $('cmd-btn').hidden = !myCommands().length;
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
-  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin])]);
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive]);
   if (shown === adminShown) return;
   adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
@@ -760,6 +778,14 @@ function renderAdmin() {
       button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
   }));
   $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
+  const drive = state.drive;
+  $('set-drive-section').hidden = !drive;
+  if (drive) {
+    $('set-drive-status').textContent = drive.linked ? `Linked${drive.email ? ` to ${drive.email}` : ''}: new jam recordings go to its "Ping Floyd: <room>" folder.`
+      : drive.error ?? 'Not linked: jam recordings use the room server\'s storage (200 MB).';
+    $('set-drive-link').textContent = drive.linked ? 'Unlink Google Drive' : 'Link Google Drive';
+    if (drive.linked) $('set-drive-go').hidden = true;
+  }
   if (focused) $('settings-dialog').querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 $('settings-btn').onclick = () => {
@@ -779,6 +805,10 @@ $('set-password-form').onsubmit = (e) => {
   $('set-password-form').reset();
 };
 $('set-unban').onclick = () => admin('unban');
+$('set-drive-link').onclick = () => {
+  if (!state.drive?.linked) return send({ t: 'drive', do: 'link' });
+  ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));
+};
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
 $('cmd-btn').onclick = () => {
   setView('chat');
@@ -2653,6 +2683,8 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
+  window.gotJamEngine?.(ev); // jam.js sees every engine event (its own, restarts, errors, stats)
+  if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;

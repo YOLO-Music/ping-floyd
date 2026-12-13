@@ -23,6 +23,7 @@
       "host.js",
       "fx-install.js",
       "rules.js",
+      "drive-upload.js",
       "renderer/**"
     ],
     "publish": {

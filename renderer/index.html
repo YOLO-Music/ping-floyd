@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss: http: https://ping.shittydev.com; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1e1f22">
@@ -39,6 +39,12 @@
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-trash-2" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
     <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+    <symbol id="i-skip-back" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
   <main id="connect" class="connect">
@@ -89,6 +95,10 @@
       <h2 class="with-action">Voice channels <button id="add-voice" type="button" class="link" title="New voice channel" aria-label="New voice channel" hidden>+</button></h2>
       <ul id="voice-channels" class="channel-list"></ul>
       <ul id="voice-members" class="voice-members"></ul>
+      <div id="jams-section"> <!-- the jam room (jam.js); the web app only listens -->
+        <h2 id="jams-head" class="with-action">Jams <span class="jam-badge" title="Experimental">experimental</span> <button id="add-jam" type="button" class="link desktop-only" title="New song" aria-label="New song">+</button></h2>
+        <ul id="jams" class="channel-list"></ul>
+      </div>
       </div>
 
       <div class="me-panel">
@@ -452,6 +462,13 @@
       </form>
       <p class="hint">People here stay; new joins need the new one.</p>
     </section>
+    <section id="set-drive-section" aria-labelledby="set-drive-title" hidden>
+      <h3 id="set-drive-title">Jam storage</h3>
+      <p id="set-drive-status" class="hint"></p>
+      <button id="set-drive-link" type="button" class="secondary">Link Google Drive</button>
+      <a id="set-drive-go" target="_blank" rel="noopener" hidden>Continue to Google's sign-in</a>
+      <p class="hint">Your own Google Drive keeps the room's recordings (it sees only files Ping Floyd made). Sign in happens in your browser.</p>
+    </section>
     <section aria-labelledby="set-bans-title">
       <h3 id="set-bans-title">Bans</h3>
       <button id="set-unban" type="button" class="secondary">Let everyone banned join again</button>
@@ -469,9 +486,56 @@
     </form>
   </dialog>
 
+  <!-- the jam room (jam.js): a song's timeline (tracks of clips), filling the window. The web app views and listens only. -->
+  <dialog id="jam-dialog" class="jam" aria-labelledby="jam-name">
+    <header class="jam-head">
+      <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
+      <button id="jam-delete" type="button" class="jam-icon desktop-only" title="Delete song" aria-label="Delete song"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
+      <button id="jam-close" type="button" class="jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <p id="jam-lock" class="jam-lock" role="status"></p>
+    <div class="jam-transport" role="toolbar" aria-label="Transport">
+      <button id="jam-play" type="button" class="jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
+      <button id="jam-start" type="button" class="jam-icon" title="Back to the start" aria-label="Back to the start"><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
+      <div class="jam-lcd" aria-live="off"><span id="jam-time" class="jam-time">0:00.0</span><span id="jam-bar" class="jam-barbeat">1.1</span></div>
+      <label class="jam-field" title="Tempo (for everyone)"><span>BPM</span><input id="jam-bpm" type="number" min="30" max="300" step="1" aria-label="Tempo in BPM"></label>
+      <label class="jam-field" title="Beats per bar (for everyone)"><span>Meter</span><input id="jam-beats" type="number" min="1" max="12" step="1" aria-label="Beats per bar"><span>/4</span></label>
+      <button id="jam-click" type="button" class="jam-pill" aria-pressed="false" title="Metronome (only you hear it)">Click</button>
+      <label class="jam-field desktop-only" title="Bars of clicks before a take"><span>Count-in</span><select id="jam-countin" aria-label="Count-in">
+        <option value="0">Off</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
+      <span class="jam-loopbox">
+        <button id="jam-loop" type="button" class="jam-pill" aria-pressed="false" title="Loop the bars below (record a loop: a take per pass)"><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg>Loop</button>
+        <label class="jam-field"><span>Bars</span><input id="jam-loop-from" type="number" min="1" max="999" step="1" value="1" aria-label="Loop from bar"></label>
+        <label class="jam-field"><span>–</span><input id="jam-loop-to" type="number" min="1" max="999" step="1" value="4" aria-label="Loop through bar (included)"></label>
+      </span>
+      <button id="jam-snap" type="button" class="jam-pill desktop-only" aria-pressed="true" title="Moving a take snaps to whole beats (hold Alt or Shift to move freely)">Snap</button>
+      <span class="jam-zoom"><button id="jam-zoom-out" type="button" class="jam-pill" title="Zoom out" aria-label="Zoom out">−</button><button id="jam-zoom-in" type="button" class="jam-pill" title="Zoom in" aria-label="Zoom in">+</button></span>
+      <button id="jam-settings" type="button" class="jam-icon desktop-only" popovertarget="jam-settings-pop" title="Recording settings" aria-label="Recording settings">⚙</button>
+      <div id="jam-settings-pop" class="jam-pop" popover>
+        <label class="jam-field" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface doesn't report. Saved for this interface."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
+        <p class="hint">+ moves your takes earlier. Saved for this interface.</p>
+      </div>
+      <span class="jam-recbox desktop-only"><span id="jam-rec-why" class="jam-rec-why"></span><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button></span>
+      <span class="jam-note web-only">View and listen: record in the desktop app</span>
+    </div>
+    <div class="jam-setup desktop-only">
+      <button id="jam-add-track" type="button" class="jam-pill">+ Track</button>
+      <label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import a file<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3"></label>
+      <span id="jam-how" class="jam-how"></span>
+    </div>
+    <p id="jam-status" class="jam-status" role="status"></p>
+    <div id="jam-pending" class="jam-pending desktop-only" hidden><span id="jam-pending-text"></span><button id="jam-pending-up" type="button" class="jam-pill">Upload your last take</button><button id="jam-pending-drop" type="button" class="link">Discard</button></div>
+    <div id="jam-tracks" class="jam-tracks">
+      <div class="jam-row jam-ruler-row"><div class="jam-head-cell"></div><div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead"><div id="jam-loop-band" class="jam-loop-band" hidden></div></div></div>
+      <div id="jam-rows"></div>
+    </div>
+  </dialog>
+
   <script src="sdp.js"></script>
   <script src="rtc.js"></script>
   <script src="highlight.js"></script>
   <script src="app.js"></script>
+  <script src="jam-pass.js"></script>
+  <script src="jam.js"></script>
 </body>
 </html>

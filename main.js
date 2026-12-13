@@ -3,6 +3,9 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
 const fs = require('fs');
+const crypto = require('crypto');
+const { driveUpload } = require('./drive-upload');
+const { JAM } = require('./rules');
 const { execFile, spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
@@ -112,6 +115,7 @@ app.whenReady().then(() => {
     return nativeRun(String(cmd), args && typeof args === 'object' ? args : {});
   });
 
+  ipcMain.handle('jam-file', (_e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}));
   // Install free effects (fx-install.js: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page
   let fxBusy = null;
   ipcMain.handle('fx-install', (e) => {
@@ -206,7 +210,8 @@ const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
 const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
 const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, loaded: null, wasLoaded: false, monitor: null, crashes: [],
-  key: null, rack: {}, applied: false, adding: null, plugins: null, scanning: null, track: null };
+  key: null, rack: {}, applied: false, adding: null, plugins: null, scanning: null, track: null,
+  takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
 // rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1], outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
 // (slot: pf-host's id for a running effect, not saved). plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
 const RACK_KEY = /^[\w-]{1,64}$/;
@@ -369,6 +374,7 @@ function nativeLine(line) {
   if (m.id) { native.waiting.get(m.id)?.(m); return native.waiting.delete(m.id); }
   if (m.event === 'closed') native.opened = null; // the interface went away
   if (m.event === 'track' && native.track) native.track.seek = m.pos; // where it comes back after a crash
+  if (m.event === 'take.done') m = takeDone(m);
   nativeSend(m);
 }
 
@@ -504,7 +510,125 @@ async function nativeRun(cmd, args = {}) {
   }
   if (cmd === 'editor') return nativeCmd('editor', args.slot === undefined ? { show: !!args.show } : { slot: Number.isInteger(slot) ? slot : -1, show: !!args.show });
   if (cmd === 'stats') return nativeCmd('stats');
+  if (cmd.startsWith('jam.')) return jamRun(cmd.slice(4), args);
   throw new Error(`Unknown guitar engine command: ${cmd}`);
+}
+
+// ---------- jam room (renderer/jam.js): pf-host plays a song's timeline (on the track bus: your monitor, and the call,
+// so the room hears it with you) and records takes. The page names clips by blob id and takes by take id, never a path:
+// main keeps the files, downloads and uploaded takes in userData/jam-cache/<blob>.<ext>, takes not uploaded yet in
+// userData/takes/<take>.flac. A deleted song's files leave the cache (forget). shortcut: a deleted take's file stays in
+// the cache until its song goes; prune by the room's songs if it grows.
+const JAM_ID = /^[\w-]{1,100}$/; // the room's blob ids, or Google Drive file ids
+const jamPath = (dir, id, ext) => {
+  if (!JAM_ID.test(String(id)) || !JAM.EXTS.includes(ext)) throw new Error('No such clip.'); // what pf-host reads (by extension)
+  return path.join(app.getPath('userData'), dir, `${id}.${ext}`);
+};
+const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
+const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
+const jamInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
+const jamNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
+const jamBool = (v) => v === true;
+// The disk side, with or without pf-host (the desktop app without it still caches downloads)
+async function jamFiles(cmd, a) {
+  if (cmd === 'has') return (Array.isArray(a.clips) ? a.clips : []).filter((c) => { try { return fs.existsSync(cached(c)); } catch { return false; } }).map((c) => c.blob);
+  if (cmd === 'get') return fs.promises.readFile(cached(a));
+  if (cmd === 'put') { // a download, or an imported file to upload
+    if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM.DRIVE_MAX) throw new Error('That file is too big.');
+    const f = cached(a);
+    await fs.promises.mkdir(path.dirname(f), { recursive: true });
+    await fs.promises.writeFile(`${f}.tmp`, a.bytes);
+    return fs.promises.rename(`${f}.tmp`, f);
+  }
+  if (cmd === 'take') return fs.promises.readFile(takeFile(a.take, a.ext)); // its bytes, to upload
+  if (cmd === 'keep') { // uploaded: it is that blob now
+    const f = cached({ blob: a.blob, ext: a.ext === 'wav' ? 'wav' : 'flac' });
+    await fs.promises.mkdir(path.dirname(f), { recursive: true });
+    await fs.promises.rename(takeFile(a.take, a.ext), f);
+    return void native.takes.delete(a.take);
+  }
+  if (cmd === 'drop') {
+    await Promise.all(['flac', 'wav'].map((ext) => fs.promises.rm(takeFile(a.take, ext), { force: true })));
+    return void native.takes.delete(a.take);
+  }
+  if (cmd === 'move') return fs.promises.rename(cached(a), cached({ blob: a.to, ext: a.ext })); // an import: its blob id now
+  if (cmd === 'forget') { // a deleted song's files
+    for (const c of Array.isArray(a.clips) ? a.clips : []) await fs.promises.rm(cached(c), { force: true }).catch(() => {});
+    return;
+  }
+  if (cmd === 'pending') { // takes not uploaded: done (the upload failed) or cut short (pf-host or the app stopped)
+    const names = await fs.promises.readdir(path.join(app.getPath('userData'), 'takes')).catch(() => []);
+    for (const n of names) { const take = n.split('.')[0]; if (JAM_ID.test(take) && !native.takes.has(take)) strand(take); }
+    return [...native.takes.values()].filter(Boolean);
+  }
+  if (cmd === 'drive') { // to the room's Google Drive from disk: only a session URL Google's upload API made (the room got it)
+    if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
+    return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a));
+  }
+  throw new Error(`Unknown jam file command: ${cmd}`);
+}
+// A take pf-host finished: the page gets its take id, not its file
+// (<take>.flac, or <take>.flac.wav when pf-host couldn't convert it: renamed <take>.wav so the extension says what it is)
+function takeDone(m) {
+  const name = path.basename(String(m.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
+  if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', m.file);
+  if (name.endsWith('.flac.wav')) try { fs.renameSync(m.file, takeFile(take, 'wav')); } catch (e) { console.warn('jam: take rename', e.message); }
+  const { file, dry, ...rest } = m;
+  let size = 0;
+  try { size = fs.statSync(takeFile(take, ext)).size; } catch {}
+  native.takes.set(take, { ...rest, take, ext, size }); // pending until uploaded (keep) or dropped
+  return { ...rest, take, ext, size };
+}
+// A take with no take.done (pf-host or the app stopped mid-take): its WAV is all but ~the last second (pf-host rewrites
+// the header every second). Pending as { take, ext, crashed: true }; nothing on disk: forgotten.
+function strand(take) {
+  const flac = takeFile(take), wav = takeFile(take, 'wav');
+  try { if (fs.existsSync(`${flac}.wav`)) fs.renameSync(`${flac}.wav`, wav); } catch (e) { console.warn('jam: take rename', e.message); }
+  const ext = fs.existsSync(flac) ? 'flac' : fs.existsSync(wav) ? 'wav' : null;
+  if (ext) native.takes.set(take, { take, ext, size: fs.statSync(takeFile(take, ext)).size, crashed: true }); else native.takes.delete(take);
+}
+// The page's jam commands for pf-host, checked (positions: whole 48 kHz samples)
+async function jamRun(cmd, a) {
+  const HOUR = JAM.RATE * 3600;
+  if (['play', 'stop', 'state'].includes(cmd)) return nativeCmd(`jam.${cmd}`);
+  if (cmd === 'seek') return nativeCmd('jam.seek', { pos: jamInt(a.pos, 0, HOUR, 0) });
+  if (cmd === 'loop') { // {start, end}, or {} for off
+    if (a.end === undefined) return nativeCmd('jam.loop', {});
+    return nativeCmd('jam.loop', { start: jamInt(a.start, 0, HOUR, 0), end: jamInt(a.end, 0, HOUR, 0) });
+  }
+  if (cmd === 'record') return nativeCmd('jam.record', { on: jamBool(a.on) });
+  if (cmd === 'tempo') { // the metronome: on the monitor only, never in the call or the take
+    return nativeCmd('jam.tempo', { bpm: jamNum(a.bpm, 20, 300, 120), beats: jamInt(a.beats, 1, 12, 4), click: jamBool(a.click), level: jamNum(a.level, 0, 1, 0.5), countIn: jamInt(a.countIn, 0, 2, 0) });
+  }
+  if (cmd === 'mix') {
+    const m = { track: jamInt(a.track, 0, 15, -1) };
+    if (a.gain !== undefined) m.gain = jamNum(a.gain, 0, 2, 1);
+    if (a.pan !== undefined) m.pan = jamNum(a.pan, -1, 1, 0);
+    for (const k of ['mute', 'solo', 'stereo']) if (typeof a[k] === 'boolean') m[k] = a[k];
+    return nativeCmd('jam.mix', m);
+  }
+  if (cmd === 'load') { // the song's tracks, each clip a cached blob
+    const tracks = Array.isArray(a.tracks) ? a.tracks : [];
+    if (tracks.length > 16 || tracks.reduce((n, t) => n + (t?.clips?.length ?? 0), 0) > 512) throw new Error('Too many tracks or clips.');
+    return nativeCmd('jam.load', { tracks: tracks.map((t) => ({
+      gain: jamNum(t.gain, 0, 2, 1), pan: jamNum(t.pan, -1, 1, 0), mute: jamBool(t.mute), solo: jamBool(t.solo), stereo: t.stereo !== false,
+      clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
+        const file = cached(c);
+        if (!fs.existsSync(file)) throw new Error('A clip isn\'t downloaded yet.');
+        return { file, start: jamInt(c.start, 0, HOUR, 0), in: jamInt(c.in, 0, HOUR, 0), length: jamInt(c.length, 1, HOUR, 1) };
+      }),
+    })) });
+  }
+  if (cmd === 'arm') { // a new take file (FLAC, 24-bit; a fresh name: pf-host refuses one that exists); {off: true} disarms
+    if (a.off) { for (const [t, d] of native.takes) if (d === null) native.takes.delete(t); return nativeCmd('jam.arm', { file: null }); } // pf-host deletes the empty file
+    const take = crypto.randomUUID(), file = takeFile(take);
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    // adjust: the "Recording offset" (converter delay the driver doesn't report), in samples
+    const reply = await nativeCmd('jam.arm', { file, adjust: jamInt(a.adjust, -48000, 48000, 0) });
+    native.takes.set(take, null); // armed: recording until take.done
+    return { ...reply, take };
+  }
+  throw new Error(`Unknown jam command: ${cmd}`);
 }
 
 function nativeExit(proc, code) {
@@ -513,6 +637,7 @@ function nativeExit(proc, code) {
   native.proc = null;
   native.polling = false;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
+  for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
   const { open, wasLoaded, applied, adding } = native;
   Object.assign(native, { opened: null, loaded: null, wasLoaded: false, applied: false, adding: null });
   if (adding) { // that plug-in took the engine down: out of the rack, and left out of the list from now on
