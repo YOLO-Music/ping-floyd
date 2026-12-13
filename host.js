@@ -3,7 +3,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds, soundOf } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds, soundOf } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -19,8 +19,10 @@ const BOARD = '!board'; // the soundboard's key in chat.json: never a channel na
 function startHost({ port = 7777, host, password, dataFile }) {
   password = requirePassword(password);
   let history = Object.fromEntries(CHANNELS.map((c) => [c, []])); // its keys are the channels, in order
+  // The voice channels go in the same file under "!voice", a key no text channel can have (files from before have none).
+  let voiceChannels = VOICE_CHANNELS;
   try {
-    history = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+    ({ '!voice': voiceChannels = VOICE_CHANNELS, ...history } = JSON.parse(fs.readFileSync(dataFile, 'utf8')));
   } catch (e) {
     if (e.code !== 'ENOENT') {
       // unreadable (e.g. a crash mid-write): keep it aside instead of overwriting it with the next message
@@ -33,7 +35,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const save = () => {
     // shortcut: rewrites the whole file per message, fine for a few friends; move to sqlite if it gets busy
     try {
-      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify({ ...history, ...(board.length && { [BOARD]: board }) }));
+      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }) }));
       fs.renameSync(`${dataFile}.tmp`, dataFile); // all-or-nothing, so a crash never leaves a half-written file
     } catch (e) {
       console.error('chat save failed', e);
@@ -83,6 +85,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       broadcast({ t: 'channels', channels: change.channels });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
     }
+    if (msg.do === 'newvoice' || msg.do === 'deletevoice') {
+      const change = channelChange(voiceChannels, msg);
+      if (change.error) return notice(me.ws, change.error);
+      voiceChannels = change.channels;
+      save();
+      members.forEach((m) => { if (m.voice === change.name) m.voice = false; }); // their apps leave on voiceChannels
+      broadcast({ t: 'voiceChannels', voiceChannels });
+      if (msg.do === 'deletevoice') pushRoster();
+      return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
+    }
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
   }
 
@@ -115,7 +127,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         id = nextId++;
         members.set(id, { id, ws, name: String(msg.name || 'anon').slice(0, 32), voice: false, admin: LOOPBACK.includes(ip), ip });
         send(ws, {
-          t: 'welcome', id, channels: Object.keys(history),
+          t: 'welcome', id, channels: Object.keys(history), voiceChannels,
           history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.slice(-SEND)])), pics: pics(), board,
         });
         return pushRoster();
@@ -130,8 +142,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
         save();
         broadcast({ t: 'chat', msg: entry });
       } else if (msg.t === 'voice') {
-        me.voice = !!msg.joined;
-        pushRoster();
+        const voice = voiceOf(msg, voiceChannels);
+        if (voice !== undefined) { me.voice = voice; pushRoster(); }
       } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {
         me.pic = msg.pic;
         broadcast({ t: 'avatar', id, pic: msg.pic });

@@ -476,3 +476,45 @@ test('soundboard: MyInstants search through a fake (parsed, cached, rationed); a
     fake.close();
   }
 });
+
+test('voice channels: join one (older apps: the first), admins add/delete (members move out), /busy counts every channel', async () => {
+  const busy = async () => (await (await fetch(`http://127.0.0.1:${worker.port}/busy`)).json()).inVoice;
+  const until = async (ok) => { for (let i = 0; i < 50; i++) { if (await ok()) return; await sleep(100); } assert.fail('timed out'); };
+  const before = await busy();
+  const a = client('vc');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual(wa.voiceChannels, ['lounge']);
+  const b = client('vc');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  const voiceOf = async (id, want) => { let r; do r = (await a.next('members')).members; while (r.find((m) => m.id === id)?.voice !== want); };
+
+  b.send({ t: 'admin', do: 'newvoice', name: 'mine' });
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  a.send({ t: 'admin', do: 'newvoice', name: 'Jam Room' });
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge', 'jam-room']);
+  a.send({ t: 'voice', joined: true }); // an older app: the first channel
+  await voiceOf(wa.id, 'lounge');
+  b.send({ t: 'voice', joined: true, channel: 'nope' }); // no such channel: ignored
+  b.send({ t: 'voice', joined: true, channel: 'jam-room' });
+  await voiceOf(wb.id, 'jam-room');
+  await until(async () => (await busy()) === before + 2); // both, in different channels
+
+  a.send({ t: 'admin', do: 'deletevoice', name: 'jam-room' });
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge']);
+  await voiceOf(wb.id, false);
+  await until(async () => (await busy()) === before + 1);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
+  assert.equal(await noticeLike(a, /at least one/), 'A room needs at least one voice channel.');
+  a.send({ t: 'admin', do: 'newvoice', name: 'late' });
+  await b.next('voiceChannels');
+
+  a.ws.close();
+  b.ws.close();
+  const c = client('vc');
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).voiceChannels, ['lounge', 'late']); // kept in storage
+  c.ws.close();
+  await until(async () => (await busy()) === before);
+});

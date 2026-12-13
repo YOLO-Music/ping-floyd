@@ -118,6 +118,60 @@ test('the host is the admin: kick, admin, channels (kept with the chat); a non-a
   await host.close();
 });
 
+test('voice channels: join one (older apps: the first), add/delete (admins), kept in chat.json next to an old-format history', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  fs.writeFileSync(df, JSON.stringify({ general: [{ text: 'old', name: 'x', ts: 1 }] })); // a file from before voice channels
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('host', 'pw');
+  const wa = await a.next('welcome');
+  assert.deepEqual([wa.channels, wa.voiceChannels, wa.history.general[0].text], [['general'], ['lounge'], 'old']);
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  const said = async (c, re) => { let t; do t = (await c.next('notice')).text; while (!re.test(t)); return t; }; // skips other notices
+  const voiceOf = async (id) => { let r; do r = (await a.next('members')).members; while (!r.find((m) => m.id === id)); return r.find((m) => m.id === id).voice; };
+  await voiceOf(wb.id);
+  b.send({ t: 'voice', joined: true }); // an older app: the first channel
+  assert.equal(await voiceOf(wb.id), 'lounge');
+  b.send({ t: 'voice', joined: true, channel: 'nope' }); // not a channel: ignored (no roster), so the next one shows
+  b.send({ t: 'voice', joined: false });
+  assert.equal(await voiceOf(wb.id), false);
+  a.send({ t: 'admin', do: 'newvoice', name: 'Movie Night' });
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge', 'movie-night']);
+  await said(b, /host added 🔊 movie-night/);
+  b.send({ t: 'voice', joined: true, channel: 'movie-night' });
+  assert.equal(await voiceOf(wb.id), 'movie-night');
+  a.send({ t: 'admin', do: 'newvoice', name: 'movie-night' });
+  await said(a, /^🔊 movie-night already exists\.$/);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'movie-night' }); // bob is in it: out of voice
+  assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge']);
+  assert.equal(await voiceOf(wb.id), false);
+  a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
+  await said(a, /^A room needs at least one voice channel\.$/);
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both are on this machine, so both start as admins
+  await said(b, /no longer an admin/);
+  b.send({ t: 'admin', do: 'newvoice', name: 'mine' });
+  await said(b, /^Only room admins can do that\.$/);
+  for (let i = 0; i < 9; i++) a.send({ t: 'admin', do: 'newvoice', name: `v${i}` });
+  let n;
+  do n = (await a.next('voiceChannels')).voiceChannels.length; while (n < 10);
+  a.send({ t: 'admin', do: 'newvoice', name: 'one-more' });
+  await said(a, /^A room can have 10 voice channels\.$/);
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual([wc.channels, wc.voiceChannels.length], [['general'], 10]); // "!voice" is no text channel
+  c.ws.close();
+  await host.close();
+});
+
 test('an oversized message before login is dropped without taking the host down', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
@@ -232,6 +286,55 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   send(5000); // a stall's backlog (> 100 ms): drop to the newest 20 ms instead of staying late
   assert.equal(p.queued, 960);
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
+});
+
+test('noise gate worklet: shut when quiet, opens at once, holds through gaps, then fades out', () => {
+  let Proc;
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/noise-gate.js'), 'utf8'), {
+    AudioWorkletProcessor: class { constructor() { this.port = {}; } },
+    registerProcessor: (_name, cls) => { Proc = cls; },
+    sampleRate: 48000, Float32Array,
+  });
+  const p = new Proc();
+  const block = (amp) => { const out = [new Float32Array(128)]; p.process([[new Float32Array(128).fill(amp)]], [out], { threshold: [-30] }); return out[0]; };
+  assert.equal(block(0.01).at(-1), 0); // -40 dB: shut
+  assert.equal(block(0.1).at(-1), Math.fround(0.1)); // -20 dB: open, fully within one block (2 ms attack)
+  assert.equal(block(0.025).at(-1), Math.fround(0.025)); // -32 dB: under the line but within 6 dB of it, stays open
+  for (let i = 0; i < 90; i++) block(0); // ~240 ms of silence: still held
+  assert.equal(block(0.001).at(-1), Math.fround(0.001));
+  for (let i = 0; i < 10; i++) block(0.001);
+  const fading = block(0.001).at(-1);
+  assert.ok(fading > 0 && fading < Math.fround(0.001), 'fades, no click');
+  for (let i = 0; i < 40; i++) block(0.001);
+  assert.equal(block(0.001).at(-1), 0); // shut after the 80 ms release
+  p.port.onmessage({ data: 'destroy' });
+  assert.equal(p.process([[new Float32Array(128)]], [[new Float32Array(128)]], { threshold: [-30] }), false);
+});
+
+test('noise settings pick the chain: lone input direct unless Strong or the gate; music mode has its own choice', () => {
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const mic = {};
+  const ns = () => rtc.micConstraints(mic).audio.noiseSuppression;
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]); // as before
+  rtc.stereo = true;
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'off', gate: false }, false, false]);
+  mic.ns = 'strong'; // picked in voice mode only
+  assert.equal(rtc.processed(mic), false);
+  rtc.stereo = false;
+  assert.deepEqual([rtc.processed(mic), ns()], [true, false]); // RNNoise instead of the browser's, not both
+  Object.assign(mic, { ns: 'off', gate: true });
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'off', gate: true }, true, false]);
+  assert.equal(rtc.processed({ app: 'Music.exe', gate: true, ns: 'strong' }), false); // apps are never processed
+  rtc.noiseError = 'no AudioWorklet'; // failed to load: Strong becomes Standard, the gate is skipped, the mic still works
+  Object.assign(mic, { ns: 'strong' });
+  assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]);
+});
+
+test('vendored noise suppressor files are the installed package\'s', () => {
+  const dist = path.join(__dirname, 'node_modules/@sapphi-red/web-noise-suppressor/dist');
+  const read = (f) => fs.readFileSync(f).toString('latin1').replace(/\r\n/g, '\n'); // git may check text out with CRLF
+  assert.equal(read(path.join(__dirname, 'renderer/vendor/noise/rnnoise.js')), read(path.join(dist, 'rnnoise/workletProcessor.js')));
+  assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
 });
 
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {

@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
-import { CHANNELS, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, isChat, chatEntry, adminError, channelChange, boardChange, searchSounds } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -101,6 +101,7 @@ export class Room extends DurableObject {
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n)`);
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
+  async voiceChannels() { return (await this.ctx.storage.get('voiceChannels')) ?? VOICE_CHANNELS; }
 
   async alarm() {
     if (this.ctx.getWebSockets().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
@@ -154,9 +155,11 @@ export class Room extends DurableObject {
         msg.channel, msg.channel, KEEP);
       this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
     } else if (msg.t === 'voice') {
-      ws.serializeAttachment({ ...me, voice: !!msg.joined });
+      const voice = voiceOf(msg, await this.voiceChannels());
+      if (voice === undefined) return;
+      ws.serializeAttachment({ ...me, voice });
       this.pushRoster();
-      if (msg.joined && me.room) await registry(this.env).note(me.room);
+      if (voice && me.room) await registry(this.env).note(me.room);
     } else if (msg.t === 'avatar') {
       const pic = avatarOf(msg.pic);
       const now = Date.now();
@@ -280,7 +283,7 @@ export class Room extends DurableObject {
     // pictures of members who left without a close (e.g. a deploy) go now
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', JSON.stringify(this.members().map((m) => m.id)));
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
-    this.send(ws, { t: 'welcome', id, channels, history, iceServers, pics, board: await this.boardList(), ...(key && { key }) });
+    this.send(ws, { t: 'welcome', id, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, board: await this.boardList(), ...(key && { key }) });
     this.pushRoster();
   }
 
@@ -334,6 +337,16 @@ export class Room extends DurableObject {
         if (!password) return tell('The new password is empty.');
         await this.ctx.storage.put('password', await sha(`${this.ctx.id}:${password}`));
         return tell('Password changed. People here stay; new joins need the new one.');
+      }
+      case 'newvoice': case 'deletevoice': {
+        const change = channelChange(await this.voiceChannels(), msg);
+        if (change.error) return tell(change.error);
+        await this.ctx.storage.put('voiceChannels', change.channels);
+        // people in a deleted channel are out of voice; their apps leave the call on voiceChannels
+        for (const { ws: mws, ...m } of this.members()) if (m.voice === change.name) mws.serializeAttachment({ ...m, voice: false });
+        all({ t: 'voiceChannels', voiceChannels: change.channels });
+        if (msg.do === 'deletevoice') this.pushRoster();
+        return all({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
       }
     }
     tell('Unknown command.');
