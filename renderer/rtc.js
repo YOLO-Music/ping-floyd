@@ -125,6 +125,7 @@ const rtc = {
         // an app that's closed (or Windows 10), or a guitar's missing interface, becomes a silent strip showing why,
         // instead of blocking voice
         const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message }))
+          : input.type === 'guitar' && input.engine === 'native' && this.nativeOk ? await this.openNative(input).catch((e) => ({ error: e.message }))
           : input.type === 'guitar' ? await this.openInput(input).then((stream) => ({ stream }), (e) => ({ error: e.message }))
             : { stream: await this.openInput(input) };
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
@@ -219,10 +220,12 @@ const rtc = {
     this.monitor.gain.value = this.deaf ? 0 : 1;
     this.monitor.connect(this.actx.destination);
     const soloing = this.inputs.some((x) => x.solo);
-    this.mixParts.forEach(({ input, pre, gain }) => {
+    this.mixParts.forEach(({ input, pre, gain, native }) => {
       for (const node of [pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
       const tap = soloing ? (input.solo ? pre : null) : (input.listen ? gain : null);
-      tap?.connect(this.monitor);
+      // a native strip is heard on the interface's own outputs, not here (the browser's output path is ~50 ms)
+      if (native) window.pingFloyd.native.call('monitor', { on: !!tap && !this.deaf }).catch(() => {});
+      else tap?.connect(this.monitor);
     });
   },
 
@@ -662,5 +665,40 @@ Object.assign(rtc, {
     this.inputs[i][key] = db;
     const amp = this.part(this.inputs[i])?.nam;
     if (amp) this.ampGains(amp, this.inputs[i]);
+  },
+});
+
+// ---------- native guitar engine
+// A Guitar strip with engine 'native' (desktop, when main.js found pf-host): the interface (ASIO) and the TONE3000
+// plug-in run in pf-host, in the driver's callback. Hear yourself plays on the interface's outputs at the driver's
+// latency (no browser in that path); what friends hear comes here as PCM into the Add app worklet. One interface at a
+// time (one helper): the strip that opens it owns it. The plug-in's state (the tone) is saved per strip in IndexedDB.
+Object.assign(rtc, {
+  loadNativeState: async () => null, // (input) -> its saved plug-in state (base64); app.js sets it
+  nativeOk: false, // pf-host is in this build (app.js asks main.js)
+  nativeUsers: 0, // mixes with a native strip: the device closes when the last one stops (leaving voice)
+
+  async openNative(input) {
+    const native = window.pingFloyd.native;
+    const { type = 'ASIO', device, buffer = 64 } = input.native ?? {};
+    if (!device) throw new Error('Pick your interface');
+    const open = await native.call('open', { type, device, buffer, inputs: [0, 1].includes(input.channel) ? [input.channel] : [0, 1] });
+    const plugin = await native.call('load').catch((e) => ({ error: `Sending your dry guitar: ${e.message}` }));
+    if (!plugin.missing && !plugin.error) {
+      const state = await this.loadNativeState(input).catch(() => null);
+      if (state) await native.call('setState', { state });
+    }
+    await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
+    const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
+    const stop = native.onPcm((chunk) => node.port.postMessage(chunk));
+    this.nativeUsers++;
+    return {
+      node, native: { ...open, missing: !!plugin.missing }, error: plugin.error,
+      stop: () => {
+        stop();
+        node.disconnect();
+        if (--this.nativeUsers === 0) native.call('close').catch(() => {});
+      },
+    };
   },
 });
