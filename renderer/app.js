@@ -600,6 +600,14 @@ addEventListener('drop', (e) => {
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
 });
+// Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
+$('chat-input').addEventListener('paste', (e) => {
+  const file = e.clipboardData?.files[0];
+  // plain text pastes as usual; Excel and Word copy a picture of the text alongside it, and the text is what's meant
+  if (!file || e.clipboardData.getData('text/plain')) return;
+  e.preventDefault();
+  sendFile(file);
+});
 async function sendFile(file) {
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
   const id = crypto.randomUUID();
