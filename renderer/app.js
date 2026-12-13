@@ -252,6 +252,7 @@ function handle(msg) {
       localStorage[keyFor(state.address)] = msg.key;
       return;
     case 'notice':
+      window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
       return notice(msg.text);
     case 'channels':
       state.channels = msg.channels;
@@ -311,6 +312,7 @@ function handle(msg) {
       state.members = msg.members;
       renderMembers();
       renderVoice();
+      window.gotJamRoster?.(); // the record lock (rec)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
@@ -2661,6 +2663,8 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
+  if (ev.event === 'jam' || ev.event === 'take.done') return window.gotJamEngine?.(ev); // jam.js
+  if (['restarting', 'restarted', 'closed'].includes(ev.event)) window.gotJamEngine?.(ev);
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
@@ -2668,6 +2672,7 @@ function nativeEvent(ev) {
   } else if (ev.event === 'stats') {
     if (ev.dropouts > (nativeState.stats?.dropouts ?? ev.dropouts)) nativeState.dropAt = performance.now(); // counts since the device opened
     nativeState.stats = ev; // drawn by the row's lateLines
+    window.gotJamEngine?.(ev); // the interface is open: the song's Record can go
   } else if (ev.event !== 'editor') {
     nativeState.note = { restarting: 'The guitar engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
     if (ev.event === 'restarted' || ev.event === 'closed') nativeState.stats = null;

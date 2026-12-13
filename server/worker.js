@@ -5,7 +5,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, jamList, jamChange, jamAdd } from '../rules.js';
+import { JAM, jamList, jamChange, jamAdd, jamLockOf, recOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 
@@ -117,7 +117,7 @@ export class Room extends DurableObject {
   }
   pushRoster(except) {
     const members = this.members(except);
-    const msg = { t: 'members', members: members.map(({ id, name, voice, admin }) => ({ id, name, voice, admin: !!admin })) };
+    const msg = { t: 'members', members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...(recOf(m) && { rec: recOf(m) }) })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -368,8 +368,13 @@ export class Room extends DurableObject {
     const fail = (error) => this.send(ws, upload ? { t: 'jamTicket', req, error } : { t: 'notice', text: error });
     const limit = limited(upload ? (this.jamUploads ??= new Map()) : (this.jamEdits ??= new Map()), me.ip, upload ? LIMITS.jamUpload : LIMITS.jamEdit);
     if (limit) return fail(limit);
-    const change = jamChange(songs, msg, me, this.jamBudget());
+    const change = jamChange(songs, msg, me, { ...this.jamBudget(), lock: jamLockOf(this.members()) });
     if (change.error) return fail(change.error);
+    if (change.lock || change.unlock) { // the record lock lives in the recorder's attachment; the roster tells everyone (rec)
+      const { jamLock, ...rest } = me;
+      ws.serializeAttachment(change.lock ? { ...rest, jamLock: change.lock } : rest);
+      return this.pushRoster();
+    }
     if (upload) {
       const ticket = crypto.randomUUID();
       ws.serializeAttachment({ ...me, jamTicket: { ...change.upload, ticket, until: Date.now() + JAM.TICKET_MS } }); // one at a time
@@ -442,7 +447,7 @@ export class Room extends DurableObject {
       try { this.sql('DELETE FROM jam_chunks WHERE blob = ?', id); } catch {}
       if (e.status) return no(e.status, e.error);
       console.error('jam upload failed', e); // e.g. SQLITE_FULL: the account's storage is used up
-      return no(507, 'Room storage is full: delete a song, then try again.');
+      return no(507, 'The room is full: delete a song or some takes, then try again.');
     }
   }
 

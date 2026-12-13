@@ -208,95 +208,144 @@ const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts })
 
 Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit });
 
-// ---------- jam room (renderer/jam.js): songs anyone adds takes to, each on their own time. Both servers keep the songs
+// ---------- jam room (renderer/jam.js): a shared, stripped-down DAW timeline per song. Both servers keep the songs
 // (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.js:
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
-// A song: { id, name, bpm, by, ts, changed, next, backing?, tracks: [track] };
-// a track: { id, blob, label, by, offset (s), dur (s), gain, muted, size, ts }. by: a member name (fine among friends).
+// A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track] }
+// a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, clips: [clip] }
+// a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane? }: positions in 48 kHz samples (pf-host's); the
+// clip plays its file from `in` for `length` at timeline `start`. A loop take has `lanes` (each pass: {start, in, length},
+// one file) and plays lanes[lane]. by: a member name (fine among friends).
+// The record lock: one member records at a time (their socket's jamLock: {song, since}); while it's held, nobody else
+// can change anything. It goes with the recorder's socket (leave, disconnect, kick), so it can't outlive them.
 // ROOM_MAX: the free plan has 5 GB of Durable Object storage for the whole account; MEMBER_MAX: per name, per room.
-const JAM = { FILE_MAX: 20 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 50 * 2 ** 20, TRACKS: 24, SONGS: 20, CHUNK: 2 ** 20, TICKET_MS: 5 * 60000 };
+const JAM = { RATE: 48000, FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 * 2 ** 20, SONGS: 20, TRACKS: 16, CLIPS: 128, LANES: 32,
+  CHUNK: 2 ** 20, TICKET_MS: 5 * 60000, LOCK_MS: 30 * 60000, EXTS: ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff'] };
+const HOUR = JAM.RATE * 3600; // the timeline's end
 const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
+const jamInt = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
 const bpmOf = (v) => (typeof v === 'number' && v >= 30 && v <= 300 ? Math.round(v) : undefined);
-const partsOf = (song) => [song.backing, ...song.tracks].filter(Boolean);
+const clipsOf = (song) => song.tracks.flatMap((t) => t.clips);
+// a clip's place: {start, in, length}, or undefined
+const placeOf = (p) => {
+  const start = jamInt(p?.start, 0, HOUR), at = jamInt(p?.in ?? 0, 0, HOUR), length = jamInt(p?.length, 1, HOUR);
+  return start === undefined || at === undefined || length === undefined ? undefined : { start, in: at, length };
+};
 // bytes stored in the room (or by one name): what the caps count
-const jamUsed = (songs, by) => songs.reduce((n, s) => n + partsOf(s).reduce((m, t) => m + (by === undefined || t.by === by ? t.size ?? 0 : 0), 0), 0);
+const jamUsed = (songs, by) => songs.reduce((n, s) => n + clipsOf(s).reduce((m, c) => m + (by === undefined || c.by === by ? c.size ?? 0 : 0), 0), 0);
 // The room's and the member's budgets for size more bytes: an error, or null
 function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX } = {}) {
-  if (jamUsed(songs) + size > roomMax) return `Room storage is full (${MB(roomMax)}): delete a song or some takes first.`;
+  if (jamUsed(songs) + size > roomMax) return `The room is full (${MB(roomMax)} of recordings): delete a song or some takes first.`;
   if (jamUsed(songs, me.name) + size > memberMax) return `You have ${MB(memberMax)} of recordings in this room: delete some of yours first.`;
   return null;
 }
-// Replacing a backing track deletes it, so it takes the right to delete it: its uploader or an admin
-const replaceError = (song, me, kind) => (kind === 'backing' && song.backing && song.backing.by !== me.name && !me.admin ? 'Only whoever uploaded the backing track (or an admin) can replace it.' : null);
 // welcome.jams and { t: 'jams' }: the list, without the tracks
-const jamList = (songs) => songs.map(({ id, name, bpm, by, ts, changed, tracks }) => ({ id, name, bpm, by, ts, changed, trackCount: tracks.length }));
-// { t: 'jam', do, song?, ... } by member me on the room's songs (caps: { roomMax, memberMax }, tests make them small): { song } (new or changed), { removed: id }, either with
-// freed: [blob ids to delete], { upload } (an upload may go ahead: the server hands out a ticket for it) or { error }.
-function jamChange(songs, msg, me, { now = Date.now(), ...caps } = {}) {
+const jamList = (songs) => songs.map(({ id, name, bpm, beats, by, ts, changed, tracks }) => ({ id, name, bpm, beats, by, ts, changed, trackCount: tracks.length }));
+// Who holds the record lock among the members (each { id, name, jamLock? }): { id, name, song }, or null
+function jamLockOf(members, now = Date.now()) {
+  const m = members.find((x) => x.jamLock && now - x.jamLock.since < JAM.LOCK_MS); // shortcut: an expired lock frees edits; its banner stays until the next roster
+  return m ? { id: m.id, name: m.name, song: m.jamLock.song } : null;
+}
+// The roster's rec: the song a member is recording in (the record lock), so a leave or kick ends the banner too
+const recOf = (m) => m.jamLock?.song;
+// { t: 'jam', do, song?, ... } by member me on the room's songs, lock: jamLockOf (caps: { roomMax, memberMax }, tests make
+// them small): { song } (new or changed), { removed: id }, either with freed: [blob ids to delete], { upload } (an upload
+// may go ahead: the server hands out a ticket for it), { lock: {song, since} } or { unlock: true }, or { error }.
+function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = {}) {
+  if (lock && lock.id !== me.id) return { error: `${lock.name} is recording: wait for the take.` };
+  if (msg.do === 'unlock') return { unlock: true };
   if (msg.do === 'new') {
     if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
-    return { song: { id: crypto.randomUUID(), name: plain(msg.name, 40) || 'New song', bpm: bpmOf(msg.bpm) ?? 120, by: me.name, ts: now, changed: now, next: 1, tracks: [] } };
+    return { song: { id: crypto.randomUUID(), name: plain(msg.name, 40) || 'New song', bpm: bpmOf(msg.bpm) ?? 120, beats: jamInt(msg.beats, 1, 12) ?? 4, by: me.name, ts: now, changed: now, next: 1, tracks: [] } };
   }
   const song = songs.find((s) => s.id === msg.song);
   if (!song) return { error: 'That song is gone.' };
-  const part = partsOf(song).find((t) => t.id === msg.track);
-  const mayDelete = (who) => who === me.name || me.admin;
+  const track = song.tracks.find((t) => t.id === msg.track);
+  const clip = track?.clips.find((c) => c.id === msg.clip);
+  const mine = (who) => who === me.name || me.admin;
+  const changed = (tracks, extra) => ({ song: { ...song, ...extra, tracks, changed: now } });
+  const withTrack = (t, extra) => changed(song.tracks.map((x) => (x === track ? t : x)), extra);
   switch (msg.do) {
+    case 'lock': return { lock: { song: song.id, since: now } };
     case 'edit': {
       const name = msg.name === undefined ? song.name : plain(msg.name, 40);
       const bpm = msg.bpm === undefined ? song.bpm : bpmOf(msg.bpm);
+      const beats = msg.beats === undefined ? song.beats : jamInt(msg.beats, 1, 12);
       if (!name) return { error: 'A song needs a name.' };
-      if (!bpm) return { error: 'BPM goes from 30 to 300.' };
-      return { song: { ...song, name, bpm, changed: now } };
+      if (!bpm) return { error: 'The tempo goes from 30 to 300 BPM.' };
+      if (!beats) return { error: 'A bar has 1 to 12 beats.' };
+      return changed(song.tracks, { name, bpm, beats });
     }
+    case 'addtrack':
+      if (song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
+      return changed([...song.tracks, newTrack(song, msg.name, me)], { next: song.next + 1 });
     case 'track': {
-      if (!part) return { error: 'That take is gone.' };
-      const label = msg.label === undefined ? part.label : plain(msg.label, 40) || part.label;
-      const t = { ...part, label, offset: jamNum(msg.offset, -30, 3600) ?? part.offset, gain: jamNum(msg.gain, 0, 2) ?? part.gain,
-        muted: typeof msg.muted === 'boolean' ? msg.muted : part.muted };
-      return { song: { ...song, changed: now, ...(part === song.backing ? { backing: t } : { tracks: song.tracks.map((x) => (x === part ? t : x)) }) } };
+      if (!track) return { error: 'That track is gone.' };
+      const t = { ...track, name: plain(msg.name, 40) || track.name, gain: jamNum(msg.gain, 0, 2) ?? track.gain, pan: jamNum(msg.pan, -1, 1) ?? track.pan };
+      for (const k of ['stereo', 'mute']) if (typeof msg[k] === 'boolean') t[k] = msg[k];
+      return withTrack(t);
     }
-    case 'deltrack': {
-      if (!part) return { error: 'That take is gone.' };
-      if (!mayDelete(part.by)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
-      const { backing, ...rest } = song;
-      return { song: { ...(part === backing ? rest : song), tracks: song.tracks.filter((t) => t !== part), changed: now }, freed: [part.blob] };
+    case 'deltrack': // an empty track: anyone; else who recorded all of it, or an admin
+      if (!track) return { error: 'That track is gone.' };
+      if (!track.clips.every((c) => mine(c.by))) return { error: 'Only an admin can delete a track with someone else\'s takes.' };
+      return { ...changed(song.tracks.filter((t) => t !== track)), freed: track.clips.map((c) => c.blob) };
+    case 'clip': { // move it (its lanes with it), or play another lane
+      if (!clip) return { error: 'That take is gone.' };
+      let c = clip;
+      if (msg.start !== undefined) {
+        const delta = jamInt(msg.start, 0, HOUR) - clip.start;
+        if (Number.isNaN(delta) || (clip.lanes ?? []).some((l) => l.start + delta < 0)) return { error: 'A take can\'t start before the song.' };
+        c = { ...c, start: c.start + delta, ...(c.lanes && { lanes: c.lanes.map((l) => ({ ...l, start: l.start + delta })) }) };
+      }
+      if (msg.lane !== undefined) {
+        const lane = jamInt(msg.lane, 0, (c.lanes?.length ?? 0) - 1);
+        if (lane === undefined) return { error: 'No such pass.' };
+        c = { ...c, ...c.lanes[lane], lane };
+      }
+      return withTrack({ ...track, clips: track.clips.map((x) => (x === clip ? c : x)) });
     }
+    case 'delclip':
+      if (!clip) return { error: 'That take is gone.' };
+      if (!mine(clip.by)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
+      return { ...withTrack({ ...track, clips: track.clips.filter((c) => c !== clip) }), freed: [clip.blob] };
     case 'delsong':
-      if (!mayDelete(song.by)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
-      return { removed: song.id, freed: partsOf(song).map((t) => t.blob) };
-    case 'upload': {
-      const backing = msg.kind === 'backing';
-      if (!backing && msg.kind !== 'take') return { error: 'Unknown upload.' };
-      const taken = replaceError(song, me, msg.kind);
-      if (taken) return { error: taken };
+      if (!mine(song.by)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
+      return { removed: song.id, freed: clipsOf(song).map((c) => c.blob) };
+    case 'upload': { // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
+      if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
+      if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
+      if (clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
+      if (!JAM.EXTS.includes(msg.ext)) return { error: 'WAV, AIFF, FLAC, Ogg or MP3 only.' };
       if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > JAM.FILE_MAX) return { error: `A file can be up to ${MB(JAM.FILE_MAX)}.` };
-      if (!backing && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} takes. Delete one first.` };
+      const place = placeOf(msg);
+      const lanes = msg.lanes === undefined ? undefined : Array.isArray(msg.lanes) && msg.lanes.length <= JAM.LANES ? msg.lanes.map(placeOf) : [undefined];
+      if (!place || lanes?.some((l) => !l)) return { error: 'That take has no place on the timeline.' };
       const full = jamRoom(songs, msg.size, me, caps);
       if (full) return { error: full };
-      return { upload: { song: song.id, kind: msg.kind, size: msg.size, label: plain(msg.label, 40) || (backing ? 'Backing track' : 'Take'),
-        offset: jamNum(msg.offset, -30, 3600) ?? 0, dur: jamNum(msg.dur, 0, 3600) ?? 0 } };
+      return { upload: { song: song.id, track: track?.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, ...place, ...(lanes?.length && { lanes }) } };
     }
   }
   return { error: 'Unknown jam change.' };
 }
-// The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with its new take or backing (freed:
-// the backing it replaced), or { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
-function jamAdd(songs, upload, blob, me, { now = Date.now(), ...caps } = {}) {
-  const song = songs.find((s) => s.id === upload.song);
+const newTrack = (song, name, me) => ({ id: song.next, name: plain(name, 40) || `${me.name}'s track`, by: me.name, gain: 1, pan: 0, stereo: true, mute: false, clips: [] });
+// The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
+// a new one if it went meanwhile), or { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
+function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
+  const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
-  if (upload.kind === 'take' && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} takes. Delete one first.` };
-  const taken = replaceError(song, me, upload.kind); // someone else's backing may have arrived meanwhile
-  if (taken) return { error: taken };
-  const full = jamRoom(songs, upload.size, me, caps);
+  const full = jamRoom(songs, up.size, me, caps);
   if (full) return { error: full };
-  const { label, offset, dur, size } = upload;
-  const t = { id: song.next, blob, label, by: me.name, offset, dur, gain: 1, muted: false, size, ts: now };
-  const next = { ...song, next: song.next + 1, changed: now };
-  if (upload.kind === 'take') return { song: { ...next, tracks: [...song.tracks, t] } };
-  return { song: { ...next, backing: { ...t, offset: 0 } }, freed: song.backing ? [song.backing.blob] : [] };
+  let track = song.tracks.find((t) => t.id === up.track), next = song.next;
+  if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
+  if (!track) track = newTrack({ next: next++ }, up.name, me);
+  const { start, in: at, length, lanes, ext, size } = up;
+  const lane = lanes && lanes.length - 1; // a loop take plays its last pass
+  const clip = { id: next++, blob, ext, by: me.name, size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }) };
+  const t = { ...track, clips: [...track.clips, clip] };
+  const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
+  return { song: { ...song, next, changed: now, tracks } };
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, jamList, jamChange, jamAdd });
+Object.assign(module.exports, { JAM, jamList, jamChange, jamAdd, jamLockOf, recOf });
