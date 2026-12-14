@@ -142,6 +142,36 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     check('a ```py block: Enter inside the fence is a new line; friends see it colored, with its language and Copy',
       fence.kept.endsWith('def f():') && fence.sent && code?.lang === 'py' && code.copy === 'Copy code' && code.wraps === 'pre'
         && code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one', JSON.stringify({ fence, code }));
+    // a line with the date over the day's first message; back in a channel, "New" over the first message not seen there
+    await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click()`);
+    await A.run(`$('chat-input').value = 'while you were away'; $('chat-form').requestSubmit();`);
+    await waitFor(B, `return state.history.general.some((m) => m.text === 'while you were away')`);
+    const lines = await B.run(`$('channels').querySelector('.channel').click(); const lis = [...$('messages').children];
+      const d = lis.filter((li) => li.classList.contains('divider')), nl = document.querySelector('#messages .new-line'), t = lis.at(-1).querySelector('time');
+      return { days: d.filter((li) => !li.classList.contains('new-line')).map((li) => li.getAttribute('aria-label')), today: new Date().toLocaleDateString([], { dateStyle: 'long' }),
+        separators: d.every((li) => li.getAttribute('role') === 'separator' && !li.querySelector('p')), first: lis[0].classList.contains('divider'), news: d.length - 1,
+        newBefore: nl?.nextElementSibling?.querySelector('p')?.textContent, lastIsMsg: !!lis.at(-1).querySelector('p'), time: !!t?.dateTime && t.title.length > t.textContent.length }`);
+    check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (separators; the last row a message; full date on the time)',
+      lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.separators && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time, JSON.stringify(lines));
+    // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
+    await B.run(`$('messages').style.maxHeight = '120px'; $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
+    await A.run(`$('chat-input').value = 'jump check'; $('chat-form').requestSubmit();`);
+    await waitFor(B, `return state.history.general.some((m) => m.text === 'jump check')`);
+    const jump = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const b = $('jump-btn'), box = $('messages');
+      const r = { shown: b.checkVisibility(), text: b.textContent, label: b.getAttribute('aria-label'), up: box.scrollTop < 10 };
+      b.click(); await wait(1200); r.bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 2; r.gone = b.hidden; r.focus = document.activeElement === $('chat-input');
+      box.scrollTop = 0; await wait(200); r.older = b.checkVisibility() && b.textContent; box.scrollTop = box.scrollHeight; await wait(200); r.back = b.hidden;
+      box.style.maxHeight = ''; return r`);
+    check('chat: scrolled up, a new message shows "1 new message"; the pill jumps to the bottom and goes; scrolled up with none new it says Jump to present',
+      jump.shown && jump.text === '1 new message' && jump.label === 'Jump to the newest messages' && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
+    // reduced motion: no animations (the message tools rise in otherwise)
+    const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
+    const motion = { normal: await B.run(tools) };
+    await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    motion.reduced = await B.run(tools);
+    motion.dialog = await B.run(`$('confirm-dialog').showModal(); const n = getComputedStyle($('confirm-dialog')).animationName; $('confirm-dialog').close(); return n`);
+    await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-rise' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
