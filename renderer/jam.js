@@ -20,15 +20,16 @@ const jam = {
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
   known: new Map(), // song id -> its clips as last seen (a deleted song's files leave the cache)
-  pending: [], uploading: new Set(), // takes not uploaded yet (main's jamFile pending); takes uploading now
+  pending: [], uploading: new Set(), queued: new Set(), // takes not uploaded yet (main's jamFile pending); takes uploading now; a multi-strip take's waiting their turn
   nudge: null, // a clip moved by the arrow keys: { c, t, from, timer }, sent once the keys rest
   fetches: 0, // downloads from the room server (tests: a reopened song comes from the local cache)
   pps: phoneLayout.matches ? 24 : 40, pos: 0, playing: null, timer: 0,
   click: localStorage.jamClick === 'on', countIn: Number(localStorage.jamCountIn ?? 1), snap: true, solo: new Set(), armed: null,
+  arms: new Set(), // the guitar strips (input.key) a take records, each to its own track; none picked: the first
   loop: { on: false, from: 1, to: 5 },
   eng: null, // pf-host's player: { key (the clips it has), pos, playing, recording, at (when pos was true) }
   queue: Promise.resolve(), // pf-host commands, one at a time
-  rec: null, // { state: 'locking' | 'recording' | 'stopping', song, track, take }
+  rec: null, // { state: 'locking' | 'recording' | 'stopping', song, track, take, takes: [{ key, take }] }
   reqs: new Map(), nextReq: 1, rows: new Map(),
 };
 const ncall = (cmd, args) => window.pingFloyd.native.call(cmd, args);
@@ -601,19 +602,40 @@ function paintTransport() {
   recBtn.setAttribute('aria-pressed', !!jam.rec);
   recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
   recBtn.disabled = !jam.rec && (!engineOn() || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
-  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Guitar strip (Mixer → Add guitar)' : lockedOut() ? `${lockOf().name} is recording` : '';
+  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Low latency input (Mixer: Low latency on an input)' : lockedOut() ? `${lockOf().name} is recording` : '';
   $('jam-rec-why').textContent = why;
-  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Guitar strip');
+  paintArms();
+  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Low latency inputs');
   paintHow();
   if (on && !jam.raf) jam.raf = requestAnimationFrame(frame);
 }
+// An R per guitar strip (pf-host's strips): Record takes each armed one to its own track, all from the same sample
+const guitarStrips = () => rtc.inputs.filter((i) => i.type === 'guitar' && rtc.part(i)?.native);
+function armedStrips() {
+  const all = guitarStrips(), on = all.filter((i) => jam.arms.has(i.key));
+  return on.length ? on : all.slice(0, 1);
+}
+function paintArms() {
+  const all = desktop && engineOn() ? guitarStrips() : [], armed = armedStrips();
+  const key = JSON.stringify([all.map((i) => [i.key, rtc.inputs.indexOf(i)]), armed.map((i) => i.key), !!jam.rec]);
+  if (jam.armsKey === key) return; // painted each second (stats): keep the buttons, and the keyboard on them
+  jam.armsKey = key;
+  $('jam-arms').replaceChildren(...(all.length > 1 ? all : []).map((i) => {
+    const n = rtc.inputs.indexOf(i) + 1;
+    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track`, `Record input ${n}${i.name ? `: ${i.name}` : ''}`, armed.includes(i), () => {
+      if (!jam.arms.size) armed.forEach((x) => jam.arms.add(x.key)); // from the default (the first)
+      if (!jam.arms.delete(i.key)) jam.arms.add(i.key);
+      paintTransport();
+    }, !!jam.rec);
+  }));
+}
 function paintHow() {
   if (!desktop || !jam.song) return;
-  const onto = jam.song.tracks.find((t) => t.id === jam.armed);
+  const onto = jam.song.tracks.find((t) => t.id === jam.armed), n = armedStrips().length;
   if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
-  $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs the guitar engine (the Windows or macOS app).'
-    : !engineOn() ? 'To record: add a Guitar strip (Mixer → Add guitar), then open the song again. It then plays through your interface, and in voice the room hears it too.'
-      : `Record takes your Guitar strip (its rack) onto ${onto ? `“${onto.name}”` : 'a new track'}; in voice the room hears the song and you (unless the strip's Send is off).${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
+  $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs Low latency (the Windows or macOS app).'
+    : !engineOn() ? 'To record: turn on Low latency on an input in the Mixer, then open the song again. It then plays through your interface, and in voice the room hears it too.'
+      : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache
@@ -623,7 +645,7 @@ function engState(r) {
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
   paintTransport();
 }
-function engError(e) { jamStatus(`Guitar engine: ${e.message}`); paintTransport(); }
+function engError(e) { jamStatus(`Low latency engine: ${e.message}`); paintTransport(); }
 const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
@@ -669,7 +691,7 @@ function gotJamEngine(ev) {
     if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload
       jam.rec = null;
       unlock();
-      jamStatus('The guitar engine stopped while you recorded: the take so far is kept on this computer.');
+      jamStatus('The low latency engine stopped while you recorded: the take so far is kept on this computer.');
       checkPending();
     }
     paintTransport();
@@ -786,8 +808,9 @@ const waitFor = (ok, ms) => new Promise((res) => {
 });
 // what the room would refuse anyway, said before taking the lock (rules.js's words)
 function recordRefusal() {
-  if (!armedTrack() && jam.song.tracks.length >= TRACKS) return `A song holds ${TRACKS} tracks. Delete one first.`;
-  if (clips().length >= CLIPS) return `A song holds ${CLIPS} takes. Delete some first.`;
+  const takes = armedStrips().length, tracks = takes - (armedTrack() ? 1 : 0); // a new track per take, but on the armed one
+  if (jam.song.tracks.length + tracks > TRACKS) return `A song holds ${TRACKS} tracks. Delete one first.`;
+  if (clips().length + takes > CLIPS) return `A song holds ${CLIPS} takes. Delete some first.`;
   return '';
 }
 async function record() {
@@ -823,10 +846,11 @@ async function record() {
       if (!engPlaying()) engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (rec.cancel) return;
       await syncTempo(true, jam.countIn);
-      rec.take = (await ncall('jam.arm', { adjust: Math.round(offsetMs() * RATE / 1000) })).take;
+      const armed = await ncall('jam.arm', { keys: armedStrips().map((i) => i.key), adjust: Math.round(offsetMs() * RATE / 1000) });
+      Object.assign(rec, { take: armed.take, takes: armed.takes });
       if (rec.cancel) return void (await ncall('jam.arm', { off: true }));
-      // for a take pf-host never finishes (it stopped): which song and track, and where it started
-      localStorage[`jamTake:${rec.take}`] = JSON.stringify({ song: rec.song, track: rec.track, start: at });
+      // for a take pf-host never finishes (it stopped): which song and track (the armed one for the first), and where it started
+      rec.takes.forEach((t, k) => { localStorage[`jamTake:${t.take}`] = JSON.stringify({ song: rec.song, track: k ? undefined : rec.track, start: at }); });
       engState(await ncall('jam.record', { on: true }));
       rec.started = true;
     });
@@ -848,12 +872,18 @@ async function stopRecording() {
 }
 $('jam-rec').onclick = record;
 const takeMeta = (take) => { try { return JSON.parse(localStorage[`jamTake:${take}`]); } catch { return null; } };
-function gotTake(ev) {
+// each strip's take onto its own track (the first onto the armed track), one upload at a time
+async function gotTake(ev) {
   const rec = jam.rec;
   jam.rec = null;
   unlock();
   paintTransport();
-  if (ev.take) saveTake(ev, takeMeta(ev.take) ?? { song: rec?.song ?? jam.openId, track: rec?.track });
+  const takes = (ev.takes ?? [ev]).filter((t) => t.take);
+  takes.forEach((t) => jam.queued.add(t.take)); // not offered as pending meanwhile
+  for (const [k, t] of takes.entries()) {
+    jam.queued.delete(t.take);
+    await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: k ? undefined : rec?.track });
+  }
 }
 // A take to the room: from take.done (its passes) or one pf-host never finished (crashed: placed where it started). m: {song, track, start}
 async function saveTake(p, m) {
@@ -893,7 +923,7 @@ async function checkPending() {
   paintPending();
 }
 function paintPending() {
-  const p = jam.pending.find((x) => !jam.uploading.has(x.take) && x.take !== jam.rec?.take);
+  const p = jam.pending.find((x) => !jam.uploading.has(x.take) && !jam.queued.has(x.take) && !jam.rec?.takes?.some((t) => t.take === x.take));
   $('jam-pending').hidden = !p || !jam.song;
   $('jam-pending-text').textContent = !p ? '' : `Your last take wasn't uploaded${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
   $('jam-pending-up').onclick = () => p && saveTake(p, takeMeta(p.take) ?? { song: jam.openId });

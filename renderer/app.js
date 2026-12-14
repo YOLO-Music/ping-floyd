@@ -2111,9 +2111,8 @@ $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).the
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
-    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, send: i?.send !== false, channel: [0, 1].includes(i?.channel) ? i.channel : null, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
-    // 0.2.32 allowed several In-app guitars; one native one now (one interface): the others would get the same feed twice
-    rtc.inputs.filter((x) => x.type).slice(1).forEach((x) => { delete x.type; x.channel = null; });
+    rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, send: i?.send !== false, channel: [0, 1].includes(i?.channel) ? i.channel : null,
+      name: typeof i?.name === 'string' && i.name.trim() ? i.name.trim().slice(0, 24) : undefined, color: typeof i?.color === 'string' ? i.color : undefined, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
@@ -2347,12 +2346,41 @@ $('sound-search').onkeydown = (e) => {
 // Every strip has a fader and its own Mute, except a lone plain input: it is sent as-is
 const hasFaders = () => rtc.inputs.length > 1 || rtc.inputs.some((x) => x.app || x.type);
 // A strip made Guitar never starts muted: an old Mute carried through left friends hearing nothing. Its ASIO driver is
-// picked now, or by listNative once one is listed.
+// picked now (the other guitar strips' interface: one at a time), or by listNative once one is listed. A new one starts
+// on the next input after the other guitar strips' (main.js falls back to the first if the interface has fewer).
+const GUITARS = 16; // pf-host's strips
+// Stored as type 'guitar' (older versions read it): "Low latency" in the UI, any source on the engine's device
+const asVoice = (input) => { delete input.type; input.channel = null; }; // keeps its key: back on finds its rack; a voice's channel pick is opt-in
+// What a new input starts as: an interface's input (by its name) runs in pf-host, a mic you talk into in the browser
+const INTERFACE = /focusrite|scarlett|clarett|audient|evo\b|motu|presonus|behringer|umc|steinberg|universal audio|apollo|volt\b|ssl\b|rme|babyface|fireface|quad cortex|helix|line ?6|boss|tascam|roland|m-audio|komplete|arturia|minifuse|irig|apogee|antelope|zoom [a-z]?\d|analogue|analog \d|instrument|hi-?z|\d ?\+ ?\d/i;
+const lowLatencyFirst = (label) => rtc.nativeOk && !!nativeState.devices?.length && INTERFACE.test(label ?? ''); // an ASIO/CoreAudio device is listed
+// A strip's name (its own, else from its source) and color (a small fixed palette; none: the console's gray)
+const STRIP_COLORS = { red: '#f23f43', orange: '#f0883e', yellow: '#f2c94c', green: '#3ecf6e', teal: '#2dbdb6', blue: '#00a8fc', purple: '#a970ff', pink: '#ec6cb9' };
+function sourceName(input) {
+  if (input.app) return state.apps.find((a) => a.name === input.app)?.label ?? input.app;
+  const mic = state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label;
+  return shortLabel((input.type && input.native?.device) || mic || 'Input');
+}
 const asGuitar = (input) => {
-  Object.assign(input, { type: 'guitar', channel: input.channel ?? 0, key: input.key ?? crypto.randomUUID(), muted: false, native: input.native ?? {} });
+  // the first input no other Low latency strip uses (null: the pair In 1 + 2)
+  const used = new Set(rtc.inputs.filter((x) => x !== input && x.type === 'guitar').flatMap((x) => (x.channel == null ? [0, 1] : [x.channel])));
+  let free = 0;
+  while (used.has(free)) free++;
+  Object.assign(input, { type: 'guitar', channel: input.channel ?? free, key: input.key ?? crypto.randomUUID(), muted: false, native: input.native ?? {} });
   useNative(input);
   return input;
 };
+// The Low latency switch in plain words, with this computer's figures where there are any (a dialog: focus, Esc)
+function lowLatencyHelp(from) {
+  const ms = nativeState.stats?.open && nativeState.stats.roundTripMs;
+  const part = rtc.mixParts.find((p) => p.stream && !p.native), web = part && rtc.selfLatency(part.stream.getAudioTracks()[0]);
+  $('ll-on').textContent = `On: you hear yourself almost instantly (a few ms${ms ? `; here ${ms.toFixed(1)} ms` : ''}), you can use amp and effect plug-ins, and you can record on the jam timeline. All Low latency inputs share one audio device. Wear headphones when recording, or the song gets recorded too.`;
+  $('ll-off').textContent = `Off: best for talking. It uses noise suppression and echo cancelling, but hearing yourself lags (about ${web ? Math.round(web * 1000) : 70} ms${web ? ' here' : ''}), and you can't use plug-ins or record on the timeline. While any input is Low latency, Off inputs lose echo cancelling too: wear headphones.`;
+  const label = from.getAttribute('aria-label'); // the strips may be re-made meanwhile: back to the same strip's ?
+  $('ll-help').onclose = () => (from.isConnected ? from : $('mixer').querySelector(`[aria-label="${CSS.escape(label)}"]`))?.focus();
+  $('ll-help').showModal();
+}
+
 function changeInputs(edit) {
   edit();
   if (!rtc.inputs.length) rtc.inputs.push({ id: '', gain: 1, muted: false }); // a lone app strip removed: the default mic
@@ -2418,9 +2446,12 @@ function renderMixer() {
 
   const strips = rtc.inputs.map((input, i) => {
     const n = i + 1;
+    const low = !!input.type, lowFull = !low && rtc.inputs.filter((x) => x.type).length >= GUITARS;
     const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
     const analyser = rtc.direct() ? rtc.mic && tap(rtc.mic) : rtc.part(input)?.meter; // post-fader: Send off still shows
-    if (analyser) meters.push({ el: meter, analyser });
+    // a guitar's meter is pf-host's (its levels events, post-fader dBFS): the PCM here is every strip's and the track
+    if (rtc.part(input)?.native) meters.push({ el: meter, db: () => nativeState.levels?.[input.key]?.peak ?? -100 });
+    else if (analyser) meters.push({ el: meter, analyser });
 
     const body = el('div', { className: 'strip-body' }, meter);
     const error = rtc.part(input)?.error;
@@ -2445,10 +2476,12 @@ function renderMixer() {
     }
 
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }));
+    if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const top = input.type && nativeTop(input, n); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip
     if (top) strip.classList.add('native');
+    const taking = typeof jam === 'object' && !!jam?.rec; // a take records the Low latency strips: they stay until it stops
     if (rtc.inputs.length > 1 || input.app) {
-      const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: 'Remove input' });
+      const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: taking && low ? 'Stop the take first' : 'Remove input', disabled: taking && low });
       rm.onclick = () => changeInputs(() => { rtc.inputs.splice(i, 1); if (input.key && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: input.key }).catch(() => {}); });
       strip.append(rm);
     }
@@ -2482,7 +2515,24 @@ function renderMixer() {
       tape.append(...micOptions(input, mics));
       tape.onchange = () => changeInputs(() => { input.id = tape.value; });
     }
-    strip.append(tape);
+    // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
+    if (!input.app && (rtc.nativeOk || low)) {
+      const ll = el('button', { type: 'button', className: 'lamp low', textContent: 'Low latency', ariaLabel: `Input ${n} low latency`, disabled: lowFull || taking,
+        title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear yourself in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
+      ll.setAttribute('aria-pressed', low);
+      ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input)))
+        .then(() => input.type && [...$('noise').querySelectorAll('.guitar-row')].at(-1)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+      const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
+      why.onclick = () => lowLatencyHelp(why);
+      strip.append(el('div', { className: 'low-row' }, ll, why));
+    }
+    // its name (a scribble strip: its own, else the source's) and color
+    const name = el('input', { className: 'strip-name', value: input.name ?? '', placeholder: sourceName(input), maxLength: 24, ariaLabel: `Input ${n} name`, title: 'Name this input' });
+    name.oninput = () => { input.name = name.value.trim() || undefined; saveInputs(); }; // saved as you type
+    const color = el('select', { className: 'strip-color', ariaLabel: `Input ${n} color`, title: 'Color' }, new Option('No color', ''),
+      ...Object.keys(STRIP_COLORS).map((c) => new Option(c[0].toUpperCase() + c.slice(1), c, false, c === input.color)));
+    color.onchange = () => { input.color = color.value || undefined; saveInputs(); renderMixer(); };
+    strip.append(tape, el('div', { className: 'strip-label' }, name, color));
     return strip;
   });
 
@@ -2494,12 +2544,15 @@ function renderMixer() {
       && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId))?.deviceId ?? '';
   };
   const add = el('button', { className: 'strip add', ariaLabel: 'Add input to the mix' }, el('span', { textContent: '+' }), 'Add input');
-  add.onclick = () => changeInputs(() => rtc.inputs.push({ id: unusedMic(), gain: 1, muted: false }));
-  // only with the native engine (pf-host: the Windows desktop app for now), one at a time (one interface)
-  const addGuitar = el('button', { className: 'strip add', ariaLabel: 'Add guitar to the mix', disabled: guitar, title: guitar ? 'One guitar at a time' : '' }, el('span', {}, iconOf('guitar')), 'Add guitar');
-  // its setup is in its row under the console, off screen at 150% zoom: show it
-  addGuitar.onclick = () => changeInputs(() => rtc.inputs.push(asGuitar({ id: unusedMic(), gain: 1, muted: false })))
-    .then(() => [...$('noise').querySelectorAll('.guitar-row')].at(-1)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  // a new input: the next unused mic; Low latency at once (on the next free input) when it's an interface, another input of
+  // the interface pf-host already has open, or nothing but that interface is left (and one more fits); else a voice mic
+  add.onclick = () => changeInputs(() => {
+    const id = unusedMic(), label = mics.find((d) => d.deviceId === (id || 'default'))?.label, input = { id, gain: 1, muted: false };
+    const open = rtc.inputs.find((x) => x.type && x.native?.device)?.native.device, words = brandWords(label);
+    const same = open && (!id || brandWords(open).some((w) => words.includes(w)));
+    if ((same || lowLatencyFirst(label)) && rtc.inputs.filter((x) => x.type).length < GUITARS) asGuitar(input);
+    rtc.inputs.push(input);
+  });
   const addApp = el('button', { className: 'strip add', ariaLabel: 'Add app to the mix' }, el('span', { textContent: '♪' }), 'Add app');
   addApp.onclick = async () => {
     try { state.apps = await window.pingFloyd.listApps(); } catch (e) { return alert(e.message); }
@@ -2507,15 +2560,16 @@ function renderMixer() {
     if (!unused) return alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
-  $('strips').replaceChildren(...strips, add, ...(rtc.nativeOk ? [addGuitar] : []), ...(desktop ? [addApp] : []));
+  $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88 });
+  // pf-host's call bus before its clamp (several hot guitar strips summed) lights it too
+  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88, hot: () => rtc.mixParts.some((p) => p.native) && (nativeState.bus?.call?.peak ?? -100) >= 0 });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   const stereoLamp = $('stereo').parentElement;
   stereoLamp.dataset.title ??= stereoLamp.title;
-  stereoLamp.title = (rtc.guitarStereo ? 'On because a Guitar input is in the mix. ' : '') + stereoLamp.dataset.title;
+  stereoLamp.title = (rtc.guitarStereo ? 'On because a Low latency input is in the mix. ' : '') + stereoLamp.dataset.title;
   renderNoise();
   announce([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent).join(' '));
   if (at >= 0 && !$('mixer').contains(document.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
@@ -2527,7 +2581,8 @@ function drawMeters() {
   if (!$('mixer').open) return;
   const now = performance.now();
   for (const m of meters) {
-    m.analyser.getFloatTimeDomainData(meterBuf);
+    if (m.db) meterBuf.fill(10 ** (m.db() / 20)); // pf-host's peak (levels)
+    else m.analyser.getFloatTimeDomainData(meterBuf);
     if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
       let sum = 0;
       for (const v of meterBuf) sum += v * v;
@@ -2541,7 +2596,7 @@ function drawMeters() {
     const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
     m.shown = Math.max(level, (m.shown ?? 0) - 0.025); // fast attack, slow fall, like a real meter
     if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= (m.clip ?? 0.99)) {
+    if (peak >= (m.clip ?? 0.99) || m.hot?.()) {
       if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
       m.clipAt = now; // at full scale: the clip LED holds 1 s
     }
@@ -2591,19 +2646,9 @@ function renderNoise() {
     const n = i + 1;
     if (input.app) { // the track you jam to belongs on the guitar strip: friends get it there in sync with you
       return rtc.nativeOk && el('div', { className: 'noise-row' }, el('span', { className: 'noise-name', textContent: `Input ${n}` }),
-        el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on your guitar strip; it stays in sync for friends.' }));
+        el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' }));
     }
-    const head = [el('span', { className: 'noise-name', textContent: `Input ${n}` })];
-    if (rtc.nativeOk || input.type) { // Guitar needs the native engine (pf-host); a saved guitar elsewhere can go back to Voice
-      const type = el('select', { ariaLabel: `Input ${n} type`, title: `Voice, or a guitar through your interface (${DRIVER}) and the TONE3000 plug-in` }, new Option('Voice', 'voice'), new Option('Guitar', 'guitar'));
-      type.value = input.type ?? 'voice';
-      type.options[1].disabled = !rtc.nativeOk || rtc.inputs.some((x) => x !== input && x.type); // one guitar at a time (one interface)
-      type.onchange = () => changeInputs(() => {
-        if (type.value === 'guitar') asGuitar(input);
-        else { delete input.type; input.channel = null; } // keeps its key: back to Guitar finds its tone; a voice's channel pick is opt-in
-      });
-      head.push(type);
-    }
+    const head = [el('span', { className: 'noise-name', textContent: `Input ${n}${input.name ? `: ${input.name}` : ''}` })];
     if (input.type) return nativeRow(input, i, head);
     const key = rtc.stereo ? 'nsMusic' : 'ns';
     const pick = el('select', { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
@@ -2620,8 +2665,8 @@ function renderNoise() {
     : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
   // a guitar turns music mode on for every input: say what that does to a voice mic (it used to happen silently)
   const voiceToo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app)
-    && el('p', { className: 'hint', textContent: 'Guitar mode turns off echo cancellation on voice mics: use headphones.',
-      title: 'A Guitar input put you in music mode, so voice inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
+    && el('p', { className: 'hint', textContent: 'A Low latency input turns off echo cancellation on the other inputs: use headphones.',
+      title: 'A Low latency input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
   $('noise').replaceChildren(...rows, ...(voiceToo ? [voiceToo] : []), el('p', { className: 'hint', textContent: note }));
 }
 
@@ -2654,11 +2699,12 @@ function channelPick(input, n, both) {
 // ---------- native guitar engine
 // A Guitar strip (desktop, only where main.js found pf-host: Windows and macOS) runs in pf-host: the interface (ASIO
 // on Windows, CoreAudio on macOS) and the strip's rack (PRE effects, the TONE3000 plug-in or none, POST effects) in the driver's callback, a few
-// ms to hear yourself (rtc.openNative). One guitar strip at a time (one interface). main.js saves the rack (channels,
-// effects, plug-in states) per strip (input.key) and restores it; the page only draws main's answer (part.native.rack).
+// ms to hear yourself (rtc.openNatives). Up to 16 guitar strips, each an input (or pair) of the one interface with its own
+// rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
+// (input.key) and restores it; the page only draws main's answer (part.native.rack).
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
 const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js)
-const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event
+const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
 let lateLines = []; // the guitar row's latency and dropout lines, refreshed each second by drawMeters
 window.pingFloyd?.native?.available().then((ok) => {
   rtc.nativeOk = ok;
@@ -2671,8 +2717,8 @@ window.pingFloyd?.native?.available().then((ok) => {
 function guitarSaved(i) {
   if (!desktop || i?.type !== 'guitar') return typeof i?.key === 'string' ? { key: i.key } : {}; // a guitar made Voice keeps its key
   const n = i.native ?? {};
-  return { type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(),
-    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64 } };
+  return { type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(), ...(Number.isInteger(i.channel) && i.channel >= 0 && i.channel < 64 && { channel: i.channel }), // any input of the interface
+    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }) } };
 }
 
 // shortcut: moves a plug-in state saved by 0.2.32 or older (IndexedDB 'tones') to main.js once; drop after a few releases
@@ -2694,6 +2740,8 @@ async function listNative() {
   if (!rtc.nativeOk) return;
   const types = await window.pingFloyd.native.call('list').catch(() => []);
   nativeState.devices = types.flatMap((t) => t.inputs.map((name) => ({ type: t.type, name })));
+  nativeState.outputs = types.flatMap((t) => t.outputs);
+  rtc.inputs.filter((x) => x.type === 'guitar' && x.native?.device).forEach((x) => pickNative(x, x.native.device)); // outputs may have changed
   // a guitar with no driver yet (new, or saved In-app) gets one as soon as one is listed (plugged in later)
   const fresh = rtc.inputs.filter((x) => x.type === 'guitar' && !x.native?.device);
   fresh.forEach(useNative);
@@ -2701,6 +2749,7 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
+  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
@@ -2711,10 +2760,10 @@ function nativeEvent(ev) {
     if (ev.dropouts > (nativeState.stats?.dropouts ?? ev.dropouts)) nativeState.dropAt = performance.now(); // counts since the device opened
     nativeState.stats = ev; // drawn by the row's lateLines
   } else if (ev.event !== 'editor') {
-    nativeState.note = { restarting: 'The guitar engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
+    nativeState.note = { restarting: 'The low latency engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
     if (ev.event === 'restarted' || ev.event === 'closed') nativeState.stats = null;
     if (ev.event === 'restarted') { // pf-host gave the effects new ids
-      window.pingFloyd.native.call('rack').then((r) => { const part = rtc.mixParts.find((x) => x.native); if (part) part.native.rack = r; renderMixer(); }, () => {});
+      for (const part of rtc.mixParts.filter((x) => x.native)) window.pingFloyd.native.call('rack', { key: part.input.key }).then((r) => { part.native.rack = r; renderMixer(); }, () => {});
     }
     renderMixer();
   }
@@ -2740,9 +2789,16 @@ function useNative(input) {
   const devices = nativeState.devices ?? [];
   if (!devices.length) return;
   const mics = state.devices.filter((x) => x.kind === 'audioinput');
-  const d = asioFor(mics.find((x) => x.deviceId === input.id)?.label ?? input.label, devices, mics.map((x) => x.label));
+  const other = rtc.inputs.find((x) => x !== input && x.type === 'guitar' && devices.some((d) => d.name === x.native?.device))?.native; // one interface at a time
+  const d = other ? { type: other.type, name: other.device } : asioFor(mics.find((x) => x.deviceId === input.id)?.label ?? input.label, devices, mics.map((x) => x.label));
   input.muted = false;
-  input.native = { buffer: 64, ...input.native, type: d.type, device: d.name };
+  input.native = { buffer: other?.buffer ?? 64, ...input.native, type: d.type, device: d.name };
+  pickNative(input, d.name);
+}
+// The system's output (Chromium's "Default - MacBook Pro Speakers (Built-in)") among pf-host's output devices, else the first
+function outputMatch(label, outputs) {
+  const name = String(label ?? '').replace(/^Default - /, '');
+  return outputs.filter((o) => name.includes(o)).sort((a, b) => b.length - a.length)[0] ?? outputs[0];
 }
 
 // A muted guitar says so in its row: the strip's small Mute lamp was missed and friends heard nothing
@@ -2750,7 +2806,7 @@ function mutedLine(input, i, n) {
   if (!input.muted) return [];
   const un = el('button', { type: 'button', className: 'file-btn', textContent: 'Unmute', ariaLabel: `Input ${n} unmute` });
   un.onclick = () => { rtc.setInputMuted(i, false); saveInputs(); renderMixer(); };
-  return [el('p', { className: 'muted-line' }, 'Muted: friends can\'t hear your guitar. ', un)];
+  return [el('p', { className: 'muted-line' }, 'Muted: friends can\'t hear this input. ', un)];
 }
 
 // The interfaces to pick (the strip's tape and its row), the saved one first if it's gone
@@ -2763,20 +2819,31 @@ function nativeOptions(input) {
 function pickNative(input, name) {
   const d = nativeState.devices?.find((x) => x.name === name);
   if (d) Object.assign(input.native, { type: d.type, device: d.name });
+  // a device with no outputs (a Mac's built-in or a USB mic) plays you back on another: the system's output at first
+  const outs = nativeState.outputs ?? [];
+  if (d?.type === 'ASIO' || outs.includes(input.native.device)) delete input.native.output;
+  else if (!outs.includes(input.native.output)) input.native.output = outputMatch(state.devices.find((x) => x.kind === 'audiooutput' && x.deviceId === 'default')?.label, outs);
 }
 
 function nativeRow(input, i, head) {
   const n = i + 1, part = rtc.part(input);
-  if (!rtc.nativeOk) return el('div', { className: 'noise-row guitar-row' }, ...head, el('p', { className: 'hint', textContent: 'Guitar runs in the Windows and Mac desktop apps. Make this input Voice, or remove it.' }));
+  if (!rtc.nativeOk) return el('div', { className: 'noise-row guitar-row' }, ...head, el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' }));
   const native = input.native ??= {}, rack = part?.native?.rack;
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
     ...[64, 128, 256].map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
-  const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []),
-    el('label', {}, 'Buffer ', buffer), el('div', { className: 'row-break' }));
+  const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack && firstGuitar(input) ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []), // the interface's monitor pair, for every strip
+    ...(firstGuitar(input) ? [el('label', {}, 'Buffer ', buffer)] : []), el('div', { className: 'row-break' })); // the buffer is the interface's too
+  if (native.output && firstGuitar(input)) { // an input-only device (a Mac's mic): you hear yourself and the song on another
+    const out = el('select', { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
+      ...(nativeState.outputs ?? []).map((o) => new Option(o, o, false, o === native.output)));
+    out.onchange = () => changeInputs(() => { native.output = out.value; });
+    row.insertBefore(el('label', {}, 'Hear on device ', out), row.lastChild);
+    row.append(el('p', { className: 'hint', textContent: 'Wear headphones while you record: from speakers the song bleeds into the mic.' }));
+  }
   if (!nativeState.devices?.length) {
-    row.append(el('p', { className: 'strip-error', textContent: DRIVER === 'ASIO' ? 'Guitar needs an audio interface with an ASIO driver.' : 'Guitar needs an audio interface.' }),
+    row.append(el('p', { className: 'strip-error', textContent: DRIVER === 'ASIO' ? 'Low latency needs an audio interface with an ASIO driver.' : 'Low latency needs an audio device: none is listed.' }),
       el('p', { className: 'hint', textContent: DRIVER === 'ASIO' ? 'Install your interface\'s driver from its maker (Focusrite, Behringer, PreSonus…), plug it in, then open the mixer again.'
         : 'Plug it in (most need no driver on a Mac), set it to 48 kHz in Audio MIDI Setup, then open the mixer again.' }));
     return row;
@@ -2785,24 +2852,27 @@ function nativeRow(input, i, head) {
     const check = el('button', { type: 'button', className: 'file-btn', textContent: 'Check again', ariaLabel: `Input ${n} check for TONE3000` });
     check.onclick = () => changeInputs(() => {});
     row.append(el('a', { className: 'file-btn primary big', href: T3K_PLUGIN, target: '_blank', textContent: 'Install the TONE3000 plug-in (free)' }), check,
-      el('span', { textContent: 'Friends hear your dry guitar until it\'s installed.' }), el('div', { className: 'row-break' }));
+      el('span', { textContent: 'Friends hear your dry sound until it\'s installed.' }), el('div', { className: 'row-break' }));
   } else if (part?.native && rack?.ampOn !== false) row.append(el('span', { className: 'powered', textContent: 'Powered by TONE3000' }));
   if (!part?.native) row.append(el('p', { className: 'hint', textContent: 'Your effects and backing track show on the strip once your interface opens.' }));
 
-  // the driver's own figures (in + out + the plug-ins), not a cable measurement
-  const late = el('p', { className: 'hint late' });
+  // the driver's own figures (in + out + this strip's plug-ins), not a cable measurement
+  const late = el('p', { className: 'hint late' }), count = el('p', { className: 'hint plugin-count' });
   const drops = el('p', { className: 'cpu-warn', hidden: true, textContent: 'Dropouts (clicks): pick a bigger buffer.' });
   const show = () => {
-    const s = nativeState.stats?.open ? nativeState.stats : part?.native, ms = s?.roundTripMs;
+    const s = nativeState.stats?.open ? nativeState.stats : part?.native, mine = nativeState.stats?.strips?.find((x) => x.key === input.key);
+    // roundTripMs counts the first strip's plug-ins: this strip's instead
+    const ms = s?.roundTripMs && s.roundTripMs + ((mine?.latencySamples ?? rack?.latencySamples ?? 0) - (s.pluginLatencySamples ?? 0)) / 48;
     late.textContent = ms ? `You hear yourself ${ms.toFixed(1)} ms late: ${ms < 10 ? 'feels instant' : ms < 15 ? 'playable' : ms < 25 ? 'OK' : 'laggy'}` : '';
     late.title = ms ? `The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
+    count.textContent = mine ? `${mine.plugins} plug-in${mine.plugins === 1 ? '' : 's'} on this strip` : '';
     const hide = performance.now() - nativeState.dropAt > 10000;
     if (drops.hidden && !hide) announce(drops.textContent);
     drops.hidden = hide;
   };
   show();
   lateLines.push(show);
-  row.append(late, drops);
+  row.append(late, count, drops);
   if (rack) {
     if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));
     const slow = [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0);
@@ -2810,7 +2880,7 @@ function nativeRow(input, i, head) {
       row.append(el('p', { className: 'cpu-warn', textContent: `Adds delay to what you hear: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.` }));
     }
   }
-  if (nativeState.track?.loaded) {
+  if (nativeState.track?.loaded && firstGuitar(input)) {
     const sync = el('span', { className: 'track-sync', title: 'Friends get the track this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
     trackLines.push(() => { sync.textContent = `Track synced (+${nativeState.track.syncMs.toFixed(1)} ms)`; });
     row.append(sync);
@@ -2822,6 +2892,9 @@ function nativeRow(input, i, head) {
   trackLines.forEach((f) => f());
   return row;
 }
+
+// The backing track sits on the first guitar strip (pf-host has one, on its track bus)
+const firstGuitar = (input) => rtc.inputs.find((x) => x.type === 'guitar') === input;
 
 // The guitar's input (one, or a stereo pair kept stereo) or the output pair you hear it on, by the driver's names
 function routePick(input, n, rack, which) {
@@ -2866,7 +2939,7 @@ function nativeTop(input, n) {
     const led = button({ className: 'slot-led', ariaLabel: `${s.name} on`, title: s.bypass ? 'Bypassed: click to turn on' : 'On: click to bypass', onclick: () => rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass }) });
     led.setAttribute('aria-pressed', !s.bypass);
     const name = button({ className: 'slot-name', ariaLabel: `Insert ${pos}: ${s.name}, ${s.bypass ? 'bypassed' : 'on'}`, title: s.hasEditor ? `${s.name}: open its window (drag to move)` : `${s.name} has no window`,
-      disabled: !s.hasEditor, onclick: () => call('editor', { slot: s.slot, show: true }).catch(oops) }, s.name);
+      disabled: !s.hasEditor, onclick: () => call('editor', { key: input.key, slot: s.slot, show: true }).catch(oops) }, s.name);
     // the menu: what dragging does, for the keyboard too
     const items = [
       ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
@@ -2899,16 +2972,16 @@ function nativeTop(input, n) {
   amp.onchange = () => rackDo(input, 'amp', { on: amp.value === 'on' });
   const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
     : part.native.missing ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
-      : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { show: true }).catch(oops) }, 'TONE3000');
+      : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { key: input.key, show: true }).catch(oops) }, 'TONE3000');
   const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear`, title: 'What Listen plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
-    new Option('Guitar + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
+    new Option('Input + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
   hear.onchange = () => rackDo(input, 'hear', { mode: hear.value });
   return el('div', { className: 'strip-top' },
     el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
     el('div', { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
         el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)), ...inserts('post')),
-    trackStrip(), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear));
+    ...(firstGuitar(input) ? [trackStrip()] : []), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear));
 }
 
 // ---------- backing track (native guitar)
@@ -2988,7 +3061,7 @@ const fx = { input: null, side: 'pre', replace: null, list: null }; // the effec
 async function rackDo(input, cmd, args) {
   const part = rtc.part(input);
   try {
-    const rack = await window.pingFloyd.native.call(cmd, args);
+    const rack = await window.pingFloyd.native.call(cmd, { key: input.key, ...args });
     if (part?.native) part.native.rack = rack;
     nativeState.note = '';
   } catch (e) { nativeState.note = e.message; }
