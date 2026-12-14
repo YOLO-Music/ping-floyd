@@ -151,10 +151,25 @@ const rtc = {
   async openApp(name) {
     await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
     const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
-    const stop = await window.pingFloyd.startAppAudio(`app${++this.appKeys}`, name, (chunk) => node.port.postMessage(chunk));
-    return { node, stop: () => { stop(); node.disconnect(); } };
+    const key = `app${++this.appKeys}`;
+    const stop = await this.pcmInto(node, key, () => window.pingFloyd.startAppAudio(key, name));
+    return { node, stop: () => { stop(); node.port.postMessage('close'); node.disconnect(); } }; // 'close': the worklet ends
   },
   appKeys: 0,
+  // Main's PCM stream key straight into node's worklet (preload passes its MessagePort on by window.postMessage), so a
+  // stall of this thread can't starve the worklet. start() makes main send it; resolves to what start resolves to.
+  async pcmInto(node, key, start) {
+    let got;
+    const port = new Promise((resolve) => addEventListener('message', got = (e) => {
+      if (e.source === window && e.data?.pcmPort === key) resolve(e.ports[0]);
+    }));
+    try {
+      const out = await start();
+      const pcm = await port;
+      node.port.postMessage({ pcm }, [pcm]);
+      return out;
+    } finally { removeEventListener('message', got); }
+  },
 
   // Keeps your playing in time with an app's sound for friends. The app's sound is grabbed before it reaches your
   // speakers, then waits ~30 ms (10 ms capture period + 20 ms worklet buffer). What you play along to is late by your
@@ -683,8 +698,10 @@ Object.assign(rtc, {
       }
       await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
       const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
-      const stop = native.onPcm((chunk) => node.port.postMessage(chunk));
-      return { node, open, strips, errors, stop: () => { stop(); node.disconnect(); release(); } };
+      const key = `native${++this.appKeys}`;
+      await this.pcmInto(node, key, () => native.pcm(key));
+      // 'close': the worklet closes its port, so main stops posting to it
+      return { node, open, strips, errors, stop: () => { node.port.postMessage('close'); node.disconnect(); release(); } };
     } catch (e) {
       release();
       throw e;
