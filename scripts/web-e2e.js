@@ -913,6 +913,16 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const sent = await B.run(`await rtc.audio().resume(); const g = rtc.makeBus(), o = window.fakeOsc = new OscillatorNode(rtc.actx, { frequency: 220 }); o.connect(g.gain); o.start();
       rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p));
       return { id: rtc.guitar.id, senders: [...rtc.peers.values()].filter((p) => p.guitarSender?.track === rtc.guitar.getAudioTracks()[0]).length }`);
+    // Audio quality: each choice's encoder ceiling on B's voice and guitar senders, picked in the mixer's select (User
+    // settings' follows, saved per device); the "upload is struggling" hint from made-up polls, gone on a new choice
+    const quality = await B.run(`${W} const p = [...rtc.peers.values()][0], rate = (s) => s.getParameters().encodings[0]?.maxBitrate, r = { start: rtc.quality };
+      for (const q of ['high', 'saver', 'max']) { const s = $('audio-quality'); s.value = q; s.dispatchEvent(new Event('change')); await wait(300);
+        r[q] = [rate(p.micSender), rate(p.guitarSender), $('us-quality').value, localStorage.audioQuality].join(); }
+      p.up = Array(5).fill({ lost: 0.2, avail: null, need: 1 }); showUpload(); r.hint = $('quality-hint').hidden ? '' : $('quality-hint').textContent;
+      r.mirror = !$('us-quality-hint').hidden; rtc.setQuality('max'); showUpload(); r.cleared = $('quality-hint').hidden; return r`);
+    check('audio quality: Max by default; High, Data saver and Max set each sender\'s maxBitrate (voice, instrument), both pickers and the saved choice follow; the struggling hint suggests the next step',
+      quality.start === 'max' && quality.high === '128000,320000,high,high' && quality.saver === '64000,128000,saver,saver' && quality.max === '510000,510000,max,max'
+        && quality.hint === 'Your upload is struggling: try High.' && quality.mirror && quality.cleared, JSON.stringify(quality));
     const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
       const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
       const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;

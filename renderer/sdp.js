@@ -15,4 +15,18 @@ function mungeOpus(sdp) {
   });
 }
 
-if (typeof module !== 'undefined') module.exports = { mungeOpus };
+// Audio quality (owner: a choice per device, Max by default): each track's Opus ceiling in bps. Only the encoder's rate
+// changes: channels follow the track (a lone voice mic stays mono) and echo cancelling and noise suppression stay as set.
+// WebRTC's congestion control still sends less under loss, so Max is safe on a good line.
+const QUALITY = {
+  max: { voice: 510000, instrument: 510000, label: 'Max' },
+  high: { voice: 128000, instrument: 320000, label: 'High' },
+  saver: { voice: 64000, instrument: 128000, label: 'Data saver' },
+};
+// Is your upload struggling? polls: one per friend every 2 s, { lost: 0–1 (remote-inbound-rtp fractionLost), avail:
+// bps (candidate-pair availableOutgoingBitrate) or null, need: what the chosen quality asks for }. Sustained = the last
+// 5 (10 s) each lost over 5% or had under half the upload asked for (the estimate ramps up from ~300 kbps, so half).
+// shortcut: thresholds picked, not measured on a real weak line; tune them if the hint shows on good lines.
+const struggling = (polls) => polls.length >= 5 && polls.slice(-5).every((p) => p.lost > 0.05 || (p.avail != null && p.avail < p.need / 2));
+
+if (typeof module !== 'undefined') module.exports = { mungeOpus, QUALITY, struggling };
