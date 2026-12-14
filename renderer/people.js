@@ -195,6 +195,8 @@ $('profile-dialog').addEventListener('close', sendProfile);
 
 // One person's volume and mute, only for you (tap their tile or name); for an admin, also kick, ban and admin.
 let personId = null;
+// a .slider's filled part (style.css input.slider): set wherever its value changes
+const fillSlider = (s) => s.style.setProperty('--fill', `${((s.value - s.min) / (s.max - s.min)) * 100}%`);
 function openPerson(id) {
   if (id === state.me || !state.members.some((m) => m.id === id)) return;
   personId = id;
@@ -207,12 +209,14 @@ function showPerson() {
   if (!m) return $('person-dialog').close();
   $('person-voice').hidden = $('person-mute').hidden = !m.voice;
   $('person-admin').hidden = !amAdmin();
+  if ($('person-admin').hidden) $('person-menu').hidePopover?.();
   $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
   $('person-name').textContent = m.name;
   showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
+  $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
   const ms = state.latency.get(m.id);
   $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
   // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
@@ -222,12 +226,14 @@ function showPerson() {
   drawGraph();
   if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);
   $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;
+  fillSlider($('person-volume'));
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
   $('person-guitar').hidden = !m.voice || ![...state.media.values()].some((x) => x.guitar && x.peerId === m.id); // while they send one
   if (document.activeElement !== $('person-guitar-volume')) $('person-guitar-volume').value = Math.round(p.guitarVolume * 100);
   $('person-guitar-out').textContent = `${Math.round(p.guitarVolume * 100)}%`;
+  fillSlider($('person-guitar-volume'));
   setToggle($('person-guitar-mute'), p.guitarMuted, ['volume-x', 'Unmute guitar'], ['volume-2', 'Mute guitar']);
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
@@ -258,10 +264,13 @@ function drawGraph() {
   svg.onpointerleave = () => { graphX = null; drawGraph(); };
 }
 const personName = () => state.members.find((x) => x.id === personId)?.name;
-$('person-volume').oninput = () => { if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
+$('person-volume').oninput = () => { fillSlider($('person-volume')); if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
 $('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); renderVoice(); };
 $('person-guitar-volume').oninput = () => { if (personName()) setPerson(personName(), { guitarVolume: $('person-guitar-volume').value / 100, guitarMuted: false }); showPerson(); };
 $('person-guitar-mute').onclick = () => { if (personName()) setPerson(personName(), { guitarMuted: !person(personName()).guitarMuted }); showPerson(); };
+// the admin menu closes after a pick (Ban then asks) and with the card
+$('person-menu').addEventListener('click', (e) => { if (e.target.closest('button')) $('person-menu').hidePopover?.(); });
+$('person-dialog').addEventListener('close', () => $('person-menu').hidePopover?.());
 $('person-full').onclick = () => {
   const v = voiceTiles.get(personId)?.video;
   $('person-dialog').close();

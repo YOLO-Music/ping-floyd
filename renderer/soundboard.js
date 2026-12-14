@@ -169,7 +169,7 @@ function renderBoard() {
   }));
   if (!state.board.length) {
     soundEditing = false;
-    const find = el('button', { type: 'button', className: 'sb-pill', textContent: 'Find sounds' });
+    const find = el('button', { type: 'button', textContent: 'Find sounds' });
     find.onclick = () => soundTab('add');
     $('sound-board').append(el('div', { className: 'sb-empty' }, el('p', { textContent: 'No sounds yet.' }), find));
   }
@@ -229,6 +229,7 @@ function showSounds(results) {
 $('sound-btn').onclick = () => {
   $('sound-search').value = '';
   $('sound-volume').value = Math.round(soundVolume * 100);
+  fillSlider($('sound-volume'));
   soundEditing = false;
   soundQuery = null;
   shownSounds = null;
@@ -239,6 +240,7 @@ $('sound-btn').onclick = () => {
 $('sound-dialog').addEventListener('close', () => { soundEditing = false; });
 $('sound-volume').oninput = () => {
   soundVolume = $('sound-volume').value / 100;
+  fillSlider($('sound-volume'));
   localStorage.soundVolume = soundVolume;
   playing.forEach((a) => { a.volume = soundVolume; });
 };
