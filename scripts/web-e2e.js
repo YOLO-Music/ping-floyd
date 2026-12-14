@@ -620,6 +620,41 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`); await sleep(3000);
     const movedA = await where(A);
     check('phone: Join another room lands joined in it', movedA.joined && movedA.room === 'webtest2' && movedA.rooms === 'webtest,webtest2*', JSON.stringify(movedA));
+    // launch (a reload): the last saved room opens by itself, the join form never showing; a rejection shows the form
+    const relaunch = async (t) => {
+      await t.run('window.stale = true'); await t.cdp('Page.reload'); let r = null, flashed = false;
+      for (const end = Date.now() + 15000; Date.now() < end; await sleep(50)) {
+        r = await t.run(`if (window.stale) return null; return { form: $('name').getClientRects().length > 0, joined: !$('app').hidden, error: $('connect-error').textContent,
+          room: state.address ?? '', address: $('address').value, password: $('password').value, retry: !!sessionStorage.retry }`).catch(() => null);
+        if (!r) continue; flashed ||= r.form; if (r.joined || (r.form && r.error !== 'Connecting…')) break;
+      }
+      return { ...r, flashed };
+    };
+    const bad = await relaunch(B); // bobby's last room is webtest2, saved with the wrong password above
+    check('launch: a wrong saved password shows the join screen with the error, fields filled, no retrying',
+      !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry, JSON.stringify(bad));
+    await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
+    await waitFor(B, `return !$('app').hidden`);
+    const again = await relaunch(B);
+    check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
+    const forgot = await B.run(`const b = document.querySelector('#rail-rooms [aria-label="webtest2"]');
+      b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const q = $('confirm-dialog').open && $('confirm-text').textContent; $('confirm-yes').click();
+      return { q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
+    check('in the app: right-click a room in the rail to forget it (asks first)', /^Forget webtest2\?/.test(forgot.q) && forgot.rooms === 'webtest' && forgot.saved === 'webtest' && forgot.joined, JSON.stringify(forgot));
+    await B.run(`setTimeout(() => { $('leave-room').click(); $('confirm-yes').click(); })`);
+    await waitFor(B, `return $('app').hidden && $('name').getClientRects().length > 0`);
+    const stay = await relaunch(B);
+    check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest', JSON.stringify(stay));
+    // Cancel during a launch's auto-join: the form, nothing retrying, and no auto-join on the next reload
+    await B.run('delete sessionStorage.left'); await B.cdp('Page.enable'); // for the new-document script
+    const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after app.js starts the join
+      window.cancelled = { joining: $('connect').classList.contains('joining') }; $('connect-cancel').click(); Object.assign(window.cancelled, { retry: !!sessionStorage.retry, focus: document.activeElement.id }); }); return new W(url); }` });
+    const cancelled = await relaunch(B);
+    await B.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    cancelled.at = await B.run('return window.cancelled');
+    const later = await relaunch(B);
+    check('Cancel while the last room opens: the join screen (focus on the room field), no retrying, and no auto-join on the next reload',
+      cancelled.at?.joining && !cancelled.at.retry && cancelled.at.focus === 'address' && !cancelled.joined && cancelled.form && !later.joined && later.form && !later.retry, JSON.stringify({ cancelled, later }));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
