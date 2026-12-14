@@ -88,14 +88,16 @@ jobs:
           exit 1
       - working-directory: server
         run: |
-          # stamp the web app with this build, so phones load matching files and notice new versions (checkBuild in app.js)
+          # stamp the web app with this build, so phones load matching files and notice new versions (checkBuild in app.js);
+          # the release dashboard (status.html) gets the same ?v= on its links
           B=$(git rev-parse --short HEAD)
           V=$(node -p "require('../package.json').version")
           sed -i -e "s/<meta name=\"build\" content=\"dev\">/<meta name=\"build\" content=\"$B\">/" \
             -e "s/<meta name=\"version\" content=\"dev\">/<meta name=\"version\" content=\"$V\">/" \
-            -e "s/href=\"\([a-z0-9-]*\)\.css\"/href=\"\1.css?v=$B\"/" -e "s/src=\"\([a-z0-9-]*\)\.js\"/src=\"\1.js?v=$B\"/" ../renderer/index.html
+            -e "s/href=\"\([a-z0-9-]*\)\.css\"/href=\"\1.css?v=$B\"/" -e "s/src=\"\([a-z0-9-]*\)\.js\"/src=\"\1.js?v=$B\"/" ../renderer/index.html ../renderer/status.html
           grep -q "content=\"$B\"" ../renderer/index.html
           grep -q "app.js?v=$B" ../renderer/index.html
+          grep -q "status.js?v=$B" ../renderer/status.html
           grep -q "content=\"$V\"" ../renderer/index.html
           npx wrangler deploy
         env:

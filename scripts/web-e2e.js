@@ -46,6 +46,10 @@ const check = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? '
 // polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
 const waitFor = async (t, expr, ms = 10000) => { for (const end = Date.now() + ms; ; await sleep(100)) { const v = await t.run(expr).catch(() => null); if (v || Date.now() > end) return v; } };
 
+// the hosts the tabs answer themselves (CDP Fetch); statusChecks adds GitHub's and answers them with ghStub(url)
+const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }];
+let ghStub = null;
+
 async function tab(port) {
   for (let i = 0; i < 60; i++) {
     try {
@@ -57,7 +61,10 @@ async function tab(port) {
         ws.on('message', (raw) => {
           const m = JSON.parse(raw);
           // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
-          if (m.method === 'Fetch.requestPaused') {
+          const stub = m.method === 'Fetch.requestPaused' && ghStub?.(m.params.request.url); // the release dashboard's GitHub
+          if (stub) ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: stub.status ?? 200,
+            responseHeaders: Object.entries(stub.headers ?? {}).map(([name, value]) => ({ name, value: String(value) })), body: Buffer.from(stub.body).toString('base64') } }));
+          else if (m.method === 'Fetch.requestPaused') {
             const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/') || m.params.request.url.includes('/jam/blob/riff-fake'); // a made-up riff's audio
             const gone = m.params.request.url.startsWith('https://example.com/gone'); // a picture that's gone: 404
             ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: gone ? 404 : 200,
@@ -76,7 +83,7 @@ async function tab(port) {
         };
         await cdp('Runtime.enable');
         await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
-        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }] });
+        await cdp('Fetch.enable', { patterns: FETCHED });
         return { cdp, run, errors };
       }
     } catch {}
@@ -89,6 +96,54 @@ const shot = async (t, name) => {
   await sleep(250); // past the appear animations (200 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
+
+// The release dashboard (status.html) at 390 px with GitHub and the deployed index.html answered by the tab: Live when
+// the versions match, each section from the stubbed answers (API text as text), then the rate-limit message on a 403.
+async function statusChecks(t) {
+  const now = Date.now(), iso = (minsAgo) => new Date(now - minsAgo * 60e3).toISOString(), gh = 'https://github.com/awgibson/ping-floyd';
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Resource' };
+  const reset = Math.floor(now / 1000) + 1800;
+  const api = {
+    'repos/awgibson/ping-floyd/releases/latest': { tag_name: 'v0.2.40', html_url: `${gh}/releases/tag/v0.2.40`, published_at: iso(120), body: 'Fixed:\n- One thing.\n<b>not html</b>' },
+    'repos/awgibson/ping-floyd/actions/workflows/release.yml/runs': { workflow_runs: [
+      { id: 11, name: 'Release', display_title: 'Release 0.2.41', status: 'in_progress', conclusion: null, html_url: `${gh}/actions/runs/11`, run_started_at: iso(5), updated_at: iso(1), head_branch: 'main' },
+      { id: 12, name: 'Release', display_title: 'Quiet merge', status: 'completed', conclusion: 'success', html_url: `${gh}/actions/runs/12`, run_started_at: iso(30), updated_at: new Date(now - 30 * 60e3 + 9000).toISOString(), head_branch: 'main' }] },
+    'repos/awgibson/ping-floyd/actions/workflows/deploy.yml/runs': { workflow_runs: [] },
+    'repos/awgibson/ping-floyd/actions/runs/11/jobs': { jobs: [{ name: 'build (windows-latest)', status: 'completed', conclusion: 'success' }, { name: 'deploy / deploy', status: 'queued', conclusion: null }] },
+    'repos/awgibson/ping-floyd/contents/changes': [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/awgibson/ping-floyd/main/changes/status-page.md' }],
+    'repos/awgibson/ping-floyd/pulls': [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }],
+  };
+  let limited = false;
+  ghStub = (url) => {
+    if (url === `${SITE}/`) return { headers: { 'Content-Type': 'text/html' }, body: '<meta name="version" content="0.2.40">\n<meta name="build" content="abc1234">' };
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { headers: { ...cors, 'Content-Type': 'text/plain' }, body: 'New:\n- A release page.' };
+    if (!url.startsWith('https://api.github.com/')) return null;
+    if (limited) return { status: 403, headers: { ...cors, 'X-RateLimit-Remaining': 0, 'X-RateLimit-Reset': reset, 'Content-Type': 'application/json' }, body: '{"message":"API rate limit exceeded"}' };
+    const data = api[new URL(url).pathname.slice(1)];
+    return { status: data ? 200 : 404, headers: { ...cors, 'X-RateLimit-Remaining': 55, 'X-RateLimit-Reset': reset, 'X-RateLimit-Resource': 'core', 'Content-Type': 'application/json' }, body: JSON.stringify(data ?? { message: 'Not Found' }) };
+  };
+  await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await t.cdp('Fetch.enable', { patterns: [...FETCHED, { urlPattern: 'https://api.github.com/*' }, { urlPattern: 'https://raw.githubusercontent.com/*' }, { urlPattern: `${SITE}/`, resourceType: 'Fetch' }] });
+  await t.cdp('Page.navigate', { url: `${SITE}/status.html` });
+  const got = await waitFor(t, `const q = (s) => document.querySelector(s);
+    if (!q('#open li a')) return null;
+    return { live: q('#live .pill').textContent, facts: q('#live .facts').textContent, notes: q('#live .notes').textContent, bold: !!q('#live .notes b'),
+      runs: [...document.querySelectorAll('#runs > li')].map((li) => li.textContent), next: q('#next').textContent, open: q('#open').textContent, italic: !!q('#open i'),
+      updated: q('#updated').textContent, overflow: document.documentElement.scrollWidth, scripts: [...document.scripts].map((s) => s.src.split('/').pop()) }`, 15000);
+  await shot(t, 'web-13-status-phone.png');
+  check('release dashboard: Live when the web version matches the latest release; build, notes as text; fits 390 px',
+    got?.live === 'Live' && /0\.2\.40 · build abc1234/.test(got.facts) && /v0\.2\.40 · 2 h ago/.test(got.facts) && got.notes.includes('<b>not html</b>') && !got.bold && got.overflow <= 390, JSON.stringify(got));
+  check('release dashboard: the running release with its jobs (the quiet run hidden), the changes/ fragment, the draft PR as text',
+    got?.runs.length === 1 && /Release 0\.2\.41/.test(got.runs[0]) && /build Windows/.test(got.runs[0]) && /◷ deploy/.test(got.runs[0])
+    && /New/.test(got.next) && /A release page\./.test(got.next) && /Draft#7 A draft <i>thing<\/i>/.test(got.open) && !got.italic && /55 GitHub calls left/.test(got.updated), JSON.stringify(got));
+  await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k))`);
+  limited = true;
+  await t.run(`document.getElementById('refresh').click()`);
+  const note = await waitFor(t, `const n = document.getElementById('note'); return !n.hidden && n.textContent`);
+  check('release dashboard: GitHub\'s rate limit says when to try again', /^GitHub's rate limit is reached; try again at \d{1,2}:\d{2}/.test(note ?? ''), note);
+  ghStub = null;
+  await t.cdp('Fetch.enable', { patterns: FETCHED });
+}
 
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
@@ -1326,6 +1381,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
       && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
       && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
+    await statusChecks(A);
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {

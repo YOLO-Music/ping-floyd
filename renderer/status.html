@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- its own CSP (index.html's is a meta tag too, so none of it applies here): GitHub's public API and the fragments' raw text -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1e1f22">
+<meta name="robots" content="noindex">
+<title>Releases · Ping Floyd</title>
+<link rel="icon" href="icon-192.png">
+<!-- the deploy stamps these links with ?v=<build> like index.html's (deploy.yml) -->
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="status.css">
+</head>
+<body class="status-page">
+<main>
+  <header class="status-head">
+    <h1>Ping Floyd releases</h1>
+    <button id="refresh" type="button" class="btn-secondary">Refresh</button>
+  </header>
+  <p id="note" class="status-note" role="status" hidden></p>
+  <section class="set-section" aria-labelledby="h-live"><h3 id="h-live">Live now</h3><div id="live"></div></section>
+  <section class="set-section" aria-labelledby="h-runs"><h3 id="h-runs">Release pipeline</h3><ul id="runs" class="list"></ul></section>
+  <section class="set-section" aria-labelledby="h-next"><h3 id="h-next">Coming next</h3><div id="next"></div></section>
+  <section class="set-section" aria-labelledby="h-open"><h3 id="h-open">In progress</h3><ul id="open" class="list"></ul></section>
+  <p id="updated" class="sub"></p>
+</main>
+<script src="status-lib.js"></script>
+<script src="status.js"></script>
+</body>
+</html>
