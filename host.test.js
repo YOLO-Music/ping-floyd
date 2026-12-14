@@ -879,7 +879,7 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
 });
 
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
-  const { JAM, jamChange, jamAdd, jamList, jamLockOf, recOf, ownerKeyOf } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf } = require('./rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
   const now = 1000;
   let songs = [];
@@ -934,23 +934,29 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   assert.deepEqual(apply(jamChange(songs, { do: 'deltrack', song: s.id, track: drums.id }, bob)).freed, ['blob-2']);
   assert.deepEqual(apply(jamChange(songs, { do: 'delclip', song: s.id, track: t.id, clip: c.id }, admin)).freed, ['blob-1']);
 
-  // the record lock: one recorder; everyone else's changes (and their lock) are refused until it goes
+  // an older app's record lock (no tracks): its whole song; everyone else's changes there (and their lock) are refused
+  // until it goes; other songs and new songs stay open (track locks: the next test)
   assert.deepEqual(jamChange(songs, { do: 'lock', song: s.id }, bob, { now }).lock, { song: s.id, since: now });
   const members = [{ ...alice }, { ...bob, jamLock: { song: s.id, since: now } }];
-  const lock = jamLockOf(members, now + 1000);
-  assert.deepEqual(lock, { id: 2, name: 'bob', song: s.id });
-  for (const msg of [{ do: 'lock', song: s.id }, { do: 'edit', song: s.id, bpm: 90 }, { do: 'addtrack', song: s.id }, { ...take, track: undefined }, { do: 'new' }]) {
-    assert.match(jamChange(songs, msg, alice, { lock }).error, /bob is recording/, msg.do);
+  const locks = jamLocksOf(members, now + 1000);
+  assert.deepEqual(locks, [{ id: 2, name: 'bob', song: s.id, tracks: null, takes: 0 }]);
+  for (const msg of [{ do: 'lock', song: s.id }, { do: 'lock', song: s.id, tracks: [] }, { do: 'edit', song: s.id, bpm: 90 }, { do: 'edit', song: s.id, name: 'x' },
+    { do: 'addtrack', song: s.id }, { do: 'track', song: s.id, track: t.id, gain: 1 }, { ...take, track: undefined }]) {
+    assert.match(jamChange(songs, msg, alice, { locks }).error, /bob is recording/, msg.do);
   }
-  assert.match(jamChange(songs, { do: 'delsong', song: s.id }, admin, { lock }).error, /bob is recording/, 'admins too');
-  assert.ok(jamChange(songs, { ...take, track: undefined }, bob, { lock }).upload, 'the recorder may');
-  assert.ok(jamChange(songs, { do: 'unlock' }, bob, { lock }).unlock);
-  assert.equal(jamLockOf(members, now + JAM.LOCK_MS + 1), null, 'a stuck lock expires');
-  assert.equal(jamLockOf([alice, bob]), null);
-  // the roster's rec: gone with an expired lock too
-  assert.equal(recOf({ jamLock: { song: 'x', since: Date.now() } }), 'x');
-  assert.equal(recOf({ jamLock: { song: 'x', since: Date.now() - JAM.LOCK_MS - 1 } }), undefined);
-  assert.equal(recOf({}), undefined);
+  assert.ok(jamChange(songs, { do: 'new' }, alice, { locks }).song, 'a new song is open');
+  const other = jamChange(songs, { do: 'new' }, alice, { now }).song;
+  assert.ok(jamChange([...songs, other], { do: 'addtrack', song: other.id }, alice, { locks }).song, 'other songs are open');
+  assert.match(jamChange(songs, { do: 'delsong', song: s.id }, admin, { locks }).error, /bob is recording/, 'admins too');
+  assert.ok(jamChange(songs, { ...take, track: undefined }, bob, { locks }).upload, 'the recorder may');
+  assert.ok(jamChange(songs, { do: 'unlock' }, bob, { locks }).unlock);
+  assert.deepEqual(jamLocksOf(members, now + JAM.LOCK_MS + 1), [], 'a stuck lock expires');
+  assert.deepEqual(jamLocksOf([alice, bob]), []);
+  // the roster's rec (older apps read only it) and recTracks: gone with an expired lock too
+  assert.deepEqual(recOf({ jamLock: { song: 'x', since: Date.now() } }), { rec: 'x' });
+  assert.deepEqual(recOf({ jamLock: { song: 'x', tracks: [], takes: 1, since: Date.now() } }), { rec: 'x', recTracks: [] });
+  assert.deepEqual(recOf({ jamLock: { song: 'x', since: Date.now() - JAM.LOCK_MS - 1 } }), {});
+  assert.deepEqual(recOf({}), {});
 
   // ownership: byKey (the hash of an install's ownerKey) when the item has one, else the name
   const uuid = crypto.randomUUID();
@@ -972,6 +978,92 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   assert.ok(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, admin: true }).removed, 'admins still can');
   assert.deepEqual(jamChange(songs, { do: 'deltrack', song: ds.id, track: dt.id }, { ...real, name: 'renamed' }).freed, ['blob-d']);
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: ds.id }, real).freed, ['blob-d']);
+});
+
+test('jam rules: track locks (several recorders; their tracks, the tempo and the song held; room kept for their takes)', () => {
+  const { JAM, jamChange, jamAdd, jamMove, jamLocksOf } = require('./rules');
+  const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
+  const now = 5000;
+  let songs = [];
+  const apply = (c) => { assert.ok(!c.error, c.error); songs = [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Locks' }, alice, { now })).song;
+  apply(jamChange(songs, { do: 'addtrack', song: s.id, name: 'Gtr' }, alice));
+  apply(jamChange(songs, { do: 'addtrack', song: s.id, name: 'Bass' }, bob));
+  const [A, B] = songs[0].tracks.map((t) => t.id);
+  const lanes = [0, 1].map((k) => ({ start: 0, in: k * 96000, length: 96000 }));
+  const put = (track, blob, who, more = {}) => apply(jamAdd(songs, jamChange(songs, { do: 'upload', song: s.id, track, ext: 'flac', size: 10, start: 0, in: 0, length: 96000, ...more }, who).upload, blob, who));
+  put(A, 'a-1', alice, { lanes });
+  put(B, 'b-1', bob);
+  const clipOn = (id) => songs[0].tracks.find((t) => t.id === id).clips[0].id;
+  const [ca, cb] = [clipOn(A), clipOn(B)];
+
+  // alice records two strips: one onto Gtr (armed), one onto a new track
+  assert.match(jamChange(songs, { do: 'lock', song: s.id, tracks: 'x' }, alice).error, /Bad tracks/);
+  assert.match(jamChange(songs, { do: 'lock', song: s.id, tracks: [A], takes: 0 }, alice).error, /Bad tracks/);
+  assert.match(jamChange(songs, { do: 'lock', song: s.id, tracks: [99] }, alice).error, /track is gone/);
+  const al = jamChange(songs, { do: 'lock', song: s.id, tracks: [A, A], takes: 2 }, alice, { now }).lock;
+  assert.deepEqual(al, { song: s.id, tracks: [A], takes: 2, since: now });
+  let locks = jamLocksOf([{ ...alice, jamLock: al }, bob], now + 1);
+  assert.deepEqual(locks, [{ id: 1, name: 'alice', song: s.id, tracks: [A], takes: 2 }]);
+  const as = (who, msg) => jamChange(songs, { song: s.id, ...msg }, who, { locks, drive: true });
+
+  // refused on her track, for admins too: its takes (edits, retakes into them, moves), the track, the tempo and meter, the song
+  for (const msg of [{ do: 'clip', track: A, clip: ca, start: 48000 }, { do: 'clip', track: A, clip: ca, lane: 0 }, { do: 'split', track: A, clip: ca, at: 48000 },
+    { do: 'join', track: A, clip: ca, with: ca }, { do: 'delclip', track: A, clip: ca }, { do: 'dellane', track: A, clip: ca, lane: 0 }, { do: 'deltrack', track: A },
+    { do: 'upload', track: A, ext: 'wav', size: 10, start: 0, in: 0, length: 10 }, { do: 'upload', track: A, into: ca, ext: 'wav', size: 10, start: 0, in: 0, length: 10 },
+    { do: 'upload', track: A, clip: ca, blob: 'a-1' }]) {
+    for (const who of [bob, admin]) assert.match(as(who, msg).error, /alice is recording on “Gtr”/, `${msg.do} ${who.name}`);
+  }
+  for (const msg of [{ do: 'edit', bpm: 90 }, { do: 'edit', beats: 3 }, { do: 'delsong' }]) assert.match(as(admin, msg).error, /alice is recording/, JSON.stringify(msg));
+  assert.match(as(bob, { do: 'lock', tracks: [A] }).error, /alice is recording on that track/);
+  assert.match(as(bob, { do: 'lock' }).error, /alice is recording/, 'an older app can\'t lock the song');
+  // open: her track's mix and name, the song's name, other tracks' takes, uploads and moves, new tracks, other songs, her own edits
+  for (const msg of [{ do: 'track', track: A, gain: 0.5, pan: 0.2, mute: true, name: 'G' }, { do: 'edit', name: 'Renamed', bpm: s.bpm }, { do: 'clip', track: B, clip: cb, start: 48000 },
+    { do: 'split', track: B, clip: cb, at: 48000 }, { do: 'addtrack' }, { do: 'upload', track: B, ext: 'wav', size: 10, start: 0, in: 0, length: 10 },
+    { do: 'upload', ext: 'wav', size: 10, start: 0, in: 0, length: 10 }, { do: 'upload', track: B, clip: cb, blob: 'b-1' }]) {
+    assert.ok(!as(bob, msg).error, `${msg.do}: ${as(bob, msg).error}`);
+  }
+  assert.ok(jamChange([...songs, { ...s, id: 'other' }], { do: 'edit', song: 'other', bpm: 90 }, bob, { locks }).song, 'another song\'s tempo');
+  assert.ok(as(alice, { do: 'clip', track: A, clip: ca, start: 48000 }).song, 'the recorder may');
+  // a move landing on the Drive: refused on her track only
+  assert.match(jamMove(songs, { id: 2, song: s.id, track: A, clip: ca, blob: 'a-1' }, 'drv', { locks }).error, /alice is recording/);
+  assert.ok(jamMove(songs, { id: 2, song: s.id, track: B, clip: cb, blob: 'b-1' }, 'drv', { locks }).song);
+  assert.ok(jamMove(songs, { id: 1, song: s.id, track: A, clip: ca, blob: 'a-1' }, 'drv', { locks }).song, 'hers');
+
+  // bob records at the same time, on his own track: both locks hold
+  const bl = as(bob, { do: 'lock', tracks: [B], takes: 1 }).lock;
+  assert.deepEqual(bl.tracks, [B]);
+  locks = jamLocksOf([{ ...alice, jamLock: al }, { ...bob, jamLock: bl }], now + 1);
+  assert.equal(locks.length, 2);
+  assert.match(as(alice, { do: 'clip', track: B, clip: cb, start: 48000 }).error, /bob is recording on “Bass”/);
+  assert.match(as(admin, { do: 'edit', bpm: 90 }).error, /is recording/);
+
+  // room for their takes: 13 more tracks make 15; alice's second take needs the 16th, so others can't take it
+  for (let i = 0; i < 13; i++) apply(jamChange(songs, { do: 'addtrack', song: s.id }, admin));
+  locks = jamLocksOf([{ ...alice, jamLock: al }], now + 1);
+  assert.match(as(bob, { do: 'addtrack' }).error, /16 tracks, counting the takes being recorded/);
+  assert.match(as(bob, { do: 'upload', ext: 'wav', size: 10, start: 0, in: 0, length: 10 }).error, /16 tracks, counting/);
+  assert.match(as(bob, { do: 'lock', tracks: [], takes: 1 }).error, /16 tracks/, 'a take onto a new track');
+  assert.ok(as(bob, { do: 'lock', tracks: [B], takes: 1 }).lock, 'onto his own track: no new track');
+  assert.ok(jamChange(songs, { do: 'addtrack', song: s.id }, bob).song, 'free again once she stops');
+  // and her two takes (two clips, two pieces): 125 clips + 2 is the cap, so others may add 1
+  const fill = (n, comp) => {
+    const t = songs[0].tracks.find((x) => x.id === B);
+    const fake = Array.from({ length: n }, (_, i) => ({ id: 1000 + i, blob: `f-${i}`, ext: 'wav', by: 'bob', size: 1, start: 0, in: 0, length: 10, ...(comp && { comp: Array.from({ length: comp }, (_, k) => ({ lane: 0, from: k })) }) }));
+    songs = [{ ...songs[0], tracks: songs[0].tracks.map((x) => (x === t ? { ...t, clips: [...t.clips, ...fake] } : x)) }];
+  };
+  fill(JAM.CLIPS - 3 - songs[0].tracks.flatMap((t) => t.clips).length);
+  assert.equal(songs[0].tracks.flatMap((t) => t.clips).length, JAM.CLIPS - 3);
+  assert.ok(as(bob, { do: 'split', track: B, clip: cb, at: 48000 }).song, 'the 126th');
+  songs = [{ ...songs[0], tracks: songs[0].tracks.map((t) => (t.id === B ? { ...t, clips: [...t.clips, { ...t.clips[0], id: 2000 }] } : t)) }];
+  assert.match(as(bob, { do: 'split', track: B, clip: cb, at: 48000 }).error, /128 takes, counting/);
+  assert.match(as(bob, { do: 'upload', track: B, ext: 'wav', size: 10, start: 0, in: 0, length: 10 }).error, /128 takes, counting/);
+  assert.ok(as(bob, { do: 'upload', track: B, into: cb, ext: 'wav', size: 10, start: 0, in: 0, length: 10 }).upload, 'a retake into a folder adds no clip');
+  assert.match(jamChange(songs, { do: 'lock', song: s.id, tracks: songs[0].tracks.slice(0, 3).map((t) => t.id), takes: 3 }, alice).error, /128 takes/, 'nor may a lock promise more than fits');
+  // and pieces: 510 played, her 2 make the cap
+  songs = [{ ...songs[0], tracks: songs[0].tracks.map((t) => (t.id === B ? { ...t, clips: t.clips.slice(0, 1) } : t)) }];
+  fill(1, JAM.SEGMENTS - 2 - songs[0].tracks.flatMap((t) => t.clips).length);
+  assert.match(as(bob, { do: 'upload', track: B, ext: 'wav', size: 10, start: 0, in: 0, length: 10 }).error, /512 pieces at most, counting/);
 });
 
 test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, track color, blob refcount, segment cap, old songs', () => {
@@ -1336,9 +1428,15 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     a.send({ t: 'jam', do: 'clip', song: s, track: track.id, clip: clip.id, start: 1000 });
     assert.equal((await b.next('jamSong')).song.tracks[0].clips[0].start, 1000);
 
-    // a lock ends with its recorder's connection
-    b.send({ t: 'jam', do: 'lock', song: s });
+    // a track lock: the roster names its tracks; its mix stays open, its takes wait; it ends with its recorder's connection
+    b.send({ t: 'jam', do: 'lock', song: s, tracks: [track.id], takes: 1 });
     do roster = (await a.next('members')).members; while (!roster.some((m) => m.rec));
+    assert.deepEqual(roster.map((m) => [m.name, m.rec, m.recTracks]), [['alice', undefined, undefined], ['bob', s, [track.id]]]);
+    a.send({ t: 'jam', do: 'clip', song: s, track: track.id, clip: clip.id, start: 2000 });
+    assert.match(await noticeLike(a, /recording/), /bob is recording on “Bass”/);
+    a.send({ t: 'jam', do: 'track', song: s, track: track.id, gain: 0.25 });
+    let held;
+    do held = (await b.next('jamSong')).song.tracks[0]; while (held.gain !== 0.25);
     b.ws.close();
     do roster = (await a.next('members')).members; while (roster.some((m) => m.rec) || roster.length > 1);
     a.send({ t: 'jam', do: 'deltrack', song: s, track: track.id }); // bob's take, but the host's own socket is admin here
