@@ -776,7 +776,7 @@ if (require.main !== module) return;
     check('add input skips a mic already in the mix', picked === 'mic-b', picked);
     // Add input's presets: the guess from the next unused device is focused (Enter or one click adds it); each sets the input's
     // usual fields. A virtual cable guesses DAW / Music (stereo, no voice processing, music mode), a mic Voice; no cable: DAW
-    // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host).
+    // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
     const presets = await A(`${WAIT} $('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
       const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
       const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
@@ -793,14 +793,14 @@ if (require.main !== module) return;
       rtc.nativeOk = true; nativeState.devices = [{ type: 'null', name: 'Null' }]; state.devices = [mic('focusrite', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
       r.iface = open(); d.close(); // Cancel: nothing added
       r.cancelled = rtc.inputs.length;
-      rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; $('mixer').close(); return r`);
+      rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
     check('add input presets: a virtual cable guesses DAW / Music (stereo, no processing, music mode on and saved), a mic Voice (Standard), Vocal no suppression; the DAW help, with download links only when no cable is found; an interface guesses Instrument',
       presets.daw.open && presets.daw.closed && presets.daw.guess === 'daw' && presets.daw.focused === 'daw' && presets.daw.keys === 'voice,vocal,daw'
         && JSON.stringify(presets.daw.input) === JSON.stringify({ id: 'cable', channel: null, ns: 'off', nsMusic: 'off', gate: false, name: 'DAW', color: 'purple', music: true }) && presets.stereo && presets.saved === true
         && presets.voice.guess === 'voice' && presets.voice.input.id === 'realtek' && presets.voice.input.ns === 'standard' && !presets.voice.input.type
         && presets.vocal.input.ns === 'off' && presets.vocal.input.nsMusic === 'off' && presets.vocal.input.gate === false && !presets.vocal.input.type
         && presets.help.open && !presets.help.links && presets.none.guess === 'voice' && presets.none.added === 1 && presets.none.help && presets.none.links && presets.none.still
-        && presets.iface.guess === 'instrument' && presets.iface.keys === 'voice,instrument,vocal,daw' && presets.cancelled === 1 && !presets.after, JSON.stringify(presets));
+        && presets.iface.guess === 'instrument' && presets.iface.keys === 'voice,instrument,vocal,daw' && presets.cancelled === 1 && !presets.after && !presets.box, JSON.stringify(presets));
     const lone = await A(`const keep = rtc.inputs; rtc.inputs = [{ id: '', gain: 1, muted: false }, { id: '', app: 'Nope', gain: 0.5, muted: true }];
       changeInputs(() => rtc.inputs.splice(0, 1)); const r = { ...rtc.inputs[0] }; rtc.inputs = keep; saveInputs(); return r`);
     check('a lone app strip keeps its fader and Mute when the other strip goes', lone.app === 'Nope' && lone.muted && lone.gain === 0.5, JSON.stringify(lone));
