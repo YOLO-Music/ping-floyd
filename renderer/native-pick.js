@@ -105,4 +105,11 @@ function openError(open, e) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { WASAPI, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };
+// A virtual audio device a DAW plays into, by its name as a mic: VB-Audio's cables ("CABLE Output (VB-Audio Virtual
+// Cable)") and Voicemeeter, Banana, Potato ("Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)") on Windows; BlackHole
+// ("BlackHole 2ch"), Loopback ("Loopback Audio"), Virtual Audio Cable, Soundflower and Background Music on a Mac. Add input's DAW / Music preset (app.js)
+const VIRTUAL = /vb-audio|virtual audio cable|\bcable(-[a-d])? output\b|voicemeeter|blackhole|soundflower|background music|\bloopback audio\b/i; // not a Focusrite's "Loopback 1 + 2"
+// A DAW strip on Voicemeeter can be Low latency when pf-host lists Voicemeeter's own ASIO driver (Windows)
+const dawLowLatency = (label, devices) => /voicemeeter/i.test(label ?? '') && devices.some((d) => d.type === 'ASIO' && /voicemeeter.*asio/i.test(d.name));
+
+if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };
