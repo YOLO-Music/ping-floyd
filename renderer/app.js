@@ -2225,9 +2225,9 @@ function bethParty(li) {
     bit.style.setProperty('--r', `${(Math.random() - 0.5) * 1440}deg`);
     party.append(bit);
   }
-  document.body.append(party);
-  setTimeout(() => party.remove(), 3000);
-  if (!state.deafened) playCue('beth');
+  ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(party); // a modal (top layer) would hide it
+  setTimeout(() => { party.remove(); if (!state.inVoice) cueCtx?.suspend(); }, 3000); // no audio clock left running for chat-only readers
+  if (!state.deafened && !jamTaking()) playCue('beth'); // never into a take
 }
 // One hit: a low sine that dies away (the wood's body) plus a band of noise (the contact)
 function thump(ctx, t, { freq, drop = 0.8, decay, band, q = 2, gain }) {
