@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, MessageChannelMain, Tray, nativeImage, dialog, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, dialog, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -13,6 +13,7 @@ const { startHost } = require('./host');
 const fxInstall = require('./fx-install');
 const macUpdate = require('./mac-update');
 const { nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
+const { globalOk } = require('./renderer/keys');
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -60,6 +61,23 @@ function trayMenu() {
     { type: 'separator' },
     { label: 'Quit Ping Floyd', click: () => app.quit() },
   ]));
+}
+// ---------- global hotkeys: Mute and Deafen from any app. globalShortcut gives keydown only (no push-to-talk: the page's
+// own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
+const KEY_DEFAULTS = { mute: null, deafen: null }; // opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
+const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
+const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
+let hotkeys = {}; // action: '' registered, else why not
+const pressed = (action) => win?.webContents.send('tray', action);
+function setHotkeys(keys) {
+  globalShortcut.unregisterAll();
+  hotkeys = {};
+  for (const [action, acc] of Object.entries(keys)) {
+    if (!acc) continue;
+    let ok = false;
+    try { ok = TEST_COPY || globalShortcut.register(acc, () => pressed(action)); } catch {} // a bad saved one throws
+    hotkeys[action] = ok ? '' : 'Another app (or the other hotkey) has this key. Pick another.';
+  }
 }
 function trayIcon(draw = (i) => i) {
   const big = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon-512.png'));
@@ -202,6 +220,10 @@ app.whenReady().then(() => {
   // Win/Linux hide the menu bar but its shortcuts still fire (Ctrl+R reload drops the call). Mac keeps it for Cmd+C/V.
   else Menu.setApplicationMenu(null);
 
+  // No permission handler: Electron grants all, which the MIDI pedal needs (shortcuts.js). Electron 45 names any Web MIDI
+  // request 'midiSysex', so a handler can't refuse only SysEx: the page asks without it (sysexEnabled false), and only our
+  // own page ever loads here.
+
   // getDisplayMedia() in the page lands here; grant the source the user picked in our own picker.
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
     if (!picked) return callback(null);
@@ -301,12 +323,28 @@ app.whenReady().then(() => {
 
   ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened, inVoice: !!s?.inVoice }; trayMenu(); });
   ipcMain.on('show-window', showWindow); // a chat notification clicked while in the tray
+  // keys {mute, deafen}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
+  // pressing that registered hotkey does (the e2e can't send OS keys)
+  ipcMain.handle('keys', (_e, keys, fire) => {
+    if (keys !== undefined) {
+      const next = {};
+      for (const a of Object.keys(KEY_DEFAULTS)) {
+        if (keys?.[a] != null && !globalOk(keys[a])) throw new Error('Use Ctrl, Alt or ⌘ with the key (or F13–F24).');
+        next[a] = keys?.[a] ?? null;
+      }
+      savePrefs({ keys: next });
+      setHotkeys(next);
+    }
+    if (TEST_COPY && hotkeys[fire] === '') pressed(fire);
+    return { keys: keysNow(), status: hotkeys };
+  });
   ipcMain.on('badge', (_e, b) => setBadge(b));
   ipcMain.on('attention', attention);
   if (app.commandLine.hasSwitch('mute-audio')) ipcMain.handle('alert-test', () => alerts); // tests only
 
   createWindow();
   createTray();
+  setHotkeys(keysNow());
   const check = () => checkForUpdates().catch((e) => console.warn('update check', e.message));
   check();
   setInterval(check, 30 * 60 * 1000); // an app left open finds a release within half an hour (a small file; releases come often)
@@ -398,6 +436,7 @@ const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a
 
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
   nativeStop(); // pf-host quits when its stdin closes
   if (!second) try { clearDrags(); } catch {} // regions made ready to drag, never dragged
   // macOS: the staged update replaces this app once we've exited (relaunched with our arguments after Restart to update)

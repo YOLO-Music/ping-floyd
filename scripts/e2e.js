@@ -111,6 +111,56 @@ async function voiceChecks(X) {
   check('a missing voice mic uses the default and keeps its id; found by its name on a new id', missing.voice.join() === 'live,unplugged-mic' && missing.byName, JSON.stringify(missing));
 }
 
+// Keybinds (shortcuts.js, main.js) on X, in voice: a global hotkey's press through main's own handler (test copies register
+// no OS keys; keys(…, fire) runs what a press runs), Ctrl/⌘ + K with real keys, push-to-talk in the page and the mixer's
+// window, and a MIDI pedal through a fake MIDIAccess (learn, toggle, hold).
+async function keyChecks(X) {
+  const WAITK = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
+  const hot = await X(`${WAIT} const pf = window.pingFloyd, r = { start: await pf.keys() }; const m = state.muted, d = state.deafened;
+    r.none = await pf.keys(undefined, 'mute').then(() => state.muted === m); // opt-in: nothing registered, a press does nothing
+    r.on = await pf.keys({ mute: 'CommandOrControl+Shift+M', deafen: 'CommandOrControl+Shift+D' });
+    await pf.keys(undefined, 'mute'); await wait(300); r.muted = state.muted !== m; await pf.keys(undefined, 'mute'); await wait(300); r.back = state.muted === m;
+    await pf.keys(undefined, 'deafen'); await wait(300); r.deaf = state.deafened !== d; await pf.keys(undefined, 'deafen'); await wait(300); r.undeaf = state.deafened === d;
+    r.set = await pf.keys({ mute: 'Alt+F13', deafen: null }); await pf.keys(undefined, 'deafen'); await wait(300); r.noDeafen = state.deafened === d;
+    r.refused = await pf.keys({ mute: 'Shift+M', deafen: null }).then(() => 'taken', (e) => e.message);
+    r.reset = await pf.keys({ mute: null, deafen: null }); return r`);
+  check('global hotkeys: none by default (opt-in); Ctrl/⌘ + Shift + M and D set and registered, a press (main\'s handler) toggles Mute and Deafen through the tray\'s path; rebinding and None work, Shift + M alone is refused',
+    hot.start.keys.mute === null && hot.start.keys.deafen === null && hot.none && hot.on.status.mute === '' && hot.on.status.deafen === '' && hot.muted && hot.back && hot.deaf && hot.undeaf
+      && hot.set.keys.mute === 'Alt+F13' && hot.set.keys.deafen === null && hot.noDeafen && /Ctrl, Alt or ⌘/.test(hot.refused) && hot.reset.keys.mute === null, JSON.stringify(hot));
+
+  const view = await X(`return document.body.dataset.view`);
+  await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2); await sleep(300); // ⌘ : Ctrl
+  const sw = await X(`const r = { open: $('switcher').open, focus: document.activeElement?.id }; $('switcher-input').value = 'rand'; $('switcher-input').dispatchEvent(new Event('input'));
+    r.first = $('switcher-list').firstElementChild?.firstChild.textContent; return r`);
+  await X.key('Enter', 'Enter', 13); await sleep(400);
+  Object.assign(sw, await X(`const r = { closed: !$('switcher').open, title: $('channel-title').textContent, view: document.body.dataset.view };
+    $('channels').querySelector('.channel').click(); setView(${JSON.stringify(view)}); return r`));
+  check('Ctrl/⌘ + K opens the quick switcher; "rand" + Enter shows #random', sw.open && sw.focus === 'switcher-input' && sw.first === 'random' && sw.closed && sw.title === '# random' && sw.view === 'chat', JSON.stringify(sw));
+
+  const ptt = await X(`${WAITK} const key = (d, type) => d.dispatchEvent(new KeyboardEvent(type, { key: 'F9', code: 'F9', bubbles: true }));
+    const was = state.muted; localStorage.pttKey = 'F9'; if (!state.muted) $('mute-btn').click(); const r = {};
+    key(document, 'keydown'); r.down = !state.muted; key(document, 'keyup'); r.up = state.muted;
+    $('mixer-btn').click(); await until(() => mixWin && $('mixer').open);
+    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer').close();
+    delete localStorage.pttKey; key(document, 'keydown'); r.off = state.muted; if (state.muted !== was) $('mute-btn').click(); return r`);
+  check('push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer\'s window; no key, nothing', ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off, JSON.stringify(ptt));
+
+  const pedalR = await X(`${WAITK} const input = { name: 'Test pedal', onmidimessage: null }, fake = { inputs: new Map([['p1', input]]), onstatechange: null };
+    const real = navigator.requestMIDIAccess, was = state.muted; midi = null; navigator.requestMIDIAccess = async () => fake;
+    const send = (...data) => input.onmidimessage({ data: new Uint8Array(data) }); const r = {};
+    openKeys(); await until(() => midi === fake); r.devices = [...$('midi-device').options].map((o) => o.value).join();
+    $('midi-device').value = 'Test pedal'; $('midi-device').dispatchEvent(new Event('change')); r.listening = input.onmidimessage === gotMidi;
+    document.querySelector('[data-k="midi-mute"]').click(); send(0xb0, 64, 127); send(0xb0, 64, 0); r.learned = JSON.parse(localStorage.midi).binds['Test pedal'].mute;
+    send(0xb0, 64, 127); r.toggled = state.muted !== was; send(0xb0, 64, 0); r.upStays = state.muted !== was; send(0xb0, 64, 127); r.back = state.muted === was;
+    document.querySelector('[data-k="midi-ptt"]').click(); send(0x90, 60, 100); send(0x80, 60, 0); r.ptt = JSON.parse(localStorage.midi).binds['Test pedal'].ptt;
+    if (!state.muted) $('mute-btn').click(); send(0x90, 60, 100); r.held = !state.muted;
+    document.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', code: 'KeyA', bubbles: true })); r.keyupKeeps = !state.muted; send(0x80, 60, 0); r.released = state.muted;
+    if (state.muted !== was) $('mute-btn').click(); $('keys-dialog').close(); navigator.requestMIDIAccess = real; midi = null; delete localStorage.midi; pedal = { binds: {} }; return r`);
+  check('MIDI pedal (a fake MIDIAccess): its device listed and opened; Learn takes CC 64 for Mute and a note for push-to-talk; the CC toggles Mute on press only, the note holds talk until note off (a key-up elsewhere doesn\'t end it)',
+    pedalR.devices === ',Test pedal' && pedalR.listening && pedalR.learned === 'c0:64' && pedalR.toggled && pedalR.upStays && pedalR.back && pedalR.ptt === 'n0:60'
+      && pedalR.held && pedalR.keyupKeeps && pedalR.released, JSON.stringify(pedalR));
+}
+
 // The native guitar engine (main.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
 // device (internal clock, 4 test-tone inputs, 4 outputs, no audio I/O). Guitar is offered only with it; the strip streams
 // it into the mix and to Y, picks its channels, its amp (or none) and effects (any installed VST3: skipped without one),
@@ -1155,6 +1205,7 @@ if (require.main !== module) return;
       && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
 
     await voiceChecks(A); // ends back on a lone voice input
+    await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys (none) as they were
     await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
     for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
 
