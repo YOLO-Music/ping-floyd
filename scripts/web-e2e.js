@@ -497,6 +497,21 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|') + ($('strips').querySelector('.lamp.low') ? '|low latency' : '')`);
     check('mixer has no Add app and no Low latency switch in the browser (no native engine)', !/Add app|Add guitar|low latency/.test(addApp), addApp);
     await shot(A, 'web-5-mixer.png');
+    if (SHOTS) { // the mixer at a computer's size, then with a made-up Low latency strip (no pf-host here) to see the rack's look
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1150, deviceScaleFactor: 1, mobile: false });
+      await B.run(`$('mixer-btn').click()`); await sleep(800);
+      await shot(B, 'web-5c-mixer-computer.png');
+      await B.run(`const input = { id: '', type: 'guitar', key: 'shot', name: 'Guitar', color: 'purple', listen: true, gain: 1, native: { device: 'Focusrite USB ASIO' } };
+        const fx = (slot, name, bypass) => ({ slot, name, bypass, hasEditor: true }), was = { part: rtc.part, ns: { ...nativeState } };
+        const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, hear: 'both', pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
+        Object.assign(nativeState, { devices: [{ name: 'Focusrite USB ASIO', type: 'ASIO' }], dropAt: -1e9, track: { loaded: true, name: 'Backing track.wav', loop: true, pos: 12, dur: 184, volume: 0.8, syncMs: 9.3 } });
+        window.pingFloyd = { native: { call: async () => ({}) } }; rtc.nativeOk = true; rtc.inputs.push(input); rtc.part = (x) => (x === input ? { native: { rack } } : was.part.call(rtc, x));
+        renderMixer();
+        window.unfake = () => { delete window.pingFloyd; rtc.inputs.pop(); rtc.part = was.part; rtc.nativeOk = false; for (const k in nativeState) delete nativeState[k]; Object.assign(nativeState, was.ns); };`);
+      await sleep(300); await shot(B, 'web-5d-mixer-low-latency-computer.png');
+      await B.run(`unfake(); $('mixer').close()`);
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    }
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;

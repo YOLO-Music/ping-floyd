@@ -2555,7 +2555,14 @@ function renderMixer() {
         : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).` }));
     }
 
-    const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }));
+    // its name (a scribble strip: its own, else the source's) and color: a numbered dot with an invisible select over it
+    const name = el('input', { className: 'strip-name', value: input.name ?? '', placeholder: sourceName(input), maxLength: 24, ariaLabel: `Input ${n} name`, title: 'Name this input' });
+    name.oninput = () => { input.name = name.value.trim() || undefined; saveInputs(); }; // saved as you type
+    const color = el('select', { className: 'strip-color', ariaLabel: `Input ${n} color`, title: 'Color' }, new Option('No color', ''),
+      ...Object.keys(STRIP_COLORS).map((c) => new Option(c[0].toUpperCase() + c.slice(1), c, false, c === input.color)));
+    color.onchange = () => { input.color = color.value || undefined; saveInputs(); renderMixer(); };
+    const head = el('div', { className: 'strip-head' }, el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name);
+    const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const top = input.type && nativeTop(input, n); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip
     if (top) strip.classList.add('native');
@@ -2563,26 +2570,9 @@ function renderMixer() {
     if (rtc.inputs.length > 1 || input.app) {
       const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: taking && low ? 'Stop the take first' : 'Remove input', disabled: taking && low });
       rm.onclick = () => changeInputs(() => { rtc.inputs.splice(i, 1); if (input.key && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: input.key }).catch(() => {}); });
-      strip.append(rm);
+      head.append(rm);
     }
-    strip.append(...(top ? [top] : []), body);
-    if (readout) strip.append(readout);
-    // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
-    // what you hear yourself; Mute changes what friends hear
-    const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
-      () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer));
-    send.replaceChildren(iconOf('send'));
-    send.setAttribute('aria-label', `Input ${n} send to voice`);
-    strip.append(
-      send,
-      lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
-        : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen)),
-      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo)),
-      mixing
-        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted))
-        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute),
-    );
-    // the console tape doubles as the device picker
+    // the source picker (a pill under the name)
     const tape = el('select', { className: 'tape', ariaLabel: `Input ${n} ${input.app ? 'app' : 'device'}`, title: `Choose the ${input.app ? 'app' : 'device'} for this input` });
     if (input.app) {
       const apps = state.apps.some((a) => a.name === input.app) ? state.apps : [{ name: input.app, label: input.app }, ...state.apps];
@@ -2595,6 +2585,7 @@ function renderMixer() {
       tape.append(...micOptions(input, mics));
       tape.onchange = () => changeInputs(() => { input.id = tape.value; });
     }
+    strip.append(tape);
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', { type: 'button', className: 'lamp low', textContent: 'Low latency', ariaLabel: `Input ${n} low latency`, disabled: lowFull || taking,
@@ -2606,13 +2597,23 @@ function renderMixer() {
       why.onclick = () => lowLatencyHelp(why);
       strip.append(el('div', { className: 'low-row' }, ll, why));
     }
-    // its name (a scribble strip: its own, else the source's) and color
-    const name = el('input', { className: 'strip-name', value: input.name ?? '', placeholder: sourceName(input), maxLength: 24, ariaLabel: `Input ${n} name`, title: 'Name this input' });
-    name.oninput = () => { input.name = name.value.trim() || undefined; saveInputs(); }; // saved as you type
-    const color = el('select', { className: 'strip-color', ariaLabel: `Input ${n} color`, title: 'Color' }, new Option('No color', ''),
-      ...Object.keys(STRIP_COLORS).map((c) => new Option(c[0].toUpperCase() + c.slice(1), c, false, c === input.color)));
-    color.onchange = () => { input.color = color.value || undefined; saveInputs(); renderMixer(); };
-    strip.append(tape, el('div', { className: 'strip-label' }, name, color));
+    // the dB readout above the fader: everything under the fader is the same on every strip, so faders line up
+    strip.append(...(top ? [top] : []), ...(readout ? [readout] : []), body);
+    // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
+    // what you hear yourself; Mute changes what friends hear
+    const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
+      () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer));
+    send.replaceChildren(iconOf('send'));
+    send.setAttribute('aria-label', `Input ${n} send to voice`);
+    strip.append(el('div', { className: 'lamps' },
+      send,
+      lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
+        : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen)),
+      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo)),
+      mixing
+        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted))
+        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute),
+    ));
     return strip;
   });
 
