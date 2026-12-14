@@ -373,7 +373,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptyFor = q('Song plays for')?.value;
     q('Load a backing track').click(); await until(() => nativeState.track?.loaded && q('Backing track play'));
     r.row = ['Backing track play', 'Backing track position', 'Backing track loop', 'Backing track volume', 'Remove the backing track', 'Change the backing track'].filter((l) => q(l)).length;
-    r.name = $('strips').querySelector('.track-name')?.textContent; r.listenHint = /Turn on Hear to hear yourself too \(the track plays either way\)/.test($('strips').textContent);
+    r.name = $('strips').querySelector('.track-name')?.textContent; r.listenHint = $('strips').textContent.includes('Turn on Hear to hear yourself too (the track plays either way).'); // includes, not a regex: this template literal drops a regex's backslashes
     q('Backing track play').focus(); q('Backing track play').click(); await until(() => nativeState.track.playing && nativeState.track.pos > 0.5);
     await until(() => nativeState.bus?.monitor.peak > -60); r.monitorHearOff = [!!rtc.inputs[0].listen, nativeState.bus?.monitor.peak > -60].join(); // pf-host's monitor plays the track with Hear off
     r.playing = [q('Backing track play').getAttribute('aria-pressed'), document.activeElement?.getAttribute('aria-label')].join();
