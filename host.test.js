@@ -475,6 +475,17 @@ test('a welcome keeps its history within WELCOME_MAX: newest first, then older p
     const pics = msgs.map((m) => !!m.image);
     assert.ok(pics.at(-1) && pics.indexOf(true) > 0 && pics.slice(pics.indexOf(true)).every(Boolean), 'only the newest keep their previews');
   }
+  // one busy channel among 19 quiet ones: it fits, so it goes whole (an equal share would have cut its previews)
+  const quiet = (c) => Array.from({ length: 30 }, (_, i) => ({ id: i, channel: c, text: 'hi' }));
+  const busy = { ...Object.fromEntries(Array.from({ length: 19 }, (_, k) => [`q${k}`, quiet(`q${k}`)])), band: full('band') };
+  assert.deepEqual(fitHistory(busy), busy);
+  // still over: the quiet channels whole, the busy ones share the rest
+  const over = { ...busy, band2: full('band2'), band3: full('band3') };
+  const cut = fitHistory(over);
+  assert.ok(JSON.stringify(cut).length <= WELCOME_MAX);
+  assert.deepEqual(Object.keys(cut), Object.keys(over));
+  for (let k = 0; k < 19; k++) assert.deepEqual(cut[`q${k}`], over[`q${k}`]);
+  assert.ok(cut.band.length > PIC_KEEP && cut.band.at(-1).image, 'the busy channels keep their newest previews');
 });
 
 test('pins are capped per channel; unpinning always works', () => {

@@ -143,22 +143,31 @@ function limited(times, key, { n, ms, error }) {
   return null;
 }
 
-// The history a welcome sends ({ channel: messages, oldest first }), within WELCOME_MAX shared by the channels: newest
-// first, an older message's preview left out once it doesn't fit, then the older messages.
+// The history a welcome sends ({ channel: messages, oldest first }) within WELCOME_MAX: whole when it fits; else the
+// smaller channels go whole and the rest share what's left, each newest first, an older message's preview left out once
+// it doesn't fit, then the older messages.
 function fitHistory(history) {
-  const each = WELCOME_MAX / Math.max(1, Object.keys(history).length);
-  return Object.fromEntries(Object.entries(history).map(([c, msgs]) => {
-    const out = [];
-    let left = each;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      let m = msgs[i], size = JSON.stringify(m).length;
-      if (size > left && m.image) { const { image, w, h, ...rest } = m; m = rest; size = JSON.stringify(m).length; }
-      if (size > left) break;
-      left -= size;
-      out.push(m);
-    }
-    return [c, out.reverse()];
-  }));
+  const sizes = Object.entries(history).map(([c, msgs]) => [c, JSON.stringify(msgs).length]).sort((a, b) => a[1] - b[1]);
+  const out = {};
+  let left = WELCOME_MAX;
+  sizes.forEach(([c, size], i) => {
+    const share = left / (sizes.length - i);
+    out[c] = size <= share ? history[c] : fitChannel(history[c], share);
+    left -= size <= share ? size : share;
+  });
+  return Object.fromEntries(Object.keys(history).map((c) => [c, out[c]])); // the channels' own order
+}
+function fitChannel(msgs, budget) {
+  const out = [];
+  let left = budget;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    let m = msgs[i], size = JSON.stringify(m).length;
+    if (size > left && m.image) { const { image, w, h, ...rest } = m; m = rest; size = JSON.stringify(m).length; }
+    if (size > left) break;
+    left -= size;
+    out.push(m);
+  }
+  return out.reverse();
 }
 
 // { t: 'voice', joined, channel }: the voice channel the member is in now, or false; undefined for one that doesn't

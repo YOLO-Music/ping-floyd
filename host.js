@@ -46,7 +46,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.
   // shortcut: still the whole file (several MB) per write, fine for a few friends; move to sqlite if it gets busy
   const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }) });
-  let saving = null, dirty = false, closed = false;
+  let saving = null, dirty = false, closed = false, failed = false; // failed: the last write didn't land
   const save = () => {
     if (closed) return;
     dirty = true;
@@ -55,10 +55,17 @@ function startHost({ port = 7777, host, password, dataFile }) {
         dirty = false;
         try {
           await fs.promises.writeFile(`${dataFile}.tmp`, snapshot());
-          // synchronous from here, so flush() can't run between this check and the rename
-          if (closed) fs.unlinkSync(`${dataFile}.tmp`); // flush() wrote the newer state: never put this older one back
-          else fs.renameSync(`${dataFile}.tmp`, dataFile);
+          // Windows: a virus scanner or indexer may hold chat.json a moment; a few tries with backoff (~1.5 s)
+          for (let i = 0; ; i++) {
+            // synchronous from here, so flush() can't run between this check and the rename
+            if (closed) { fs.unlinkSync(`${dataFile}.tmp`); break; } // flush() wrote the newer state: never put this older one back
+            try { fs.renameSync(`${dataFile}.tmp`, dataFile); failed = false; break; } catch (e) {
+              if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+            }
+            await new Promise((r) => setTimeout(r, 50 * 2 ** i));
+          }
         } catch (e) {
+          failed = true; // flush() at quit writes it again
           console.error('chat save failed', e);
         }
       }
@@ -69,7 +76,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const flush = () => {
     if (closed) return;
     closed = true;
-    if (!dirty && !saving) return;
+    if (!dirty && !saving && !failed) return;
     try {
       fs.writeFileSync(`${dataFile}.quit`, snapshot());
       fs.renameSync(`${dataFile}.quit`, dataFile);

@@ -10,7 +10,6 @@ import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf,
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
-const SEARCH_SCAN = 2 * KEEP; // rows a search reads at most (the free plan counts rows read): a default room's whole history
 
 const REPO = 'awgibson/ping-floyd';
 
@@ -185,7 +184,7 @@ export class Room extends DurableObject {
     } else if (msg.t === 'click' || msg.t === 'play') {
       this.together(ws, me, msg);
     } else if (msg.t === 'signal') {
-      if (limited(this.signalTimes ??= new Map(), me.ip, LIMITS.signal)) return;
+      if (limited(this.signalTimes ??= new Map(), me.id, LIMITS.signal)) return; // per member: housemates share an address
       const to = this.members().find((m) => m.id === msg.to);
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
     } else if (msg.t === 'admin') {
@@ -292,7 +291,7 @@ export class Room extends DurableObject {
   }
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
-  // at most the newest SEARCH_SCAN (a default room's whole history), not all 20 channels' KEEP. Rationed per address like GIF searches.
+  // at most every stored message (KEEP per channel). Rationed per address like GIF searches.
   search(ip, q) {
     const now = Date.now();
     this.searchTimes ??= new Map();
@@ -301,8 +300,8 @@ export class Room extends DurableObject {
     this.searchTimes.set(ip, [...times, now]);
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
     return { results: this.sql(`SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
-      json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM (SELECT n, msg FROM chat ORDER BY n DESC LIMIT ?)
-      WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, SEARCH_SCAN, like, SEARCH_MAX).map(searchHit) };
+      json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
+      WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, like, SEARCH_MAX).map(searchHit) };
   }
 
   async sounds(member, q) {
@@ -683,6 +682,7 @@ export class Room extends DurableObject {
     try { ws.close(1000); } catch {} // answer the close, or the app waits ~10 s for it before reconnecting
     const { id } = ws.deserializeAttachment() ?? {};
     if (!id) return;
+    this.signalTimes?.delete(id);
     this.sql('DELETE FROM pics WHERE id = ?', id);
     this.sql('DELETE FROM profiles WHERE id = ?', id);
     this.pushRoster(ws);
@@ -691,12 +691,13 @@ export class Room extends DurableObject {
   driveLinked(...args) { return driveLinked(this, ...args); } // drive: the OAuth callback, by RPC from the Worker
   voiceCount() { return this.members().filter((m) => m.voice).length; }
   // On the registry object only:
-  async note(room) { await this.ctx.storage.put(`room:${room}`, 1); }
+  async note(room) { await this.ctx.storage.put(`room:${room}`, Date.now()); } // when: inVoice keeps a note made while it asked
   async inVoice() {
     let n = 0;
-    for (const key of (await this.ctx.storage.list({ prefix: 'room:' })).keys()) {
+    for (const [key, at] of await this.ctx.storage.list({ prefix: 'room:' })) {
       const here = await this.env.ROOMS.get(this.env.ROOMS.idFromName(key.slice(5))).voiceCount();
-      if (here) n += here; else await this.ctx.storage.delete(key); // empty now; noted again at its next voice join
+      // empty now; noted again at its next voice join (a join noted while we asked keeps it: the note changed)
+      if (here) n += here; else if ((await this.ctx.storage.get(key)) === at) await this.ctx.storage.delete(key);
     }
     return n;
   }
