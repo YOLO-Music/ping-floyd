@@ -120,7 +120,7 @@ const rtc = {
     const nat = guitars.length ? await this.openNatives(guitars).catch((e) => ({ error: e.message })) : null;
     try {
       for (const input of inputs) {
-        const gain = new GainNode(this.actx, { gain: input.muted ? 0 : input.gain });
+        const gain = new GainNode(this.actx, { gain: input.gain });
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
         // an app that's closed (or Windows 10), or a guitar whose engine or interface failed, becomes a silent strip
         // showing why, instead of blocking voice
@@ -131,8 +131,8 @@ const rtc = {
         if (part.stream) src = this.pick(part.source = src, input);
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
         if (hasApp && part.stream) src = src.connect(new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }));
-        // Send gates the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising privately
-        const send = new GainNode(this.actx, { gain: input.send === false ? 0 : 1 });
+        // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising privately
+        const send = new GainNode(this.actx, { gain: this.sends(input) ? 1 : 0 });
         src?.connect(gain);
         gain.connect(send).connect(bus);
         gain.connect(meter);
@@ -210,8 +210,8 @@ const rtc = {
   applyStrips(parts) {
     for (const { input, gain, send, native } of parts) {
       if (native) { gain.gain.value = 1; this.nativeMix(input); continue; } // pf-host has the fader: no second one here
-      if (send) send.gain.value = input.send === false ? 0 : 1;
-      if (send) gain.gain.value = input.muted ? 0 : input.gain; // a direct mic's gain is only its Listen tap
+      if (send) send.gain.value = this.sends(input) ? 1 : 0;
+      if (send) gain.gain.value = input.gain; // a direct mic's gain is only its Listen tap
     }
     this.nativeGate(parts);
   },
@@ -232,7 +232,7 @@ const rtc = {
   setListen(i, on) { this.inputs[i].listen = on; this.applyMonitor(); },
   setSolo(i, on) { this.inputs[i].solo = on; this.applyMonitor(); },
   // What you hear yourself on the output you play friends through (setOutput); never sent. Listen = the strip after its
-  // fader and mute. While any strip is soloed you hear only soloed strips, before fader and mute (console PFL), so you
+  // fader (Mute only affects friends). While any strip is soloed you hear only soloed strips, before the fader (PFL), so you
   // can check an input before bringing it up. Friends' mix is untouched. Deafen (deaf) silences it too.
   applyMonitor() {
     this.monitor ??= new GainNode(this.audio());
@@ -264,16 +264,21 @@ const rtc = {
       this.applyMicOn(); // Send off on a direct mic: silent now, not when the rebuild ends
       return this.restartMic();
     }
-    if (this.part(this.inputs[i])?.native) { this.nativeMix(this.inputs[i]); this.nativeGate(); } else this.part(this.inputs[i])?.send?.gain.setTargetAtTime(on ? 1 : 0, this.actx.currentTime, 0.01);
+    this.applySend(i);
     return Promise.resolve(this.mic);
   },
+  applySend(i) {
+    if (this.part(this.inputs[i])?.native) { this.nativeMix(this.inputs[i]); this.nativeGate(); } else this.part(this.inputs[i])?.send?.gain.setTargetAtTime(this.sends(this.inputs[i]) ? 1 : 0, this.actx.currentTime, 0.01);
+  },
+  // Is the strip in what friends hear. Mute only affects friends, like Send off: Listen and the meter go on. A lone direct
+  // input has no strip Mute (app.js unmutes it; its Mute lamp is the master mute)
+  sends(input) { return input.send !== false && !input.muted; },
   setGain(i, value) { this.inputs[i].gain = value; this.applyGain(i); },
-  setInputMuted(i, muted) { this.inputs[i].muted = muted; this.applyGain(i); },
+  setInputMuted(i, muted) { this.inputs[i].muted = muted; this.applySend(i); },
   applyGain(i) {
     const part = this.part(this.inputs[i]);
-    if (part?.native) { this.nativeMix(this.inputs[i]); return this.nativeGate(); } // pf-host's fader; Mute is its Send
-    const target = this.inputs[i].muted ? 0 : this.inputs[i].gain;
-    part?.gain.gain.setTargetAtTime(target, this.actx.currentTime, 0.01); // 10 ms glide, no zipper clicks
+    if (part?.native) { this.nativeMix(this.inputs[i]); return this.nativeGate(); } // pf-host's fader
+    part?.gain.gain.setTargetAtTime(this.inputs[i].gain, this.actx.currentTime, 0.01); // 10 ms glide, no zipper clicks
   },
 
   // One rebuild at a time: an older rebuild finishing last would put a stale mix on air. One waiting is enough: it reads
@@ -696,11 +701,11 @@ Object.assign(rtc, {
   // The app's fader, Mute and Send, Listen and Solo for a strip in pf-host: Mute only takes it out of the call (Send off)
   nativeMix(input) {
     window.pingFloyd.native.call('mix', { key: input.key, gain: input.gain > 0 ? 20 * Math.log10(input.gain) : -100,
-      send: input.send !== false && !input.muted, monitor: !!input.listen, solo: !!input.solo }).catch(() => {});
+      send: this.sends(input), monitor: !!input.listen, solo: !!input.solo }).catch(() => {});
   },
   // The PCM part is silent while no strip sends: the backing track and jam song stay private then, as the strips do
   nativeGate(parts = this.mixParts) {
-    const on = parts.some((p) => p.native && p.input.send !== false && !p.input.muted);
+    const on = parts.some((p) => p.native && this.sends(p.input));
     for (const p of parts) if (p.native && p.send) p.send.gain.setTargetAtTime(on ? 1 : 0, this.actx.currentTime, 0.01);
   },
 });
