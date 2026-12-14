@@ -391,6 +391,27 @@ async function jamChecks(A, B, hostDir) {
     await until(() => jam.song.tracks[0].color === 3); r.color = jam.song.tracks[0].color; r.painted = document.querySelector('#jam-rows .jam-row').style.getPropertyValue('--c') === JAM_COLORS[3]; return r`);
   check('jam: dragging a take a beat right moves it a beat for everyone and selects it; "Move to the playhead" puts it back; the chip sets the track color (12 swatches)',
     edited.moved === edited.old + Math.round(edited.beat) && edited.sel && edited.back === 0 && edited.swatches === 12 && edited.color === 3 && edited.painted, JSON.stringify(edited));
+  // editing, one edit per drag (on release): the end trimmed a beat, the fade-in handle, Gain… at −6 dB, S splits at the
+  // playhead, Ctrl/⌘ + Z joins it back, Ctrl/⌘ + Shift + Z splits again; four more undos put the take back as imported
+  const edits = await A(`${WAITJ} const all = () => jam.song.tracks[0].clips, c0 = () => all()[0], b = beat(), mod = /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+    const drag = (sel, dx) => { const h = document.querySelector('#jam-rows .jam-clip ' + sel), q = h.getBoundingClientRect(), x = q.left + q.width / 2;
+      const ev = (type, x) => h.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: q.top + q.height / 2, button: 0, pointerId: 1, bubbles: true })); ev('pointerdown', x); ev('pointermove', x + dx); ev('pointerup', x + dx); };
+    const key = (k, more = {}) => document.querySelector('#jam-rows .jam-clip').dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more }));
+    const r = { length0: c0().length, beat: Math.round(b) };
+    drag('.jam-trim.r', -px(b)); await until(() => c0().length !== r.length0); r.trimmed = c0().length;
+    drag('.jam-fh.in', 40); await until(() => c0().fadeIn > 0); r.fadeIn = c0().fadeIn;
+    document.querySelector('#jam-rows .jam-clip').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    [...document.querySelectorAll('.jam-menu button')].find((x) => x.textContent === 'Gain…').click();
+    const g = document.querySelector('.jam-edit [data-k="gain"]'); g.value = -6; g.dispatchEvent(new Event('input')); g.dispatchEvent(new Event('change'));
+    await until(() => c0().gain < 1); r.gain = c0().gain; r.label = document.querySelector('#jam-rows .jam-clip-name').textContent; document.querySelector('.jam-edit').hidePopover();
+    seek(2 * b); key('s'); await until(() => all().length === 2); r.split = all().map((c) => [c.start, c.length]).join(';');
+    key('z', mod); await until(() => all().length === 1); r.joined = c0().length;
+    key('z', { ...mod, shiftKey: true }); await until(() => all().length === 2); r.redone = all().length;
+    for (let n = 0; n < 4; n++) { const was = JSON.stringify(all()); key('z', mod); await until(() => JSON.stringify(all()) !== was); }
+    const c = c0(); r.back = [all().length, c.start, c.length, c.gain ?? 1, c.fadeIn ?? 0].join(); seek(0); return r`);
+  check('jam editing: the end trimmed a beat, a fade-in dragged, gain −6 dB (shown on the region), S splits at the playhead, undo joins, redo splits, undo all the way back',
+    edits.trimmed === edits.length0 - edits.beat && edits.fadeIn > 0 && Math.abs(edits.gain - 0.5) < 0.01 && /−6\.0 dB/.test(edits.label)
+      && edits.split === `0,${2 * edits.beat};${2 * edits.beat},${edits.trimmed - 2 * edits.beat}` && edits.joined === edits.trimmed && edits.redone === 2 && edits.back === `1,0,${edits.length0},1,0`, JSON.stringify(edits));
   const seen = await B(`${WAITJ} await until(() => jam.list.some((s) => s.name === 'E2E song' && s.trackCount === 1)); const b = document.querySelector('#jams .jam-song');
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);

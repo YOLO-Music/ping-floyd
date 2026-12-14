@@ -164,14 +164,15 @@ function chipButton(t, name) {
 function clipBox(t, c, color, ro, lane) {
   const w = el('div', { className: 'jam-clipw' });
   w.style.setProperty('--w', c.length / RATE);
-  const box = el('div', { className: 'jam-clip', tabIndex: 0, title: `Take by ${c.by}${ro ? '' : ': drag to move (snaps to beats; Alt or Shift: free)'}` });
+  const box = el('div', { className: 'jam-clip', tabIndex: 0, title: `Take by ${c.by}${ro ? '' : ': drag to move (snaps to beats; Alt or Shift: free), its edges to trim, its top corners to fade'}` });
   box.setAttribute('role', 'slider');
   box.dataset.f = `clip-${c.id}`;
-  box.setAttribute('aria-label', `Take by ${c.by}, ${(c.length / RATE).toFixed(1)} s${c.lanes ? `, pass ${c.lane + 1} of ${c.lanes.length}` : ''}`);
+  const gain = (c.gain ?? 1) === 1 ? '' : dbText(toDb(c.gain));
+  box.setAttribute('aria-label', `Take by ${c.by}, ${(c.length / RATE).toFixed(1)} s${c.lanes ? `, pass ${c.lane + 1} of ${c.lanes.length}` : ''}${gain && `, gain ${gain}`}`);
   box.setAttribute('aria-valuemin', 1);
   box.setAttribute('aria-valuemax', Math.ceil((RATE * 3600) / bar()));
   if (ro) box.setAttribute('aria-readonly', 'true');
-  else box.setAttribute('aria-description', `Left and right arrows move it a beat (Shift: a bar, Alt: 10 ms)${mine(c) ? '; Delete deletes it' : ''}; the menu key for more.`);
+  else box.setAttribute('aria-description', `Left and right arrows move it a beat (Shift: a bar, Alt: 10 ms); S splits it at the playhead${mine(c) ? '; Delete deletes it' : ''}; ${MOD}+Z undoes; the menu key for trims, gain, fades and more.`);
   const place = (start = c.start) => {
     w.style.setProperty('--x', start / RATE);
     box.setAttribute('aria-valuenow', barOf(start));
@@ -179,8 +180,10 @@ function clipBox(t, c, color, ro, lane) {
   };
   place();
   const canvas = el('canvas');
-  box.append(el('span', { className: 'jam-clip-name', textContent: `${t.name}${c.lanes ? ` · pass ${c.lane + 1}/${c.lanes.length}` : ''}` }), canvas);
+  box.append(el('span', { className: 'jam-clip-name', textContent: `${t.name}${c.lanes ? ` · pass ${c.lane + 1}/${c.lanes.length}` : ''}${gain && ` · ${gain}`}` }), canvas,
+    el('span', { className: 'jam-fade in' }), el('span', { className: 'jam-fade out' }));
   box.wave = { c, canvas, color: darker(color, 0.62) };
+  fadeVars(box, c);
   w.append(box);
   if (c.lanes) { // a loop take: one button per pass, the playing one lit; pick another (for everyone)
     const lanes = el('div', { className: 'jam-lanes', role: 'group' });
@@ -196,9 +199,19 @@ function clipBox(t, c, color, ro, lane) {
   }
   loadWave(w, box, c);
   draggable(box, w, t, c, ro, lane);
+  editHandles(box, w, t, c); // drawn in the web app too, never shown there (body.web): its shots show them
   if (ro) return w;
   const del = () => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
-  const items = () => [['Move to the playhead', () => moveClip(t, c, Math.max(0, Math.round(nowPos())))], ...(mine(c) ? [['Delete take', del]] : [])];
+  const items = () => { // the trims only where they'd change it; Join only with a part split off it, right after it
+    const at = Math.max(0, Math.round(nowPos())), b = partAfter(t, c);
+    const trim = (edge) => { const p = trimmed(c, edge, at); return p.start !== c.start || p.length !== c.length ? () => doEdit(clipEdit(t, c, fitted(c, p))) : null; };
+    return [['Move to the playhead', () => moveClip(t, c, at)],
+      ...(at > c.start && at < c.start + c.length ? [['Split at the playhead (S)', () => splitAt(t, c, at)]] : []),
+      ...(b ? [['Join with the next part', () => joinWith(t, c, b)]] : []),
+      ...[['Trim start to the playhead', trim('start')], ['Trim end to the playhead', trim('end')]].filter(([, act]) => act),
+      ['Gain…', () => openEdit(box, t, c, 'gain')], ['Fades…', () => openEdit(box, t, c, 'fadeIn')],
+      ...(mine(c) ? [['Delete take', del]] : [])];
+  };
   const tools = el('div', { className: 'jam-clip-tools' });
   if (mine(c)) {
     const x = el('button', { type: 'button', className: 'jam-tool', textContent: '×', title: 'Delete this take', onclick: del });
@@ -223,9 +236,6 @@ function clipBox(t, c, color, ro, lane) {
       paintWave(box);
       clearTimeout(jam.nudge.timer);
       jam.nudge.timer = setTimeout(commitNudge, 300);
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && mine(c)) {
-      e.preventDefault();
-      del();
     } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
       e.preventDefault();
       openMenu(box, items());
@@ -234,14 +244,166 @@ function clipBox(t, c, color, ro, lane) {
   box.onkeyup = (e) => arrow(e) && commitNudge();
   return w;
 }
-const moveClip = (t, c, start) => start !== c.start && send({ t: 'jam', do: 'clip', song: jam.song.id, track: t.id, clip: c.id, start });
+const moveClip = (t, c, start, was = c) => start !== was.start && doEdit(clipEdit(t, c, { start }, was));
 function commitNudge() {
   const n = jam.nudge;
   if (!n) return;
   clearTimeout(n.timer);
   jam.nudge = null;
-  if (n.c.start !== n.from) send({ t: 'jam', do: 'clip', song: jam.song.id, track: n.t.id, clip: n.c.id, start: n.c.start });
+  moveClip(n.t, n.c, n.c.start, { start: n.from });
 }
+// ---------- editing (desktop; anyone, like a move: rules.js jamChange): trim, fades, gain, split and join. A drag or a
+// slider shows its change at once and sends one edit when it ends. Your own edits undo and redo (jam.undo/redo, per song,
+// editStep in jam-pass.js), unless someone else changed that take since.
+const MAC = /Mac/.test(navigator.platform), MOD = MAC ? '⌘' : 'Ctrl';
+const fadeVars = (box, c) => { box.style.setProperty('--fi', (c.fadeIn ?? 0) / RATE); box.style.setProperty('--fo', (c.fadeOut ?? 0) / RATE); };
+// a trim with the fades the room would shorten to fit it (rules.js fitFades), so undo puts them back too
+function fitted(c, p) {
+  const fi = Math.min(c.fadeIn ?? 0, p.length), fo = Math.min(c.fadeOut ?? 0, p.length - fi);
+  return { ...p, ...(fi !== (c.fadeIn ?? 0) && { fadeIn: fi }), ...(fo !== (c.fadeOut ?? 0) && { fadeOut: fo }) };
+}
+function doEdit(e) {
+  // a clip edit as sent (a nudge has moved the region here already); a split or join as the song is now
+  const msg = e.kind === 'clip' ? { do: 'clip', track: e.track, clip: e.clip, ...e.after } : editStep(jam.song, e, 'redo');
+  if (!msg || !canEdit()) return;
+  jam.undo.push(e);
+  if (jam.undo.length > 100) jam.undo.shift();
+  jam.redo = [];
+  send({ t: 'jam', song: jam.song.id, ...msg });
+}
+function undoRedo(dir) {
+  const [from, to] = dir === 'undo' ? [jam.undo, jam.redo] : [jam.redo, jam.undo], e = from.pop();
+  if (!e) return jamStatus(`Nothing to ${dir}.`);
+  const msg = editStep(jam.song, e, dir);
+  if (!msg) return jamStatus(`That take was changed by someone else since: can't ${dir} it.`);
+  to.push(e);
+  jamStatus('');
+  send({ t: 'jam', song: jam.song.id, ...msg });
+}
+const splitAt = (t, c, at) => doEdit({ kind: 'split', track: t.id, clip: c.id, at, whole: { start: c.start, length: c.length } });
+// a part split off this take, right after it (the same file, on the timeline and in the file) and at its gain: Join
+const partAfter = (t, c) => t.clips.find((b) => b !== c && b.blob === c.blob && b.start === c.start + c.length && b.in === c.in + c.length && (b.gain ?? 1) === (c.gain ?? 1));
+const joinWith = (t, c, b) => doEdit({ kind: 'join', track: t.id, clip: c.id, at: b.start, whole: { start: c.start, length: c.length + b.length } });
+// The handles on a region (shown on hover or selection; the keyboard has the ⋯ menu): its outer edges trim (snapping
+// like a move: whole beats with Snap, Alt or Shift free), its top corners set the fades (drawn as a ramp over it)
+function editHandles(box, w, t, c) {
+  const look = (p) => { // the region as it would be
+    const v = { ...c, ...p };
+    w.style.setProperty('--x', v.start / RATE);
+    w.style.setProperty('--w', v.length / RATE);
+    fadeVars(box, v);
+    box.wave.c = v;
+    paintWave(box);
+  };
+  const snapped = (d, ev) => (!jam.snap || ev.altKey || ev.shiftKey ? d : Math.round(d / beat()) * beat());
+  const fade = (k, d) => ({ [k]: Math.round(Math.max(0, Math.min(c.length - (c[k === 'fadeIn' ? 'fadeOut' : 'fadeIn'] ?? 0), (c[k] ?? 0) + d))) });
+  for (const [cls, title, change] of [
+    ['jam-trim l', 'Drag to trim the start', (d, ev) => fitted(c, trimmed(c, 'start', c.start + snapped(d, ev)))],
+    ['jam-trim r', 'Drag to trim the end', (d, ev) => fitted(c, trimmed(c, 'end', c.start + c.length + snapped(d, ev)))],
+    ['jam-fh in', 'Drag to fade in', (d) => fade('fadeIn', d)],
+    ['jam-fh out', 'Drag to fade out', (d) => fade('fadeOut', -d)]]) {
+    const h = el('span', { className: `jam-h ${cls}`, title });
+    h.setAttribute('aria-hidden', 'true');
+    box.append(h);
+    h.onpointerdown = (e) => {
+      if (e.button !== 0 || !canEdit()) return;
+      e.stopPropagation(); // not a move
+      if (!jam.sel.has(c.id)) select(c, false);
+      try { h.setPointerCapture(e.pointerId); } catch {}
+      const x0 = e.clientX;
+      let p = null;
+      h.onpointermove = (ev) => { if (p || Math.abs(ev.clientX - x0) >= 3) look(p = change(((ev.clientX - x0) / jam.pps) * RATE, ev)); };
+      h.onpointerup = h.onpointercancel = (ev) => {
+        h.onpointermove = h.onpointerup = h.onpointercancel = null;
+        const keys = p ? Object.keys(p).filter((k) => p[k] !== (c[k] ?? 0)) : [];
+        if (ev.type === 'pointerup' && keys.length) doEdit(clipEdit(t, c, p)); // one edit: the row is redrawn when the room answers
+        else look({});
+      };
+    };
+  }
+}
+// Gain… and Fades… (the ⋯ menu): sliders that change the region at once and send one edit once they rest (or close)
+const editPop = el('div', { className: 'jam-menu jam-edit', role: 'dialog' });
+editPop.popover = 'auto';
+editPop.setAttribute('aria-label', 'Gain and fades');
+$('jam-dialog').append(editPop);
+let editFlush = null, editFor = null; // sends what the open sliders changed, if anything; the region they edit
+editPop.ontoggle = (e) => {
+  if (e.newState !== 'closed') return;
+  editFlush?.();
+  const d = jview().document; // Escape: the keyboard back on the region (a click elsewhere keeps its own focus)
+  if (!d.activeElement || d.activeElement === d.body) $('jam-rows').querySelector(`[data-f="${editFor}"]`)?.focus();
+};
+function openEdit(anchor, t, c, first) {
+  editFlush?.();
+  editFor = `clip-${c.id}`;
+  const v = { gain: c.gain ?? 1, fadeIn: c.fadeIn ?? 0, fadeOut: c.fadeOut ?? 0 }, sent = { ...v };
+  const boxOf = () => $('jam-rows').querySelector(`[data-f="${editFor}"]`);
+  let timer = 0;
+  const commit = editFlush = () => {
+    clearTimeout(timer);
+    const change = Object.fromEntries(Object.entries(v).filter(([k, x]) => x !== sent[k]));
+    if (!Object.keys(change).length || !jam.song?.tracks.find((x) => x.id === t.id)?.clips.some((x) => x.id === c.id)) return;
+    doEdit(clipEdit(t, c, change, { ...sent }));
+    Object.assign(sent, v);
+  };
+  const ms = (s) => `${Math.round((s / RATE) * 1000)} ms`;
+  const slider = (key, label, min, max, step, value, text, set) => {
+    const r = el('input', { type: 'range', min, max, step, value });
+    const out = el('output', { textContent: text(value) });
+    out.setAttribute('aria-hidden', 'true');
+    r.setAttribute('aria-label', label);
+    r.setAttribute('aria-valuetext', text(value));
+    r.dataset.k = key;
+    r.oninput = () => {
+      r.value = set(Number(r.value)); // a fade stops where the other begins
+      out.textContent = text(Number(r.value));
+      r.setAttribute('aria-valuetext', out.textContent);
+      const b = boxOf();
+      if (b) { b.wave.c = { ...b.wave.c, ...v }; fadeVars(b, v); paintWave(b); }
+    };
+    r.onchange = () => { clearTimeout(timer); timer = setTimeout(commit, 300); };
+    return el('label', { className: 'jam-edit-row' }, el('span', { textContent: label }), r, out);
+  };
+  editPop.replaceChildren(
+    slider('gain', 'Gain', -60, 12, 0.5, Math.max(-60, Math.min(12, toDb(v.gain))), dbText, (db) => { v.gain = fromDb(db); return db; }),
+    slider('fadeIn', 'Fade in', 0, c.length, 480, v.fadeIn, ms, (s) => (v.fadeIn = Math.min(s, c.length - v.fadeOut))),
+    slider('fadeOut', 'Fade out', 0, c.length, 480, v.fadeOut, ms, (s) => (v.fadeOut = Math.min(s, c.length - v.fadeIn))));
+  if (!editPop.matches(':popover-open')) editPop.showPopover();
+  const at = anchor.getBoundingClientRect();
+  editPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - editPop.offsetWidth - 8))}px`;
+  editPop.style.top = `${Math.min(at.bottom + 4, jview().innerHeight - editPop.offsetHeight - 8)}px`;
+  editPop.querySelector(`[data-k="${first}"]`)?.focus();
+}
+// The selected regions, or the focused one when it isn't selected
+function targets() {
+  const f = jview().document.activeElement?.closest?.('.jam-clip')?.wave?.c, ids = f && !jam.sel.has(f.id) ? [f.id] : [...jam.sel];
+  return (jam.song?.tracks ?? []).flatMap((t) => t.clips.filter((c) => ids.includes(c.id)).map((c) => [t, c]));
+}
+// S splits at the playhead, Delete deletes (yours: asks), Ctrl/⌘ + Z undoes, Ctrl/⌘ + Shift + Z (Windows: Ctrl + Y too) redoes; not in text fields
+$('jam-dialog').addEventListener('keydown', (e) => {
+  if (!jam.song || !canEdit() || e.target.closest('input, select, textarea')) return;
+  const k = e.key.toLowerCase(), mod = MAC ? e.metaKey : e.ctrlKey;
+  if (mod && !e.altKey && (k === 'z' || (k === 'y' && !MAC))) {
+    e.preventDefault();
+    return undoRedo(k === 'y' || e.shiftKey ? 'redo' : 'undo');
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (k === 's') {
+    const at = Math.round(nowPos()), all = targets().filter(([, c]) => at > c.start && at < c.start + c.length);
+    if (!all.length) return;
+    e.preventDefault();
+    all.forEach(([t, c]) => splitAt(t, c, at));
+  } else if (k === 'delete' || k === 'backspace') {
+    const all = targets(), own = all.filter(([, c]) => mine(c));
+    if (!all.length) return;
+    e.preventDefault();
+    if (!own.length) return jamStatus('Only whoever recorded a take (or an admin) can delete it.');
+    ask(own.length === 1 ? `Delete this take by ${own[0][1].by} for everyone?` : `Delete these ${own.length} takes for everyone?`, 'Delete',
+      () => own.forEach(([t, c]) => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id })));
+  }
+});
+
 // Selection (yours only, not sent): a click selects a region, Shift, Ctrl or ⌘ adds or removes one; an empty lane or Escape clears it
 function select(c, add) {
   if (!add) jam.sel.clear();
@@ -283,7 +445,7 @@ function paintWave(box) {
   const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.parentNode.style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn;
   const dpr = jview().devicePixelRatio || 1;
-  if (d?.peaks === peaks && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return; // still covers what shows
+  if (d?.peaks === peaks && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return; // still covers what shows
   const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)];
   const h = canvas.offsetHeight;
   if (b <= a || !h) return;
@@ -292,14 +454,17 @@ function paintWave(box) {
   canvas.width = Math.round((b - a) * dpr);
   canvas.height = Math.round(h * dpr);
   const g = canvas.getContext('2d'), per = c.length / 240 / W / dpr, from = c.in / 240 + a * dpr * per, mid = canvas.height / 2; // a peak per 240 samples (5 ms)
+  const gain = c.gain ?? 1, fi = c.fadeIn ?? 0, fo = c.fadeOut ?? 0;
   g.fillStyle = color;
   for (let x = 0; x < canvas.width; x++) {
     let p = 0;
     for (let i = Math.floor(from + x * per), end = Math.max(i + 1, Math.floor(from + (x + 1) * per)); i < end && i < peaks.length; i++) p = Math.max(p, peaks[i]);
+    const u = (a * dpr + x) * per * 240; // samples into the clip: drawn as it plays, its gain and fades applied
+    p *= gain * Math.min(1, fi ? u / fi : 1, fo ? (c.length - u) / fo : 1);
     const y = Math.max(dpr / 2, Math.min(1, p) * mid * 0.9);
     g.fillRect(x, mid - y, 1, 2 * y);
   }
-  box.drawn = { peaks, pps: jam.pps, dpr, a, b };
+  box.drawn = { peaks, c, pps: jam.pps, dpr, a, b };
 }
 // The clip's waveform. A take that won't download or decode says why on the clip itself (the status line gets
 // overwritten), with Retry: it drops the failed download, the cached file and the buffer, and loads it again.

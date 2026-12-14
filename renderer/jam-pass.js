@@ -59,4 +59,40 @@ function levelPoints(c, from) {
   return [...new Set(at)].map((s) => [s, clipLevel(c, s)]);
 }
 
-if (typeof module !== 'undefined') module.exports = { takePlace, playable, levelAt, levelPoints, SEAM, PIECES };
+// ---------- editing (jam-timeline.js)
+// A clip's window with one edge dragged to timeline sample `to`: {start, in, length}. The left edge moves start and in
+// together. Bounded by what was recorded: a loop take's playing pass (past it the file holds the next pass, out of time),
+// else the file as far as the room knows it (rules.js endOf); never before the song, never shorter than `min`.
+function trimmed(c, edge, to, min = 480) {
+  const lane = c.lanes?.[c.lane], end = c.start + c.length;
+  min = Math.min(min, c.length);
+  const lo = lane ? Math.min(c.in, lane.in) : 0;
+  const hi = lane ? Math.max(c.in + c.length, lane.in + lane.length) : c.end ?? Math.max(c.in + c.length, ...(c.lanes ?? []).map((l) => l.in + l.length));
+  if (edge === 'start') {
+    const start = Math.round(Math.min(end - min, Math.max(to, 0, c.start - (c.in - lo))));
+    return { start, in: c.in + start - c.start, length: end - start };
+  }
+  return { start: c.start, in: c.in, length: Math.round(Math.max(min, Math.min(to - c.start, hi - c.in))) };
+}
+// Undo and redo of your own edits. An entry is a clip edit {kind: 'clip', track, clip, before, after} (the fields sent,
+// as they read: gain 1 and fades 0 when unset), or {kind: 'split' | 'join', track, clip, at, whole: {start, length}}
+// (clip: the first part, at: where the second starts). editStep(song, entry, 'undo' | 'redo') is the message that takes
+// it that way, or null when the take changed under it since (someone else's edit is never undone).
+const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : 0)]));
+const clipEdit = (t, c, change, was = c) => ({ kind: 'clip', track: t.id, clip: c.id, before: fieldsOf(was, Object.keys(change)), after: fieldsOf(change, Object.keys(change)) });
+function editStep(song, e, dir) {
+  const t = song?.tracks.find((x) => x.id === e.track), c = t?.clips.find((x) => x.id === e.clip);
+  if (!c) return null;
+  const is = (want) => Object.keys(want).every((k) => fieldsOf(c, [k])[k] === want[k]);
+  const head = { do: 'clip', track: e.track, clip: e.clip };
+  if (e.kind === 'clip') {
+    const [from, to] = dir === 'undo' ? [e.after, e.before] : [e.before, e.after];
+    return is(from) ? { ...head, ...to } : null;
+  }
+  if ((e.kind === 'split') === (dir === 'redo')) return is(e.whole) ? { ...head, do: 'split', at: e.at } : null;
+  // the second part: the same file, right after it on the timeline and in the file (its id is the room's to give)
+  const b = c.start === e.whole.start && c.start + c.length === e.at && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length);
+  return b ? { ...head, do: 'join', with: b.id } : null;
+}
+
+if (typeof module !== 'undefined') module.exports = { takePlace, playable, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep };

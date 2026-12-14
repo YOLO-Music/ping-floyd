@@ -31,7 +31,8 @@ const jam = {
   queue: Promise.resolve(), // pf-host commands, one at a time
   rec: null, // { state: 'locking' | 'recording' | 'stopping', song, track, take, takes: [{ key, take }] }
   reqs: new Map(), nextReq: 1, rows: new Map(),
-  sel: new Set(), // selected regions (clip ids): yours only, a look for now (editing them comes later)
+  sel: new Set(), // selected regions (clip ids): yours only (S splits them, Delete deletes them)
+  undo: [], redo: [], // your own edits in the open song (jam-timeline.js doEdit, jam-pass.js editStep)
 };
 const ncall = (cmd, args) => window.pingFloyd.native.call(cmd, args);
 const jamFile = (cmd, args) => window.pingFloyd.jamFile(cmd, args);
@@ -86,7 +87,7 @@ $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 
 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.undo = []; jam.redo = []; jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -160,7 +161,11 @@ function gotJamSong({ song, from, created }) {
     if (tempo || placed(was) !== placed(song)) browserPlay(nowPos()); else applyMix();
   }
 }
-function gotJamNotice(text) { if ($('jam-dialog').open && /jam|record|take|track|song|tempo|bar|room is full|pass/i.test(text)) jamStatus(text); }
+function gotJamNotice(text) {
+  if (!$('jam-dialog').open || !/jam|record|take|track|song|tempo|bar|room is full|pass|gain|fade|piece/i.test(text)) return;
+  jamStatus(text);
+  if (jam.song) { jam.rows.clear(); renderSong(); } // a refused drag or trim: back to the song as it is
+}
 function gotJamRoster() {
   renderJams();
   if (!$('jam-dialog').open) return;
