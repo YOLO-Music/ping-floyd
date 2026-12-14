@@ -330,6 +330,7 @@ function renderMixer() {
   const echo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music);
   Object.assign($('mixer-hint'), { hidden: !echo, textContent: 'A Low latency or DAW input turns off echo cancellation on the other inputs: use headphones.',
     title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
+  renderEars(true); // My ears: the friends in your call (voice.js)
   announce([...new Set([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
@@ -341,29 +342,33 @@ function drawMeters(now) { // now: the frame's time (rAF), so a late callback do
   if (now - meterAt < 30) return nextMeters();
   const dt = Math.min(100, now - meterAt);
   meterAt = now;
-  for (const m of meters) {
-    const { peak, rms } = m.level();
-    if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
-      m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
-      paintMeter(m, 'drawn', Math.min(1, Math.max(0, 1 - rms / GATE_MIN)), (v) => { m.cover.style.transform = `scaleX(${1 - v})`; });
-      m.el.classList.toggle('open', rms > +m.gate.value);
-      continue;
-    }
-    const level = Math.min(1, Math.max(0, (peak + 60) / 60)); // -60..0 dBFS
-    m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
-    if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= (m.clip ?? toDb(0.99))) {
-      if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
-      m.clipAt = now; // at full scale: the clip LED holds 1 s
-    }
-    m.cover ??= m.el.querySelector('b') ?? m.el.appendChild(document.createElement('b')); // the master meter's element outlives a render
-    m.peak ??= m.el.querySelector('u') ?? m.el.appendChild(document.createElement('u'));
-    paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleY(${1 - v})`; });
-    paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
-    m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
-  }
+  for (const m of meters) drawMeter(m, now, dt);
+  for (const c of ears.chans) drawMeter(c.meter, now, dt); // My ears (voice.js)
   if (now - lateAt > 1000) { lateAt = now; lateLines.forEach((show) => show()); }
   nextMeters();
+}
+// one meter's frame (also My ears' and the person popover's: voice.js); dt: ms since the last
+function drawMeter(m, now, dt) {
+  const { peak, rms } = m.level();
+  if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
+    m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
+    paintMeter(m, 'drawn', Math.min(1, Math.max(0, 1 - rms / GATE_MIN)), (v) => { m.cover.style.transform = `scaleX(${1 - v})`; });
+    m.el.classList.toggle('open', rms > +m.gate.value);
+    return;
+  }
+  const level = Math.min(1, Math.max(0, (peak + 60) / 60)); // -60..0 dBFS
+  m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
+  m.cover ??= m.el.querySelector('b') ?? m.el.appendChild(document.createElement('b')); // the master meter's element outlives a render
+  if (m.h) return paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleX(${1 - v})`; }); // a sideways bar: level only
+  if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
+  if (peak >= (m.clip ?? toDb(0.99))) {
+    if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
+    m.clipAt = now; // at full scale: the clip LED holds 1 s
+  }
+  m.peak ??= m.el.querySelector('u') ?? m.el.appendChild(document.createElement('u'));
+  paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleY(${1 - v})`; });
+  paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
+  m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
 }
 // the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock
 function nextMeters() {
@@ -416,7 +421,7 @@ addEventListener('resize', fitMixer);
 $('strips').addEventListener('scroll', placeOpen); // the node moves between windows with its listener
 function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {

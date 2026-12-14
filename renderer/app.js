@@ -578,6 +578,7 @@ function applyMicState() {
   setToggle($('mute-btn'), state.muted || state.deafened, ['mic-off', 'Unmute'], ['mic', 'Mute']);
   setToggle($('deafen-btn'), state.deafened, ['headphone-off', 'Undeafen'], ['headphones', 'Deafen']);
   setPressed($('master-mute'), state.muted || state.deafened);
+  setPressed($('ears-deafen'), state.deafened); // My ears' copy
   state.media.forEach(applyVolume);
   window.paintLock?.(); // the jam room's "muted in voice while recording"
   window.clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)

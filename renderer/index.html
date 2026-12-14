@@ -309,14 +309,10 @@
     </header>
     <div class="console">
       <div id="strips" class="strips"></div>
-      <!-- the master, laid out like a strip: title, its output (where you hear friends), its well (Stereo, notes), meter, lamps -->
+      <!-- the two ends, laid out like strips: To call (what friends get from you) and My ears (what you hear) -->
       <section class="strip master" aria-label="To call: what friends get from you">
         <div class="tape fixed" title="What friends get from you">To call</div>
-        <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
-        <div class="master-notes"> <!-- the mix's well: its mode, and what's no one input's (mixer.js renderMixer) -->
-          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
-            <input id="stereo" type="checkbox"><span>Stereo</span>
-          </label>
+        <div class="master-notes"> <!-- the mix's well: what's no one input's (mixer.js renderMixer) -->
           <p class="hint">Inputs with To call on go to friends. Turn it off to practise privately: Hear still plays it for you.</p>
           <p id="mixer-hint" class="mixer-hint" hidden></p>
         </div>
@@ -325,8 +321,20 @@
           <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
         </div>
         <div class="lamps">
+          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
+            <input id="stereo" type="checkbox"><span>Stereo</span>
+          </label>
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
+        </div>
+      </section>
+      <!-- each friend in your call with Voice and Instrument (voice.js renderEars), the output, Friends' instruments, Deafen -->
+      <section class="strip master ears" aria-label="My ears: what you hear">
+        <div class="tape fixed" title="What you hear: only on your side">My ears</div>
+        <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
+        <div id="ears-list" class="master-notes ears-list"></div>
+        <div class="lamps">
           <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
+          <button id="ears-deafen" type="button" class="lamp mute" aria-pressed="false" title="Deafen: you hear nobody and friends don't hear you (the call's Deafen)">Deafen</button>
         </div>
       </section>
     </div>
@@ -454,10 +462,6 @@
       </header>
       <p id="person-about" class="person-about" hidden></p>
       <div id="person-voice">
-        <label class="person-volume">Volume <output id="person-volume-out"></output>
-          <input id="person-volume" class="slider" type="range" min="0" max="100" step="5">
-        </label>
-        <p class="hint">Only changes what you hear.</p>
         <figure id="person-graph" class="person-graph" hidden>
           <svg viewBox="0 0 296 72" role="img">
             <line x1="0" y1="70" x2="296" y2="70" class="axis"/>
@@ -467,12 +471,6 @@
           </svg>
           <figcaption id="person-graph-text" class="hint"></figcaption>
         </figure>
-        <div id="person-guitar" class="person-guitar" hidden>
-          <label class="person-volume">Instrument <output id="person-guitar-out"></output>
-            <input id="person-guitar-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Instrument volume">
-          </label>
-          <button id="person-guitar-mute" type="button" class="secondary" aria-pressed="false"></button>
-        </div>
         <p id="person-tip" class="hint" hidden>Jamming? About 40 ms is the floor, even on one network; the rest is the internet path. To cut it: wired instead of Wi-Fi on both ends, pause other uploads (cloud sync, streams), and play with friends in your region.</p>
       </div>
       <div class="dialog-buttons">
@@ -485,10 +483,22 @@
           </div>
         </div>
         <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
+        <button id="person-ears" type="button" class="secondary">Volume</button>
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
         <button id="person-dm" type="button">Message</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- what you hear of one friend, from their call tile or voice row (voice.js openEars): Voice and Instrument, only for you -->
+  <dialog id="ears-pop" class="card dlg ears-pop" closedby="any" aria-labelledby="ears-name">
+    <div class="dialog-head">
+      <span id="ears-avatar" class="avatar mini"></span><h2 id="ears-name"></h2>
+      <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div id="ears-chans" class="ears-chans"></div>
+    <p class="hint">Only changes what you hear.</p>
+    <div class="dialog-buttons"><button id="ears-profile" type="button" class="secondary">Profile</button></div>
   </dialog>
 
   <!-- the sections are .set-section cards, styled on their own (no dialog selector), so they can move into another settings dialog -->

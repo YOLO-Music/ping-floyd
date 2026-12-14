@@ -249,13 +249,20 @@ async function nativeChecks(X, Y, xPid, dir) {
   const mute = await Y(`${STREAMS} const el = g[0], vel = v[0], vol = vel.el.volume, b = $('mixer-guitars-off'), same = () => !vel.el.muted && vel.el.volume === vol, r = {};
     b.click(); r.off = [state.guitarsOff, b.getAttribute('aria-pressed'), silent(el), same(), localStorage.guitarsOff].join();
     b.click(); r.on = [state.guitarsOff, b.getAttribute('aria-pressed'), !silent(el), same()].join();
-    openPerson(x); const t = $('person-guitar-mute'), s = $('person-guitar-volume'); r.row = !$('person-guitar').hidden;
-    t.click(); r.pm = [person(nameOf(x)).guitarMuted, t.getAttribute('aria-label'), silent(el), same()].join();
+    openEars(x); const n = nameOf(x), q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`), t = q(\`Mute \${n}'s instrument\`), s = q(\`\${n}'s instrument volume\`); r.row = !!s;
+    t.click(); r.pm = [person(n).guitarMuted, t.getAttribute('aria-label') === \`Unmute \${n}'s instrument\`, silent(el), same()].join();
     t.click(); s.value = 40; s.dispatchEvent(new Event('input')); r.pv = [el.el.volume, same()].join();
-    s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(nameOf(x)).guitarMuted, !silent(el), el.el.volume].join(); $('person-dialog').close(); return r`);
+    s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(n).guitarMuted, !silent(el), el.el.volume].join(); $('ears-pop').close();
+    $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 1000)); // My ears in the mixer's own window: X's strip, both faders, the meters moving
+    const list = $('ears-list'), mv = list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`);
+    r.ears = [list.ownerDocument !== document, [...list.querySelectorAll('.ear-strip')].map((x) => x.getAttribute('aria-label')).join(), !!list.querySelector(\`[aria-label="\${n}'s voice volume"]\`), !!mv].join();
+    r.drawn = [...list.querySelectorAll('.ear-meter b')].some((b) => b.style.transform);
+    mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
+    $('mixer').close(); return r`);
   check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Instr. off) silences X\'s guitar at its output and leaves the voice; off again restores it',
     mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
-  check('guitar track: the person dialog\'s Instrument volume and Mute instrument change only their guitar', mute.row && mute.pm === 'true,Unmute instrument,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
+  check('guitar track: the quick popover\'s Instrument fader and mute change only their guitar', mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
+  check('My ears in the mixer\'s own window: X\'s strip with Voice and Instrument, meters drawn, its Instrument fader only their guitar', /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.4,true', JSON.stringify(mute));
   const gOff = await X(`${WAIT} const b = $('strips').querySelector('[aria-label="Input 1 to call"]'); b.click(); await rtc.rebuilding; await wait(500); return { send: rtc.inputs[0].send }`);
   const q0 = await heard(); await sleep(1500); const q1 = await heard();
   await X(`${WAIT} $('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`);
@@ -1478,16 +1485,17 @@ if (require.main !== module) return;
     const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');
       const own = [...$('voice-members').children].find((li) => li.children[1].textContent === 'bob');
       const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
-      const slider = $('person-volume');
+      const slider = () => $('ears-chans').querySelector('[aria-label="alice\'s voice volume"]');
       const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
-      row.click(); r.shown = $('person-dialog').open && $('person-name').textContent === 'alice';
-      slider.value = 50; slider.dispatchEvent(new Event('input'));
-      renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('person-dialog').open;
+      row.click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
+      slider().value = 50; slider().dispatchEvent(new Event('input'));
+      renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('ears-pop').open;
       r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
+      $('ears-pop').close(); openPerson(el.peerId ?? [...state.media.values()].find((m) => m.el === el).peerId);
       $('person-mute').click(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; $('person-mute').click(); r.unmuted = !el.muted && el.volume === 0.5;
       $('person-dialog').close();
       $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === 0.5;
-      row.click(); slider.value = 100; slider.dispatchEvent(new Event('input')); r.full = el.volume; $('person-dialog').close(); return r`);
+      row.click(); slider().value = 100; slider().dispatchEvent(new Event('input')); r.full = el.volume; $('ears-pop').close(); return r`);
     check('per-person volume and mute, only for you, saved; Deafen still wins',
       mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
     const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);

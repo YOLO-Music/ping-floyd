@@ -887,14 +887,19 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const tb = [...$('call-grid').children].map((e) => e.getBoundingClientRect()), gb = $('call-grid').getBoundingClientRect(); const fits = tb.every((x, i) => x.top >= gb.top - 1 && x.bottom <= gb.bottom + 1 && tb.every((y, j) => i >= j || x.right <= y.left + 1 || y.right <= x.left + 1 || x.bottom <= y.top + 1 || y.bottom <= x.top + 1));
       const r = { tiles: tiles.length, fits, initial: bob.querySelector('.avatar').textContent,
         sliders: $('call-grid').querySelectorAll('input').length, meTappable: me.classList.contains('tappable') };
-      bob.click(); r.open = $('person-dialog').open; r.name = $('person-name').textContent;
+      bob.click(); r.open = $('ears-pop').open; r.name = $('ears-name').textContent; r.card = $('person-dialog').open;
+      const q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`), vol = q("bob's voice volume");
+      r.instrument = !!q("bob's instrument volume"); // none: he sends no instrument yet
       const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'bob' && (m.el || m.gain));
-      $('person-volume').value = 40; $('person-volume').dispatchEvent(new Event('input'));
-      r.gain = (el.gain?.gain ?? el.el).value ?? el.el.volume; r.out = $('person-volume-out').textContent;
-      $('person-mute').click(); r.badge = !bob.querySelector('.muted-badge').hidden; r.muted = (el.gain?.gain.value ?? el.el.volume) === 0;
-      $('person-mute').click(); $('person-volume').value = 100; $('person-volume').dispatchEvent(new Event('input'));
-      r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob; return r`);
-    await shot(A, 'web-3b-person-dialog.png');
+      vol.value = 40; vol.dispatchEvent(new Event('input'));
+      r.gain = (el.gain?.gain ?? el.el).value ?? el.el.volume; r.out = vol.parentNode.querySelector('output').textContent;
+      q("Mute bob's voice").click(); r.badge = !bob.querySelector('.muted-badge').hidden; r.muted = (el.gain?.gain.value ?? el.el.volume) === 0;
+      q("Unmute bob's voice").click(); vol.value = 100; vol.dispatchEvent(new Event('input'));
+      r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob;
+      await new Promise((ok) => setTimeout(ok, 300)); // past its rise animation
+      const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
+      $('ears-profile').click(); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-ears').hidden;
+      $('person-ears').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
     // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
     const menu = await A.run(`const r = { shown: !$('person-admin').hidden }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
       r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); return r`);
@@ -902,9 +907,9 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
     menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
     check('the person card: an admin\'s ⋯ menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
-    check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their volume, only for you',
-      grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob'
-        && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1, JSON.stringify(grid));
+    check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
+      grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob' && !grid.card && !grid.instrument
+        && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1 && grid.onScreen && grid.profile && grid.back, JSON.stringify(grid));
     // a friend's guitar on its own track (desktop: pf-host's PCM on rtc.gbus; here B fakes one: a tone on a bus of its own,
     // labelled 'guitar' before it's offered): A (the iPhone path, Web Audio) plays it apart from B's voice, with its own
     // volume and mute, and Mute friends' guitars; an unlabelled second audio track (what an older app sees) plays as a voice
@@ -926,15 +931,31 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('clip buffer with a guitar track: your ring takes your mix and your guitar, a friend\'s ring their voice and their guitar',
       rings.bob?.length === 2 && rings.bob.includes(rings.guitar) && rings.ann?.length === 2 && rings.annHasGuitar, JSON.stringify(rings));
     const gtr = await A.run(`${GTR} const r = { kind: rtc.remoteKinds.get(g?.stream.id), id: g?.stream.id, webAudio: !!g?.gain, voice: !!v, ring: !!g?.stopLevel };
-      openPerson(g.peerId); r.row = !$('person-guitar').hidden; const vol = $('person-guitar-volume'), t = $('person-guitar-mute');
-      vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), $('person-guitar-out').textContent].join();
+      openEars(g.peerId, voiceTiles.get(g.peerId).tile); const q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`);
+      const vol = q("bob's instrument volume"), t = q("Mute bob's instrument"); r.row = !!vol && !!q("bob's voice volume");
+      vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), vol.parentNode.querySelector('output').textContent].join();
       t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), person('bob').guitarMuted].join(); t.click();
-      vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join(); $('person-dialog').close();
-      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed')].join();
+      vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join();
+      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), vol.parentNode.classList.contains('off')].join();
       $('mixer-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
+      // each fader changes only its own stream, by what is heard: an analyser after each gain (A plays them on Web Audio; desktop
+      // Chrome gives Web Audio a received stream only while an element plays it too: muted ones here); the meters read each stream
+      const els = [g, v].map((m) => { const a = new Audio(); a.muted = true; a.srcObject = m.stream; a.play(); return a; });
+      const ans = [g, v].map((m) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); m.gain.connect(a); return a; }), buf = new Float32Array(2048);
+      const energy = async () => { const e = [0, 0]; for (let k = 0; k < 60; k++) { ans.forEach((a, i) => { a.getFloatTimeDomainData(buf); e[i] += buf.reduce((s, x) => s + x * x, 0); }); await wait(25); } return e.map((x) => +x.toFixed(4)); };
+      const set = async (l, n) => { const s = q(l); s.value = n; s.dispatchEvent(new Event('input')); await wait(150); }; // past the analyser's window
+      await wait(500); r.both = await energy(); // [guitar, voice]
+      await set("bob's voice volume", 0); r.voiceOff = await energy(); await set("bob's voice volume", 100);
+      await set("bob's instrument volume", 0); r.guitarOff = await energy(); await set("bob's instrument volume", 100);
+      const top = earPop.chans.map(() => -100); for (let k = 0; k < 60; k++) { earPop.chans.forEach((c, i) => { top[i] = Math.max(top[i], c.meter.level().peak); }); await wait(25); } r.meters = top.map((x) => x > -60).join(); // the voice beeps: its loudest over 1.5 s
+      await new Promise((ok) => { requestAnimationFrame(() => requestAnimationFrame(ok)); setTimeout(ok, 500); }); r.drawn = [...$('ears-chans').querySelectorAll('.ear-meter b')].map((b) => b.style.transform).join() + '|' + earPop.chans.map((c) => c.node.isConnected).join() + '|' + document.visibilityState;
+      const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
+      window.unEars = () => { els.forEach((a) => { a.pause(); a.srcObject = null; }); ans.forEach((a) => a.disconnect()); $('ears-pop').close(); }; return r`);
+    await sleep(300); await shot(A, 'web-3b-ears-pop-phone.png');
+    Object.assign(gtr, await A.run(`${GTR} unEars(); const r = {};
       const d = rtc.actx.createMediaStreamDestination(), o = window.oldOsc = new OscillatorNode(rtc.actx, { frequency: 330 }); o.connect(d); o.start();
       r.old = d.stream.id; rtc.peers.forEach((p) => { p.old = p.pc.addTrack(d.stream.getAudioTracks()[0], d.stream); });
-      $('speaker-btn').click(); return r`); // the earpiece: <audio>, which desktop Chrome plays (and counts energy for); Web Audio alone it doesn't
+      $('speaker-btn').click(); return r`)); // the earpiece: <audio>, which desktop Chrome plays (and counts energy for); Web Audio alone it doesn't
     const g0 = await A.run(`${GTR} return { el: g?.el?.tagName, guitar: en(g) }`); await sleep(1500);
     gtr.earpiece = await A.run(`${GTR} const r = { el: g?.el?.tagName, energy: en(g) - ${g0.guitar} }; $('speaker-btn').click(); return r`);
     gtr.speaker = await A.run(`const g = [...state.media.values()].find((m) => m.guitar); return { webAudio: !!g?.gain, gain: g?.gain?.gain.value }`);
@@ -945,12 +966,33 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
-    check('guitar track: its own volume and Mute instrument in the person dialog, and Mute friends\' instruments (the mixer), leave B\'s voice alone',
-      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === '0,1,Unmute instrument,true' && gtr.back === '1,1' && gtr.off === '0,1,on,true' && gtr.on === '1,1,off', JSON.stringify(gtr));
+    check('guitar track: its own Instrument fader and mute in the quick popover (on screen at 390 px), and Mute friends\' instruments (the mixer; the popover shows it off), leave B\'s voice alone',
+      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === "0,1,Unmute bob's instrument,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen, JSON.stringify(gtr));
+    check('My ears: each friend\'s fader changes only its own stream (energy after each gain: voice to 0 leaves the guitar, instrument to 0 leaves the voice); both meters read their stream',
+      gtr.both[0] > 0.1 && gtr.both[1] > 0 && gtr.voiceOff[1] === 0 && gtr.voiceOff[0] > gtr.both[0] / 2 && gtr.guitarOff[0] === 0 && gtr.guitarOff[1] > 0
+        && gtr.meters === 'true,true' && /^scaleX\(.*scaleX\(/.test(gtr.drawn), JSON.stringify({ both: gtr.both, voiceOff: gtr.voiceOff, guitarOff: gtr.guitarOff, meters: gtr.meters, drawn: gtr.drawn }));
+    // the popover on a computer: beside the tile it came from, on screen, no dark page over the call
+    await B.run(`setView('call')`); await sleep(300);
+    const earsPc = await B.run(`const m = state.members.find((x) => x.name === 'ann'), t = voiceTiles.get(m.id).tile; openEars(m.id, t);
+      const b = $('ears-pop').getBoundingClientRect(), tb = t.getBoundingClientRect();
+      return { open: $('ears-pop').open, anchored: $('ears-pop').classList.contains('anchored'), onScreen: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight,
+        near: b.top >= tb.bottom || b.bottom <= tb.top || (b.top >= tb.top && b.bottom <= tb.bottom), voice: !!$('ears-chans').querySelector('[aria-label="ann\\'s voice volume"]'),
+        backdrop: getComputedStyle($('ears-pop'), '::backdrop').backgroundColor }`);
+    await sleep(300); await shot(B, 'web-3g-ears-pop-computer.png');
+    await B.run(`$('ears-pop').close()`);
+    check('the quick popover on a computer: anchored by the tile, on screen, no dimmed page', earsPc.open && earsPc.anchored && earsPc.onScreen && earsPc.near && earsPc.voice && earsPc.backdrop === 'rgba(0, 0, 0, 0)', JSON.stringify(earsPc));
     check('an unlabelled second audio track (an older app\'s view of a guitar track) plays as a voice', old.el === 'AUDIO' && !old.guitar && !old.tile && old.ring && old.volume === 1 && !old.muted, JSON.stringify(old));
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|') + ($('strips').querySelector('.lamp.low') ? '|low latency' : '')`);
+    // My ears: a compact strip per friend in the call (bob), with the output and Instr. off; its Voice fader is bob's volume; its Deafen the call's
+    const earsMix = await A.run(`const s = [...$('ears-list').querySelectorAll('.ear-strip')], v = $('ears-list').querySelector('[aria-label="bob\\'s voice volume"]');
+      const m = [...state.media.values()].find((x) => nameOf(x.peerId) === 'bob' && x.meter && !x.guitar), val = () => m.gain?.gain.value ?? m.el.volume;
+      const r = { strips: s.map((x) => x.getAttribute('aria-label')).join(), output: !!$('output-device').closest('.ears'), instrOff: !!$('mixer-guitars-off').closest('.ears'), meters: ears.chans.length };
+      v.value = 30; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 100; v.dispatchEvent(new Event('input')); r.back = val();
+      $('ears-deafen').click(); r.deafen = [state.deafened, $('ears-deafen').getAttribute('aria-pressed'), val()].join(); $('ears-deafen').click(); r.undeafen = [state.deafened, val()].join(); return r`);
+    check('My ears in the mixer: bob\'s strip (Voice: his volume), the Output and Instr. off there, its Deafen the call\'s (it wins over his fader)',
+      earsMix.strips === 'bob' && earsMix.output && earsMix.instrOff && earsMix.meters === 1 && Math.abs(earsMix.vol - 0.3) < 1e-6 && earsMix.back === 1 && earsMix.deafen === 'true,true,0' && earsMix.undeafen === 'false,1', JSON.stringify(earsMix));
     check('mixer has no Add app and no Low latency switch in the browser (no native engine)', !/Add app|Add guitar|low latency/.test(addApp), addApp);
     await shot(A, 'web-5-mixer.png');
     // Add input asks what it's for, the guess focused: Enter adds it (a mic: Voice). No Instrument (no pf-host here); DAW / Music
@@ -1049,7 +1091,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await B.run(`window.dockAt = [$('mixer').parentNode, $('mixer').nextSibling]; popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); $('mixer').close();
         document.body.append($('mixer')); for (const c of document.body.children) if (c !== $('mixer')) { c.dataset.was = c.style.display; c.style.display = 'none'; }
         document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
-      for (const [w, h, size] of [[480, 380, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
+      for (const [w, h, size] of [[640, 380, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
         await shot(B, `web-5g-mixer-window-${size}.png`);
       }

@@ -191,13 +191,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-card .person-id { grid-area: id; min-width: 0; padding-top: 8px; }
 .person-card .hint { margin: 0; }
 .person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
-.person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: var(--fs-md); font-weight: 600; }
-.person-volume input { grid-column: 1 / -1; height: 24px; }
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
-.person-guitar { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
-.person-guitar label { flex: 1; }
-.person-guitar button { width: var(--btn-icon); height: var(--btn-icon); padding: 0; }
-.person-guitar button[aria-pressed="true"] { color: var(--danger-text); }
 .person-admin { margin-right: auto; }
 .person-admin .icon { width: 18px; height: 18px; }
 /* the admin menu: a popover above its ⋯ (anchored by popovertarget) */
@@ -730,7 +724,7 @@ button.preset small { color: var(--muted); font-size: 12px; }
 /* the master: pinned right of the lane behind its divider; its title on top, Stereo and Mute stacked as tall as the lamps */
 .console > .master { flex: 0 0 144px; margin: 16px 16px calc(16px + var(--sb, 0px)); } /* --sb: the lane's scrollbar, so its bottom lines up (mixer.js fitFaders) */
 .master .lamp { flex: none; }
-.master .lamps { grid-template-columns: 1fr; } /* Mute, then Instr. off: as tall as a strip's lamps */
+.master .lamps { grid-template-columns: 1fr; } /* Stereo, then Mute (My ears: Instr. off, then Deafen): as tall as a strip's lamps */
 .mixer .lamp#mixer-guitars-off[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); } /* a lamp here, not the old red button */
 /* the master's notes take the zone the strips' processing has; only a warning when there is one */
 .master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 4px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
@@ -738,6 +732,41 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .mixer-hint[hidden] { display: none; }
 .master-notes > .hint { margin: 0 2px; font-size: 11px; line-height: 1.35; } /* what Send does, where phones see it too */
 .db.ghost { visibility: hidden; } /* holds the dB pill's place (the CSP drops inline styles) */
+/* My ears (voice.js renderEars): pinned beside To call; its well a compact strip per friend in your call, their color a bar on
+   top like an input strip's: Voice and Instrument, each a slider over a hairline of their live level and a mute lamp */
+.console > .master.ears { flex-basis: 184px; margin-left: 0; }
+.ears-list { gap: 8px; }
+.ears-list > .hint { margin: 2px; font-size: 11px; line-height: 1.35; }
+.ear-strip { display: grid; gap: 8px; min-width: 0; padding: 10px 8px 8px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 3px var(--strip-color, transparent), inset 0 0 0 1px var(--line); }
+.ear-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ear-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.ear-ch { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 2px 6px; min-width: 0; }
+.ear-label { color: #b5bac1; font-size: 11px; font-weight: 600; }
+.ear-ch output { color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; }
+.ear-ch .slider { grid-column: 1 / -1; width: 100%; }
+.ear-ch.off { opacity: .5; } /* their instrument is off anyway: their Mute for me, or Instr. off */
+.lamp.ear-mute { width: 24px; height: 24px; padding: 0; }
+.lamp.ear-mute::before { display: none; } /* its icon is the light */
+.ear-mute .icon { width: 14px; height: 14px; }
+.ear-meter { grid-column: 1 / -1; position: relative; height: 3px; margin-top: -2px; border-radius: 2px; overflow: hidden; background: var(--well); }
+.ear-meter :is(i, b) { position: absolute; inset: 0; }
+.ear-meter i { background: linear-gradient(90deg, var(--led-green) 74%, var(--led-amber) 84% 90%, var(--led-red) 96%); }
+.ear-meter b { background: var(--well); transform-origin: right; will-change: transform; }
+/* the quick popover (voice.js openEars): a small .dlg card with their color on top; on a computer beside what was clicked */
+.ears-pop { width: min(320px, calc(100vw - 32px)); box-shadow: inset 0 3px var(--strip-color, transparent), var(--e-3); }
+.ears-pop .dialog-head { margin-bottom: 12px; }
+.ears-pop .dialog-head .avatar { width: 32px; font-size: 14px; }
+.ears-pop h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ears-chans { display: grid; gap: 14px; }
+.ears-pop .ear-label { color: var(--text); font-size: var(--fs-md); }
+.ears-pop .ear-ch output { font-size: var(--fs-sm); }
+.ears-pop .lamp.ear-mute { width: 32px; height: 32px; }
+.ears-pop .ear-mute .icon { width: 16px; height: 16px; }
+.ears-pop .ear-meter { height: 4px; }
+.ears-pop .hint { margin: 12px 0 0; }
+.ears-pop .dialog-buttons { margin-top: 12px; }
+.ears-pop.anchored { position: fixed; inset: auto; margin: 0; } /* left and top: placeEars */
+.ears-pop.anchored::backdrop { background: transparent; } /* a popover, not a page over the call */
 
 /* a strip's settings (mixer.js stripPop): slots on the strip, an LED and a value, that open a popover anchored to it */
 .set-slot { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; height: 28px; padding: 0 6px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line); color: var(--text); font-size: 12px; font-weight: 600; text-align: left; }
@@ -880,6 +909,17 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
   :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(12px + env(safe-area-inset-bottom) + var(--sb, 0px)); }
   :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.strip-pop, .strip-top) select) { font-size: 16px; }
+  /* My ears: a band under the strips and To call (no room for a third column), its friends side by side */
+  :where(body:not(.mixer-window)) .console { display: grid; grid-template: "lane master" minmax(0, 1fr) "ears ears" auto / minmax(0, 1fr) auto; }
+  :where(body:not(.mixer-window)) .console > .master:not(.ears) { width: 148px; margin-bottom: calc(12px + var(--sb, 0px)); }
+  :where(body:not(.mixer-window)) .console > .master.ears {
+    grid-area: ears; display: grid; grid-template: "t o" auto "l l" minmax(0, 1fr) "k k" auto / auto minmax(0, 1fr); max-height: 42dvh; margin: 0;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line-2); border-radius: 0; box-shadow: none; }
+  :where(body:not(.mixer-window)) .ears > .tape.fixed { grid-area: t; padding-right: 8px; }
+  :where(body:not(.mixer-window)) .ears > #output-device { grid-area: o; }
+  :where(body:not(.mixer-window)) .ears-list { grid-area: l; grid-auto-flow: column; grid-auto-columns: minmax(176px, 1fr); overflow: auto hidden; }
+  :where(body:not(.mixer-window)) .ears > .lamps { grid-area: k; grid-template-columns: 1fr 1fr; }
+  .ears-pop { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); } /* a sheet from the bottom */
 }
 /* touch: 40 px targets */
 @media (pointer: coarse) {
@@ -888,6 +928,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   .strip-head { min-height: 40px; }
   .strip-name, .tape, .mixer .strip-top select, .mixer .strip-pop select, .slot, .slot-add, .set-slot, .file-btn, .track-btn, .pop-close { min-height: 40px; }
   .lamp { height: 40px; }
+  .lamp.ear-mute, .ears-pop .lamp.ear-mute { width: 40px; height: 40px; }
   .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
   .slot-led, .slot-menu, .amp-menu, .track-btn { min-width: 40px; }
   .fader { width: 40px; }
