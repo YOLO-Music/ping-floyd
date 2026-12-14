@@ -88,9 +88,6 @@
           "from": "native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe",
           "to": "pf-host.exe"
         }
-      ],
-      "files": [
-        "!node_modules/loopback-capture/prebuilds/linux-*{,/**/*}"
       ]
     },
     "nsis": {
@@ -107,10 +104,7 @@
           ]
         }
       ],
-      "category": "Network",
-      "files": [
-        "!node_modules/loopback-capture/prebuilds/win32-*{,/**/*}"
-      ]
+      "category": "Network"
     },
     "artifactName": "PingFloyd-${version}-${os}-${arch}.${ext}"
   },
