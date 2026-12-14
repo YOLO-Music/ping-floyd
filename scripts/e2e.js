@@ -247,7 +247,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
   check('native guitar: friends receive it', sent > 0.005, `energy +${sent.toFixed(4)}`);
   // the guitar's own track: pf-host's PCM on rtc.gbus, its own sender per peer (labelled 'guitar' first), added once:
-  // rebuilds don't renegotiate. Y plays it apart from X's voice, with its own volume and mute, and Mute friends' guitars.
+  // rebuilds don't renegotiate. Y plays it apart from X's voice, with its own volume and mute, and Mute friends' instruments.
   const sending = await X(`${WAIT} const live = () => [...rtc.peers.values()].map((p) => p.guitarSender?.track?.readyState).join();
     for (let k = 0; k < 50 && !/^live(,live)*$/.test(live()); k++) await wait(100);
     const senders = [...rtc.peers.values()].map((p) => p.guitarSender), send = rtc.sendSignal; let offers = 0;
@@ -300,6 +300,25 @@ async function nativeChecks(X, Y, xPid, dir) {
     ${LISTEN}.click(); return r`);
   check('native guitar: the strip\'s Listen toggles Hear yourself (monitoring on the interface)', hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
   const UNTIL = `const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); };`;
+  // the tuner: its key on the strip, pf-host's pitch of the null device's 110 Hz tone (In 1) as A2, Mute while tuning
+  // (off by default) silencing the strip's meter while the pitch still reads; closed, no pitch in the levels
+  const tuned = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`), k = rtc.inputs[0].key, lv = () => nativeState.levels?.[k] ?? {};
+    const r = { saved: localStorage.tunerMute ?? '' }; q('Input 1 tuner').focus(); q('Input 1 tuner').click();
+    await until(() => lv().hz > 0 && $('mixer').querySelector('.tuner-note')?.textContent !== '–');
+    Object.assign(r, { pressed: q('Input 1 tuner').getAttribute('aria-pressed'), focus: $('mixer').ownerDocument.activeElement?.getAttribute('aria-label'), note: $('mixer').querySelector('.tuner-note')?.textContent,
+      read: $('mixer').querySelector('.tuner-read')?.textContent, needle: $('mixer').querySelector('.tuner-bar i')?.style.left, checked: q('Input 1 mute while tuning')?.checked });
+    q('Input 1 mute while tuning').click(); await until(() => lv().peak === -100); r.muted = [lv().peak, lv().hz > 0, localStorage.tunerMute].join();
+    q('Input 1 mute while tuning').click(); await until(() => lv().peak > -100); r.unmuted = [lv().peak > -100, localStorage.tunerMute].join();
+    q('Input 1 tuner').click(); await wait(300); r.off = [q('Input 1 tuner').getAttribute('aria-pressed'), !$('mixer').querySelector('.tuner'), 'hz' in lv()].join();
+    // a page reload with the strip muted while tuning: pf-host keeps its strips, so main's close must clear the tuner and
+    // the mute; emulated: Mute while tuning on, the page's tuner forgotten (a new page has none), close, reopened as a rebuild does
+    q('Input 1 mute while tuning')?.click(); localStorage.tunerMute = 'on'; q('Input 1 tuner').click(); await until(() => lv().peak === -100); r.mutedAgain = lv().peak;
+    Object.assign(tuner, { key: null, draw: null }); await window.pingFloyd.native.call('close'); await rtc.restartMic(); renderMixer();
+    await until(() => lv().peak > -100); r.reload = [lv().peak > -100, 'hz' in lv()].join(); delete localStorage.tunerMute; return r`);
+  check('tuner: the strip\'s Tuner key shows pf-host\'s pitch of the null device\'s 110 Hz tone (A2, within a cent, the needle centred); Mute while tuning off by default, on silences the strip and still tunes; closed, no pitch',
+    tuned.saved === '' && tuned.pressed === 'true' && tuned.focus === 'Input 1 tuner' && tuned.note === 'A2' && /^(-1|0|\+1) cents(109\.9|110\.0|110\.1) Hz$/.test(tuned.read) && /^(49|50|51)%$/.test(tuned.needle)
+      && tuned.checked === false && tuned.muted === '-100,true,on' && tuned.unmuted === 'true,' && tuned.off === 'false,true,false', JSON.stringify(tuned));
+  check('tuner: a reloaded page (main\'s close, then the device reopened) leaves no strip muted or tuning', tuned.mutedAgain === -100 && tuned.reload === 'true,false', JSON.stringify(tuned));
   const rack = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done); };
     const r = { strip: [...$('strips').querySelectorAll('.inserts .ins-label')].map((b) => b.textContent).join(), empty: $('strips').querySelector('.fx-empty')?.textContent,
