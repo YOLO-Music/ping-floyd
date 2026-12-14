@@ -14,7 +14,7 @@ const { cached, takeFile, jamInt, jamNum, jamBool } = require('./jam-files');
 // pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
 // stereo pair) of that one interface with its own rack of VST3 plug-ins in the driver's callback: PRE effects, the amp
 // (the TONE3000 plug-in, or none for a hardware amp), POST effects, then its fader. Commands go to its stdin as JSON
-// lines, replies and events come back on stderr, and its stdout is the call's stereo (the strips with Send on, plus the
+// lines, replies and events come back on fd 3 (stderr is the plug-ins' own logging, passed through), and its stdout is the call's stereo (the strips with Send on, plus the
 // track) as float32 48 kHz PCM (unclamped), posted on MessagePorts into the page's worklets like Add app's chunks (app-audio.js). Started on demand. After a crash
 // it is restarted with the last device, strips, racks, mixes and monitoring (the call goes on: the page's worklet plays
 // silence meanwhile). The page names strips by its input.key; pf-host knows them by short ids ("main" first) that never
@@ -31,7 +31,7 @@ const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
 const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
 const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, master: null, crashes: [],
-  strips: [], ids: 0, adding: null, plugins: null, scanning: null, track: null, trackSend: false, // the track bus's Send (the page's)
+  strips: [], ids: 0, adding: null, suspect: null, plugins: null, scanning: null, track: null, trackSend: false, // the track bus's Send (the page's)
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), rack, restored, applied, missing, error, mix }]
 // rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1], outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
@@ -125,12 +125,24 @@ async function rackView(st) {
   const { inputNames = [], outputNames = [] } = native.opened?.reply ?? {};
   return { pre: r.pre, post: r.post, amp: r.amp, ampOn: r.ampOn, hear: hearOf(st.rack), latencySamples: r.latencySamples, ...routeOf(st.rack), inputNames, outputNames };
 }
+// An effect into pf-host, with its saved state and bypass (a restore)
 async function rackAdd(st, side, index, e) {
   const p = pluginsLoad()?.plugins.find((x) => x.uid === e.uid);
   if (!p) throw new Error('it isn\'t installed (any more?)');
   native.adding = p; // if pf-host dies now, this plug-in did it
-  try { e.slot = (await nativeCmd('add', { strip: st.id, side, index, file: p.file, uid: p.uid })).slot; } finally { native.adding = null; }
+  try {
+    e.slot = (await nativeCmd('add', { strip: st.id, side, index, file: p.file, uid: p.uid })).slot;
+    if (typeof e.state === 'string') await nativeCmd('setState', { strip: st.id, slot: e.slot, state: e.state });
+    if (e.bypass) await nativeCmd('bypass', { strip: st.id, slot: e.slot, on: true });
+    await new Promise((r) => setTimeout(r, 100)); // its first blocks run with it in flight
+    if (native.suspect === p.uid) native.suspect = null; // it loaded fine: an old strike was something else
+  } finally { native.adding = null; }
 }
+// What pf-host's death blames: the item in flight (an effect's uid, or amp:<key>), guilty on its second crash in a row
+const strike = (suspect, adding) => {
+  const id = adding ? (adding.amp ? `amp:${adding.amp.key}` : adding.uid) : null;
+  return { id, guilty: !!id && suspect === id };
+};
 // The amp plug-in into the strip: missing (not installed) is told to the page, which offers the download
 async function ampLoad(st) {
   st.error = '';
@@ -147,14 +159,18 @@ async function rackApply(st) {
   for (const s of [...running.pre, ...running.post]) await nativeCmd('remove', { strip, slot: s.slot }).catch(warn);
   await nativeCmd('route', { strip, ...routeOf(r) }).catch(warn);
   await nativeCmd('amp', { strip, on: r.ampOn !== false }).catch(warn);
-  if (typeof r.amp === 'string') await nativeCmd('setState', { strip, state: r.amp }).catch(warn);
+  if (typeof r.amp === 'string') {
+    native.adding = { amp: st }; // the amp's saved state crashing it (an old preset after an update): nativeExit
+    await nativeCmd('setState', { strip, state: r.amp }).catch(warn);
+    await new Promise((res) => setTimeout(res, 100)); // its first blocks with that state
+    native.adding = null;
+    if (native.suspect === `amp:${st.key}`) native.suspect = null;
+  }
   for (const side of SIDES) {
     for (const e of r[side]) {
       e.slot = null;
       try {
         await rackAdd(st, side, 6, e);
-        if (typeof e.state === 'string') await nativeCmd('setState', { strip, slot: e.slot, state: e.state });
-        if (e.bypass) await nativeCmd('bypass', { strip, slot: e.slot, on: true });
       } catch (err) { nativeSend({ event: 'error', message: `An effect in your rack didn't load: ${err.message}` }); }
     }
   }
@@ -197,7 +213,7 @@ const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native
 
 function nativeStart() {
   if (native.proc) return native.ready;
-  const proc = native.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const proc = native.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'pipe', 'inherit', 'pipe'], windowsHide: true }); // fd 3: replies
   native.ready = new Promise((resolve, reject) => {
     native.onReady = resolve;
     proc.once('error', reject);
@@ -213,12 +229,13 @@ function nativeStart() {
     const chunk = new Uint8Array(all.subarray(0, n)); // a copy: a view would clone its whole backing buffer
     for (const port of native.pcm) port.postMessage(chunk);
   });
-  proc.stderr.setEncoding('utf8'); // a UTF-8 character split across two chunks stays whole
-  proc.stderr.on('data', (d) => {
+  proc.stdio[3].setEncoding('utf8'); // a UTF-8 character split across two chunks stays whole
+  proc.stdio[3].on('data', (d) => {
     text += d;
     for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) nativeLine(text.slice(0, i));
   });
   proc.stdin.on('error', () => {}); // it died: 'exit' handles that
+  proc.on('error', (e) => nativeExit(proc, e.code)); // a failed spawn (antivirus, EACCES) has no 'exit': the next use spawns again
   proc.on('exit', (code) => nativeExit(proc, code));
   // the plug-ins' states (the tone) change in their own windows: fetch them now and then to save, and to restore after a crash
   native.poll = setInterval(async () => {
@@ -261,7 +278,11 @@ function nativeCmd(cmd, args = {}) {
   if (!native.proc) return Promise.reject(new Error('The guitar engine isn\'t running.'));
   const id = ++native.id;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => native.waiting.get(id)?.({ ok: false, error: `the guitar engine didn't answer (${cmd})` }), 20000);
+    const timer = setTimeout(() => {
+      native.waiting.get(id)?.({ ok: false, error: `the guitar engine didn't answer (${cmd})` });
+      // an effect that loads after all (a licence dialog) would play unseen and unremovable: out when its answer comes
+      if (cmd === 'add') native.waiting.set(id, (m) => { native.waiting.delete(id); if (m.ok) nativeCmd('remove', { strip: args.strip, slot: m.slot }).catch(() => {}); });
+    }, cmd === 'add' ? 120000 : 20000); // an add may wait on a licence dialog
     native.waiting.set(id, (m) => { clearTimeout(timer); native.waiting.delete(id); return m.ok ? resolve(m) : reject(new Error(m.error)); });
     native.proc.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`);
   });
@@ -315,12 +336,14 @@ async function nativeRun(cmd, args = {}) {
     native.strips = native.strips.filter((s) => s.key !== args.key); // pf-host drops it with the page's next strip list
     return fs.promises.rm(rackFile(args.key), { force: true });
   }
-  if (cmd === 'setState') { // a state saved by an older version (the page's IndexedDB)
+  if (cmd === 'setState') { // a state saved by an older version (the page's IndexedDB): once, into a strip with no saved rack
     const st = stripOf(String(args.key));
-    if (typeof args.state !== 'string' || !st?.applied) return {};
-    st.rack.amp = args.state;
+    if (typeof args.state !== 'string' || !st?.applied || st.restored) return {};
+    const reply = await nativeCmd('setState', { strip: st.id, state: args.state });
+    st.rack.amp = args.state; // saved (and replayed at every launch) only once pf-host took it
+    st.restored = true;
     rackSave(st);
-    return nativeCmd('setState', { strip: st.id, state: args.state });
+    return reply;
   }
   if (cmd === 'plugins') { // the effects to pick from (never their files)
     if (args.rescan || !pluginsLoad()) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; }));
@@ -497,7 +520,16 @@ function nativeExit(proc, code) {
   const { open, adding } = native;
   Object.assign(native, { opened: null, adding: null });
   for (const st of native.strips) st.applied = false;
-  if (adding) { // that plug-in took the engine down: out of every rack, and left out of the list from now on
+  // what was in flight is blamed on its second crash in a row (a restart restores a saved rack's again; an effect the user
+  // was adding they add again themselves): a one-off driver crash bans nothing
+  const { id, guilty } = strike(native.suspect, adding);
+  native.suspect = guilty ? null : id;
+  if (id && !guilty) nativeSend({ event: 'error', message: adding.amp ? 'Your amp\'s saved settings may have stopped the guitar engine: if they do again, they\'ll be reset.' : `${adding.name} may have stopped the guitar engine: if it does again, it'll be taken out.` });
+  else if (adding?.amp) { // the amp's saved state: back to the plug-in's default
+    delete adding.amp.rack.amp;
+    rackSave(adding.amp);
+    nativeSend({ event: 'error', message: 'Your amp\'s saved settings stopped the guitar engine, so they were reset.' });
+  } else if (adding) { // that plug-in took the engine down: out of every rack, and left out of the list from now on
     pluginsSave({ plugins: native.plugins.plugins.filter((p) => p.bundle !== adding.bundle), bad: [...native.plugins.bad, adding.bundle] });
     for (const st of native.strips) {
       for (const s of SIDES) st.rack[s] = st.rack[s]?.filter((e) => e.uid !== adding.uid);
@@ -505,6 +537,7 @@ function nativeExit(proc, code) {
     }
     nativeSend({ event: 'error', message: `${adding.name} stopped the guitar engine, so it was taken out of your rack and the effects list.` });
   }
+  if (typeof code === 'string') return nativeSend({ event: 'error', message: `Couldn't start the guitar engine (pf-host: ${code}). Is antivirus blocking it?` });
   if (!open || native.quitting) return;
   native.crashes = native.crashes.filter((t) => Date.now() - t < 60000);
   if (native.crashes.push(Date.now()) > 3) {
@@ -552,4 +585,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, ipc };
+module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, ipc, strike };

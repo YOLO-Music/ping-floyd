@@ -11,12 +11,12 @@ const path = require('path');
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function start() {
-  const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+function start(...args) { // '--test': load {path} takes any file as the amp
+  const p = spawn(EXE, args, { stdio: ['pipe', 'pipe', 'ignore', 'pipe'] }); // fd 3: replies and events
   const waiting = new Map(), events = [], eventWaiters = [];
   let id = 0, buf = '', pcm = [];
   p.stdout.on('data', (d) => pcm.push(d));
-  p.stderr.on('data', (d) => {
+  p.stdio[3].on('data', (d) => {
     buf += d;
     for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
       let m;
@@ -81,7 +81,7 @@ const one = (take) => { assert.strictEqual(take.passes.length, 1, JSON.stringify
 const takeClicks = (take, ch = 0) => { const c = one(take); return clicks(readWav(take.file)[ch], 0.35).map((k) => c.start + k - c.in); };
 
 test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
-  const h = start();
+  const h = start('--test');
   t.after(() => h.p.kill());
   const ready = await h.event('ready');
   assert.match(ready.version, /^\d+\.\d+\.\d+$/);
@@ -209,6 +209,11 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
 
     assert.strictEqual((await h.send('jam.load', { tracks: [{ clips: [{ file: f('nope.wav'), start: 0 }] }] })).ok, false, 'a missing file is refused');
     assert.strictEqual((await h.send('jam.load', { tracks: [{ clips: [{ file: 'a.wav', start: 0 }] }] })).ok, false, 'a relative path is refused');
+    clickWav(f('huge.wav'), 48000, 1, 4800);
+    const huge = readFileSync(f('huge.wav'));
+    huge.writeUInt32LE(0xffffffff, 24); // a header claiming 4 GHz: the resampler would take ~730 MB
+    writeFileSync(f('huge.wav'), huge);
+    assert.match((await h.send('jam.load', { tracks: [{ clips: [{ file: f('huge.wav'), start: 0 }] }] })).error, /unsupported file/, 'a rate past 768 kHz is refused');
     assert.strictEqual((await h.send('jam.record', { on: true })).ok, false, 'nothing armed');
     // track 1: a.wav from 2400 (a click every 4800); track 2: c.wav, 44.1 kHz, its first 0.1 s skipped, from 7000 (muted for now)
     const loaded = await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }, { mute: true, clips: [{ file: f('c.wav'), start: 7000, in: 4800 }] }] });
@@ -654,10 +659,25 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   });
 });
 
+test('run without fd 3 (by hand): replies on stderr, nothing on stdout', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => p.kill());
+  let err = '', out = 0;
+  p.stdout.on('data', (d) => { out += d.length; });
+  p.stderr.on('data', (d) => { err += d; });
+  for (const t0 = Date.now(); !err.includes('\n') && Date.now() - t0 < 10000;) await sleep(50);
+  assert.strictEqual(JSON.parse(err.slice(0, err.indexOf('\n'))).event, 'ready', 'ready is the first stderr line');
+  p.stdin.write(`${JSON.stringify({ id: 1, cmd: 'list' })}\n`);
+  for (const t0 = Date.now(); !err.includes('"id": 1') && Date.now() - t0 < 10000;) await sleep(50);
+  assert.ok(err.includes('"id": 1'), 'the reply on stderr');
+  assert.strictEqual(out, 0, 'no reply bytes on stdout (the PCM stream)');
+});
+
 test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
+  assert.strictEqual((await h.send('load', { path: EXE })).error, 'path is for tests only', 'no file as a plug-in without --test');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-crash-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
@@ -871,7 +891,7 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   t.after(() => h.p.kill());
   await h.event('ready');
   let levels = 0;
-  h.p.stderr.on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  h.p.stdio[3].on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   await sleep(300);
   assert.strictEqual(levels, 0, 'the one-strip protocol has no levels events (today\'s page re-renders on any unknown event)');
