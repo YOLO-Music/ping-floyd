@@ -881,7 +881,7 @@ async function jamChecks(A, B, hostDir) {
     const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
     const n = jam.song.tracks.length; $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.takes = jam.rec?.takes?.length; await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 2 && !jam.uploading.size, 20000); window.gotJamEngine = real;
+    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 2 && !jam.uploading.size, 80000); window.gotJamEngine = real; // the upload ration may make it wait (10 tickets a minute)
     const clips = jam.song.tracks.slice(n).map((t) => t.clips[0]);
     // each take's file starts on the same sample: its first pass's start − in + its latency is the playhead at record
     Object.assign(r, { tracks: jam.song.tracks.length - n, keys: lastTake.takes.map((t) => t.key === rtc.inputs[0].key || t.key === rtc.inputs[1].key).join(),
@@ -895,7 +895,7 @@ async function jamChecks(A, B, hostDir) {
     r.chip = R().closest('.jam-head-cell').querySelector('.jam-route')?.textContent; r.routedHow = $('jam-how').textContent;
     const m = jam.song.tracks.length, on = () => jam.song.tracks.find((t) => t.id === onto);
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.recTracks = JSON.stringify(myLock()?.recTracks); r.routes = JSON.stringify(jam.rec.tracks.map((id) => id === onto ? 'onto' : id ?? 'new')); await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === m + 1 && on().clips.length === 1 && !jam.uploading.size, 20000);
+    $('jam-rec').click(); await until(() => jam.song.tracks.length === m + 1 && on().clips.length === 1 && !jam.uploading.size, 80000); // the ration, as above
     Object.assign(r, { onto: on().clips.length, newTracks: jam.song.tracks.length - m, newClip: jam.song.tracks.at(-1).clips.length, routedStatus: $('jam-status').textContent, wantLock: JSON.stringify([onto]) });
     $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.arms.clear();
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.after = (await until(() => !$('jam-arms').children.length, 3000)) ? 0 : 1; return r`);
@@ -914,7 +914,7 @@ async function jamChecks(A, B, hostDir) {
     const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
     $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); Object.assign(r, { at: jam.rec.at, outLat: jam.rec.outLat, web: jam.rec.web?.length }); await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 2 && !jam.uploading.size, 20000); window.gotJamEngine = real;
+    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 2 && !jam.uploading.size, 80000); window.gotJamEngine = real; // the ration, as above
     const [g, m] = jam.song.tracks.slice(n).map((t) => t.clips[0]), lat = lastTake.takes[0].latencySamples;
     Object.assign(r, { tracks: jam.song.tracks.length - n, exts: [g?.ext, m?.ext].join(), starts: [g?.start + lat, m?.start + r.outLat], lengths: [g?.length, m?.length], status: $('jam-status').textContent, lock: $('jam-lock').textContent });
     rtc.inputs.pop(); await rtc.restartMic(); jam.arms.clear(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); paintTransport(); return r`);
