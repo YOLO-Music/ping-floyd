@@ -405,7 +405,10 @@ function sendStep(e, msg) {
 }
 function undoRedo(dir) {
   if (jam.editWait) return; // a second Ctrl+Z before the first came back
-  const [from, to] = dir === 'undo' ? [jam.undo, jam.redo] : [jam.redo, jam.undo], e = from.pop();
+  const [from, to] = dir === 'undo' ? [jam.undo, jam.redo] : [jam.redo, jam.undo], top = from.at(-1);
+  const rec = top && recOn(top.track); // the room would refuse it: the step stays where it is, not lost to the refusal
+  if (rec) return jamStatus(`${rec === 'You' ? 'You are' : `${rec} is`} recording on that track: ${dir} it after the take.`);
+  const e = from.pop();
   if (!e) return jamStatus(`Nothing to ${dir}.`);
   const msg = editStep(jam.song, e, dir);
   if (!msg) return jamStatus(`That take was changed by someone else since: can't ${dir} it.`);

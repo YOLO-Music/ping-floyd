@@ -198,12 +198,14 @@ function gotJamSong({ song, from, created }) {
   if (!was) checkPending(); // just opened: a take of yours not uploaded yet?
   const tempo = was && (was.bpm !== song.bpm || was.beats !== song.beats); // the loop's bars and the click move with it
   if (tempo) paintLoop();
-  if (jam.rec?.started) jam.stale = true; // your take: pf-host's song and loop (and Web Audio's) wait for its end (takeEnded)
-  if (engHas()) {
-    if (tempo && !jam.rec?.started) eng(async () => { await syncTempo(true); await syncLoop(); }).catch(engError);
-    cacheAll().then(() => eng(engineSync)).catch(engError); // downloads first, then pf-host: a moved or new clip reloads it (not mid-take)
-  } else if (jam.rec?.started) applyMix();
-  else if (jam.playing) {
+  if (jam.rec?.started) { // your take: the players wait for its end (takeEnded), so nobody's change moves the song or mutes your reference (a click track) under you
+    jam.stale = true;
+    // shortcut: your own mix change applies the song's whole mix, others' changes so far too; keep a mix from the take's start if that bites
+    if (from === state.me) { if (engHas()) eng(applyEngineMix).catch(engError); else applyMix(); }
+  } else if (engHas()) {
+    if (tempo) eng(async () => { await syncTempo(true); await syncLoop(); }).catch(engError);
+    cacheAll().then(() => eng(engineSync)).catch(engError); // downloads first, then pf-host: a moved or new clip reloads it
+  } else if (jam.playing) {
     const placed = (s) => JSON.stringify(s?.tracks.map((t) => t.clips.map((c) => [c.blob, c.start, c.in, c.length, c.comp])));
     if (tempo || placed(was) !== placed(song)) browserPlay(nowPos()); else applyMix();
   }
@@ -782,6 +784,8 @@ $('jam-dialog').addEventListener('drop', async (e) => {
   if (!place || !all.length) return;
   if (!files.length) return jamStatus("That's this song's own region.");
   if (!canEdit()) return jamStatus(desktop ? "Wait for the take: nothing in this song can change while they record." : 'Import files in the desktop app.');
+  const rec = recOn(place.track); // said before decoding the file
+  if (rec) return jamStatus(`${rec === 'You' ? 'You are' : `${rec} is`} recording on that track: drop it on another track, or below them for a new one.`);
   const audio = files.filter((f) => JAM_EXTS.includes(f.name.split('.').pop().toLowerCase()));
   if (!audio.length) return jamStatus(files.every((f) => f.type.startsWith('image/')) ? 'Pictures go in chat: drop them there.' : 'WAV, AIFF, FLAC, Ogg or MP3 only.');
   try {

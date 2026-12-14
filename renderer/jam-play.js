@@ -216,7 +216,7 @@ async function engineSync() {
   const s = jam.song;
   if (!engineOn() || !s) return false;
   const play = playable(s), key = JSON.stringify([s.id, play]);
-  if (jam.eng?.key !== key && jam.rec?.started) { jam.stale = true; await applyEngineMix(); return true; } // pf-host refuses jam.load mid-take: takeEnded
+  if (jam.eng?.key !== key && jam.rec?.started) { jam.stale = true; return true; } // pf-host refuses jam.load mid-take, and others' mix waits too: takeEnded
   if (jam.eng?.key !== key) {
     const all = songFiles(), slow = setTimeout(() => jamStatus('Downloading takes…'), 300); // a take folder's retakes too
     const got = await Promise.allSettled(all.map(cacheOf)); // done already, except for Play's first load
