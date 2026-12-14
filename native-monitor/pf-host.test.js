@@ -791,7 +791,7 @@ test('console: each strip has its own rack; a strip keeps it when its id survive
   assert.ok((await h.feed(300)).length > 0, 'still flowing');
 });
 
-test('console: no levels without strips; a hot call bus shows over 0 dBFS and reaches the page unclipped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: no levels without strips; a hot call bus shows over 0 dBFS and reaches the page unclipped; the outputs stay clamped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -807,6 +807,12 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   assert.ok(near(lv.bus.call.peak, 20 * Math.log10(3 * 0.05 * 10 ** (18 / 20)), 0.3) && lv.bus.monitor.peak === -100, `call bus over 0 dBFS, monitor off: ${JSON.stringify(lv.bus)}`);
   const hot = Math.max(...side(await h.feed(300), 0)) / 32768;
   assert.ok(near(hot, 3 * 0.05 * 10 ** (18 / 20), 0.01), `the PCM itself is unclipped (for the page's soft clip): ${hot}`);
+  // the same strips monitored: over full scale on the bus, but the interface's outputs stay clamped at ±1
+  for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, monitor: true })).ok);
+  assert.ok((await h.send('monitor', { on: true })).ok);
+  const { outPeaks } = await h.fresh('stats');
+  assert.ok(outPeaks.slice(0, 2).every((x) => x > 0.99 && x <= 1), `outputs 1 + 2 clamped at full scale: ${outPeaks}`);
+  assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
 });
 
 test('console: 16 strips with dry files record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
