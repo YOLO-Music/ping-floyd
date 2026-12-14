@@ -536,13 +536,36 @@ async function jamChecks(A, B, hostDir) {
   check('jam: a take mutes alice in voice from Record (count-in too): bob hears nothing of her guitar or the song, her Mute shows it, a reconnect wouldn\'t keep it; the take unmutes her and bob hears her again',
     !before.muted && before.heard > 0.005 && started.muted && started.button === 'Unmute' && /muted in voice while recording/.test(started.banner) && started.saved === false
       && during < 0.001 && !take.muted && take.button === 'Mute' && after > 0.005, JSON.stringify({ before, started, during, take, after }));
-  const lanes = await B(`${WAITJ} await until(() => jam.song.tracks[1]?.clips.length && !$('jam-lock').textContent && document.querySelector('#jam-rows .jam-lanes'), 10000);
-    const box = document.querySelectorAll('#jam-rows .jam-row')[1], passes = [...box.querySelectorAll('.jam-lanes button')];
-    const r = { passes: passes.length, lit: passes.findIndex((b) => b.getAttribute('aria-pressed') === 'true'), banner: $('jam-lock').textContent, status: $('jam-status').textContent, rec: !!document.querySelector('#jams .jam-rec-dot') };
-    passes[0].click(); await until(() => jam.song.tracks[1].clips[0].lane === 0); r.picked = jam.song.tracks[1].clips[0].lane; r.in = jam.song.tracks[1].clips[0].in; return r`);
+  const lanes = await B(`${WAITJ} await until(() => jam.song.tracks[1]?.clips.length && !$('jam-lock').textContent && document.querySelector('#jam-rows .jam-fold'), 10000);
+    const row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
+    const r = { fold: row().querySelector('.jam-fold').textContent, banner: $('jam-lock').textContent, status: $('jam-status').textContent, rec: !!document.querySelector('#jams .jam-rec-dot') };
+    row().querySelector('.jam-fold').click(); await until(() => row().querySelector('.jam-take'));
+    const takes = [...row().querySelectorAll('.jam-take')];
+    Object.assign(r, { passes: takes.length, top: Number(takes[0].dataset.lane), lit: Number(takes.find((b) => b.getAttribute('aria-pressed') === 'true')?.dataset.lane) });
+    row().querySelector('.jam-take[data-lane="0"] .jam-take-head').click(); await until(() => jam.song.tracks[1].clips[0].lane === 0); r.picked = jam.song.tracks[1].clips[0].lane; r.in = jam.song.tracks[1].clips[0].in; return r`);
   const picked = await A(`${WAITJ} await until(() => jam.song.tracks[1].clips[0].lane === 0); return jam.song.tracks[1].clips[0].lane`);
-  check('jam: bob sees the take with its passes (the last full one lit), the lock gone; he picks pass 1 and alice gets it',
-    lanes.passes === take.lanes && lanes.lit === take.lane && lanes.banner === '' && lanes.status === '' && !lanes.rec && lanes.picked === 0 && picked === 0, JSON.stringify({ lanes, picked }));
+  check('jam: bob sees the take with its take folder ("N takes"), the lock gone; open, a lane per pass (newest on top, the last full one lit); Take 1\'s header picks it and alice gets it',
+    lanes.fold === `▸ ${take.lanes} takes` && lanes.passes === take.lanes && lanes.top === take.lanes - 1 && lanes.lit === take.lane && lanes.banner === '' && lanes.status === '' && !lanes.rec
+      && lanes.picked === 0 && picked === 0, JSON.stringify({ lanes, picked }));
+  // Quick Swipe Comping: alice swipes Take 2 across beat 2 (snapped from inside it): the comp reaches bob and pf-host plays
+  // its pieces; Take 2's header plays it whole (no comp); Ctrl/⌘ + Z brings the comp back
+  const comp = await A(`${WAITJ} const row = () => document.querySelectorAll('#jam-rows .jam-row')[1], clip = () => jam.song.tracks[1].clips[0], c = clip(), b = beat(), r = {};
+    jam.snap = true; row().querySelector('.jam-fold').click(); await until(() => row().querySelector('.jam-take[data-lane="1"]'));
+    const lane = row().querySelector('.jam-take[data-lane="1"]'), q = lane.getBoundingClientRect();
+    const ev = (type, s) => lane.dispatchEvent(new PointerEvent(type, { clientX: q.left + px(s - c.start), clientY: q.top + 12, button: 0, pointerId: 1, bubbles: true }));
+    ev('pointerdown', 1.2 * b); ev('pointermove', 1.6 * b); ev('pointermove', 1.9 * b); ev('pointerup', 1.9 * b);
+    r.want = JSON.stringify([{ lane: 0, from: 0 }, { lane: 1, from: Math.round(b) - c.start }, { lane: 0, from: Math.round(2 * b) - c.start }]);
+    await until(() => JSON.stringify(clip().comp) === r.want); r.comp = JSON.stringify(clip().comp);
+    r.lit = row().querySelectorAll('.jam-take[data-lane="1"] .jam-comp').length + ',' + row().querySelectorAll('.jam-take[data-lane="0"] .jam-comp').length;
+    const key = () => JSON.stringify([jam.song.id, playable(jam.song)]);
+    await until(() => jam.eng?.key === key()); r.engine = jam.eng?.key === key() && playable(jam.song)[1].length === 3;
+    await until(() => !jam.editWait); row().querySelector('.jam-take[data-lane="1"] .jam-take-head').click();
+    await until(() => clip().lane === 1 && !clip().comp); r.whole = [clip().lane, clip().comp ?? null, row().querySelector('.jam-take[data-lane="1"]').getAttribute('aria-pressed')].join();
+    await until(() => !jam.editWait); $('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: !MAC, metaKey: MAC, bubbles: true }));
+    await until(() => clip().lane === 0 && JSON.stringify(clip().comp) === r.want); r.undone = clip().lane === 0 && JSON.stringify(clip().comp) === r.want; return r`);
+  const compB = await B(`${WAITJ} await until(() => JSON.stringify(jam.song.tracks[1].clips[0].comp) === ${JSON.stringify(comp.want)}); return JSON.stringify(jam.song.tracks[1].clips[0].comp)`);
+  check('jam: a swipe across Take 2 over beat 2 makes the comp (snapped to the beats) for everyone and pf-host reloads its pieces; Take 2\'s header plays it whole (no comp); undo brings the comp back',
+    comp.comp === comp.want && comp.lit === '1,2' && comp.engine && comp.whole === '1,,true' && comp.undone && compB === comp.want, JSON.stringify({ comp, compB }));
   // a tempo change moves the loop's bars in pf-host (and the click with them)
   const tempo = await A(`${WAITJ} $('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
     await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));

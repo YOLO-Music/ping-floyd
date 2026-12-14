@@ -546,10 +546,12 @@ const shot = async (t, name) => {
       window.shotSong = { id: 'shot', name: 'Sunday groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 99, tracks: [
         track('t1', 'Drums', 'bob', [clip(1, 0, 16)], { color: 0 }),
         track('t2', 'Bass', 'ann', [clip(2, 0, 7.5), clip(3, 8, 8, { fadeIn: Math.round(bar), fadeOut: Math.round(bar / 2) })], { color: 6 }),
-        track('t3', 'Rhythm guitar', 'bob', [clip(4, 4, 2, { lanes: [pass(0), pass(1), pass(2)], lane: 2 }), clip(5, 8, 4)]),
+        track('t3', 'Rhythm guitar', 'bob', [clip(4, 4, 2, { in: Math.round(4 * bar), lanes: [pass(0), pass(1), pass(2)], lane: 2,
+          comp: [{ lane: 2, from: 0 }, { lane: 0, from: bar / 2 }, { lane: 1, from: bar }, { lane: 2, from: 1.5 * bar }] }), clip(5, 8, 4)]),
         track('t4', 'Lead', 'cat', [clip(6, 10, 5.5), clip(9, 60, 64)], { pan: -0.3, color: 9 }),
         track('t5', 'Keys', 'dan', [clip(7, 2, 10)], { mute: true }),
         track('t6', 'Vocals', 'eve', [clip(8, 6, 9, { gain: 0.5 })], { color: 2 })] };
+      jam.peaks.set('b4', peaks(Math.ceil(6 * bar / 240) + 1, 3)); // the loop take's file: its three passes
       openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
       jam.pos = 6.5 * bar; paintHead();`);
     await sleep(500); await shot(B, 'web-10b-jam-timeline-computer.png');
@@ -594,6 +596,30 @@ const shot = async (t, name) => {
       ev('pointerdown', lane, lr.left + 2, lr.top + 40); r.cleared = jam.sel.size === 0 && !document.querySelector('#jam-rows .jam-clip.sel');
       openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
     await sleep(300); await shot(B, 'web-10d-jam-empty-computer.png');
+    // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
+    const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 300));
+      const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;
+      r.closed = [row().querySelector('.jam-fold').textContent, row().querySelector('.jam-fold').getAttribute('aria-expanded'), !row().querySelector('.jam-take')].join();
+      row().querySelector('.jam-fold').focus(); row().querySelector('.jam-fold').click(); await new Promise((res) => setTimeout(res, 300));
+      const takes = [...row().querySelectorAll('.jam-take')];
+      r.open = row().querySelector('.jam-fold').getAttribute('aria-expanded') === 'true' && row().querySelector('.jam-lane').offsetHeight >= h0 + 3 * 24;
+      r.order = takes.map((x) => x.dataset.lane).join();
+      r.drawn = takes.every((x) => x.drawn && x.wave.canvas.width > 0) && document.activeElement === row().querySelector('.jam-fold');
+      r.lit = takes.map((x) => [...x.querySelectorAll('.jam-comp')].map((s) => s.style.getPropertyValue('--a') + '-' + s.style.getPropertyValue('--b')).join('/')).join('|');
+      r.name = row().querySelector('.jam-clip-name').textContent;
+      r.pressed = takes.map((x) => x.getAttribute('aria-pressed')).join();
+      // read-only: a swipe or a header click changes nothing
+      const lane = takes[2], q = lane.getBoundingClientRect(), ev = (type, x) => lane.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: q.top + 12, button: 0, pointerId: 1, bubbles: true }));
+      ev('pointerdown', q.left + 5); ev('pointermove', q.left + 80); ev('pointerup', q.left + 80); lane.querySelector('.jam-take-head').click();
+      r.ro = !jam.undo.length && !jam.editWait && JSON.stringify(jam.song.tracks[2].clips[0].comp) === JSON.stringify(c.comp)
+        && [...lane.querySelectorAll('.jam-comp')].length === 1;
+      return r`);
+    await sleep(200); await shot(B, 'web-10f-jam-take-folder-computer.png');
+    Object.assign(folder, await B.run(`const row = document.querySelector('#jam-rows .jam-row[data-id="t3"]'); row.querySelector('.jam-fold').click();
+      const now = document.querySelector('#jam-rows .jam-row[data-id="t3"]'); return { collapsed: !now.querySelector('.jam-take') && now.querySelector('.jam-fold').getAttribute('aria-expanded') === 'false' && !!jam.song.tracks[2].clips[0].comp }`));
+    check('jam take folder: ▸ "3 takes" opens the loop take\'s passes as lanes under it (newest on top), each with its waveform, the comp lit on each (read-only on the web: a swipe or a header changes nothing); closing keeps the comp',
+      folder.closed === '▸ 3 takes,false,true' && folder.open && folder.order === '2,1,0' && folder.drawn && folder.lit === '0-1.25/3.75-5|2.5-3.75|1.25-2.5'
+        && folder.name === 'Rhythm guitar · Comp' && folder.pressed === 'false,false,false' && folder.ro && folder.collapsed, JSON.stringify(folder));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it; an empty song says what to do',

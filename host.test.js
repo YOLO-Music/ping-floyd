@@ -1317,6 +1317,58 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
   assert.equal(editStep(song, split, 'undo'), null);
 });
 
+test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the pass, merged, capped) the room takes; a whole take and undo', () => {
+  const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('./renderer/jam-pass');
+  const { jamChange, JAM } = require('./rules');
+  assert.equal(COMP, JAM.COMP);
+  // 120 BPM (a beat: 24000); a short first pass punched in mid-loop, then two full ones; the last plays
+  const lanes = [{ start: 60000, in: 0, length: 84000 }, { start: 48000, in: 84000, length: 96000 }, { start: 48000, in: 180000, length: 96000 }];
+  const c = { id: 1, blob: 'b', ext: 'flac', by: 'ann', size: 1, start: 48000, in: 180000, length: 96000, lanes, lane: 2 };
+  const beat = 24000, at = (b) => c.start + b * beat;
+  const one = [{ lane: 2, from: 0 }, { lane: 1, from: 24000 }, { lane: 2, from: 48000 }];
+  assert.deepEqual(swipeComp(c, 1, at(1.2), at(1.9), beat), one, 'beat 2 of the take, snapped to the beats');
+  assert.deepEqual(swipeComp(c, 1, at(1.9), at(1.2), beat), one, 'either way');
+  assert.deepEqual(swipeComp(c, 1, at(1.2), at(1.9), 480), [{ lane: 2, from: 0 }, { lane: 1, from: 28800 }, { lane: 2, from: 45600 }], '10 ms');
+  assert.deepEqual(swipeComp(c, 1, at(1.2) + 7, at(1.9), 1)[1], { lane: 1, from: 28807 }, 'Alt: free');
+  assert.deepEqual(swipeComp(c, 1, at(1.2), at(1.4), beat), null, 'under half a beat: nothing (no comp yet)');
+  const merged = swipeComp({ ...c, comp: one }, 1, at(2), at(3), beat);
+  assert.deepEqual(merged, [{ lane: 2, from: 0 }, { lane: 1, from: 24000 }, { lane: 2, from: 72000 }], 'next to the same lane: one piece');
+  assert.deepEqual(swipeComp({ ...c, comp: one }, 1, at(1.5), at(1.6), beat), one, 'a swipe over nothing keeps the comp');
+  assert.equal(swipeComp({ ...c, comp: merged }, 2, at(0), at(4), beat), null, 'all the take\'s own lane: no comp');
+  assert.deepEqual(swipeComp(c, 0, at(0), at(2), 1), [{ lane: 2, from: 0 }, { lane: 0, from: 12000 }, { lane: 2, from: 48000 }], 'cut to what the pass recorded');
+  assert.deepEqual(swipeComp(c, 1, -99999, at(1), beat), [{ lane: 1, from: 0 }, { lane: 2, from: 24000 }], 'from the take\'s start');
+  assert.deepEqual(swipeComp(c, 1, at(3), at(99), beat), [{ lane: 2, from: 0 }, { lane: 1, from: 72000 }], 'to its end');
+  // the cap: a piece cut in the middle adds two
+  const many = (n) => ({ ...c, comp: Array.from({ length: n }, (_, i) => ({ lane: i % 2 ? 1 : 2, from: i * 2400 })) });
+  assert.equal(swipeComp(many(30), 0, at(0) + 13000, at(0) + 13500, 1).length, 32);
+  assert.equal(swipeComp(many(31), 0, at(0) + 13000, at(0) + 13500, 1), undefined, 'past JAM.COMP pieces');
+  // what draws the region: the pass each piece plays
+  assert.deepEqual(sourceAt({ ...c, comp: one }, 30000), { off: 84000, lo: 84000, hi: 180000 });
+  assert.deepEqual(sourceAt({ ...c, comp: one }, 50000), { off: 180000, lo: 180000, hi: 276000 });
+  assert.deepEqual(sourceAt(c, 50000), { off: 180000, lo: 180000, hi: 276000 });
+  // the room takes it; a whole take (lane) clears it; undo puts the comp back, then none
+  const me = { id: 1, name: 'ann', byKey: 'k' };
+  let songs = [{ id: 's', name: 'S', bpm: 120, beats: 4, by: 'ann', byKey: 'k', ts: 0, changed: 0, next: 5, tracks: [{ id: 't', name: 'T', by: 'ann', gain: 1, pan: 0, stereo: true, mute: false, clips: [c] }] }];
+  const t = songs[0].tracks[0], clip = () => songs[0].tracks[0].clips[0];
+  const apply = (msg) => { assert.ok(msg, 'a step'); const r = jamChange(songs, { song: 's', ...msg }, me); assert.ok(!r.error, r.error); songs = [r.song]; };
+  const swipe = clipEdit(t, c, { comp: one });
+  assert.deepEqual(swipe.before, { comp: null });
+  apply({ do: 'clip', track: 't', clip: 1, ...swipe.after });
+  assert.deepEqual(clip().comp, one);
+  const whole = clipEdit(t, clip(), { lane: 1 });
+  apply({ do: 'clip', track: 't', clip: 1, ...whole.after });
+  assert.deepEqual([clip().lane, clip().in, clip().comp], [1, 84000, undefined]);
+  apply(editStep(songs[0], whole, 'undo'));
+  assert.deepEqual([clip().lane, clip().in, clip().comp], [2, 180000, one]);
+  assert.equal(editStep(songs[0], whole, 'undo'), null, 'undone already');
+  apply(editStep(songs[0], swipe, 'undo'));
+  assert.equal(clip().comp, undefined);
+  apply(editStep(songs[0], swipe, 'redo'));
+  apply({ do: 'clip', track: 't', clip: 1, comp: merged }); // someone else's swipe
+  assert.equal(editStep(songs[0], swipe, 'undo'), null, 'not over someone else\'s comp');
+  assert.match(jamChange(songs, { song: 's', do: 'clip', track: 't', clip: 1, comp: many(33).comp }, me).error, /up to 32 pieces/);
+});
+
 test('jam: playable() gives pf-host and Web Audio plain clips; a comp is a sub-clip per segment with constant-sum 5 ms crossfades', () => {
   const { playable, levelAt, SEAM } = require('./renderer/jam-pass');
   const base = { id: 1, blob: 'b1', ext: 'flac', by: 'ann', size: 9, start: 4800, in: 100, length: 4000 };

@@ -89,16 +89,16 @@ function trimmed(c, edge, to, min = 480) {
 // 'join', track, clip, at, whole: {start, length}, part?} (clip: the first part, at: where the second starts, part: the
 // second's id when last joined). editStep(song, entry, 'undo' | 'redo') is the message that takes it that way, or null
 // when the take changed under it since (someone else's edit is never undone).
-const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : 0)]));
+const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : k === 'comp' ? null : 0)]));
 function clipEdit(t, c, change, was = c) {
   const keys = Object.keys(change), before = fieldsOf(was, keys);
-  if (was.comp && ('in' in change || 'length' in change)) before.comp = was.comp;
+  if (was.comp && ('in' in change || 'length' in change || 'lane' in change)) before.comp = was.comp; // the room cuts or clears it
   return { kind: 'clip', track: t.id, clip: c.id, before, after: fieldsOf(change, keys) };
 }
 function editStep(song, e, dir) {
   const t = song?.tracks.find((x) => x.id === e.track), c = t?.clips.find((x) => x.id === e.clip);
   if (!c) return null;
-  const is = (want) => Object.keys(want).every((k) => typeof want[k] === 'object' || fieldsOf(c, [k])[k] === want[k]); // a comp is sent back, not compared
+  const is = (want) => Object.keys(want).every((k) => JSON.stringify(fieldsOf(c, [k])[k]) === JSON.stringify(want[k])); // a comp too
   const head = { do: 'clip', track: e.track, clip: e.clip };
   if (e.kind === 'clip') {
     const [from, to] = dir === 'undo' ? [e.after, e.before] : [e.before, e.after];
@@ -126,4 +126,28 @@ function remapPart(song, r, stacks) {
   return true;
 }
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart };
+// ---------- take folders (jam-timeline.js): Quick Swipe Comping, as Logic's
+// A loop take's comp after a swipe over its lane k from timeline sample x0 to x1 (either way): that range, its edges on
+// `grid` (samples from the song's start: a beat with Snap, 10 ms without, 1 with Alt) and cut to what the pass recorded,
+// plays lane k; neighbours on one lane merge. null: it all plays the take's own lane (no comp); undefined: more than
+// COMP pieces (the room refuses it: rules.js JAM.COMP). A swipe over nothing gives the comp as it is.
+const COMP = 32;
+function swipeComp(c, k, x0, x1, grid = 1) {
+  const l = c.lanes?.[k], on = (x) => Math.round(Math.round(x / grid) * grid) - c.start;
+  const base = c.comp?.length ? c.comp : [{ lane: c.lane ?? 0, from: 0 }];
+  const a = l && Math.max(on(Math.min(x0, x1)), 0, l.start - c.start), b = l && Math.min(on(Math.max(x0, x1)), c.length, l.start + l.length - c.start);
+  if (!l || b <= a) return c.comp?.length ? c.comp : null;
+  const at = (x) => base.findLast((s) => s.from <= x).lane;
+  const all = [...base.filter((s) => s.from < a), { lane: k, from: a }, ...(b < c.length ? [{ lane: at(b), from: b }] : []), ...base.filter((s) => s.from > b)];
+  const out = all.reduce((o, s) => (o.at(-1)?.lane === s.lane ? o : [...o, s]), []);
+  if (out.length > COMP) return undefined;
+  return out.length === 1 && out[0].lane === c.lane ? null : out;
+}
+// The file under clip sample u (from its start), for drawing: file sample = u + off, recorded in [lo, hi) (a comp's
+// segment: its pass; else the clip's own window)
+function sourceAt(c, u) {
+  const s = Array.isArray(c.comp) && c.lanes ? c.comp.findLast((x) => x.from <= u) : null, l = s && c.lanes[s.lane];
+  return l ? { off: l.in - l.start + c.start, lo: l.in, hi: l.in + l.length } : { off: c.in, lo: c.in, hi: c.in + c.length };
+}
+
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt };
