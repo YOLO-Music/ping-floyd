@@ -656,7 +656,7 @@ Object.assign(rtc, {
   // Opens the interface of the first strip with one and gives pf-host the strips on it. A strip on another interface (or
   // none) is refused: it gets its own error. -> { node, stop, open, strips: { key: { rack, missing, error } }, errors: Map }
   async openNatives(inputs) {
-    if (!this.nativeOk) throw new Error('Guitar runs in the Windows and Mac desktop apps.');
+    if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
     const native = window.pingFloyd.native;
     const { type = 'ASIO', device, buffer = 64, output } = inputs.find((i) => i.native?.device)?.native ?? {};
     if (!device) throw new Error('Pick your interface');

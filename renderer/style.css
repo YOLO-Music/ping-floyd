@@ -421,6 +421,20 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 }
 .strip-remove:hover { color: var(--led-red); }
 .strip-num { position: absolute; top: 4px; left: 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.strip { border-top: 3px solid var(--strip-color, transparent); }
+.low-row { width: 100%; display: flex; gap: 4px; }
+.lamp.low { flex: 1; font-size: 11px; }
+.lamp.low[aria-pressed="true"] { background: #a970ff; color: #1a0638; box-shadow: 0 0 12px rgba(169, 112, 255, .45); }
+.lamp.low:disabled { cursor: not-allowed; opacity: .5; }
+.lamp-help { width: 22px; flex: none; border-radius: 50%; background: #3a3c42; color: #b5bac1; font-weight: 700; cursor: pointer; }
+.strip-label { width: 100%; display: grid; gap: 4px; }
+.strip-name { width: 100%; min-width: 0; box-sizing: border-box; padding: 3px 4px; font-size: 12px; text-align: center; background: var(--slot); color: inherit; border: 1px solid transparent; border-radius: 3px; }
+.strip-name:focus { border-color: #00a8fc; }
+.strip-color { width: 100%; font-size: 11px; }
+.ll-help { max-width: min(440px, calc(100vw - 32px)); box-sizing: border-box; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .strip-name, .strip-color, .tape { font-size: 16px; } /* after their own rules: iPhones zoom in on smaller text */
+}
 
 /* segmented LED meter: the gradient is the scale, the clip shows the level */
 .meter { width: 10px; border-radius: 2px; background: var(--slot); position: relative; overflow: hidden; }
@@ -489,7 +503,6 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
   display: flex; flex-direction: column; justify-content: center; gap: 6px; font-size: 13px;
 }
 .strip.add span { font-size: 26px; line-height: 1; }
-.strip.add .icon { width: 26px; height: 26px; }
 .strip.add:hover { border-color: var(--muted); color: var(--text); filter: none; }
 
 .master { flex-basis: 116px; background: linear-gradient(180deg, #383a42, #2f3138); border-left: 1px solid #44464d; }
