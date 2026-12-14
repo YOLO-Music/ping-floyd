@@ -5,7 +5,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd } = require('./rules');
+const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -74,7 +74,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
-  const dmTimes = new Map(), renameTimes = new Map(); // ip -> recent times (LIMITS)
+  const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(); // ip -> recent times (LIMITS)
+  const timeTimes = new Map(); // member id -> recent clock round trips (LIMITS.time)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   const jamTickets = new Map(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
@@ -254,7 +255,23 @@ function startHost({ port = 7777, host, password, dataFile }) {
         postChat(chatEntry(msg, { id, name: me.name }));
       } else if (msg.t === 'voice') {
         const voice = voiceOf(msg, voiceChannels);
-        if (voice !== undefined) { me.voice = voice; pushRoster(); }
+        if (voice === undefined) return;
+        me.voice = voice;
+        me.click = voice ? [...members.values()].find((m) => m !== me && m.voice === voice && m.click)?.click : undefined; // the channel's running click
+        send(ws, me.click ?? { t: 'click' });
+        pushRoster();
+      } else if (msg.t === 'time') { // the room clock
+        if (typeof msg.c === 'number' && !limited(timeTimes, id, LIMITS.time)) send(ws, { t: 'time', c: msg.c, s: Date.now() });
+      } else if (msg.t === 'click' || msg.t === 'play') { // playing together: to the sender's voice channel (the sender too), never stored
+        const out = me.voice && togetherOf(msg, Date.now());
+        if (!out) return;
+        const error = limited(togetherTimes, ip, LIMITS.together);
+        if (error) return notice(ws, error);
+        members.forEach((m) => {
+          if (m.voice !== me.voice) return;
+          if (out.t === 'click') m.click = out.bpm ? { ...out, id } : undefined;
+          send(m.ws, { ...out, id });
+        });
       } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {
         me.pic = msg.pic;
         broadcast({ t: 'avatar', id, pic: msg.pic });

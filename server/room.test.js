@@ -37,7 +37,7 @@ function client(room, { ip, port = worker.port } = {}) {
   };
   const opened = new Promise((res) => { ws.onopen = res; });
   const send = async (m) => { await opened; ws.send(typeof m === 'string' ? m : JSON.stringify(m)); };
-  return { ws, next, closed, send, join: (name, password, key) => send({ t: 'join', name, password, key }) };
+  return { ws, next, closed, send, inbox, join: (name, password, key) => send({ t: 'join', name, password, key }) };
 }
 
 test('first join sets the password; members, signaling, chat history, roster on leave, ping', async () => {
@@ -1024,10 +1024,10 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
   // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
-  // a profile and the record lock; tickets are in room storage, so 32 lanes add nothing here
+  // a profile, the record lock and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
   const name = '𝄞'.repeat(16), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
   const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
-    profiled: true, jamLock: { song: crypto.randomUUID(), since: Date.now() } };
+    profiled: true, jamLock: { song: crypto.randomUUID(), since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 } };
   assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
@@ -1070,4 +1070,59 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const down = await http(`/jam/blob/${blob}?key=${wj.jamKey}`);
   assert.deepEqual(new Uint8Array(await down.arrayBuffer()), bytes);
   w.ws.close(); j.ws.close();
+});
+
+test('playing together: the room clock answers (rate limited per member), click and play go to that voice channel only, a latecomer gets the running click', async () => {
+  const a = client('together');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client('together');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const c = client('together');
+  await c.join('cy', 'pw');
+  await c.next('welcome');
+  const before = Date.now();
+  a.send({ t: 'time', c: 7.25 });
+  const t = await a.next('time');
+  assert.equal(t.c, 7.25);
+  assert.ok(t.s >= before - 5 && t.s <= Date.now() + 5, `${t.s - before}`); // the room's Date.now() (local workerd: ours)
+  for (let i = 0; i < 25; i++) a.send({ t: 'time', c: i });
+  a.send({ t: 'time', c: 'x' }); // junk: no answer
+  let n = 0;
+  await Promise.race([(async () => { for (;;) { await a.next('time'); n++; } })(), sleep(1500)]);
+  assert.equal(n, 19); // 20 per 10 s per member, one used above
+
+  a.send({ t: 'admin', do: 'newvoice', name: 'other' });
+  await c.next('voiceChannels');
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.deepEqual(await a.next('click'), { t: 'click' }); // none running there
+  b.send({ t: 'voice', joined: true, channel: 'lounge' });
+  await b.next('click');
+  c.send({ t: 'voice', joined: true, channel: 'other' });
+  await c.next('click');
+  const at = Date.now() + 400;
+  a.send({ t: 'click', bpm: 96, beats: 3, at });
+  const want = { t: 'click', bpm: 96, beats: 3, at, id: wa.id };
+  assert.deepEqual(await a.next('click'), want); // the sender too: every app starts from the same message
+  assert.deepEqual(await b.next('click'), want);
+  a.send({ t: 'click', bpm: 96, beats: 13, at }); // refused: 1–12 beats
+  a.send({ t: 'click', bpm: 96, beats: 3, at: Date.now() - 60000 }); // refused: a minute off the room's clock
+  a.send({ t: 'play', song: 'abc-123', from: 96000, at });
+  assert.deepEqual(await b.next('play'), { t: 'play', song: 'abc-123', from: 96000, at, id: wa.id });
+  assert.equal(b.inbox.some((m) => m.t === 'click'), false); // neither refused click was relayed
+  assert.equal((await a.next('play')).song, 'abc-123');
+  b.send({ t: 'play' }); // anyone stops it
+  const stop = await b.next('play');
+  assert.equal(stop.song, undefined);
+  assert.deepEqual(await a.next('play'), stop);
+  await sleep(300);
+  assert.deepEqual(c.inbox.filter((m) => m.t === 'click' || m.t === 'play'), []); // another channel: nothing
+  c.send({ t: 'voice', joined: true, channel: 'lounge' }); // a latecomer: the running click, from the others' attachments
+  assert.deepEqual(await c.next('click'), want);
+  await sleep(300);
+  assert.equal(c.inbox.some((m) => m.t === 'play'), false); // a song playing isn't replayed to latecomers
+  for (let i = 0; i < 10; i++) a.send({ t: 'click' }); // alice used 2 of 10 per 10 s (the refused one isn't counted)
+  assert.match(await noticeLike(a, /Slow down/), /playing together/);
+  [a, b, c].forEach((x) => x.ws.close());
 });

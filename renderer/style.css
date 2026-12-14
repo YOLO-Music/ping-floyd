@@ -1130,3 +1130,8 @@ body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { disp
    above skip body.mixer-window: a narrow mixer window isn't a phone. ---------- */
 body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
 .mixer-window .mixer { position: static; width: auto; min-height: 100vh; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+
+/* playing together (together.js): the voice bar's Click for everyone popover, above its button */
+.together-pop { position-area: top span-right; margin: 0 0 6px; }
+.together-title { margin: 0 0 10px; font-weight: 600; }
+.voice-bar .buttons #together-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green, #23a55a) 18%, transparent); color: var(--text); }

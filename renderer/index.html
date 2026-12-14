@@ -56,6 +56,7 @@
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
     <symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+    <symbol id="i-timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
@@ -125,9 +126,17 @@
             <button id="camera-btn" aria-pressed="false" title="Camera" aria-label="Camera"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></button>
             <button id="speaker-btn" aria-pressed="true" title="Loudspeaker" aria-label="Loudspeaker" hidden><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></button>
             <button id="sound-btn" class="sound-btn" title="Soundboard" aria-label="Soundboard"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
+            <button id="together-btn" class="desktop-only" popovertarget="together-pop" aria-pressed="false" title="Click for everyone: one metronome, in time for all of you" aria-label="Click for everyone"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></button>
             <button id="mixer-btn" class="mixer-btn" title="Mixer: inputs, guitar, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
             <button id="leave-btn" class="danger" title="Leave" aria-label="Leave"><svg class="icon" aria-hidden="true"><use href="#i-phone-off"/></svg></button>
           </div>
+        </div>
+        <div id="together-pop" class="jam-pop together-pop" popover>
+          <p class="together-title">Click for everyone</p>
+          <label class="jam-pop-row"><span>Tempo (BPM)</span><input id="together-bpm" type="number" min="20" max="300" step="1" value="120"></label>
+          <label class="jam-pop-row"><span>Beats per bar</span><input id="together-beats" type="number" min="1" max="12" step="1" value="4"></label>
+          <button id="together-go" type="button" class="jam-pill">Start for everyone</button>
+          <p id="together-status" class="hint" role="status"></p>
         </div>
         <div class="update" role="status" hidden></div>
         <div class="me-row">
@@ -609,6 +618,7 @@
         <button id="jam-loop" type="button" class="jam-pill" aria-pressed="false" title="Loop the cycle on the ruler (record a loop: a take per pass)"><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg>Loop</button>
         <button id="jam-punch" type="button" class="jam-pill desktop-only" aria-pressed="false" title="Auto punch: a take keeps only what you play inside the red brace on the ruler (Record starts your count-in, or a bar, before it)">Punch</button>
         <button id="jam-click" type="button" class="jam-pill" aria-pressed="false" title="Metronome (only you hear it)">Click</button>
+        <button id="jam-together" type="button" class="jam-pill desktop-only" aria-pressed="false" title="Play the song for everyone in your voice channel, in time: each app plays its own copy (your track Send is off meanwhile, so nobody hears it twice)">Play for everyone</button>
         <button id="jam-snap" type="button" class="jam-pill desktop-only" aria-pressed="true" title="Moving a take snaps to whole beats (hold Alt or Shift to move freely)">Snap</button>
         <span class="jam-zoom"><button id="jam-zoom-out" type="button" class="jam-pill" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out">−</button><button id="jam-zoom-in" type="button" class="jam-pill" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in">+</button></span>
         <button id="jam-export" type="button" class="jam-pill desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file">Export</button>
@@ -650,6 +660,7 @@
   <script src="keys.js"></script>
   <script src="beth.js"></script>
   <script src="alerts.js"></script>
+  <script src="clock.js"></script>
   <script src="app.js"></script>
   <script src="admin.js"></script>
   <script src="chat.js"></script>
@@ -663,6 +674,7 @@
   <script src="jam-timeline.js"></script>
   <script src="jam-play.js"></script>
   <script src="jam-export.js"></script>
+  <script src="together.js"></script>
   <script src="shortcuts.js"></script>
   <script src="boot.js"></script>
 </body>

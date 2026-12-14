@@ -1704,3 +1704,62 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(badgeOf([['general', { n: 3, mentions: 1 }], ['quiet', { n: 9, mentions: 4 }]], levelOf, 2), { count: 3, dot: false });
   assert.deepEqual(badgeOf([['quiet', { n: 9, mentions: 4 }]], levelOf), { count: 0, dot: false });
 });
+
+test('room clock: the quickest round trip gives the offset (±rtt/2); beats from a room time', () => {
+  const { clockOf, beatFrom } = require('./renderer/clock');
+  assert.equal(clockOf([]), null);
+  // our clock is 1000 ms behind the room's; replies took 10, 4 (uneven: 3 out, 1 back) and 30 ms
+  const samples = [{ c: 0, s: 1005, r: 10 }, { c: 100, s: 1103, r: 104 }, { c: 200, s: 1220, r: 230 }];
+  const k = clockOf(samples);
+  assert.deepEqual(k, { offset: 1001, rtt: 4 }); // 1 ms off the truth: within rtt / 2
+  assert.ok(Math.abs(k.offset - 1000) <= k.rtt / 2);
+  assert.equal(clockOf([{ c: 10, s: 5, r: 9 }]), null); // an answer before its question is junk
+  // 120 BPM from room time 1000: beats every 500 ms; the first at or after t
+  assert.deepEqual(beatFrom(1000, 120, 0), { n: 0, time: 1000, period: 500 }); // not started yet: beat 0
+  assert.deepEqual(beatFrom(1000, 120, 1000), { n: 0, time: 1000, period: 500 });
+  assert.deepEqual(beatFrom(1000, 120, 1001), { n: 1, time: 1500, period: 500 });
+  assert.deepEqual(beatFrom(1000, 120, 2500), { n: 3, time: 2500, period: 500 });
+  const odd = beatFrom(0, 90, 10 * (60000 / 90)); // float steps land on the beat, not one past it
+  assert.equal(odd.n, 10);
+});
+
+test('playing together: time answered (rate limited), click and play relayed to the voice channel only, a latecomer gets the click', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const [a, b, c] = [client(), client(), client()];
+  for (const [x, n] of [[a, 'alice'], [b, 'bob'], [c, 'cy']]) { await x.join(n, 'pw'); await x.next('welcome'); }
+  const before = Date.now();
+  a.send({ t: 'time', c: 12.5 });
+  const t = await a.next('time');
+  assert.equal(t.c, 12.5);
+  assert.ok(t.s >= before && t.s <= Date.now());
+  for (let i = 0; i < 25; i++) a.send({ t: 'time', c: i });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(a.inbox.filter((m) => m.t === 'time').length, 19); // 20 per 10 s, one used above
+
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  b.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.deepEqual(await a.next('click'), { t: 'click' }); // none running there
+  await b.next('click');
+  const wa = (await a.next('members')).members.find((m) => m.name === 'alice');
+  const at = Date.now() + 400;
+  a.send({ t: 'click', bpm: 120, beats: 4, at });
+  const want = { t: 'click', bpm: 120, beats: 4, at, id: wa.id };
+  assert.deepEqual(await a.next('click'), want); // the sender too: everyone starts from the same message
+  assert.deepEqual(await b.next('click'), want);
+  a.send({ t: 'click', bpm: 1000, beats: 4, at }); // refused
+  a.send({ t: 'click', bpm: 120, beats: 4, at: Date.now() + 60000 }); // refused: a minute away from the room's clock
+  a.send({ t: 'play', song: 's-1', from: 48000, at, loop: { from: 1, to: 3 } });
+  assert.deepEqual(await b.next('play'), { t: 'play', song: 's-1', from: 48000, at, loop: { from: 1, to: 3 }, id: wa.id });
+  assert.equal(b.inbox.some((m) => m.t === 'click'), false); // neither refused click was relayed
+  c.send({ t: 'click', bpm: 90, beats: 3, at }); // not in voice: nothing
+  c.send({ t: 'voice', joined: true, channel: 'lounge' }); // a latecomer gets the running click
+  assert.deepEqual(await c.next('click'), want);
+  assert.equal(c.inbox.some((m) => m.t === 'play'), false);
+  b.send({ t: 'click' }); // anyone stops it
+  assert.deepEqual(await c.next('click'), { t: 'click', id: (await b.next('click')).id });
+  for (let i = 0; i < 10; i++) a.send({ t: 'play' }); // a was at 3 of 10 per 10 s
+  assert.match(await noticeLike(a, /Slow down/), /playing together/);
+  [a, b, c].forEach((x) => x.ws.close());
+  await host.close();
+});
