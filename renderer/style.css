@@ -1111,7 +1111,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 /* Record: a round key with the red dot, the height of Play; its word ("Record", "Stop", "Saving…": tests read it) is its
    name for screen readers and in its title, not shown */
 .jam-recbox { flex: 1 1 0; display: flex; align-items: center; gap: 6px; }
-.jam-rec { flex: none; display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; border-radius: 50%; font-size: 0; background: var(--raised); border: 1px solid color-mix(in srgb, var(--led-red) 45%, transparent); }
+.jam-rec { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; padding: 0; border-radius: 50%; font-size: 0; background: var(--raised); border: 1px solid color-mix(in srgb, var(--led-red) 45%, transparent); } /* flex: the hidden "Record" text was a second grid row that pushed the dot up */
 .jam-rec::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--led-red); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .25); }
 .jam-rec:hover:not(:disabled) { background: color-mix(in srgb, var(--led-red) 16%, var(--raised)); filter: none; }
 .jam-rec[aria-pressed="true"] { background: #c42b2f; border-color: transparent; }
