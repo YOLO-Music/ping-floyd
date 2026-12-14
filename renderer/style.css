@@ -37,8 +37,7 @@ button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; border-radius: var(--btn-r); padding: var(--btn-pad); background: var(--accent); color: #fff; transition: background-color var(--t-2) var(--ease), color var(--t-2) var(--ease); }
 button:hover { filter: brightness(1.1); }
 button:disabled { opacity: .5; cursor: default; }
-/* button variants: a plain button is primary; .secondary and .danger are the older names of .btn-secondary and .btn-danger */
-.btn-primary { background: var(--accent); color: #fff; }
+/* button variants: a plain button is primary (accent); .secondary and .danger are the older names of .btn-secondary and .btn-danger */
 button.secondary, .btn-secondary { background: var(--secondary); }
 button.danger, .btn-danger { background: var(--red); }
 /* ghost: no fill, muted until hovered (header icons, a dialog's x); .btn-icon makes any variant a square icon button */
@@ -61,14 +60,14 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 .slider::-moz-range-progress { height: 4px; border-radius: var(--r-pill); background: var(--accent); }
 .slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; box-shadow: var(--e-1); }
 .slider:disabled { cursor: default; opacity: .5; }
-/* scrollbars: slim and dark, no arrow buttons. Chromium skips these ::-webkit rules on a box that sets a scrollbar-* property
-   (.strips and .jam-tracks do), so the standard properties are only for browsers without them (Firefox) */
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
-::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid transparent; border-radius: var(--r-pill); background: rgba(255, 255, 255, .16) padding-box; }
-::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .28); }
-::-webkit-scrollbar-button { display: none; }
-@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; } }
+/* scrollbars: slim and dark, no arrow buttons; not on a Mac (.mac, sdp.js), whose own auto-hide (styling them turns that off).
+   Chromium skips these ::-webkit rules on a box that sets a scrollbar-* property: don't set one. The standard properties are for Firefox */
+:root:not(.mac) ::-webkit-scrollbar { width: 10px; height: 10px; }
+:root:not(.mac) ::-webkit-scrollbar-track, :root:not(.mac) ::-webkit-scrollbar-corner { background: transparent; }
+:root:not(.mac) ::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid transparent; border-radius: var(--r-pill); background: rgba(255, 255, 255, .16) padding-box; }
+:root:not(.mac) ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .28); }
+:root:not(.mac) ::-webkit-scrollbar-button { display: none; }
+@supports not selector(::-webkit-scrollbar) { :root:not(.mac) * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
@@ -502,7 +501,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 /* ---------- mixer: channel strips in a lane, the master pinned right, a card per input under it ---------- */
 .voice-bar .mixer-btn { background: #3a3c42; }
 /* lamp colors, shared with the jam room's transport; --fh: the meter and fader height, --th: the fader cap's height */
-.mixer, .jam { --led-green: #3ecf6e; --led-amber: #f2b33d; --led-red: #ef4d4d; --led-listen: #00a8fc; --led-low: #a970ff; --fh: 200px; --th: 14px; }
+.mixer, .jam { --fh: 200px; --th: 14px; }
 .mixer { padding: 0; border: 0; background: var(--panel); color: var(--text); }
 .mixer:modal { width: min(820px, 94vw); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, .6); } /* its own window has none */
 .mixer :is(button, input, select, .lamp) { transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out, opacity .12s ease-out; }
@@ -514,7 +513,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-close:hover { background: var(--line-2); color: var(--text); filter: none; }
 
 .console { display: flex; align-items: stretch; }
-.strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto hidden; padding: 16px; border-right: 1px solid var(--line-2); scrollbar-width: thin; }
+.strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto hidden; padding: 16px; border-right: 1px solid var(--line-2); }
 
 /* a strip: a card, its color a bar on top; top to bottom: name, source, Low latency, (the rack), dB, meter + fader, lamps */
 .strip {
@@ -991,7 +990,7 @@ kbd { background: var(--bg-3); border-radius: 4px; padding: 1px 6px; font: inher
 
 /* the tracks: one scroll box; heads stick to the left, the ruler to the top; lanes show bar and beat lines (--bar, --beat),
    regions sit at --x × --pps (jam-timeline.js), the playhead at --ph (jam-play.js) */
-.jam-tracks { flex: 1; min-height: 0; overflow: auto; background: var(--panel); scrollbar-color: var(--raised) transparent; }
+.jam-tracks { flex: 1; min-height: 0; overflow: auto; background: var(--panel); }
 .jam-row { display: flex; width: max-content; min-width: 100%; border-bottom: 1px solid var(--well); }
 .jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; grid-template-columns: auto 1fr; grid-template-areas: "title title" "ctl vol" "sub sub";
   align-content: center; align-items: center; gap: 5px 8px; padding: 6px 10px 6px 12px; background: var(--surface); border-right: 1px solid var(--well); box-shadow: 1px 0 0 var(--line); }
