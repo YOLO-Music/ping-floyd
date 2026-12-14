@@ -647,12 +647,12 @@ const shot = async (t, name) => {
       near(mixRule.stereo, [0.5, 0.25]) && near(mixRule.mono, [0.375, 0.375]) && near(mixRule.right, [0.1875, 0.375]) && near(mixRule.left, [0.5, 0]) && mixRule.fade.every((e) => e < 1e-6), JSON.stringify(mixRule));
     // the record lock reaches the web app: a banner, and Record stays off
     const lockSeen = await A.run(`$('jams').querySelector('.jam-song').click(); await new Promise((r) => setTimeout(r, 300)); return true`)
-      && await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id }); await new Promise((r) => setTimeout(r, 500)); return true`)
-      && await A.run(`return { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent, lock: lockOf(), open: jam.openId, list: jam.list.map((s) => s.id) }`);
+      && await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id, tracks: [], takes: 1 }); await new Promise((r) => setTimeout(r, 500)); return true`)
+      && await A.run(`return { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent, lock: recorders(), open: jam.openId, list: jam.list.map((s) => s.id) }`);
     await B.run(`send({ t: 'jam', do: 'unlock' }); await new Promise((r) => setTimeout(r, 400))`);
     const unlocked = await A.run(`const r = { banner: $('jam-lock').textContent }; $('jam-close').click(); return r`);
-    check('jam (phone): while someone records, the song shows "<name> is recording" and the list a REC mark; it goes when they stop',
-      /is recording/.test(lockSeen.banner) && lockSeen.rec === 'REC' && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
+    check('jam (phone): while someone records (a track lock), the song shows "<name> is recording: the tempo and the meter wait" and the list a REC mark; it goes when they stop',
+      /is recording: the tempo and the meter wait for the take/.test(lockSeen.banner) && lockSeen.rec === 'REC' && lockSeen.lock[0]?.recTracks?.length === 0 && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
@@ -902,18 +902,52 @@ const shot = async (t, name) => {
     check('an app joining a lone mic: the mic goes into the mix with a send on its kept device, B hears it; the app gone, direct and heard; a Low latency strip in error beside it: the mix builds, the mic heard',
       bus.app.opens === 0 && bus.app.send && bus.app.live === 'live' && bus.app.app && bus.noApp.direct && bus.noApp.live === 'live' && bus.broken.built === true && bus.broken.error
         && bus.broken.level === -100 && bus.broken.send && [bus.appOn, bus.appOff, bus.brokenOn].every((s) => s.energy > bus.base.energy * 0.8), JSON.stringify(bus));
-    if (SHOTS) { // the mixer at a computer's size, then with a made-up Low latency strip (no pf-host here) to see the rack's look
-      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1150, deviceScaleFactor: 1, mobile: false });
+    // a strip's settings: its Noise slot opens a popover on screen (390 px) with focus on the suppression pick; a render (a
+    // gate turned on: the mix rebuilt) keeps it open with focus on the gate; a real Escape closes it back on the slot
+    const sets = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), pop = () => $('strips').querySelector('.strip-pop');
+      const slot = $('strips').querySelector('.set-slot'), r = { label: slot.getAttribute('aria-label'), was: pop().matches(':popover-open') }; slot.click(); await wait(150);
+      const b = pop().getBoundingClientRect(); Object.assign(r, { open: pop().matches(':popover-open'), expanded: slot.getAttribute('aria-expanded'), focus: document.activeElement?.getAttribute('aria-label'),
+        onScreen: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight, seen: q('Input 1 noise suppression').checkVisibility() });
+      const first = pop(); q('Input 1 noise gate').focus(); q('Input 1 noise gate').click(); await rtc.rebuilding; await wait(150);
+      Object.assign(r, { remade: pop() !== first, kept: pop().matches(':popover-open'), keptFocus: document.activeElement?.getAttribute('aria-label'), threshold: !!q('Input 1 gate threshold')?.checkVisibility(),
+        slotSays: $('strips').querySelectorAll('.set-slot')[1].textContent }); return r`);
+    if (SHOTS) await shot(A, 'web-5e-mixer-settings-phone.png');
+    await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await sleep(200);
+    Object.assign(sets, await A.run(`const pop = $('strips').querySelector('.strip-pop'), r = { closed: !pop.matches(':popover-open'), mixer: $('mixer').open, back: document.activeElement?.getAttribute('aria-label'),
+      collapsed: $('strips').querySelector('.set-slot').getAttribute('aria-expanded'), noise: !$('noise') };
+      rtc.inputs[0].gate = false; await changeInputs(() => {});
+      $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`));
+    check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',
+      !sets.was && sets.open && sets.expanded === 'true' && sets.focus === 'Input 1 noise suppression' && sets.onScreen && sets.seen && sets.remade && sets.kept && sets.keptFocus === 'Input 1 noise gate' && sets.threshold
+        && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed, JSON.stringify(sets));
+    if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await B.run(`$('mixer-btn').click()`); await sleep(800);
       await shot(B, 'web-5c-mixer-computer.png');
       await B.run(`const input = { id: '', type: 'guitar', key: 'shot', name: 'Guitar', color: 'purple', listen: true, gain: 1, native: { device: 'Focusrite USB ASIO' } };
         const fx = (slot, name, bypass) => ({ slot, name, bypass, hasEditor: true }), was = { part: rtc.part, ns: { ...nativeState } };
         const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, hear: 'both', pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
         Object.assign(nativeState, { devices: [{ name: 'Focusrite USB ASIO', type: 'ASIO' }], dropAt: -1e9, track: { loaded: true, name: 'Backing track.wav', loop: true, pos: 12, dur: 184, volume: 0.8, syncMs: 9.3 } });
-        window.pingFloyd = { native: { call: async () => ({}) } }; rtc.nativeOk = true; rtc.inputs.push(input); rtc.part = (x) => (x === input ? { native: { rack } } : was.part.call(rtc, x));
+        window.pingFloyd = { native: { call: async () => ({}) } }; rtc.nativeOk = true; const bad = { id: '', type: 'guitar', key: 'shot2', name: 'Bass', color: 'teal', gain: 1, native: { device: 'Focusrite USB ASIO' } }; rtc.inputs.push(input, bad); // and one whose device failed: its red line
+        rtc.part = (x) => (x === input ? { native: { rack, path: 'ASIO', buffer: 64, roundTripMs: 5.3 } } : x === bad ? { error: "Couldn't open Focusrite USB ASIO: the device is in use by another app." } : was.part.call(rtc, x));
         renderMixer();
-        window.unfake = () => { delete window.pingFloyd; rtc.inputs.pop(); rtc.part = was.part; rtc.nativeOk = false; for (const k in nativeState) delete nativeState[k]; Object.assign(nativeState, was.ns); };`);
+        window.unfake = () => { delete window.pingFloyd; rtc.inputs.splice(-2); rtc.part = was.part; rtc.nativeOk = false; for (const k in nativeState) delete nativeState[k]; Object.assign(nativeState, was.ns); };`);
       await sleep(300); await shot(B, 'web-5d-mixer-low-latency-computer.png');
+      await B.run(`$('strips').querySelector('[aria-label="Input 2 low latency settings"]').click()`);
+      await sleep(300); await shot(B, 'web-5f-mixer-low-latency-settings-computer.png');
+      // the mixer as its own window (desktop's pop-out, emulated: body.mixer-window with the node alone on the page), resizable:
+      // at the window's minimum size, its default (main.js POPS, less a title bar) and maximized, the faders follow the height and the lane scrolls
+      await B.run(`window.dockAt = [$('mixer').parentNode, $('mixer').nextSibling]; popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); $('mixer').close();
+        document.body.append($('mixer')); for (const c of document.body.children) if (c !== $('mixer')) { c.dataset.was = c.style.display; c.style.display = 'none'; }
+        document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
+      for (const [w, h, size] of [[480, 380, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
+        await shot(B, `web-5g-mixer-window-${size}.png`);
+      }
+      await B.run(`$('mixer').close(); document.body.classList.remove('mixer-window'); for (const c of document.body.children) if ('was' in c.dataset) { c.style.display = c.dataset.was; delete c.dataset.was; }
+        dockAt[0].insertBefore($('mixer'), dockAt[1]);`);
       await B.run(`unfake(); $('mixer').close()`);
       // the dialogs at a computer's size: a person's card, the soundboard, your profile, keyboard shortcuts, the quick switcher
       for (const [open, name, close] of [
@@ -1084,14 +1118,14 @@ const shot = async (t, name) => {
       await t.run('window.stale = true'); await t.cdp('Page.reload'); let r = null, flashed = false;
       for (const end = Date.now() + 15000; Date.now() < end; await sleep(50)) {
         r = await t.run(`if (window.stale) return null; return { form: $('name').getClientRects().length > 0, joined: !$('app').hidden, error: $('connect-error').textContent,
-          room: state.address ?? '', address: $('address').value, password: $('password').value, retry: !!sessionStorage.retry }`).catch(() => null);
+          room: state.address ?? '', address: $('address').value, password: $('password').value, retry: !!sessionStorage.retry, rooms: $('recent-list').children.length }`).catch(() => null);
         if (!r) continue; flashed ||= r.form; if (r.joined || (r.form && r.error !== 'Connecting…')) break;
       }
       return { ...r, flashed };
     };
     const bad = await relaunch(B); // bobby's last room is webtest2, saved with the wrong password above
     check('launch: a wrong saved password shows the join screen with the error, fields filled, no retrying',
-      !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry, JSON.stringify(bad));
+      !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry && bad.rooms > 0, JSON.stringify(bad));
     await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
     await waitFor(B, `return !$('app').hidden`);
     const again = await relaunch(B);
@@ -1103,7 +1137,7 @@ const shot = async (t, name) => {
     await B.run(`setTimeout(() => { $('leave-room').click(); $('confirm-yes').click(); })`);
     await waitFor(B, `return $('app').hidden && $('name').getClientRects().length > 0`);
     const stay = await relaunch(B);
-    check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest', JSON.stringify(stay));
+    check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest' && stay.rooms > 0, JSON.stringify(stay));
     // Cancel during a launch's auto-join: the form, nothing retrying, and no auto-join on the next reload
     await B.run('delete sessionStorage.left'); await B.cdp('Page.enable'); // for the new-document script
     const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after boot.js starts the join
@@ -1114,6 +1148,30 @@ const shot = async (t, name) => {
     const later = await relaunch(B);
     check('Cancel while the last room opens: the join screen (focus on the room field), no retrying, and no auto-join on the next reload',
       cancelled.at?.joining && !cancelled.at.retry && cancelled.at.focus === 'address' && !cancelled.joined && cancelled.form && !later.joined && later.form && !later.retry, JSON.stringify({ cancelled, later }));
+    // the join screen's Your rooms: a row each with the rail's letter icon and an x to forget it; Room before its password
+    const recent = await B.run(`saveRooms([...savedRooms(), { address: 'movie-night-3', password: '' }, { address: 'band2', password: 'x' }]);
+      const rows = [...$('recent-list').children];
+      return { shown: !$('recent').hidden, rows: rows.map((li) => li.querySelector('.avatar').textContent + ':' + li.querySelector('.recent-name').textContent).join(),
+        forget: rows.map((li) => li.querySelector('button[aria-label^="Forget"] use')?.getAttribute('href') + ' ' + li.querySelector('button[aria-label^="Forget"]').getAttribute('aria-label')).join(),
+        fields: [...$('connect-form').querySelectorAll('input:not([type="file"])')].map((i) => i.id).join() }`);
+    await shot(B, 'web-1b-rooms-computer.png');
+    if (SHOTS) { // what only the desktop app shows: Host, an update ready; then the joining state (status and Cancel)
+      await B.run(`document.body.classList.remove('web'); renderUpdate({ current: '0.3.0', state: 'ready', next: '0.3.1' })`);
+      await shot(B, 'web-1d-join-desktop-computer.png');
+      await B.run(`$('connect').classList.add('joining'); showConnectError('Connecting…')`);
+      await shot(B, 'web-1e-joining-computer.png');
+      await B.run(`$('connect').classList.remove('joining'); showConnectError(''); document.body.classList.add('web'); renderUpdate({ current: document.querySelector('meta[name="version"]')?.content ?? 'dev' })`);
+    }
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await sleep(300);
+    recent.phone = await B.run(`return { overflow: document.documentElement.scrollWidth, row: Math.round($('recent-list').querySelector('.recent-go').getBoundingClientRect().height) }`);
+    await shot(B, 'web-1c-rooms-phone.png');
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    recent.forgot = await B.run(`$('address').value = 'band2'; $('password').value = 'x'; $('recent-list').querySelector('[aria-label="Forget band2"]').click();
+      return { rooms: savedRooms().map((r) => r.address).join(), password: $('password').value, rows: $('recent-list').children.length }`);
+    check('join screen: Your rooms as rows with the rail\'s icon and an x (forgets it and its password); Room before Room password; fits a phone with 44 px rows',
+      recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
+      && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
+      && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {

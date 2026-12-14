@@ -6,7 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice } = require('./rules');
+const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -101,7 +101,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
   const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
-  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...(recOf(m) && { rec: recOf(m) }), ...(m.voice && m.clip && { clip: true }) }));
+  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) }));
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
@@ -135,7 +135,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const change = upload && limited(jamUploads, me.ip, LIMITS.jamUpload) ? { error: LIMITS.jamUpload.error }
       : !upload && limit(me, jamEdits, LIMITS.jamEdit) ? { error: LIMITS.jamEdit.error }
       : msg.do === 'riff' ? riffChange(jams, msg, me, Object.keys(history), { riffs: riffs() })
-        : jamChange(jams, msg, me, { lock: jamLockOf([...members.values()]), ...(upload && { riffs: riffs() }) });
+        : jamChange(jams, msg, me, { locks: jamLocksOf([...members.values()]), ...(upload && { riffs: riffs() }) });
     if (change.error) return send(ws, upload ? { t: 'jamTicket', req, error: change.error } : { t: 'notice', text: change.error });
     if (change.lock || change.unlock) { me.jamLock = change.lock; return pushRoster(); } // the record lock: rec in the roster
     if (!upload) return jamDone(change, me, msg.do === 'new');
