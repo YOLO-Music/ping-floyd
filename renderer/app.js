@@ -1,6 +1,6 @@
 /* global rtc, jam, openSong */
-let mixWin = null; // desktop: the mixer's own window while it's open (popMixer); same realm, so all code stays here
-const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id);
+let mixWin = null, jamWin = null; // desktop: the mixer's and the song's own windows while open (popOut); same realm, so all code stays here
+const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
 const PORT = 7777;
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
 // for phones: there, desktop-only parts (hosting, zoom, app sound, updates; screen share on phones) are hidden.
@@ -61,7 +61,7 @@ const setZoom = (z) => { window.pingFloyd?.setZoom(z); localStorage.zoom = z; $(
 $('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, z)));
 $('zoom').onchange = (e) => setZoom(Number(e.target.value));
 setZoom(ZOOMS.includes(Number(localStorage.zoom)) ? Number(localStorage.zoom) : 1);
-function zoomKeys(e) { // also on the mixer's own window (popMixer)
+function zoomKeys(e) { // also on the mixer's and the song's own windows (popOut)
   if (!(e.ctrlKey || e.metaKey) || e.altKey || !desktop) return; // a browser zooms by itself
   const i = ZOOMS.indexOf(Number(localStorage.zoom));
   const next = { '=': i + 1, '+': i + 1, '-': i - 1, 0: ZOOMS.indexOf(1) }[e.key];
@@ -856,7 +856,7 @@ function paintMeter(m, key, v, write) {
 // Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
 // meters, Listen and the guitar's interface work without voice (rtc.hold)
 $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
-  if (mixWin) return window.pingFloyd.focusMixer(); // already open in its window: to the front
+  if (mixWin) return window.pingFloyd.focusPop('pf-mixer'); // already open in its window: to the front
   rtc.audio().resume(); // inside the tap: Listen must be heard
   if (!desktop || !popMixer()) $('mixer').showModal();
   await navigator.mediaDevices.ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
@@ -864,34 +864,38 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
   renderMixer();
   nextMeters();
 };
-// Desktop: the mixer in its own window, to drag anywhere (owner). The #mixer node moves into an empty about:blank
-// window of this page's realm (main.js allows only that one), so rtc, the meters and IPC all stay in this page.
-function popMixer() {
-  const w = window.open('', 'pf-mixer', 'popup'); // main.js gives it its last size and place
-  if (!w) return false;
-  mixWin = w;
+// Desktop: a dialog in its own window, to drag anywhere (owner: the mixer, the song). The node moves into an empty
+// about:blank window of this page's realm (main.js allows only pf-mixer and pf-jam), so rtc, the meters and IPC all stay
+// in this page. gone() runs when the window goes (its ×, Alt+F4, quitting): it docks first, so the dialog's close event
+// fires in this page. Returns the window, or null.
+function popOut(node, kind, title, gone) {
+  const w = window.open('', `pf-${kind}`, 'popup'); // main.js gives it its last size and place
+  if (!w) return null;
   const d = w.document;
-  d.title = 'Mixer · Ping Floyd';
+  d.title = `${title} · Ping Floyd`;
   d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: document.querySelector('link[rel="stylesheet"]').href })); // a file, not <style>: the CSP
-  d.body.className = 'mixer-window';
+  d.body.className = `${kind}-window`;
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
-  d.body.append(document.querySelector('svg.icons').cloneNode(true), $('mixer')); // <use href="#i-…"> finds only its own document's icons
-  $('mixer').show();
+  d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
-  w.addEventListener('pagehide', () => { dockMixer(); $('mixer').close(); }); // its ×, Alt+F4, quitting: the close event must fire in this page
-  return true;
+  w.addEventListener('pagehide', gone);
+  return w;
 }
-// the mixer back into this page and its window closed
-function dockMixer() {
-  const m = $('mixer'), w = mixWin;
+// a popped-out node back into this page and its window w closed
+function dock(node, w) {
   if (!w) return;
-  mixWin = null;
-  m.querySelectorAll('dialog[open]').forEach((x) => x.close()); // else #fx-dialog comes back open (not modal) and showModal throws
-  document.body.append(m);
+  w.document.querySelectorAll('dialog[open]').forEach((x) => x !== node && x.close()); // else #fx-dialog comes back open (not modal) and showModal throws; ask()'s too
+  document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog')); // ask() may have moved it there
   w.close();
 }
-addEventListener('pagehide', () => mixWin?.close()); // a reload (reconnect) or quit: main.js closes it too
+function popMixer() {
+  mixWin = popOut($('mixer'), 'mixer', 'Mixer', () => { dockMixer(); $('mixer').close(); });
+  if (mixWin) $('mixer').show();
+  return !!mixWin;
+}
+function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
+addEventListener('pagehide', () => { mixWin?.close(); jamWin?.close(); }); // a reload (reconnect) or quit: main.js closes them too
 $('mixer-close').onclick = () => $('mixer').close();
 $('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;

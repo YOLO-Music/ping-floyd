@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -50,7 +50,7 @@ const lockOf = () => state.members.find((m) => m.rec); // the record lock: who r
 const lockedOut = () => { const l = lockOf(); return !!l && l.id !== state.me; };
 const canEdit = () => desktop && !lockedOut();
 const px = (samples) => (samples / RATE) * jam.pps;
-// the window the song is shown in (focus, frames, sizes): the main one, or the song's own once it can pop out
+// the window the song is shown in (focus, frames, sizes, observers): the main one, or its own (⧉, popOut)
 const jview = () => $('jam-dialog').ownerDocument.defaultView;
 
 // ---------- the list (sidebar; phones: in the drawer), with a dot on songs changed since you last opened them
@@ -88,6 +88,7 @@ $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 
 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
+  if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
   if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
@@ -101,7 +102,7 @@ function openSong(id, song = null) {
       rtc.audio().resume(); // inside the tap
       rtc.hold('jam').then(paintTransport, (e) => jamStatus(`Your interface didn't open: ${e.message}`));
     }
-  }
+  } else if (jamWin) window.pingFloyd.focusPop('pf-jam'); // in its own window: to the front
   jamStatus('');
   if (song) { markSeen(song); renderSong(); } else {
     $('jam-name').value = jam.list.find((s) => s.id === id)?.name ?? '';
@@ -116,9 +117,21 @@ function closeSong() {
   $('jam-dialog').close();
 }
 $('jam-close').onclick = closeSong;
+// Desktop: ⧉ moves the song into its own window (a button each time); closing that window closes the song, as × does
+$('jam-popout').onclick = () => {
+  const d = $('jam-dialog');
+  d.close(); // a modal dialog leaves the top layer when it moves: modal again over there (the close event then finds it open: the song stays)
+  jamWin = popOut(d, 'jam', 'Jam room', () => { dockJam(); d.close(); });
+  d.showModal(); // back here if no window opened
+  watchView();
+  $('jam-play').focus();
+};
+function dockJam() { const j = $('jam-dialog'), w = jamWin; jamWin = null; dock(j, w); if (w) watchView(); } // $ finds the node in jamWin: look it up first
 $('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); if (!jam.sel.size) return closeSong(); jam.sel.clear(); paintSel(); }); // Escape: deselect, then close
 $('jam-dialog').addEventListener('close', () => {
-  if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile
+  if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile (or popped out)
+  dockJam(); // its own window closes with it
+  jam.raf = 0; // a frame asked of a closed window never comes
   if (jam.rec) stopRecording(); // closed by someone else (song deleted): the take ends, and its mute with it
   stopPlayback();
   rtc.release('jam'); // the interface closes unless voice or the mixer still holds the mix
