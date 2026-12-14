@@ -1023,6 +1023,11 @@ body.web .jam-take, #jam-dialog.locked .jam-take { cursor: default; }
 body:not(.web) #jam-dialog:not(.locked) .jam-take-head { cursor: pointer; }
 body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000; }
 .jam-take[aria-pressed="true"] .jam-take-head { background: var(--c); color: var(--ink); }
+.jam-grip { cursor: grab; }
+/* a file dragged over the song (jam.js dropGhost): where it lands, its solid left edge the start; below the tracks a new one */
+.jam-drop-ghost { position: absolute; z-index: 4; top: 5px; bottom: 5px; left: calc(var(--x) * var(--pps) * 1px); width: 120px; border: 2px dashed var(--accent); border-left: 3px solid var(--accent);
+  border-radius: 6px; background: color-mix(in srgb, var(--accent) 16%, transparent); pointer-events: none; }
+.jam-drop-new .jam-head-cell { color: var(--muted); font-size: 13px; }
 .jam-row.muted .jam-label { color: var(--muted); }
 .jam-row.muted .jam-clip { filter: grayscale(.85); opacity: .45; }
 /* a clip's fades: the part they turn down, shaded above the ramp; the handles (desktop) show on hover or selection */

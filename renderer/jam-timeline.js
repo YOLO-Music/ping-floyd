@@ -213,7 +213,7 @@ function clipBox(t, c, color, ro, lane) {
   more.setAttribute('aria-label', `More for the take by ${c.by} at bar ${barOf(c.start)}`);
   more.setAttribute('aria-haspopup', 'menu');
   more.onclick = () => openMenu(more, items());
-  tools.append(more);
+  tools.append(dragGrip(t, c), more);
   w.append(tools);
   box.oncontextmenu = (e) => { e.preventDefault(); openMenu(box, items()); };
   const arrow = (e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.metaKey; // Ctrl/⌘ + arrows zoom

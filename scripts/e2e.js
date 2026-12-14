@@ -413,6 +413,55 @@ async function exportChecks(A) {
   check('jam export: main refuses channels of two lengths', /channels differ/.test(bad), bad);
 }
 
+// Drag and drop (synthetic events: a real drag from Explorer/Finder or out to them is by hand). A WAV dropped on the
+// track's lane at beat 2.3 lands on that track at beat 2 (Snap); one dropped below the tracks makes a new track; a text
+// file and a picture only say so in the status line (nothing goes to chat). Dragging a region out: main's dragFile makes
+// the file under userData/jam-drag (a copy of the cached file for the untouched drop, through its grip; a WAV 24 of the
+// edited import's window), that file let go over the song isn't imported again, and drag refuses an unknown id. Everything added is deleted again.
+async function dropChecks(A, hostDir) {
+  const r = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+    const n = 48000, w = new DataView(new ArrayBuffer(44 + n * 2)); // a 1 s 16-bit mono WAV
+    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => w.setUint8(o + k, ch.charCodeAt(0))));
+    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, n, 4], [28, n * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, k]) => (k === 4 ? w.setUint32(o, v, true) : w.setUint16(o, v, true)));
+    for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.sin(i / 9) * 9000, true);
+    const drop = (target, x, y, ...files) => { const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f));
+      target.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      const ghost = !!document.querySelector('.jam-drop-ghost');
+      const ev = new DragEvent('drop', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }); target.dispatchEvent(ev); return { ghost, cancelled: ev.defaultPrevented }; };
+    const laneNow = () => document.querySelector('#jam-rows .jam-row .jam-lane'); // a row is made again when its track changes: a detached lane's events reach nothing
+    const t0 = jam.song.tracks[0], lane = laneNow(), q = lane.getBoundingClientRect(), b = beat();
+    const r = { chat: document.querySelectorAll('#messages li').length, shared: sharedFiles.size };
+    r.lane = drop(lane, q.left + px(2.3 * b), q.top + 40, new File([w.buffer], 'Dropped.wav'));
+    await until(() => jam.song.tracks[0].clips.length === 2); const c = jam.song.tracks[0].clips[1]; r.onTrack = c && [c.start / b, c.length];
+    const box = $('jam-tracks'), bq = box.getBoundingClientRect(), last = [...document.querySelectorAll('#jam-rows .jam-row')].at(-1).getBoundingClientRect();
+    r.below = drop(box, q.left + px(4 * b), Math.min(bq.bottom - 4, last.bottom + 20), new File([w.buffer], 'Below.wav'));
+    await until(() => jam.song.tracks.length === 2); const t1 = jam.song.tracks[1]; r.newTrack = t1 && [t1.name, t1.clips[0]?.start / b];
+    drop(laneNow(), q.left + 10, q.top + 40, new File(['hello'], 'notes.txt', { type: 'text/plain' })); r.text = $('jam-status').textContent;
+    drop(laneNow(), q.left + 10, q.top + 40, new File([new Uint8Array(8)], 'pic.png', { type: 'image/png' })); r.pic = $('jam-status').textContent; jamStatus('');
+    await wait(300); r.chatAfter = document.querySelectorAll('#messages li').length; r.sharedAfter = sharedFiles.size; r.ghostGone = !document.querySelector('.jam-drop-ghost, .jam-drop-new');
+    // dragging out: the untouched drop's grip (clicked: it makes the file) copies the cached file; let go over the song it
+    // isn't imported again. The edited import (trimmed and split before): a WAV 24 of its window.
+    const imp = jam.song.tracks[0].clips[0];
+    document.querySelector('[data-f="clip-' + c.id + '"]').parentElement.querySelector('.jam-grip').click(); await until(() => /^Ready/.test($('jam-status').textContent));
+    r.plain = [...jam.drags.values()].find((v) => v?.id); jamStatus('');
+    drop(laneNow(), q.left + 10, q.top + 40, new File([new Uint8Array(r.plain?.size ?? 0)], r.plain?.name ?? 'x.wav')); r.own = $('jam-status').textContent; jamStatus('');
+    await wait(500); r.clipsAfterOwn = jam.song.tracks[0].clips.length;
+    const ch = await mixdown({ from: imp.start, to: imp.start + imp.length, only: t0.id }, { tracks: [{ ...t0, gain: 1, pan: 0, stereo: true, mute: false, clips: [imp] }] });
+    r.wav = await window.pingFloyd.jamFile('dragFile', { name: 'E2E song - Backing - bar 1', channels: ch }); r.impLength = imp.length; r.plainClip = [plainClip(c)];
+    r.refused = await window.pingFloyd.jamFile('drag', { id: 'nope' }).then(() => 'accepted', (e) => e.message);
+    send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t0.id, clip: c.id }); send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t1.id });
+    await until(() => jam.song.tracks.length === 1 && jam.song.tracks[0].clips.length === 1); r.cleaned = jam.song.tracks.length === 1; return r`);
+  const dir = path.join(hostDir, 'jam-drag'), at = (id, name) => path.join(dir, String(id), name);
+  const plainFile = at(r.plain?.id, r.plain?.name), wavFile = at(r.wav?.id, 'E2E song - Backing - bar 1.wav');
+  const plainOk = r.plain?.name === 'E2E song - Backing - bar 1.wav' && r.plain.size === 44 + 48000 * 2 && fs.existsSync(plainFile) && fs.statSync(plainFile).size === r.plain.size;
+  const w = fs.existsSync(wavFile) && fs.readFileSync(wavFile), wavOk = !!w && w.readUInt16LE(22) === 2 && w.readUInt16LE(34) === 24 && w.readUInt32LE(40) === r.impLength * 6;
+  check('jam drop: a WAV dropped on a lane lands on that track at the nearest beat (2.3 → 2, Snap) with a ghost while dragging; below the tracks a new track; a text file and a picture only say so (nothing in chat)',
+    r.lane.ghost && r.lane.cancelled && r.onTrack?.join() === '2,48000' && r.below.ghost && r.newTrack?.join() === 'Below,4' && /WAV, AIFF, FLAC, Ogg or MP3 only/.test(r.text) && /Pictures go in chat/.test(r.pic)
+      && r.chatAfter === r.chat && r.sharedAfter === r.shared && r.ghostGone && r.cleaned, JSON.stringify(r));
+  check('jam drag out: main makes the file first (the untouched drop\'s grip: a copy of its cached file, not imported again when let go over the song; the edited import: a WAV 24 of its window), and refuses an unknown id',
+    plainOk && wavOk && r.plainClip[0] === true && /own region/.test(r.own) && r.clipsAfterOwn === 2 && /gone/.test(r.refused), JSON.stringify({ plain: r.plain, wav: r.wav, plainOk, wavOk, plainClip: r.plainClip, own: r.own, clipsAfterOwn: r.clipsAfterOwn, refused: r.refused }));
+}
+
 async function jamChecks(A, B, hostDir) {
   const WAITJ = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const made = await A(`${WAITJ} $('add-jam').click(); await until(() => jam.song);
@@ -482,6 +531,7 @@ async function jamChecks(A, B, hostDir) {
   check('jam: "Move 1 take to Google Drive" shows only with a linked Drive; the app\'s own hosting (no Drive) refuses the move',
     move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
   await exportChecks(A);
+  await dropChecks(A, hostDir);
   if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
@@ -815,13 +865,16 @@ async function jamPopChecks(X, port) {
     const dt = new DataTransfer(); dt.items.add(new File([v.buffer], 'Popped.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
     await until(() => jam.song?.tracks.length && jam.peaks.size); await wait(300);
     r.track = jam.song.tracks[0]?.name; r.seen = [...d.querySelectorAll('#jam-rows .jam-clip')].some((b) => b.seen);
+    const pdt = new w.DataTransfer(); pdt.items.add(new w.File([v.buffer], 'Dropped there.wav')); const pq = $('jam-tracks').getBoundingClientRect(); // a drop in its window: a new track
+    const pev = new w.DragEvent('drop', { dataTransfer: pdt, clientX: pq.left + 400, clientY: pq.bottom - 4, bubbles: true, cancelable: true }); $('jam-tracks').dispatchEvent(pev);
+    await until(() => jam.song.tracks.length === 2); r.dropped = [pev.defaultPrevented, jam.song.tracks[1]?.name].join();
     let frames = 0; const raf = w.requestAnimationFrame; w.requestAnimationFrame = function (f) { frames++; return raf.call(this, f); };
     $('jam-play').click(); await until(() => jamPlaying() && nowPos() > 48000 * 0.3); r.label = $('jam-play').getAttribute('aria-label'); r.pos = nowPos();
     $('jam-play').click(); await until(() => !jamPlaying()); w.requestAnimationFrame = raf; r.frames = frames; r.stopped = !jamPlaying();
     $('jam-delete').click(); r.ask = $('confirm-dialog').ownerDocument === d && $('confirm-dialog').matches(':modal'); $('confirm-dialog').querySelector('[value="cancel"]').click();
     r.kept = !$('confirm-dialog').open && jam.song?.id === id; return r`);
-  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there); Import there; its waveforms seen',
-    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.track === 'Popped' && out.seen, JSON.stringify(out));
+  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there); Import there; its waveforms seen; a WAV dropped there makes a track',
+    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
   check('jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
     out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2, JSON.stringify(out));
   // the mixer out at the same time: both windows, each node in its own; the mixer's Close leaves the song where it is

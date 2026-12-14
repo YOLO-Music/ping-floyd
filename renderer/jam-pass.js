@@ -69,6 +69,13 @@ function levelPoints(c, from) {
   return [...new Set(at)].map((s) => [s, clipLevel(c, s)]);
 }
 
+// A file dropped on the timeline (jam.js): x px right of where the lanes start, at pps px a second, as a 48 kHz sample;
+// with snap on the nearest beat (beat: samples), as a move snaps
+function dropStart(x, pps, beat, snap) {
+  const at = Math.max(0, (x / pps) * 48000);
+  return Math.round(snap ? Math.round(at / beat) * beat : at);
+}
+
 // ---------- editing (jam-timeline.js)
 // A clip's window with one edge dragged to timeline sample `to`: {start, in, length}. The left edge moves start and in
 // together. Bounded by what was recorded: a loop take's playing pass (past it the file holds the next pass, out of time),
@@ -151,4 +158,4 @@ function sourceAt(c, u) {
   return l ? { off: l.in - l.start + c.start, lo: l.in, hi: l.in + l.length } : { off: c.in, lo: c.in, hi: c.in + c.length };
 }
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt };
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt };

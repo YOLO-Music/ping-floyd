@@ -1,4 +1,4 @@
-/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile */
+/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile, barOf, cacheOf, jamWin, state, rtc */
 // ---------- the jam room's Export (desktop): the song mixed offline exactly as Web Audio plays it (playable(), the
 // same track chain, gains, fades, mute and your solo), then main encodes and saves it (jamFile export: WAV 24/16, MP3
 // 320/192; the page never names a path). Stems: a file per track with audio in the range, each at its own gain and pan
@@ -78,3 +78,52 @@ $('jam-export-go').onclick = async () => {
     $('jam-export-go').disabled = false;
   }
 };
+
+// ---------- a region dragged out to the desktop, a folder or a DAW (desktop): the grip in its tools. The OS drag must
+// start during dragstart (main's startDrag while the button is still down), so the file is made before: while the pointer
+// rests on the grip (a rendered region up to HOVER_MAX; a longer one when the grip is clicked). A region that plays its
+// whole file as is (an untouched import) is a copy of the cached file (its own format); any other (trimmed, split, a loop
+// take's pass, a comp, gain, fades) is rendered by mixdown alone (its window, gain, fades and comp; unity, centre) and
+// main writes it as a WAV 24 in a worker thread. Not during a call with pf-host's or an app's sound: Windows' drag loop
+// may hold main's thread, which forwards that sound (not measured: automation can't hold a real drag).
+jam.drags = new Map(); // a region's state -> the promise of its file, then main's { id, name, size }
+jam.out = new Set(); // `${name}|${size}` of every file made to drag: one dropped back on the song isn't imported again
+const HOVER_MAX = RATE * 120;
+const plainClip = (c) => !c.in && c.end === undefined && !c.lanes && !c.comp && (c.gain ?? 1) === 1 && !c.fadeIn && !c.fadeOut;
+const callSound = () => state.inVoice && rtc.inputs.some((i) => i.app || i.type === 'guitar'); // main forwards it to the call
+function dragGrip(t, c) {
+  const nameOf = () => `${jam.song.name || 'Song'} - ${t.name} - bar ${barOf(c.start)}`, keyOf = () => JSON.stringify([jam.song.id, nameOf(), c]); // a renamed song isn't a new row
+  const g = el('button', { type: 'button', className: 'jam-tool jam-grip', draggable: true, textContent: '⇱', title: 'Drag to your desktop or DAW: a file of this region' });
+  g.setAttribute('aria-label', `Drag the take by ${c.by} at bar ${barOf(c.start)} out as a file`);
+  const ready = () => {
+    const key = keyOf(), name = nameOf();
+    if (!jam.drags.has(key)) {
+      jam.drags.set(key, (async () => {
+        if (plainClip(c)) { await cacheOf(c); return jamFile('dragFile', { name, blob: c.blob, ext: c.ext }); }
+        const channels = await mixdown({ from: c.start, to: c.start + c.length, only: t.id }, { tracks: [{ ...t, gain: 1, pan: 0, stereo: true, mute: false, clips: [c] }] });
+        return jamFile('dragFile', { name, channels });
+      })().then((r) => { jam.drags.set(key, r); jam.out.add(`${r.name}|${r.size}`); return r; },
+        (e) => { jam.drags.delete(key); jamStatus(`Couldn't make the file to drag: ${e.message}`); }));
+    }
+    return jam.drags.get(key);
+  };
+  let timer = 0;
+  g.onpointerenter = () => { if (plainClip(c) || c.length <= HOVER_MAX) timer = setTimeout(ready, 150); }; // a copy is cheap; not every pointer passing by
+  g.onpointerleave = () => clearTimeout(timer);
+  g.ondragstart = (e) => {
+    e.preventDefault(); // main's OS drag instead, with a file
+    if (callSound()) return jamStatus('Drag regions out after the call (it would pause your sound for friends).');
+    const key = keyOf(), r = jam.drags.get(key);
+    if (!r?.id) { ready(); return jamStatus('Making the file… drag it when ready.'); }
+    jamFile('drag', { id: r.id, pop: !!jamWin }).catch((err) => {
+      if (/gone/.test(err.message)) jam.drags.delete(key);
+      jamStatus(`Couldn't drag it out: ${err.message}`);
+    });
+  };
+  g.onclick = async () => {
+    if (jam.drags.get(keyOf())?.id) return jamStatus('Drag this onto your desktop, a folder or your DAW for a file of this region.');
+    jamStatus('Making the file… drag it when ready.');
+    if ((await ready())?.id) jamStatus('Ready: drag it onto your desktop, a folder or your DAW.');
+  };
+  return g;
+}
