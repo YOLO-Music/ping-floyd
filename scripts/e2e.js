@@ -864,10 +864,10 @@ async function jamChecks(A, B, hostDir) {
     seek(bar()); const r = { bar: bar(), loaded: jam.eng?.loaded === id, lcd: $('jam-bar').textContent };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.at = jam.rec?.at;
     $('jam-rec').click(); await until(() => !jam.rec && !jam.uploading.size, 20000);
-    send({ t: 'jam', do: 'delsong', song: id }); await until(() => !jam.list.some((s) => s.id === id));
-    openSong(back); await until(() => jam.song?.id === back && !$('jam-rec').disabled); r.back = jam.song?.id === back; return r`);
+    openSong(back); await until(() => jam.song?.id === back && !$('jam-rec').disabled); r.back = jam.song?.id === back; // back before the delete: deleting the open song closes it, and reopening it adds a jam hold the out-of-voice checks below don't expect
+    send({ t: 'jam', do: 'delsong', song: id }); r.gone = await until(() => !jam.list.some((s) => s.id === id)); r.open = $('jam-dialog').open; return r`);
   check('jam: a never-played song sought to bar 2 records from bar 2 (not from pf-host\'s last song\'s playhead)',
-    !fresh.loaded && fresh.lcd === '2.1' && fresh.at === fresh.bar && fresh.back, JSON.stringify(fresh));
+    !fresh.loaded && fresh.lcd === '2.1' && fresh.at === fresh.bar && fresh.back && fresh.gone && fresh.open, JSON.stringify(fresh));
   // main's trust boundary: the page names files only by blob or take id and a known extension, uploads only to Google's
   // upload API, and pf-host loads only files that are in the cache
   const trust = await A(`const no = async (f) => { try { await f(); return 'accepted'; } catch (e) { return e.message; } }, up = '..' + String.fromCharCode(92) + '..' + String.fromCharCode(92) + 'x';
