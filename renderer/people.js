@@ -268,7 +268,7 @@ $('person-volume').oninput = () => { fillSlider($('person-volume')); if (personN
 $('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); renderVoice(); };
 $('person-guitar-volume').oninput = () => { if (personName()) setPerson(personName(), { guitarVolume: $('person-guitar-volume').value / 100, guitarMuted: false }); showPerson(); };
 $('person-guitar-mute').onclick = () => { if (personName()) setPerson(personName(), { guitarMuted: !person(personName()).guitarMuted }); showPerson(); };
-// the admin menu closes after a pick (Kick and Ban then ask) and with the card
+// the admin menu closes after a pick (Ban then asks) and with the card
 $('person-menu').addEventListener('click', (e) => { if (e.target.closest('button')) $('person-menu').hidePopover?.(); });
 $('person-dialog').addEventListener('close', () => $('person-menu').hidePopover?.());
 $('person-full').onclick = () => {

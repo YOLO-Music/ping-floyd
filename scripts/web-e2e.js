@@ -791,9 +791,8 @@ const shot = async (t, name) => {
     // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
     const menu = await A.run(`const r = { shown: !$('person-admin').hidden }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
       r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); return r`);
-    await shot(A, 'web-3c-person-admin-menu-phone.png');
-    await A.run(`$('person-dialog').close()`);
-    await sleep(100); // the close event comes in a task of its own
+    await shot(A, 'web-12f-person-admin-menu-phone.png');
+    await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
     menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
     check('the person card: an admin\'s ⋯ menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their volume, only for you',

@@ -248,7 +248,7 @@
   <dialog id="room-dialog" class="card dlg room-dialog" aria-labelledby="room-title">
     <form id="room-form" method="dialog">
       <header class="dialog-head"><h2 id="room-title">Join another room</h2><button type="button" class="dialog-x" aria-label="Close join another room" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
-      <label>Room <input id="room-address" autocomplete="off" autocapitalize="none" placeholder="a room name"></label>
+      <label>Room <input id="room-address" autofocus autocomplete="off" autocapitalize="none" placeholder="a room name"></label>
       <label>Room password <input id="room-password" type="password"></label>
       <p id="room-error" class="error" role="alert"></p>
       <div class="dialog-buttons">
@@ -332,7 +332,7 @@
       <div id="sources" class="sources desktop-only" role="listbox" aria-label="Screens and windows"></div>
       <div class="share-options">
         <label>Resolution
-          <select id="res">
+          <select id="res" autofocus>
             <option value="720">720p</option>
             <option value="1080" selected>1080p</option>
             <option value="1440">1440p</option>
@@ -369,7 +369,7 @@
       <header class="dialog-head"><h2 id="camera-title">Turn on your camera</h2><button type="button" class="dialog-x" aria-label="Close camera" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
       <video id="camera-preview" class="camera-preview" autoplay playsinline muted></video>
       <div class="share-options">
-        <label>Camera <select id="camera-device"></select></label>
+        <label>Camera <select id="camera-device" autofocus></select></label>
         <label>Quality
           <select id="camera-res">
             <option value="480">480p</option>

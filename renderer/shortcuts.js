@@ -54,7 +54,6 @@ function openKeys() {
   if (desktop) startMidi();
 }
 $('keys-open').onclick = openKeys;
-$('keys-close').onclick = () => $('keys-dialog').close();
 $('keys-dialog').onclose = () => { recording = null; learning = null; };
 
 // ---------- push-to-talk: unmuted while the key (or the pedal) is held, if you were muted
