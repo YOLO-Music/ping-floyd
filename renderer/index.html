@@ -588,7 +588,7 @@
       <div class="jam-tp jam-tp-left">
         <button id="jam-start" type="button" class="jam-key" title="Back to the start" aria-label="Back to the start"><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
         <button id="jam-play" type="button" class="jam-key jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
-        <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-arms" class="jam-arms" role="group" aria-label="Guitar strips to record"></span><span id="jam-rec-why" class="jam-rec-why"></span></span>
+        <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-arms" class="jam-arms" role="group" aria-label="Inputs to record"></span><span id="jam-rec-why" class="jam-rec-why"></span></span>
       </div>
       <div class="jam-lcd" aria-live="off">
         <span class="jam-lcd-cell jam-lcd-big"><span id="jam-bar" class="jam-barbeat">1.1</span><small>Bar · beat</small></span>
@@ -614,7 +614,7 @@
           <div class="jam-pop-row"><span>Loop bars</span><input id="jam-loop-from" type="number" min="1" max="999" step="1" value="1" aria-label="Loop from bar"><span>to</span><input id="jam-loop-to" type="number" min="1" max="999" step="1" value="4" aria-label="Loop through bar (included)"></div>
           <div class="jam-pop-row desktop-only"><span>Punch bars</span><input id="jam-punch-from" type="number" min="1" max="999" step="any" value="2" aria-label="Punch in at bar"><span>out at</span><input id="jam-punch-to" type="number" min="1" max="1000" step="any" value="3" aria-label="Punch out at bar"></div>
           <label class="jam-pop-row desktop-only" title="Bars of clicks before a take"><span>Count-in</span><select id="jam-countin" aria-label="Count-in"><option value="0">Off</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
-          <label class="jam-pop-row desktop-only" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface doesn't report. Saved for this interface."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
+          <label class="jam-pop-row desktop-only" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface (or, without Low latency, the browser) doesn't report. Saved for the first armed input's device."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
           <p class="hint desktop-only">+ moves your takes earlier. Saved for this interface.</p>
           <p id="jam-how" class="jam-how desktop-only"></p>
         </div>

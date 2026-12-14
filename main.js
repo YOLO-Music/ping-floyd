@@ -178,6 +178,7 @@ function createWindow() {
     loads++;
     [...captures.keys()].forEach(stopCapture);
     native.pcm.forEach((p) => p.close()); // the old page's worklets are gone
+    recsGone(); // and its takes being recorded: pending now
     if (native.open) nativeRun('editor', { show: false }).then(() => nativeRun('close')).catch(() => {}); // the page reopens it if it rejoins voice
   });
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
@@ -882,6 +883,7 @@ async function jamFiles(cmd, a, e) {
     await fs.promises.writeFile(`${f}.tmp`, a.bytes);
     return fs.promises.rename(`${f}.tmp`, f);
   }
+  if (cmd === 'rec') return recTake(a);
   if (cmd === 'take') return fs.promises.readFile(takeFile(a.take, a.ext)); // its bytes, to upload
   if (cmd === 'keep') { // uploaded: it is that blob now
     const f = cached({ blob: a.blob, ext: a.ext === 'wav' ? 'wav' : 'flac' });
@@ -890,6 +892,8 @@ async function jamFiles(cmd, a, e) {
     return void native.takes.delete(a.take);
   }
   if (cmd === 'drop') {
+    await recs.get(a.take)?.fh.close().catch(() => {});
+    recs.delete(a.take);
     await Promise.all(['flac', 'wav'].map((ext) => fs.promises.rm(takeFile(a.take, ext), { force: true })));
     return void native.takes.delete(a.take);
   }
@@ -1013,6 +1017,45 @@ async function pruneDragged() {
     const p = path.join(draggedDir(), d);
     if ((await fs.promises.stat(p).catch(() => null))?.mtimeMs < old) await fs.promises.rm(p, { recursive: true, force: true }).catch(() => {});
   }
+}
+// A take the page records (a browser strip, renderer/jam-rec.js: no pf-host): userData/takes/<take>.wav, 24-bit PCM.
+// {open: true, channels: 1 | 2} makes the file (a fresh uuid) -> {take}; {take, bytes} appends (whole frames; the page
+// made them in its audio thread: nothing is encoded here) and rewrites the header, so a crash keeps all of it (pending
+// offers it, as pf-host's); {take, end: true, rate} closes it at its rate (48000 ± 0.1%: pf-host's clock against the
+// page's, renderer/jam-pass.js fileRate) and passes -> the pending take {take, ext, size, passes}. A reload of the page
+// leaves it pending (crashed: placed where it started).
+const recs = new Map(); // take -> { fh, ch, size }
+async function recTake(a) {
+  if (a.open) {
+    const take = crypto.randomUUID(), ch = a.channels === 1 ? 1 : 2, f = takeFile(take, 'wav');
+    await fs.promises.mkdir(path.dirname(f), { recursive: true });
+    const fh = await fs.promises.open(f, 'wx'); // never over a file
+    recs.set(take, { fh, ch, size: 0 });
+    native.takes.set(take, null); // recording: not offered as pending
+    await fh.write(exportFile.wavHeader(0, ch, 24, JAM.RATE), 0, 44, 0);
+    return { take };
+  }
+  const r = recs.get(String(a.take));
+  if (!r) throw new Error('That take is over.');
+  if (a.end) {
+    recs.delete(String(a.take));
+    await r.fh.write(exportFile.wavHeader(r.size, r.ch, 24, jamInt(a.rate, 47952, 48048, JAM.RATE)), 0, 44, 0);
+    await r.fh.close();
+    // its passes (the page placed it: renderer/jam-pass.js passesOf), kept for a retry; none: placed where it started
+    const passes = Array.isArray(a.passes) && a.passes.length <= 1000 ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10, 0), start: jamInt(p?.start, 0, 1e10, 0), length: jamInt(p?.length, 0, 1e10, 0) })) : null;
+    const one = { take: String(a.take), ext: 'wav', size: 44 + r.size, ...(passes ? { passes } : { crashed: true }) };
+    native.takes.set(one.take, one); // pending until uploaded (keep) or dropped
+    return one;
+  }
+  if (!(a.bytes instanceof Uint8Array) || a.bytes.length % (3 * r.ch) || 44 + r.size + a.bytes.length > JAM.DRIVE_MAX) throw new Error('That take is too long.');
+  const at = 44 + r.size;
+  r.size += a.bytes.length; // reserved now: appends may overlap
+  await r.fh.write(a.bytes, 0, a.bytes.length, at);
+  await r.fh.write(exportFile.wavHeader(r.size, r.ch, 24, JAM.RATE), 0, 44, 0);
+}
+function recsGone() { // the page went (a reload): its takes stay on disk, offered as pending (strand) to the next page
+  for (const [take, r] of recs) { r.fh.close().catch(() => {}); native.takes.delete(take); }
+  recs.clear();
 }
 // A take pf-host finished: the page gets its take id, not its file
 // (<take>.flac, or <take>.flac.wav when pf-host couldn't convert it: renamed <take>.wav so the extension says what it is)

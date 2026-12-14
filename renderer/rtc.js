@@ -153,7 +153,7 @@ const rtc = {
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
         if (part.stream) src = this.pick(part.source = src, input);
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
-        if (hasApp && part.stream) src = src.connect(new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }));
+        if (hasApp && part.stream) src = src.connect(part.delay = new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) })); // a jam take counts it (jam.js selfOf)
         // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising
         // privately. Silent until applyStrips: on a bus already on air, a replaced strip's new part comes in as the old one goes
         const send = new GainNode(this.actx, { gain: 0 });

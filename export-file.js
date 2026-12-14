@@ -24,9 +24,7 @@ function clamp(channels) {
 // A PCM WAV (the 44-byte header) of clamped channels, 16-bit with TPDF dither (±1 LSB triangular) or 24-bit, interleaved
 function wavBytes(channels, bits, rand = Math.random) {
   const ch = channels.length, n = channels[0].length, bytes = bits / 8, size = n * ch * bytes, b = Buffer.alloc(44 + size);
-  b.write('RIFF', 0); b.writeUInt32LE(36 + size, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
-  b.writeUInt16LE(1, 20); b.writeUInt16LE(ch, 22); b.writeUInt32LE(RATE, 24); b.writeUInt32LE(RATE * ch * bytes, 28);
-  b.writeUInt16LE(ch * bytes, 32); b.writeUInt16LE(bits, 34); b.write('data', 36); b.writeUInt32LE(size, 40);
+  wavHeader(size, ch, bits, RATE).copy(b);
   const top = 2 ** (bits - 1) - 1;
   for (let i = 0, o = 44; i < n; i++) {
     for (let k = 0; k < ch; k++, o += bytes) {
@@ -37,13 +35,21 @@ function wavBytes(channels, bits, rand = Math.random) {
   }
   return b;
 }
+// A PCM WAV's 44-byte header for `size` bytes of data (also a browser strip's take, main.js jamFile rec: rewritten as it grows)
+function wavHeader(size, ch, bits, rate) {
+  const b = Buffer.alloc(44), bytes = bits / 8;
+  b.write('RIFF', 0); b.writeUInt32LE(36 + size, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20); b.writeUInt16LE(ch, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * ch * bytes, 28);
+  b.writeUInt16LE(ch * bytes, 32); b.writeUInt16LE(bits, 34); b.write('data', 36); b.writeUInt32LE(size, 40);
+  return b;
+}
 
 // The file's bytes, made in a worker thread: main's thread forwards pf-host's call PCM, and a 5-minute WAV 16 written
 // there stalled it ~0.9 s. clamp, then wavBytes or renderer/mp3.js; it runs as eval code (a worker can't read the
 // packaged app's asar), the buffers moved both ways, not copied. onProgress(0..1): the MP3's encoding.
 function encode(format, channels, onProgress) {
   const src = fs.readFileSync(path.join(__dirname, 'renderer', 'mp3.js'), 'utf8');
-  const code = `${src}\n;const RATE = ${RATE};\n${clamp}\n${wavBytes}\n{ const { parentPort: port, workerData: d } = require('worker_threads');
+  const code = `${src}\n;const RATE = ${RATE};\n${clamp}\n${wavHeader}\n${wavBytes}\n{ const { parentPort: port, workerData: d } = require('worker_threads');
     clamp(d.channels);
     const out = d.format.startsWith('wav') ? wavBytes(d.channels, d.format === 'wav16' ? 16 : 24) : encodeMp3(d.channels, RATE, Number(d.format.slice(4)), (p) => port.postMessage({ p }));
     port.postMessage({ out }, [out.buffer]); }`;
@@ -79,4 +85,4 @@ async function writeNew(dir, base, ext, bytes) {
 // plain name (another region, or the same one changed, never collides). ext: one main checked (JAM.EXTS, or wav).
 const dragTarget = (root, name, ext) => path.join(root, crypto.randomUUID(), `${safeName(name)}.${ext}`);
 
-module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, encode, safeName, writeNew, dragTarget };
+module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, wavHeader, encode, safeName, writeNew, dragTarget };
