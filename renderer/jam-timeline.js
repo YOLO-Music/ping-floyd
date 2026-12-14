@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState */
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -19,7 +19,7 @@ function renderSong() {
   for (const [id, v] of [['jam-name', s.name], ['jam-bpm', s.bpm], ['jam-beats', s.beats]]) if (focused !== $(id)) $(id).value = v;
   $('jam-name').readOnly = ro;
   $('jam-bpm').readOnly = $('jam-beats').readOnly = ro || songBusy() || !!jam.rec; // the grid under a take
-  $('jam-add-track').disabled = $('jam-import').disabled = ro;
+  $('jam-add-track').disabled = $('jam-import').disabled = $('jam-new-track').disabled = ro;
   $('jam-delete').hidden = !mine(s);
   $('jam-delete').disabled = ro || songBusy();
   paintLock();
@@ -95,15 +95,15 @@ function paintLock() {
   $('jam-dialog').classList.toggle('locked', recorders().some((m) => m.rec === jam.openId)); // the red playhead
   if (!songBusy() && / is recording/.test($('jam-status').textContent)) jamStatus(''); // a refusal from while it was locked
 }
-// An empty song: what to do first, in plain words
+// An empty song: the lane area is a drop zone (jam.js takes a drop anywhere on the song), with what to do first
 function emptyCard() {
-  if (!desktop) return el('div', { className: 'jam-empty-card' }, el('p', { textContent: 'Nothing recorded yet. Record in the desktop app.' }));
+  if (!desktop) return el('div', { className: 'jam-empty-card' }, iconOf('file-audio'), el('p', { textContent: 'Nothing recorded yet. Record in the desktop app.' }));
   const b = (text, cls, act) => el('button', { type: 'button', className: cls, textContent: text, onclick: act });
-  return el('div', { className: 'jam-empty-card' },
-    el('h3', { textContent: 'An empty song' }),
-    el('p', { textContent: 'Record a part with your Low latency input, or import a file to play along with.' }),
+  return el('div', { className: 'jam-empty-card' }, iconOf('file-audio'),
+    el('h3', { textContent: 'Drop audio files here' }),
+    el('p', { textContent: 'Or record a part from any input, or import a file to play along with.' }),
     el('div', { className: 'jam-empty-acts' },
-      b('Record a part', 'jam-rec', () => ($('jam-rec').disabled ? jamStatus($('jam-rec-why').textContent || "Recording can't start right now.") : $('jam-rec').click())),
+      b('Record a part', 'jam-pill rec', () => ($('jam-rec').disabled ? jamStatus($('jam-rec-why').textContent || "Recording can't start right now.") : $('jam-rec').click())),
       b('Import a file', 'jam-pill', () => $('jam-import').click()),
       b('+ Track', 'jam-pill', () => $('jam-add-track').click())));
 }
@@ -125,16 +125,19 @@ function trackRow(t, i, ro, rec) {
   label.setAttribute('aria-label', `Name of track ${i + 1}`);
   label.onchange = () => editTrack(t, { name: label.value });
   const range = (cls, min, max, value, aria, text, live, done) => {
-    const r = el('input', { type: 'range', className: cls, min, max, step: 1, value, disabled: ro });
+    const r = el('input', { type: 'range', className: `${cls} slider`, min, max, step: 1, value, disabled: ro });
+    const show = () => { // the volume's fill (the shared .slider's --fill) and its dB in the title
+      r.setAttribute('aria-valuetext', text(Number(r.value)));
+      if (cls === 'jam-vol') { r.style.setProperty('--fill', `${r.value / 2}%`); r.title = `Volume (for everyone): ${dbText(toDb(r.value / 100))}`; }
+    };
     r.setAttribute('aria-label', aria);
-    r.setAttribute('aria-valuetext', text(Number(value)));
-    r.oninput = () => { r.setAttribute('aria-valuetext', text(Number(r.value))); live(Number(r.value)); };
+    show();
+    r.oninput = () => { show(); live(Number(r.value)); };
     r.onchange = () => done(Number(r.value));
     return r;
   };
   const vol = range('jam-vol', 0, 200, Math.round(t.gain * 100), `Volume of ${name}`, (v) => pct(v / 100), (v) => { t.gain = v / 100; applyMix(); }, (v) => editTrack(t, { gain: v / 100 }));
   const pan = range('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }));
-  vol.title = 'Volume (for everyone)';
   pan.title = 'Pan (for everyone)';
   const ctl = el('div', { className: 'jam-ctl' },
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
@@ -143,7 +146,7 @@ function trackRow(t, i, ro, rec) {
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
-    const del = el('button', { type: 'button', className: 'jam-del', textContent: '×', title: 'Delete this track', disabled: held });
+    const del = el('button', { type: 'button', className: 'jam-del', title: 'Delete this track', disabled: held }, iconOf('x'));
     del.setAttribute('aria-label', `Delete ${name}`);
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
@@ -722,6 +725,9 @@ function zoomTo(pps, ax) {
   paintLoop();
   paintHead();
 }
+// The empty row under the tracks (to the window's bottom): + New track, and a click there deselects and seeks like an empty lane
+$('jam-new-track').onclick = () => $('jam-add-track').click();
+$('jam-fill').querySelector('.jam-lane').onpointerdown = (e) => { jam.sel.clear(); paintSel(); seekAt(e, e.currentTarget); };
 $('jam-zoom-in').onclick = () => zoomTo(jam.pps * 1.5);
 $('jam-zoom-out').onclick = () => zoomTo(jam.pps / 1.5);
 // Ctrl/⌘ + wheel (a trackpad pinch comes as Ctrl + wheel) zooms around the pointer; Shift + wheel scrolls sideways

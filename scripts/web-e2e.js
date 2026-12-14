@@ -680,7 +680,26 @@ const shot = async (t, name) => {
       await shot(B, 'web-10e-jam-gain-computer.png');
       await B.run(`document.querySelector('.jam-edit').hidePopover()`);
     }
-    await B.run(`$('jam-settings-pop').hidePopover(); document.body.classList.add('web')`);
+    // the control bar on one row and the timeline filling the window (the desktop's parts shown), at the song window's sizes:
+    // a big screen, its default 1200×760, its 720×420 minimum, and tall
+    await B.run(`$('jam-settings-pop').hidePopover()`);
+    const fits = {};
+    for (const [w, h, name] of [[1440, 900, 'web-10g-jam-bar-1440.png'], [1200, 760, 'web-10g-jam-bar-1200.png'], [720, 420, 'web-10g-jam-bar-720.png'], [1200, 1300, 'web-10h-jam-tall.png']]) {
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+      await sleep(300);
+      fits[`${w}x${h}`] = await B.run(`const bar = document.querySelector('.jam-transport').getBoundingClientRect(), box = $('jam-tracks').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
+        const parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
+        const rows = [...document.querySelectorAll('#jam-tracks > *')].filter((e) => e.checkVisibility()), last = rows.at(-1).getBoundingClientRect();
+        // one row: every control inside the bar and on screen, all of them side by side (each overlaps every other's height)
+        return { oneRow: parts.every((p) => p.top >= bar.top && p.bottom <= bar.bottom && p.left >= 0 && p.right <= innerWidth) && Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)),
+          filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height) }`);
+      await shot(B, name);
+    }
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await sleep(300);
+    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall',
+      Object.values(fits).every((f) => f.oneRow && f.filled), JSON.stringify(fits));
+    await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
       const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')], far = boxes.find((b) => b.wave.c.id === 9);
