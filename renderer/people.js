@@ -28,12 +28,17 @@ function renderMembers() {
 
 const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
 const colorOf = (name) => COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % COLORS.length];
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const lumOf = (hex) => rgbOf(hex).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+const inkOn = (hex) => (1.05 / (lumOf(hex) + 0.05) >= (lumOf(hex) + 0.05) / 0.0563 ? '#fff' : '#111214'); // text on a color: whichever contrasts more
+// a letter icon (avatars, rooms) in the name's color: ≥ 4.5:1 on every COLORS entry (white alone fell to 1.9:1)
+const tint = (av, name) => { av.style.setProperty('--color', colorOf(name)); av.style.color = inkOn(colorOf(name)); };
 // A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs several times a second.
 function paintAvatar(av, name, pic = null) {
   const key = `${name}\n${pic}`;
   if (av.painted === key) return av;
   av.painted = key;
-  av.style.setProperty('--color', colorOf(name));
+  tint(av, name);
   av.replaceChildren(pic ? el('img', { src: pic, alt: '' }) : ([...name.trim()][0] ?? '?').toUpperCase());
   return av;
 }

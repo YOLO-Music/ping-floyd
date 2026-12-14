@@ -47,6 +47,8 @@ function paintJump() {
   if ($('jump-text').textContent !== text) $('jump-text').textContent = text;
 }
 $('messages').addEventListener('scroll', () => { if (atBottom() !== stuck) { stuck = !stuck; paintJump(); } }, { passive: true });
+// the box got smaller (the riff or reply bar, the phone keyboard, the window): no scroll event comes, so stay at the bottom
+new ResizeObserver(() => { if (stuck) $('messages').scrollTop = $('messages').scrollHeight; }).observe($('messages'));
 $('jump-btn').onclick = () => {
   const box = $('messages');
   box.scrollTo({ top: box.scrollHeight, behavior: reducedMotion.matches ? 'auto' : 'smooth' });

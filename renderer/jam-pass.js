@@ -207,5 +207,12 @@ function sourceAt(c, u) {
 // Every file a clip plays, one per blob ({blob, ext, by, start, drive}: downloads, the cache, waveforms, moves): its
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
+// Where each strip records (jam.armed: strip key -> track id): `key` onto `track` (null: back to a new track). A track
+// takes one strip: the one there before goes back to a new track.
+function routeStrip(routes, key, track) {
+  const out = new Map([...routes].filter(([k, t]) => k !== key && t !== track));
+  if (track != null) out.set(key, track);
+  return out;
+}
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined') module.exports = { routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

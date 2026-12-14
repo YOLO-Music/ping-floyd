@@ -1,13 +1,10 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb */
+/* global state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
 // Track colors: a track's own `color` (0–11) when it has one, else its maker's name color
 const JAM_COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
 const trackColor = (t) => JAM_COLORS[t.color] ?? colorOf(t.by);
-const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const lumOf = (hex) => rgbOf(hex).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
-const inkOn = (hex) => (1.05 / (lumOf(hex) + 0.05) >= (lumOf(hex) + 0.05) / 0.0563 ? '#fff' : '#111214'); // text on a color: whichever contrasts more
 const darker = (hex, t) => `rgb(${rgbOf(hex).map((v) => Math.round(v * (1 - t))).join()})`; // the waveform: the region's hue, darker
 const headW = () => ((jview() === window ? phoneLayout : jview().matchMedia(phoneLayout.media)).matches ? 0 : HEAD_W); // phones: each head sits above its lane (by the song's window)
 
@@ -26,7 +23,7 @@ function renderSong() {
   layout();
   paintLoop();
   const rows = s.tracks.map((t, i) => {
-    const rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
+    const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro, rec);
@@ -142,7 +139,19 @@ function trackRow(t, i, ro, rec) {
   const ctl = el('div', { className: 'jam-ctl' },
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
     toggle('s', 'S', 'Solo (only for you)', `Solo ${name}`, jam.solo.has(t.id), () => { jam.solo.has(t.id) ? jam.solo.delete(t.id) : jam.solo.add(t.id); applyMix(); renderSong(); }));
-  if (desktop) ctl.append(toggle('r', 'R', 'Record your next take onto this track (else a new track)', `Record onto ${name}`, jam.armed === t.id, () => { jam.armed = jam.armed === t.id ? null : t.id; renderSong(); paintHow(); paintTransport(); }, held && jam.armed !== t.id));
+  const here = desktop && routedHere(t); // the input that records onto this track
+  if (desktop) { // one armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
+    const many = armedStrips().length > 1;
+    const route = (i, id) => { jam.armed = routeStrip(jam.armed, armKey(i), id); if (id) armStrip(i); renderSong(); paintTransport(); };
+    const r = toggle('r', 'R', `Record ${here ? stripName(here) : 'your next take'} onto this track (else a new track)${many ? ': pick the input' : ''}`, `Record onto ${name}`, !!here, () => {
+      const armed = armedStrips(), on = routedHere(t); // as they are now
+      if (armed.length < 2) return armed[0] && route(armed[0], on ? null : t.id);
+      openMenu(r, [...recStrips().filter((i) => i !== on).map((i) => [`Record ${stripName(i)} here`, () => route(i, t.id)]),
+        ...(on ? [[`${stripName(on)} onto a new track`, () => route(on, null)], [`Disarm ${stripName(on)}`, () => { armStrip(on, false); renderSong(); paintTransport(); }]] : [])]);
+    }, held && !here || !armedStrips().length || !!jam.rec); // mid-take the routes stay as they were
+    if (many) r.setAttribute('aria-haspopup', 'menu');
+    ctl.append(r);
+  }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
@@ -153,7 +162,13 @@ function trackRow(t, i, ro, rec) {
   }
   const more = el('div', { className: 'jam-more' }, pan,
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro));
-  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.by }), more));
+  const sub = el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.by }), more);
+  if (here) { // under R, in its strip's color (hidden with who made it while pan shows)
+    const chip = el('span', { className: 'jam-route', textContent: `← ${stripName(here)}`, title: `${stripName(here)} records onto this track` });
+    if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
+    sub.append(chip);
+  }
+  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, sub);
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
   for (const c of t.clips) lane.append(clipBox(t, c, color, held, lane));
