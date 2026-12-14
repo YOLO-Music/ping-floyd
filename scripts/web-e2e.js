@@ -718,11 +718,25 @@ const shot = async (t, name) => {
     bus.base = await across('await wait(1);');
     bus.third = await across(`return step(() => rtc.inputs.push({ id: '', gain: 1, muted: true }))`);
     bus.removed = await across(`return step(() => rtc.inputs.splice(1, 1))`);
+    // an app joining a lone mic (here none: the browser has no Add app, so a silent strip in error) takes the mic into the
+    // mix with a send, on its kept device; removed, direct again; a Low latency strip in error (no pf-host) beside it builds
+    bus.app = await A.run(`rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
+      const p = rtc.part(rtc.inputs[0]); return { opens, send: !!p.send, live: p.stream?.getAudioTracks()[0]?.readyState, app: !!rtc.part(rtc.inputs[1])?.error }`);
+    bus.appOn = await across('await wait(1);');
+    bus.noApp = await A.run(`rtc.inputs.pop(); await rtc.restartMic(); renderMixer(); return { direct: rtc.micDirect, live: rtc.mic.getAudioTracks()[0].readyState }`);
+    bus.appOff = await across('await wait(1);');
+    bus.broken = await A.run(`${BUS} rtc.inputs.push({ type: 'guitar', key: 'broken', native: {}, gain: 1 });
+      const built = await Promise.race([rtc.restartMic().then(() => true, (e) => e.message), wait(8000).then(() => 'timeout')]); renderMixer();
+      const g = rtc.part(rtc.inputs[1]); return { built, error: !!g?.error, level: g?.level().rms, send: !!rtc.part(rtc.inputs[0])?.send }`);
+    bus.brokenOn = await across('await wait(1);');
     await A.run(`busTone.stop(); rtc.inputs.splice(1); rtc.openInput = realOpen; rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); await rtc.restartMic(); renderMixer()`);
     console.log(`      add a second input (lone direct mic → mix): ${bus.second.ms} ms, ${bus.second.opens} open(s); a third: ${bus.third.ms} ms, ${bus.third.opens}; remove one: ${bus.removed.ms} ms, ${bus.removed.opens}`);
     check('a strip added or removed in place: only the new device opens, the first strip, the bus and the sent track stay (no gap on the bus, energy at B holds); mixParts in inputs order',
       bus.second.lone && bus.second.opens === 1 && bus.second.order && bus.third.opens === 1 && bus.removed.opens === 0
         && [bus.third, bus.removed].every((s) => s.sameTrack && s.firstKept && s.order && s.min > 0.1 && s.energy > bus.base.energy * 0.8), JSON.stringify(bus));
+    check('an app joining a lone mic: the mic goes into the mix with a send on its kept device, B hears it; the app gone, direct and heard; a Low latency strip in error beside it: the mix builds, the mic heard',
+      bus.app.opens === 0 && bus.app.send && bus.app.live === 'live' && bus.app.app && bus.noApp.direct && bus.noApp.live === 'live' && bus.broken.built === true && bus.broken.error
+        && bus.broken.level === -100 && bus.broken.send && [bus.appOn, bus.appOff, bus.brokenOn].every((s) => s.energy > bus.base.energy * 0.8), JSON.stringify(bus));
     if (SHOTS) { // the mixer at a computer's size, then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1150, deviceScaleFactor: 1, mobile: false });
       await B.run(`$('mixer-btn').click()`); await sleep(800);

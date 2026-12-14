@@ -143,8 +143,9 @@ async function nativeChecks(X, Y, xPid, dir) {
     r.cleared = JSON.parse(localStorage.inputs)[0]; return r`);
   check('each strip has a name (its source\'s until typed) and a color, saved with the input',
     named.placeholder && named.saved.name === 'Vocals' && named.saved.color === 'teal' && named.color === '#2dbdb6' && named.row === 'Input 1: Vocals' && !('name' in named.cleared) && !('color' in named.cleared), JSON.stringify(named));
-  const METER = `await rtc.rebuilding; await wait(600); const a = rtc.part(rtc.inputs[0])?.meter, b = new Float32Array(512); let s = 0;
-    for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
+  // what pf-host sends into the mix: its PCM worklet node, straight onto the bus (rtc.nat; guitar parts have no nodes)
+  const METER = `await rtc.rebuilding; await wait(600); const a = new AnalyserNode(rtc.actx, { fftSize: 512 }), b = new Float32Array(512); let s = 0; rtc.nat.node.connect(a);
+    for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } rtc.nat.node.disconnect(a); const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
   const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
   const on = await X(`${WAIT} const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     rtc.inputs[0].muted = true; renderMixer(); q('low latency').click(); await rtc.rebuilding;
@@ -816,11 +817,26 @@ async function anytimeChecks(A, B) {
   const base = await gained();
   const third = await across(`return step(() => rtc.inputs.push({ id: '', gain: 1, muted: true }))`);
   const removed = await across(`return step(() => rtc.inputs.splice(1, 1))`);
+  // an app joining a lone mic takes it into the mix with a send, on its kept device (a direct part has none: it was once
+  // reused and its track stopped); here an app that isn't open, a silent strip in error. Removed: direct again. Then a Low
+  // latency strip in error (no interface: no Web Audio nodes) beside the mic: the mix still builds and the mic reaches B
+  const withApp = await A(`${UNTIL} rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
+    const p = rtc.part(rtc.inputs[0]); return { opens, send: !!p.send, live: p.stream?.getAudioTracks()[0]?.readyState, app: rtc.part(rtc.inputs[1])?.error ?? null }`);
+  const appOn = await gained();
+  const noApp = await A(`${UNTIL} rtc.inputs.pop(); await rtc.restartMic(); renderMixer(); return { direct: rtc.micDirect, live: rtc.mic.getAudioTracks()[0].readyState }`);
+  const appOff = await gained();
+  const broken = await A(`${UNTIL} rtc.inputs.push({ type: 'guitar', key: 'e2e-broken', native: {}, gain: 1 });
+    const built = await Promise.race([rtc.restartMic().then(() => true, (e) => e.message), wait(8000).then(() => 'timeout')]); renderMixer();
+    const g = rtc.part(rtc.inputs[1]); return { built, error: g?.error ?? null, level: g?.level().rms, send: !!rtc.part(rtc.inputs[0])?.send }`);
+  const brokenOn = await gained();
   await A(`${UNTIL} busTone.stop(); rtc.inputs.splice(1); rtc.openInput = toneOpen; ${REOPEN} await rtc.restartMic(); renderMixer();`);
   console.log(`      add a second input (direct → mix): ${second.ms} ms; a third: ${third.ms} ms; remove one: ${removed.ms} ms`);
   check('a strip added or removed in place: only its device opens, the first strip, the bus and the sent track stay (no gap), B\'s energy holds across it; removing one keeps the other on air',
     second.opens === 1 && second.order && third.opens === 1 && removed.opens === 0 && [third, removed].every((s) => s.same && s.kept && s.order && s.min > 0.1 && s.energy > base * 0.8),
     JSON.stringify({ second, base, third, removed }));
+  check('an app joining a lone mic: the mic goes into the mix with a send on its kept device, B hears it; the app gone, direct and heard; a Low latency strip in error beside it: the mix builds, the mic heard',
+    withApp.opens === 0 && withApp.send && withApp.live === 'live' && !!withApp.app && appOn > base * 0.8 && noApp.direct && noApp.live === 'live' && appOff > base * 0.8
+      && broken.built === true && !!broken.error && broken.level === -100 && broken.send && brokenOn > base * 0.8, JSON.stringify({ withApp, appOn, noApp, appOff, broken, brokenOn, base }));
   const after = await A(`${UNTIL} const mic = rtc.mic; $('leave-btn').click(); await wait(300);
     const r = { inVoice: state.inVoice, peers: rtc.peers.size, same: rtc.mic === mic, holds: [...rtc.holds].join(), listen: await heard() };
     $('mixer').close(); await wait(200); Object.assign(r, { closed: [rtc.mic, [...rtc.holds].join(), rtc.mixParts.length].join() });

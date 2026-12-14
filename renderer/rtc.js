@@ -116,7 +116,7 @@ const rtc = {
     if (inputs.some((i) => this.processed(i))) await this.loadNoise(); // on failure processed() turns false
     const was = this.mixParts, direct = !jam && this.direct(), hasApp = inputs.some((i) => i.app);
     const streamSig = (input) => JSON.stringify(this.micConstraints(input));
-    const sig = (input) => JSON.stringify(input.app ? [input.app] : [streamSig(input), this.noise(input), this.stereo && input.channel, direct || hasApp]);
+    const sig = (input) => JSON.stringify(input.app ? [input.app] : [streamSig(input), this.noise(input), this.stereo && input.channel, direct ? 'direct' : hasApp]); // a direct part never serves a mix: it has no send
     const live = (p) => { const t = p.stream?.getAudioTracks()[0]; return !p.error && !p.closed && (!t || (t.readyState === 'live' && (!p.input.id || t.getSettings().deviceId === p.input.id))); };
     const old = (input) => was.find((p) => p.input === input && !p.native && live(p));
     const open = (input) => { const p = old(input); return p?.stream && p.streamSig === streamSig(input) ? new MediaStream(p.stream.getAudioTracks().map((t) => Object.assign(t.clone(), { enabled: true }))) : this.openInput(input); }; // enabled: a direct mic's Send off or Mute disabled it
@@ -141,11 +141,10 @@ const rtc = {
     // there) comes in once, straight onto the bus, and stays while the device does
     const guitars = inputs.filter((i) => i.type === 'guitar');
     const nat = guitars.length ? await this.openNatives(guitars, this.nat).catch((e) => ({ error: e.message })) : null;
-    nat?.node?.connect(bus.gain);
     try {
       for (const input of inputs) {
         if (input.type === 'guitar') { parts.push(this.strip({ ...this.nativePart(input, nat), input })); continue; } // pf-host's: no nodes here
-        const keep = old(input);
+        const keep = !input.app && old(input); // an app is captured again: its process may have gone (no event says so) or come back
         if (keep?.sig === sig(input)) { parts.push(keep); continue; }
         // an app that's closed (or Windows 10) becomes a silent strip showing why, instead of blocking voice
         const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message })) : { stream: await open(input), streamSig: streamSig(input) };
@@ -169,6 +168,7 @@ const rtc = {
       if (nat?.pcm !== this.nat) nat?.pcm?.stop(); // the interface, if this build opened it
       throw e;
     }
+    nat?.node?.connect(bus.gain); // only now: a changed device's old PCM goes in rebuildMic's same task, never both on the bus
     return { stream: bus.dest.stream, parts, jam, bus, pcm: nat?.pcm };
   },
 
@@ -241,8 +241,8 @@ const rtc = {
       (soloing ? (input.solo ? part.pre : null) : (input.listen ? gain : null))?.connect(this.monitor);
     };
     return Object.assign(part, {
-      set: (patch) => { if (part.native) native(); else web(patch); },
-      level: () => (part.native ? nativeState.levels?.[input.key] ?? { peak: -100, rms: -100 } // pf-host's: the PCM part carries every sent strip and the track
+      set: (patch) => { if (part.native) native(); else if (gain) web(patch); }, // neither: a guitar strip in error, silent
+      level: () => (part.native || !gain ? nativeState.levels?.[input.key] ?? { peak: -100, rms: -100 } // pf-host's: the PCM part carries every sent strip and the track
         : this.levelOf(part.meter ?? (tap ??= gain.connect(new AnalyserNode(this.actx, { fftSize: 512 }))))),
       close: () => {
         if (part.closed) return;
