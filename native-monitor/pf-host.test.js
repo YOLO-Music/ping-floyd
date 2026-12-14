@@ -1077,8 +1077,8 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   const err = vh.map((p) => p - (2400 + 4800 * Math.round((p - 2400) / 4800)));
   t.diagnostic(`vocal placement error (samples): ${err}`);
   // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
-  // (~2 ms there, 1-6 samples on Windows); a real device's callbacks report their own latency
-  const tol = ciMac ? 192 : 96;
+  // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency
+  const tol = ciMac ? 288 : 96;
   assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
 
   // aux off and close while the vocal uses it: it goes silent, nothing breaks
