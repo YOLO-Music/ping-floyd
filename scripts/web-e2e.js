@@ -946,6 +946,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const energy = async () => { const e = [0, 0]; for (let k = 0; k < 60; k++) { ans.forEach((a, i) => { a.getFloatTimeDomainData(buf); e[i] += buf.reduce((s, x) => s + x * x, 0); }); await wait(25); } return e.map((x) => +x.toFixed(4)); };
       const set = async (l, n) => { const s = q(l); s.value = n; s.dispatchEvent(new Event('input')); await wait(150); }; // past the analyser's window
       await wait(500); r.both = await energy(); // [guitar, voice]
+      r.speaking = false; for (let k = 0; k < 40 && !r.speaking; k++) { r.speaking = state.speaking.has(v.peerId); await wait(50); } // the ring reads his voice's meter
       await set("bob's voice volume", 0); r.voiceOff = await energy(); await set("bob's voice volume", 100);
       await set("bob's instrument volume", 0); r.guitarOff = await energy(); await set("bob's instrument volume", 100);
       const top = earPop.chans.map(() => -100); for (let k = 0; k < 60; k++) { earPop.chans.forEach((c, i) => { top[i] = Math.max(top[i], c.meter.level().peak); }); await wait(25); } r.meters = top.map((x) => x > -60).join(); // the voice beeps: its loudest over 1.5 s
@@ -969,9 +970,9 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
     check('guitar track: its own Instrument fader and mute in the quick popover (on screen at 390 px), and Mute friends\' instruments (the mixer; the popover shows it off), leave B\'s voice alone',
       gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === "0,1,Unmute bob's instrument,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen, JSON.stringify(gtr));
-    check('My ears: each friend\'s fader changes only its own stream (energy after each gain: voice to 0 leaves the guitar, instrument to 0 leaves the voice); both meters read their stream',
+    check('My ears: each friend\'s fader changes only its own stream (energy after each gain: voice to 0 leaves the guitar, instrument to 0 leaves the voice); both meters read their stream; his speaking ring lights from his voice\'s meter',
       gtr.both[0] > 0.1 && gtr.both[1] > 0 && gtr.voiceOff[1] === 0 && gtr.voiceOff[0] > gtr.both[0] / 2 && gtr.guitarOff[0] === 0 && gtr.guitarOff[1] > 0
-        && gtr.meters === 'true,true' && /^scaleX\(.*scaleX\(/.test(gtr.drawn), JSON.stringify({ both: gtr.both, voiceOff: gtr.voiceOff, guitarOff: gtr.guitarOff, meters: gtr.meters, drawn: gtr.drawn }));
+        && gtr.meters === 'true,true' && gtr.speaking && /^scaleX\(.*scaleX\(/.test(gtr.drawn), JSON.stringify({ both: gtr.both, voiceOff: gtr.voiceOff, guitarOff: gtr.guitarOff, meters: gtr.meters, drawn: gtr.drawn, speaking: gtr.speaking }));
     // the popover on a computer: beside the tile it came from, on screen, no dark page over the call
     await B.run(`setView('call')`); await sleep(300);
     const earsPc = await B.run(`const m = state.members.find((x) => x.name === 'ann'), t = voiceTiles.get(m.id).tile; openEars(m.id, t);

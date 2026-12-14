@@ -1428,6 +1428,8 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 /* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (480×380) it all fits */
 .mixer-window .strips { padding-block: 8px; }
 .mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
+.mixer-window .console > .master.ears { flex: 1 1 184px; } /* My ears uses the window's room: its friends side by side */
+.mixer-window .ears-list { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
 /* fitFaders measures each strip at its own height, with the dialog as tall as it may be */
 .mixer.measuring { height: 100vh; }
 .mixer.measuring .strips { align-items: flex-start; }

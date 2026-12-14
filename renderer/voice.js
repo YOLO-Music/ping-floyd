@@ -372,7 +372,7 @@ function renderEars(force = false) {
   if ($('ears-pop').open) showEarPop();
 }
 function openEars(id, from = null) {
-  if (id === state.me || !sameVoice(state.members.find((m) => m.id === id))) return;
+  if (id === state.me || !state.members.find((m) => m.id === id)?.voice) return; // in any voice channel: set them before you join
   earPop = { id, key: null, chans: [] };
   showEarPop();
   if (!$('ears-pop').open) { $('ears-pop').showModal(); requestAnimationFrame(drawEars); } // one meter loop
@@ -380,7 +380,7 @@ function openEars(id, from = null) {
 }
 function showEarPop() {
   const m = state.members.find((x) => x.id === earPop.id);
-  if (!sameVoice(m)) return $('ears-pop').close(); // they left the call
+  if (!m?.voice) return $('ears-pop').close(); // they left voice
   const key = earKey([m]);
   if (key === earPop.key) return;
   earPop.key = key;
@@ -395,7 +395,7 @@ function showEarPop() {
 function placeEars(from) {
   const d = $('ears-pop'), on = !!from && !phoneLayout.matches;
   d.classList.toggle('anchored', on);
-  if (!on) return;
+  if (!on) { d.style.left = d.style.top = ''; return; } // the last anchored place must not stick
   const r = from.getBoundingClientRect(), w = d.offsetWidth, h = d.offsetHeight, fit = (v, room) => Math.min(Math.max(8, v), room - 8);
   const top = r.bottom + 8 + h <= innerHeight - 8 ? r.bottom + 8 : r.top - 8 - h >= 8 ? r.top - 8 - h : r.top + r.height / 2 - h / 2;
   d.style.left = `${fit(r.left + r.width / 2 - w / 2, innerWidth - w)}px`;

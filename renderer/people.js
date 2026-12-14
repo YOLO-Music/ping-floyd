@@ -234,7 +234,7 @@ function showPerson() {
   drawGraph();
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
-  $('person-ears').hidden = !sameVoice(m); // their Voice and Instrument: the quick popover (voice.js openEars)
+  $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
