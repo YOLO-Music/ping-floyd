@@ -28,9 +28,11 @@ function playable(song) {
     // each segment's window on the timeline, and the pass it plays (a missing lane: the clip's own window)
     const segs = comp.map((s, i) => ({ from: c.start + s.from, to: i + 1 < comp.length ? c.start + comp[i + 1].from : end, src: c.lanes[s.lane] ?? c }));
     const out = [];
+    // each seam widened by half a seam into both neighbours, at most half the shorter one (never three pieces at once)
+    const half = (i) => Math.floor(Math.min(SEAM, segs[i - 1].to - segs[i - 1].from, segs[i].to - segs[i].from) / 2); // seam before segs[i]
     segs.forEach((s, i) => {
-      // widened by half a seam into each neighbour, then cut to the clip and to what the pass recorded
-      const a = Math.max(i ? s.from - SEAM / 2 : s.from, s.src.start, c.start), b = Math.min(i + 1 < segs.length ? s.to + SEAM / 2 : s.to, s.src.start + s.src.length, end);
+      // then cut to the clip and to what the pass recorded
+      const a = Math.max(i ? s.from - half(i) : s.from, s.src.start, c.start), b = Math.min(i + 1 < segs.length ? s.to + half(i + 1) : s.to, s.src.start + s.src.length, end);
       if (b > a) out.push({ ...plain(a, s.src.in + (a - s.src.start), b - a, 0, 0), first: i === 0, last: i + 1 === segs.length });
     });
     // fades where neighbours overlap: the same samples fade one out and the next in (constant sum)
@@ -38,8 +40,10 @@ function playable(song) {
       const p = out[i - 1], q = out[i], n = p.start + p.length - q.start;
       if (n > 0) { p.fadeOut = n; q.fadeIn = n; }
     }
-    if (out[0]?.first) out[0].fadeIn = Math.max(out[0].fadeIn, c.fadeIn ?? 0);
-    if (out.at(-1)?.last) out.at(-1).fadeOut = Math.max(out.at(-1).fadeOut, c.fadeOut ?? 0);
+    // the clip's own fades, where they don't reach a seam's (the seam wins: its sum stays the gain)
+    if (out[0]?.first) out[0].fadeIn = Math.min(Math.max(out[0].fadeIn, c.fadeIn ?? 0), out[0].length - out[0].fadeOut);
+    const z = out.at(-1);
+    if (z?.last) z.fadeOut = Math.min(Math.max(z.fadeOut, c.fadeOut ?? 0), z.length - z.fadeIn);
     return out.map(({ first, last, ...x }) => plain(x.start, x.in, x.length, x.fadeIn, x.fadeOut));
   })).map((clips) => { const kept = clips.slice(0, Math.max(0, left)); left -= kept.length; return kept; });
 }
