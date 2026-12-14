@@ -12,9 +12,11 @@ try {
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
-// the track bus's Send (rtc.trackSend): kept across launches and reconnects, so a private track never goes out after a blip
-const loadTrackSend = () => { rtc.trackSend = { true: true, false: false }[localStorage.trackSend]; };
-loadTrackSend();
+delete localStorage.trackSend; // the old track Send (2026-12): the Song's Plays for (rtc.playsFor) is never saved
+// Protect from clipping (rtc.protect, the master strip's lamp): saved, on unless turned off
+rtc.protect = localStorage.protect !== 'off';
+setPressed($('protect'), rtc.protect);
+$('protect').onclick = () => { rtc.setProtect(!rtc.protect); localStorage.protect = rtc.protect ? 'on' : 'off'; setPressed($('protect'), rtc.protect); };
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -62,7 +64,7 @@ function sourceName(input) {
 }
 const asGuitar = (input) => {
   // the first input no other Low latency strip uses (null: the pair In 1 + 2)
-  const used = new Set(rtc.inputs.filter((x) => x !== input && x.type === 'guitar').flatMap((x) => (x.channel == null ? [0, 1] : [x.channel])));
+  const used = new Set(rtc.inputs.filter((x) => x !== input && x.type === 'guitar').flatMap((x) => (x.channel == null ? [0, 1] : x.music ? [x.channel, x.channel + 1] : [x.channel]))); // a DAW strip holds a pair (dawRoute)
   let free = 0;
   while (used.has(free)) free++;
   Object.assign(input, { type: 'guitar', channel: input.channel ?? free, key: input.key ?? crypto.randomUUID(), muted: false, native: input.native ?? {} });
@@ -86,18 +88,21 @@ function lowLatencyHelp(from) {
 // input's usual fields (Low latency, channel, noise, gate, name, color, music): all stay editable on the strip and its row.
 function choosePreset(mics, unusedMic) {
   const labelOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.label ?? '';
-  const isInterface = (l) => INTERFACE.test(l) && !VIRTUAL.test(l);
+  const isInterface = (l) => INTERFACE.test(l) && !dawSource(l);
   const fits = rtc.nativeOk && rtc.inputs.filter((x) => x.type).length < GUITARS;
   // Low latency at once when it's an interface, another input of the interface pf-host already has open, or nothing but
   // that interface is left (id '', on the next free input of it)
   const open = rtc.inputs.find((x) => x.type && x.native?.device)?.native.device;
   const lowFirst = (id) => fits && ((open && (!id || brandWords(open).some((w) => brandWords(labelOf(id)).includes(w)))) || lowLatencyFirst(labelOf(id)));
-  const realMic = () => unusedMic((l) => !VIRTUAL.test(l)); // a mic or interface, never a virtual cable
+  const realMic = () => unusedMic((l) => !dawSource(l)); // a mic or interface, never a virtual cable or a loopback
   const onInterface = () => unusedMic(isInterface) || (open ? '' : realMic()); // an instrument or a sung mic: the interface first
   const off = { ns: 'off', nsMusic: 'off', gate: false }; // nothing that eats music
   const talkers = rtc.inputs.some((x) => !x.type && !x.app && !x.music); // mics that lose echo cancelling in music mode
+  // a DAW's source: the open interface's loopback pair in pf-host (its channel names), else an unused cable or loopback input
+  const nat = rtc.mixParts.find((p) => p.native?.rack)?.native, loop = fits && open ? loopbackPair(nat?.rack.inputNames ?? nat?.inputNames) : null;
+  const dawId = loop != null ? '' : unusedMic(dawSource), viaLoop = loop != null || isLoopback(labelOf(dawId));
   const presets = [
-    { key: 'voice', title: 'Voice', about: rtc.stereo ? 'A mic you talk into: noise suppression. Music mode is on, so no echo cancelling: wear headphones.' : 'A mic you talk into: noise suppression and echo cancelling.', id: () => realMic() || unusedMic(),
+    { key: 'voice', title: 'Voice', about: rtc.stereo ? 'A mic you talk into: noise suppression. Music mode is on, so no echo cancelling: wear headphones.' : 'A mic you talk into: noise suppression and echo cancelling.', id: () => realMic() || unusedMic((l) => !isLoopback(l)),
       set: (input) => Object.assign(input, { ns: 'standard', nsMusic: 'standard', gate: false }) },
     rtc.nativeOk && { key: 'instrument', title: 'Instrument / Low latency', about: 'Guitar, bass or keys on an audio interface: you hear yourself in a few ms, with plug-ins.', id: onInterface,
       set: (input) => (fits ? asGuitar(input) : Object.assign(input, off)) },
@@ -105,24 +110,27 @@ function choosePreset(mics, unusedMic) {
     { key: 'vocal', title: 'Vocal', about: `A mic you sing into: no noise suppression or gate, so notes aren't cut.${rtc.nativeOk ? ' Low latency on an interface, sent with your voice.' : ''}`, id: rtc.nativeOk ? onInterface : realMic,
       set: (input) => (Object.assign(input, { vocal: true }), lowFirst(input.id) ? asGuitar(input) : Object.assign(input, off)) },
     // a DAW's stereo out, no voice processing: music mode (input.music holds it on while the strip is there, rtc.getMic)
-    (desktop || mics.some((d) => VIRTUAL.test(d.label))) && { key: 'daw', title: 'DAW / Music', about: `Your DAW or a music app through a virtual cable: stereo, no voice processing.${talkers && !rtc.stereo ? ' It turns on music mode, so your talking mic loses echo cancelling: wear headphones.' : ''}`, id: () => unusedMic((l) => VIRTUAL.test(l)),
+    (desktop || mics.some((d) => dawSource(d.label))) && { key: 'daw', title: 'DAW / Music', about: `${viaLoop ? 'Your interface\'s loopback: no virtual cable needed. Stereo' : 'Your DAW or a music app through a virtual cable: stereo'}, no voice processing.${talkers && !rtc.stereo ? ' It turns on music mode, so your talking mic loses echo cancelling: wear headphones.' : ''}`, id: () => dawId,
       set: (input) => {
-        Object.assign(input, off, { channel: null, name: 'DAW', color: 'purple', music: true });
-        if (fits && !open && dawLowLatency(labelOf(input.id), nativeState.devices ?? [])) asGuitar(input).channel = null; // Voicemeeter's ASIO driver: In 1 + 2
+        // Hear on unless you already hear the DAW another way (dawHear): never twice, and never a loopback fed back into itself
+        Object.assign(input, off, { channel: null, name: 'DAW', color: 'purple', music: true, listen: dawHear(loop != null ? 'Loopback' : labelOf(input.id), systemOut()).listen });
+        if (loop != null) asGuitar(input).channel = loop; // routed as the pair once open (dawRoute)
+        else if (fits && !open && dawLowLatency(labelOf(input.id), nativeState.devices ?? [])) asGuitar(input).channel = null; // Voicemeeter's ASIO driver: In 1 + 2 (dawRoute)
       } },
   ].filter(Boolean);
   const first = unusedMic();
-  const guess = VIRTUAL.test(first && labelOf(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
+  const guess = dawSource(first && labelOf(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
   $('add-presets').replaceChildren(...presets.map((p) => {
-    const id = p.id(), none = p.key === 'daw' && !id; // no unused virtual cable: how to get one instead of a strip on a mic
+    const id = p.id(), none = p.key === 'daw' && !id && loop == null; // no unused virtual cable or loopback: how to get one instead of a strip on a mic
     const b = el('button', { type: 'button', className: 'preset', autofocus: p.key === guess },
       el('b', { textContent: p.title }), el('span', { textContent: p.about }),
-      el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${shortLabel(id === '' && open && ['instrument', 'vocal'].includes(p.key) ? open : labelOf(id) || 'the default mic')}` }));
+      el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${p.key === 'daw' && loop != null ? `${shortLabel(open)}'s loopback` : shortLabel(id === '' && open && ['instrument', 'vocal'].includes(p.key) ? open : labelOf(id) || 'the default mic')}` }));
     b.dataset.preset = p.key;
     b.onclick = () => {
       if (none) return dawHelp(b);
       $('add-dialog').close();
-      changeInputs(() => { const input = { id, gain: 1, muted: false }; p.set(input); rtc.inputs.push(input); });
+      const input = { id, gain: 1, muted: false }, added = changeInputs(() => { p.set(input); rtc.inputs.push(input); });
+      if (p.key === 'daw') added.then(() => dawRoute(input)).then(() => dawHelp(null, input)); // its signal check and the steps for your DAW
     };
     if (p.key !== 'daw') return b;
     const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: 'How to send your DAW here', title: 'How to send your DAW here' });
@@ -131,11 +139,78 @@ function choosePreset(mics, unusedMic) {
   }));
   $('add-dialog').showModal();
 }
-function dawHelp(from) {
-  $('daw-get').hidden = state.devices.some((d) => d.kind === 'audioinput' && VIRTUAL.test(d.label));
-  $('daw-help').onclose = () => from.isConnected && from.focus();
+// #daw-help: how to send a DAW here; for a DAW strip just added (input) also its signal check, its Hear note and the
+// steps for its device. The DAWs running are asked for only now (main.js runningDaws: names from a fixed list).
+function dawHelp(from, input) {
+  if (input && !$('mixer').open) return; // closed meanwhile
+  const to = input ? dawOut(dawLabel(input)) : DRIVER === 'CoreAudio' ? 'BlackHole (or your Loopback device)' : 'CABLE Input', hear = $('daw-hear');
+  $('daw-get').hidden = !!input || state.devices.some((d) => d.kind === 'audioinput' && dawSource(d.label));
+  hear.dataset.text ??= hear.textContent;
+  hear.textContent = input ? dawNote(input) : hear.dataset.text;
+  $('daw-steps').hidden = true;
+  window.pingFloyd?.daws?.().then((names) => {
+    const steps = names.filter((n) => DAW_STEPS[n]).map((n) => el('p', {}, el('b', { textContent: `${n} is open: ` }), DAW_STEPS[n](to)));
+    $('daw-steps').replaceChildren(...steps);
+    $('daw-steps').hidden = !steps.length;
+  }).catch(() => {}); // none found: the general steps below
+  $('daw-check').hidden = !input;
+  if (input) dawCheck(input);
+  $('daw-help').onclose = () => (from?.isConnected ? from : input && $('strips').querySelector(`[aria-label="Input ${rtc.inputs.indexOf(input) + 1} name"]`))?.focus();
   $('daw-help').showModal();
 }
+// The signal check: the new strip's level (its part's level(), once a frame while the help is open), ✓ once it has been
+// over −50 dBFS for 300 ms
+function dawCheck(input) {
+  const d = $('daw-help'), w = d.ownerDocument.defaultView, say = $('daw-check-text'), run = (dawCheck.run = {});
+  let above = 0, then = 0;
+  say.textContent = 'Press play in your DAW…';
+  const frame = (now) => {
+    if (!d.open || dawCheck.run !== run) return;
+    const peak = rtc.part(input)?.level?.().peak ?? -100;
+    $('daw-meter').value = Math.max(-60, peak);
+    above = peak > -50 ? above + Math.min(100, now - (then || now)) : 0;
+    then = now;
+    if (above >= 300 && !run.ok) { run.ok = true; say.textContent = '✓ Got it: your DAW is coming through.'; }
+    w.requestAnimationFrame(frame);
+  };
+  w.requestAnimationFrame(frame);
+}
+// A Low latency DAW strip records a stereo pair: the interface's loopback channels when pf-host names some, else 1 + 2
+async function dawRoute(input) {
+  const rack = input.type && rtc.part(input)?.native?.rack, c = loopbackPair(rack?.inputNames) ?? 0;
+  if (rack?.inputNames && c + 1 < rack.inputNames.length && rack.inputs.join() !== `${c},${c + 1}`) await rackDo(input, 'route', { inputs: [c, c + 1], outputs: rack.outputs });
+}
+// A DAW strip's source as dawHear reads it: pf-host's channel when it records the interface's loopback, else its device
+const dawLabel = (input) => {
+  const r = rtc.part(input)?.native?.rack, ch = r?.inputNames?.[r.inputs?.[0]];
+  return isLoopback(ch) ? ch : labelOf('audioinput', input.id || 'default') ?? input.label ?? '';
+};
+// The system's output and the one friends play through (a Mac's Multi-Output Device plays the DAW already)
+const systemOut = () => state.devices.filter((d) => d.kind === 'audiooutput' && [state.outputId || 'default', 'default'].includes(d.deviceId)).map((d) => d.label).join(' | ');
+// A DAW strip's one line on Hear: why it is on or off, and a warning when it feeds back or you probably hear it twice
+function dawNote(input) {
+  const { why, feeds } = dawHear(dawLabel(input), systemOut());
+  if (why) return input.listen ? `Hear is on, but ${why}${feeds ? '' : ': you probably hear it twice'}. Turn Hear off.` : `Hear is off: ${why}. Hear nothing? Turn Hear on.`;
+  return input.listen ? 'Hear is on: you hear your DAW through Ping Floyd. Hear it twice? Turn Hear off.' : 'Hear is off: turn it on to hear your DAW (it plays only into the cable).';
+}
+// #daw-help's steps for a DAW that is running: where it sets its output device, `to` the one to pick (text only)
+const DAW_STEPS = ((mac) => {
+  const cubase = (to) => `Studio → Studio Setup → Audio System: pick the driver for ${to}${mac ? '' : ' (Generic Low Latency, with it as the output)'}, then Studio → Audio Connections → Outputs: send Stereo Out to it.`;
+  return {
+    Reaper: (to) => `${mac ? 'REAPER → Settings' : 'Options → Preferences'} → Audio → Device: set the output device to ${to}${mac ? '' : ' (Audio system: WASAPI)'}.`,
+    'Ableton Live': (to) => `${mac ? 'Live' : 'Options'} → Settings → Audio: set Audio Output Device to ${to}${mac ? '' : ' (Driver Type: MME/DirectX)'}.`,
+    'FL Studio': (to) => (mac ? `Options → Audio settings: set Output to ${to}.` : `Options → Audio settings: Device "FL Studio ASIO", then Show ASIO panel: set Output to ${to}.`),
+    Cubase: cubase,
+    Nuendo: cubase,
+    'Studio One': (to) => `Studio One → ${mac ? 'Settings' : 'Options'} → Audio Setup: set the playback device to ${to}${mac ? '' : ' (Audio Device: Windows Audio)'}.`,
+    'Bitwig Studio': (to) => `Settings → Audio: set the output device to ${to}${mac ? '' : ' (Driver model: WASAPI)'}.`,
+    'Logic Pro': (to) => `Logic Pro → Settings → Audio → Devices: set Output Device to ${to}.`,
+    GarageBand: (to) => `GarageBand → Settings → Audio/MIDI: set Output Device to ${to}.`,
+    'Pro Tools': (to) => `Setup → Playback Engine: pick ${to}${mac ? '' : ' (on Windows it needs an ASIO driver for it, such as Voicemeeter\'s)'}.`,
+    Reason: (to) => `${mac ? 'Reason → Settings' : 'Edit → Preferences'} → Audio: set Audio Device to ${to}.`,
+    Ardour: (to) => `Window → Audio/MIDI Setup: set the output device to ${to}.`,
+  };
+})(DRIVER === 'CoreAudio');
 
 function changeInputs(edit) {
   edit();
@@ -167,7 +242,7 @@ function tap(stream) {
 }
 
 function lamp(kind, label, title, pressed, toggle, n) {
-  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind}` });
+  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind === 'listen' ? 'hear' : kind}` });
   b.setAttribute('aria-pressed', !!pressed);
   b.onclick = () => { toggle(); saveInputs(); renderMixer(); };
   return b;
@@ -184,6 +259,11 @@ const announce = (text) => { if ($('mixer-status').textContent !== text) $('mixe
 
 function renderMixer() {
   if (!$('mixer').open) return;
+  if (rtc.protectError) { // its module didn't load: the lamp can't do anything, say why
+    const p = $('protect');
+    p.disabled = true; setPressed(p, false);
+    p.title = `Protect from clipping couldn't load here (${rtc.protectError}). The soft clip still keeps friends from hearing hard clipping.`;
+  }
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
   const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
   const focused = $('mixer').ownerDocument.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused); // its own window's focus when popped out
@@ -230,9 +310,10 @@ function renderMixer() {
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
+    if (set) trimSettings(input, i, n, set); // its Trim slot first, the trim in its popover, the clip line (set.clip)
     if (!mixing && set) { // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
-      const say = rtc.direct() ? 'Direct' : input.send === false ? 'Send off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
-        : input.send === false ? 'Send is off: only you hear it.' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).`;
+      const say = rtc.direct() ? 'Direct' : input.send === false ? 'To call off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
+        : input.send === false ? 'To call is off: only you hear it (Hear).' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : 'its channel pick'} (a little delay).`;
       set.pop.append(el('p', { className: 'hint', textContent: why }));
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
@@ -261,7 +342,7 @@ function renderMixer() {
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', { type: 'button', className: 'lamp low', textContent: 'Low latency', ariaLabel: `Input ${n} low latency`, disabled: lowFull || taking,
-        title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear yourself in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
+        title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear this input in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
       ll.setAttribute('aria-pressed', low);
       ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input))) // it widens: keep it in view
         .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
@@ -271,23 +352,26 @@ function renderMixer() {
     } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
     // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip) takes
     // the height left, so the dB readout, fader and lamps line up across the console; then what needs doing, in red
-    const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs on the guitar strip: friends get it in sync with you
-      ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })] : []));
-    const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })); // a guitar's is set.alert
-    strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
-    // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
-    // what you hear yourself; Mute changes what friends hear
-    const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
+    const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs in the Song strip: Into the call keeps it in sync for friends
+      ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.' })] : []));
+    if (input.music && set) set.pop.append(el('p', { className: 'hint', textContent: dawNote(input) })); // a DAW strip: why Hear is on or off
+    const warn = input.music && input.listen && dawHear(dawLabel(input), systemOut()).warn; // sure only: feedback or a loopback heard twice
+    const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
+      || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
+    strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), ...(readout ? [readout] : []), body);
+    // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
+    // change only what you hear yourself; Mute changes what friends hear
+    const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false,
       () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer));
     send.replaceChildren(iconOf('send'));
-    send.setAttribute('aria-label', `Input ${n} send to voice`);
+    send.setAttribute('aria-label', `Input ${n} to call`);
     strip.append(el('div', { className: 'lamps' },
       send,
-      lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
+      lamp('listen', 'Hear', input.type ? 'Hear this input (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
         : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen), n),
       lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
       mixing
-        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
+        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Hear.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
         : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
     ), ...(set ? [set.pop] : []));
     return strip;
@@ -310,7 +394,7 @@ function renderMixer() {
     if (!unused) return (mixWin ?? window).alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
-  $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
+  $('strips').replaceChildren(...strips, ...(desktop ? [songStrip()] : []), add, ...(desktop ? [addApp] : []));
   fitFaders();
   // the settings that were open stay open (their controls were re-made): the focus below goes back into them
   const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.querySelector('.strip-pop');
@@ -321,6 +405,7 @@ function renderMixer() {
   if (rtc.mic) {
     const voice = tap(rtc.mic), g = rtc.gbus?.meter;
     meters.push({ el: $('master-meter'), level: () => { const a = voice(), b = g && rtc.micOn && rtc.levelOf(g); return b?.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
+    meters.push(grBar); // Protect's gain reduction beside it
   }
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
@@ -331,6 +416,7 @@ function renderMixer() {
   const echo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music);
   Object.assign($('mixer-hint'), { hidden: !echo, textContent: 'A Low latency or DAW input turns off echo cancellation on the other inputs: use headphones.',
     title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
+  renderEars(true); // My ears: the friends in your call (voice.js)
   announce([...new Set([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
@@ -342,29 +428,34 @@ function drawMeters(now) { // now: the frame's time (rAF), so a late callback do
   if (now - meterAt < 30) return nextMeters();
   const dt = Math.min(100, now - meterAt);
   meterAt = now;
-  for (const m of meters) {
-    const { peak, rms } = m.level();
-    if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
-      m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
-      paintMeter(m, 'drawn', Math.min(1, Math.max(0, 1 - rms / GATE_MIN)), (v) => { m.cover.style.transform = `scaleX(${1 - v})`; });
-      m.el.classList.toggle('open', rms > +m.gate.value);
-      continue;
-    }
-    const level = Math.min(1, Math.max(0, (peak + 60) / 60)); // -60..0 dBFS
-    m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
-    if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= (m.clip ?? toDb(0.99))) {
-      if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
-      m.clipAt = now; // at full scale: the clip LED holds 1 s
-    }
-    m.cover ??= m.el.querySelector('b') ?? m.el.appendChild(document.createElement('b')); // the master meter's element outlives a render
-    m.peak ??= m.el.querySelector('u') ?? m.el.appendChild(document.createElement('u'));
-    paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleY(${1 - v})`; });
-    paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
-    m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
-  }
+  for (const m of meters) drawMeter(m, now, dt);
+  for (const c of ears.chans) drawMeter(c.meter, now, dt); // My ears (voice.js)
   if (now - lateAt > 1000) { lateAt = now; lateLines.forEach((show) => show()); }
   nextMeters();
+}
+// one meter's frame (also My ears' and the person popover's: voice.js); dt: ms since the last
+function drawMeter(m, now, dt) {
+  if (m.draw) return m.draw(now); // its own drawing (the trim's)
+  const { peak, rms } = m.level();
+  if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
+    m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
+    paintMeter(m, 'drawn', Math.min(1, Math.max(0, 1 - rms / GATE_MIN)), (v) => { m.cover.style.transform = `scaleX(${1 - v})`; });
+    m.el.classList.toggle('open', rms > +m.gate.value);
+    return;
+  }
+  const level = Math.min(1, Math.max(0, (peak + 60) / 60)); // -60..0 dBFS
+  m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
+  m.cover ??= m.el.querySelector('b') ?? m.el.appendChild(document.createElement('b')); // the master meter's element outlives a render
+  if (m.h) return paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleX(${1 - v})`; }); // a sideways bar: level only
+  if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
+  if (peak >= (m.clip ?? toDb(0.99))) {
+    if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
+    m.clipAt = now; // at full scale: the clip LED holds 1 s
+  }
+  m.peak ??= m.el.querySelector('u') ?? m.el.appendChild(document.createElement('u'));
+  paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleY(${1 - v})`; });
+  paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
+  m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
 }
 // the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock
 function nextMeters() {
@@ -417,7 +508,7 @@ addEventListener('resize', fitMixer);
 $('strips').addEventListener('scroll', placeOpen); // the node moves between windows with its listener
 function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { popOpen = null; if (tuner.key) tunerSet(null); $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; if (tuner.key) tunerSet(null); $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {
@@ -434,7 +525,8 @@ $('output-device').onchange = (e) => {
 function noiseSaved(i) {
   const ns = (v) => (['off', 'standard', 'strong'].includes(v) ? v : undefined);
   const db = i?.threshold == null ? NaN : Number(i.threshold);
-  return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined };
+  return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined,
+    trim: trimOf(i?.trim) || undefined, agc: i?.agc === false ? false : undefined }; // the input trim and Auto level (on unless turned off)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
@@ -552,3 +644,47 @@ function popOpener(pop, focus, b) {
 // a slot on the strip: an LED (lit: on), its name and value
 const setSlot = (pop, focus, props, lit, name, value) => popOpener(pop, focus,
   el('button', { type: 'button', className: 'set-slot', ...props }, el('i', { className: `led${lit ? ' on' : ''}` }), el('span', { textContent: name }), value ?? ''));
+
+// ---------- input trim
+// Every strip but an app's: a Trim slot first in its well (its LED lit while trimmed, amber while the trimmed input peaks
+// past −6 dBFS, red while the converter clips: ≥ −0.1 dBFS before the trim), opening the popover's trim slider over the
+// live input meter (green, amber past −6 dBFS, red on a clip) and a mic's Auto level (the browser's own gain control:
+// voice mode only, so it never rides music). While the interface clips, a red line on the strip says what to turn down.
+const CLIP_SAY = 'Your interface\'s input is clipping before the app: turn its gain knob down (or the mic level in your computer\'s sound settings).';
+const trimText = (db) => (db ? `${db > 0 ? '+' : '−'}${Math.abs(db)} dB` : '0 dB');
+function trimSettings(input, i, n, set) {
+  const db = trimOf(input.trim), value = el('small', { textContent: trimText(db) });
+  const slot = setSlot(set.pop, `Input ${n} trim`, { ariaLabel: `Input ${n} trim: ${trimText(db)}`, title: 'Trim: the input\'s level, before everything else' }, !!db, 'Trim', value);
+  const out = el('output', { value: trimText(db), ariaHidden: 'true' });
+  const slider = el('input', { type: 'range', min: -24, max: 24, step: 0.5, value: db, ariaLabel: `Input ${n} trim`, ariaValueText: trimText(db),
+    title: `Up for a quiet input, down for a hot one. Double-click: 0 dB${rtc.direct() ? '. Any trim takes this mic off Direct (a little delay).' : ''}` });
+  slider.oninput = () => { rtc.setTrim(i, +slider.value); out.value = slider.ariaValueText = value.textContent = trimText(trimOf(slider.value)); slot.querySelector('.led').classList.toggle('on', !!trimOf(slider.value)); saveInputs(); };
+  slider.onchange = () => { if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer); }; // a lone mic off or back onto the direct path: once let go
+  slider.ondblclick = () => { slider.value = 0; slider.oninput(); slider.onchange(); };
+  const bar = el('div', { className: 'gate-level trim-level' }, el('i'), el('b'), slider); // the input meter under the slider
+  const agc = !input.type && el('input', { type: 'checkbox', checked: !rtc.stereo && input.agc !== false, disabled: rtc.stereo, ariaLabel: `Input ${n} auto level` });
+  if (agc) agc.onchange = () => changeInputs(() => { input.agc = agc.checked ? undefined : false; });
+  const body = el('div', { className: 'pop-body' }, el('div', { className: 'gate' }, bar, out),
+    ...(agc ? [el('label', { className: 'gate-toggle', title: rtc.stereo ? 'Off in music mode: it would ride your playing.' : 'Evens out how loud you talk, slowly. Gain only.' }, agc, rtc.stereo ? ' Auto level (off in music mode)' : ' Auto level')] : []));
+  set.pop.insertBefore(body, set.pop.children[1]); // first, under its title
+  set.slots.unshift(slot);
+  set.clip = el('p', { className: 'strip-alert', hidden: true, textContent: CLIP_SAY, title: CLIP_SAY });
+  const cover = bar.querySelector('b'), painted = {};
+  meters.push({ draw: (now) => {
+    const part = rtc.part(input), l = part?.inLevel?.();
+    if (!l) return;
+    if (l.raw >= -0.1) { part.clipAt = now; if (now - clipSaid > 5000) { announce(CLIP_SAY); clipSaid = now; } }
+    if (l.peak > -6) part.hotAt = now;
+    const clip = now - (part.clipAt ?? -1e9) < 5000, hot = !clip && now - (part.hotAt ?? -1e9) < 1000;
+    slot.classList.toggle('err', clip); slot.classList.toggle('warn', hot);
+    set.clip.hidden = !clip;
+    bar.classList.toggle('clip', clip); bar.classList.toggle('open', !clip && !hot); // green while it has headroom
+    paintMeter(painted, 'drawn', Math.min(1, Math.max(0, (l.peak + 60) / 60)), (v) => { cover.style.transform = `scaleX(${1 - v})`; });
+  } });
+}
+
+// Protect's gain reduction beside the master meter: the most of either bus's in the last 50 ms, 0 to 12 dB down
+const grBar = { draw: () => {
+  const gr = Math.min(0, ...[rtc.bus, rtc.gbus].map((b) => b?.gr ?? 0));
+  paintMeter(grBar, 'drawn', Math.min(1, -gr / 12), (v) => { $('master-gr').querySelector('i').style.transform = `scaleY(${v})`; });
+} };

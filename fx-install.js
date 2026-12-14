@@ -51,15 +51,22 @@ async function download(item, file, progress) {
   if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
   const hash = crypto.createHash('sha256');
   let got = 0, shown = -1;
-  await pipeline(res.body, async function* count(chunks) {
-    for await (const c of chunks) {
-      if ((got += c.length) > item.size) throw new Error('the download is bigger than expected');
-      hash.update(c);
-      const pct = Math.floor((got / item.size) * 100);
-      if (pct !== shown) progress(`Downloading ${item.name}… ${shown = pct}%`);
-      yield c;
-    }
-  }, fs.createWriteStream(file));
+  const out = fs.createWriteStream(file);
+  try {
+    await pipeline(res.body, async function* count(chunks) {
+      for await (const c of chunks) {
+        if ((got += c.length) > item.size) throw new Error('the download is bigger than expected');
+        hash.update(c);
+        const pct = Math.floor((got / item.size) * 100);
+        if (pct !== shown) progress(`Downloading ${item.name}… ${shown = pct}%`);
+        yield c;
+      }
+    }, out);
+  } finally {
+    // a failed pipeline may reject before the file is even open: its late open would recreate it inside clean()'s rmSync,
+    // leaving .pf-fx-tmp/download beside the user's VST3 folder (seen on CI)
+    if (!out.closed) await new Promise((r) => out.once('close', r));
+  }
   if (hash.digest('hex') !== item.sha256) throw new Error('the download doesn\'t match its checksum');
 }
 

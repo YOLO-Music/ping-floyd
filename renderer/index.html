@@ -99,6 +99,7 @@
       <label>Room password <input id="password" type="password"></label>
       <button type="submit" class="join-btn">Join</button>
       <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
+      <button id="account-open" type="button" class="btn-ghost account-link" aria-haspopup="dialog">Sign in or create an account (optional): keeps your settings on every device</button>
       <p id="connect-error" class="error" role="alert"></p>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
@@ -152,7 +153,7 @@
             <button id="sound-btn" class="call-btn" title="Soundboard" aria-label="Soundboard"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
             <button id="together-btn" class="call-btn desktop-only" popovertarget="together-pop" aria-pressed="false" title="Click for everyone: one metronome, in time for all of you" aria-label="Click for everyone"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></button>
             <button id="clipbuf-btn" class="call-btn desktop-only" popovertarget="clip-pop" aria-pressed="false" title="Clip that: keep the last minutes of the call, save a moment" aria-label="Clip that"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></button>
-            <button id="mixer-btn" class="call-btn" title="Mixer: inputs, guitar, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+            <button id="mixer-btn" class="call-btn" title="Mixer: inputs, instruments, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
             <button id="leave-btn" class="call-btn" title="Leave" aria-label="Leave"><svg class="icon" aria-hidden="true"><use href="#i-phone-off"/></svg></button>
           </div>
         </div>
@@ -186,7 +187,7 @@
             <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
             <span id="me-status" class="me-status"></span>
           </div>
-          <button id="mixer-open" type="button" class="btn-ghost btn-icon desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+          <button id="mixer-open" type="button" class="btn-ghost btn-icon desktop-only" title="Mixer: your inputs, instruments and what goes to the call" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
           <button id="me-settings" type="button" class="btn-ghost btn-icon" title="User settings" aria-label="User settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         </div>
         <!-- your own settings in one place (people.js, user settings): the profile and keyboard dialogs are a click away -->
@@ -198,11 +199,16 @@
             </div>
           </header>
           <section class="set-section" aria-labelledby="us-account-title">
-            <h3 id="us-account-title">My account</h3>
+            <h3 id="us-account-title">Profile</h3>
             <div class="us-row"><span>Profile<small>Your picture, name color and font, about me, chat font, message sound and jam alerts</small></span>
               <button id="us-profile" type="button" class="btn-secondary" aria-haspopup="dialog">Edit profile</button></div>
             <div class="us-row"><span>Name<small>What friends see in this room</small></span>
               <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
+          </section>
+          <section class="set-section" aria-labelledby="us-sync-title">
+            <h3 id="us-sync-title">Account</h3>
+            <div class="us-row"><span>Settings on every device<small id="us-sync-status">Optional: sign in or create an account</small></span>
+              <button id="us-sync" type="button" class="btn-secondary" aria-haspopup="dialog">Sign in</button></div>
           </section>
           <section class="set-section" aria-labelledby="us-notify-title">
             <h3 id="us-notify-title">Notifications</h3>
@@ -216,8 +222,12 @@
           </section>
           <section class="set-section desktop-only" aria-labelledby="us-audio-title">
             <h3 id="us-audio-title">Voice and audio</h3>
-            <div class="us-row"><span>Mixer<small>Your inputs and guitar, what goes to voice, Play friends through, Mute friends' guitars</small></span>
+            <div class="us-row"><span>Mixer<small>Your inputs, what friends hear from you (To call), where you hear them (Output), and friends' instruments</small></span>
               <button id="us-mixer" type="button" class="btn-secondary" aria-label="Open the mixer">Open</button></div>
+            <div class="us-row"><label for="us-quality">Audio quality<small>What you send friends. Max by default; High or Data saver for a weak or mobile upload</small><small id="us-quality-hint" class="mixer-hint" hidden></small></label>
+              <select id="us-quality"></select></div>
+            <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
+              <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
           </section>
           <section class="set-section desktop-only" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
@@ -309,24 +319,36 @@
     </header>
     <div class="console">
       <div id="strips" class="strips"></div>
-      <!-- the master, laid out like a strip: title, its output (where you hear friends), its well (Stereo, notes), meter, lamps -->
-      <section class="strip master" aria-label="Mix sent to friends">
-        <div class="tape fixed">Friends hear</div>
-        <select id="output-device" class="tape" aria-label="Play friends through" title="Play friends through: where you hear friends, and Listen and Solo"></select>
-        <div class="master-notes"> <!-- the mix's well: its mode, and what's no one input's (mixer.js renderMixer) -->
-          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
-            <input id="stereo" type="checkbox"><span>Stereo</span>
-          </label>
-          <p class="hint">Inputs with Send on go to friends. Turn Send off to practise privately.</p>
+      <!-- the two ends, laid out like strips: To call (what friends get from you) and My ears (what you hear) -->
+      <section class="strip master" aria-label="To call: what friends get from you">
+        <div class="tape fixed" title="What friends get from you">To call</div>
+        <div class="master-notes"> <!-- the mix's well: what's no one input's (mixer.js renderMixer) -->
+          <p class="hint">Inputs with To call on go to friends. Turn it off to practise privately: Hear still plays it for you.</p>
           <p id="mixer-hint" class="mixer-hint" hidden></p>
+          <select id="audio-quality" class="tape" aria-label="Audio quality" title="Audio quality: how much you send friends, set by what you send (speech, or music and instruments). Only the rate changes."></select>
+          <p id="quality-hint" class="mixer-hint" hidden></p>
         </div>
         <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
         <div class="strip-body">
           <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
+          <div class="meter gr" id="master-gr" aria-hidden="true" title="Protect: how much it turns loud peaks down"><i></i></div>
         </div>
         <div class="lamps">
+          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends stereo (at the Audio quality's rate). Use headphones.">
+            <input id="stereo" type="checkbox"><span>Stereo</span>
+          </label>
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
-          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' guitars: their guitars, backing tracks and songs off for you; their voices stay">Guitars off</button>
+          <button id="protect" type="button" class="lamp" aria-pressed="true" title="Protect from clipping: turns loud peaks down before friends hear them, with no added delay. It can't fix a signal that clipped in your interface.">Protect</button>
+        </div>
+      </section>
+      <!-- each friend in your call with Voice and Instrument (voice.js renderEars), the output, Friends' instruments, Deafen -->
+      <section class="strip master ears" aria-label="My ears: what you hear">
+        <div class="tape fixed" title="What you hear: only on your side">My ears</div>
+        <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
+        <div id="ears-list" class="master-notes ears-list"></div>
+        <div class="lamps">
+          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
+          <button id="ears-deafen" type="button" class="lamp mute" aria-pressed="false" title="Deafen: you hear nobody and friends don't hear you (the call's Deafen)">Deafen</button>
         </div>
       </section>
     </div>
@@ -362,10 +384,16 @@
     <dialog id="daw-help" class="card ll-help" aria-labelledby="daw-title">
       <form method="dialog">
         <h2 id="daw-title">Send your DAW to Ping Floyd</h2>
+        <div id="daw-check" class="daw-check" hidden>
+          <meter id="daw-meter" min="-60" max="0" low="-50" high="-6" optimum="-20" value="-60" aria-label="Your DAW's level"></meter>
+          <p id="daw-check-text" role="status"></p>
+        </div>
+        <div id="daw-steps" hidden></div>
         <p>A virtual cable carries sound from one app to another. Your DAW plays into one end; Ping Floyd takes the other end as an input.</p>
         <p><b>Windows:</b> set your DAW's output to "CABLE Input" (VB-CABLE) or a Voicemeeter input. Here, pick "CABLE Output" (or "Voicemeeter Out B1").</p>
         <p><b>Mac:</b> set your DAW's output to BlackHole (or a Loopback device). Here, pick the same BlackHole or Loopback device.</p>
-        <p>To hear your DAW, turn Listen on for that input, unless you already hear it another way (Voicemeeter's A1, a Mac Multi-Output Device). Then keep Listen off, or you hear it twice.</p>
+        <p><b>An interface with loopback</b> (Focusrite, MOTU, Audient…): no virtual cable needed. Your DAW plays out of your interface as usual; here, pick its Loopback input.</p>
+        <p id="daw-hear">To hear your DAW, turn Hear on for that input, unless you already hear it another way (an interface's loopback, Voicemeeter's A1, a Mac Multi-Output Device). Then keep Hear off, or you hear it twice.</p>
         <p id="daw-get">No virtual cable found on this computer. Free ones: <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">VB-CABLE</a> (Windows) or <a href="https://github.com/ExistentialAudio/BlackHole" target="_blank" rel="noopener noreferrer">BlackHole</a> (Mac). Install one, then Add input again.</p>
         <div class="dialog-buttons"><button value="close">Got it</button></div>
       </form>
@@ -454,10 +482,6 @@
       </header>
       <p id="person-about" class="person-about" hidden></p>
       <div id="person-voice">
-        <label class="person-volume">Volume <output id="person-volume-out"></output>
-          <input id="person-volume" class="slider" type="range" min="0" max="100" step="5">
-        </label>
-        <p class="hint">Only changes what you hear.</p>
         <figure id="person-graph" class="person-graph" hidden>
           <svg viewBox="0 0 296 72" role="img">
             <line x1="0" y1="70" x2="296" y2="70" class="axis"/>
@@ -467,12 +491,6 @@
           </svg>
           <figcaption id="person-graph-text" class="hint"></figcaption>
         </figure>
-        <div id="person-guitar" class="person-guitar" hidden>
-          <label class="person-volume">Guitar <output id="person-guitar-out"></output>
-            <input id="person-guitar-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Guitar volume">
-          </label>
-          <button id="person-guitar-mute" type="button" class="secondary" aria-pressed="false"></button>
-        </div>
         <p id="person-tip" class="hint" hidden>Jamming? About 40 ms is the floor, even on one network; the rest is the internet path. To cut it: wired instead of Wi-Fi on both ends, pause other uploads (cloud sync, streams), and play with friends in your region.</p>
       </div>
       <div class="dialog-buttons">
@@ -485,10 +503,22 @@
           </div>
         </div>
         <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
+        <button id="person-ears" type="button" class="secondary">Volume</button>
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
         <button id="person-dm" type="button">Message</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- what you hear of one friend, from their call tile or voice row (voice.js openEars): Voice and Instrument, only for you -->
+  <dialog id="ears-pop" class="card dlg ears-pop" closedby="any" aria-labelledby="ears-name">
+    <div class="dialog-head">
+      <span id="ears-avatar" class="avatar mini"></span><h2 id="ears-name"></h2>
+      <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div id="ears-chans" class="ears-chans"></div>
+    <p class="hint">Only changes what you hear.</p>
+    <div class="dialog-buttons"><button id="ears-profile" type="button" class="secondary">Profile</button></div>
   </dialog>
 
   <!-- the sections are .set-section cards, styled on their own (no dialog selector), so they can move into another settings dialog -->
@@ -534,6 +564,60 @@
       </label>
       </section>
     </form>
+  </dialog>
+
+  <!-- optional account (account.js): sign in to keep your settings on every device; guests never need it -->
+  <dialog id="account-dialog" class="card dlg settings-dialog" aria-labelledby="account-title">
+    <header class="settings-head">
+      <div class="dialog-head"><h2 id="account-title">Account</h2><button type="button" class="dialog-x" aria-label="Close account" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    </header>
+    <form id="acct-form" class="set-section">
+      <div class="sb-tabs" role="tablist" aria-label="Sign in or create an account">
+        <button id="acct-tab-in" type="button" role="tab" aria-selected="true">Sign in</button>
+        <button id="acct-tab-new" type="button" role="tab" aria-selected="false">Create account</button>
+      </div>
+      <p class="hint">Optional: keeps your name, picture, profile, rooms, admin keys, notifications, volumes and push-to-talk the same on every device. Rooms still use their passwords; guests need no account.</p>
+      <label>Username <input id="acct-user" autocomplete="username" maxlength="32" required autocapitalize="none" spellcheck="false"></label>
+      <label id="acct-code-row" hidden>Recovery code <input id="acct-code" autocomplete="off" maxlength="40" autocapitalize="characters" spellcheck="false"></label>
+      <label><span id="acct-pass-label">Password</span> <input id="acct-pass" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <p id="acct-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button id="acct-forgot" type="button" class="btn-ghost">Forgot your password?</button>
+        <button id="acct-go" type="submit">Sign in</button>
+      </div>
+    </form>
+    <section id="acct-code-view" class="set-section" hidden aria-labelledby="acct-code-title">
+      <h3 id="acct-code-title">Your recovery code</h3>
+      <p class="hint">The only way back in if you forget your password. Write it down or keep it in a password manager: it won't be shown again.</p>
+      <p><code id="acct-recovery" class="recovery-code"></code></p>
+      <div class="dialog-buttons">
+        <button id="acct-copy" type="button" class="btn-secondary">Copy</button>
+        <button id="acct-saved" type="button">I saved it</button>
+      </div>
+    </section>
+    <div id="acct-in" hidden>
+      <section class="set-section" aria-labelledby="acct-in-title">
+        <h3 id="acct-in-title">Signed in</h3>
+        <div class="us-row"><span><span id="acct-name"></span><small>Your settings sync to this account</small></span>
+          <button id="acct-signout" type="button" class="btn-secondary">Sign out</button></div>
+      </section>
+      <section class="set-section" aria-labelledby="acct-devices-title">
+        <h3 id="acct-devices-title">Devices</h3>
+        <ul id="acct-devices" class="acct-devices"></ul>
+        <div class="dialog-buttons"><button id="acct-everywhere" type="button" class="danger">Sign out everywhere</button></div>
+      </section>
+      <form id="acct-pass-form" class="set-section" aria-labelledby="acct-pass-title">
+        <h3 id="acct-pass-title">Password and recovery code</h3>
+        <input autocomplete="username" id="acct-pass-user" hidden>
+        <label>Current password <input id="acct-cur" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <label>New password <small class="hint">(only to change it)</small> <input id="acct-new" type="password" autocomplete="new-password" maxlength="256"></label>
+        <p id="acct-in-error" class="error" role="alert"></p>
+        <div class="dialog-buttons">
+          <button id="acct-newcode" type="button" class="btn-secondary">New recovery code</button>
+          <button id="acct-change" type="submit">Change password</button>
+        </div>
+      </form>
+    </div>
   </dialog>
 
   <dialog id="search-dialog" class="card dlg search-dialog" aria-labelledby="search-title">
@@ -696,13 +780,17 @@
     <header class="jam-head">
       <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
+      <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
+      <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
         <label class="jam-pop-row"><span>Range</span><select id="jam-export-range" aria-label="Export range"><option value="song">Song</option><option value="cycle">Cycle</option></select></label>
+        <label class="jam-pop-row" title="Each file turned up or down so its loudest sample is at −1 dBFS"><span>Normalize to −1 dBFS</span><input id="jam-export-norm" type="checkbox"></label>
         <label class="jam-pop-row"><span>Format</span><select id="jam-export-format" aria-label="Export format"><option value="wav24">WAV 24-bit</option><option value="wav16">WAV 16-bit</option><option value="mp3-320">MP3 320</option><option value="mp3-192">MP3 192</option></select></label>
         <button id="jam-export-go" type="button" class="jam-pill"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Export</button>
       </div>
+      <button id="jam-dup" type="button" class="btn-ghost btn-icon jam-icon desktop-only" title="Duplicate song: a copy of your own to try an idea on (its takes are shared, not stored twice)" aria-label="Duplicate song"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
       <button id="jam-delete" type="button" class="btn-ghost btn-icon jam-icon desktop-only" title="Delete song" aria-label="Delete song"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
       <button id="jam-popout" type="button" class="btn-ghost btn-icon jam-icon jam-popout desktop-only" title="Open in its own window" aria-label="Open in its own window"><svg class="icon" aria-hidden="true"><use href="#i-external-link"/></svg></button>
       <button id="jam-close" type="button" class="btn-ghost btn-icon jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -714,7 +802,7 @@
       <div class="jam-tp jam-tp-left">
         <button id="jam-start" type="button" class="jam-key" title="Back to the start" aria-label="Back to the start"><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
         <button id="jam-play" type="button" class="jam-key jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
-        <button id="jam-together" type="button" class="jam-key jam-together desktop-only" aria-pressed="false" aria-label="Play for everyone" title="Play for everyone: the song for everyone in your voice channel, in time (each app plays its own copy; your track Send is off meanwhile, so nobody hears it twice)"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></button>
+        <select id="jam-plays-for" class="jam-plays-for desktop-only" aria-label="Song plays for"></select>
         <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-arms" class="jam-arms" role="group" aria-label="Inputs to record"></span><span id="jam-rec-why" class="jam-rec-why"></span></span>
       </div>
       <div class="jam-lcd" aria-live="off">
@@ -732,12 +820,15 @@
         </span>
         <button id="jam-settings" type="button" class="btn-ghost btn-icon jam-icon" popovertarget="jam-settings-pop" title="Settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         <div id="jam-settings-pop" class="jam-pop jam-settings" popover>
+          <label class="jam-notes"><span>Notes</span><textarea id="jam-notes" rows="6" maxlength="4000" aria-label="Song notes (for everyone)"></textarea></label>
           <div class="jam-pop-row"><span>Loop bars</span><input id="jam-loop-from" type="number" min="1" max="999" step="1" value="1" aria-label="Loop from bar"><span>to</span><input id="jam-loop-to" type="number" min="1" max="999" step="1" value="4" aria-label="Loop through bar (included)"></div>
           <div class="jam-pop-row desktop-only"><span>Punch bars</span><input id="jam-punch-from" type="number" min="1" max="999" step="any" value="2" aria-label="Punch in at bar"><span>out at</span><input id="jam-punch-to" type="number" min="1" max="1000" step="any" value="3" aria-label="Punch out at bar"></div>
           <label class="jam-pop-row desktop-only" title="Bars of clicks before a take"><span>Count-in</span><select id="jam-countin" aria-label="Count-in"><option value="0">Off</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
           <label class="jam-pop-row desktop-only" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface (or, without Low latency, the browser) doesn't report. Saved for the first armed input's device."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
           <p class="hint desktop-only">+ moves your takes earlier. Saved for this interface.</p>
-          <div class="jam-pop-row"><span>Listening</span><button id="jam-guitars-off" type="button" class="jam-pill" aria-pressed="false" title="Friends' guitars, backing tracks and songs off for you; their voices stay">Mute friends' guitars</button></div>
+          <div class="jam-pop-row desktop-only"><button id="jam-measure" type="button" class="jam-pill" title="For an input on a virtual cable or an interface's loopback: plays three clicks into the cable and times them coming back, then sets the Recording offset">Measure</button></div>
+          <p id="jam-measure-said" class="hint desktop-only" role="status"></p>
+          <div class="jam-pop-row"><span>This spot</span><button id="jam-share" type="button" class="jam-pill" title="Posts a link in chat that opens this song at the playhead's bar">Share in chat</button></div>
           <p id="jam-how" class="jam-how desktop-only"></p>
         </div>
       </div>
@@ -750,7 +841,7 @@
     <div id="jam-tracks" class="jam-tracks">
       <div class="jam-row jam-ruler-row">
         <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3"></label></span></div>
-        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" aria-hidden="true"></canvas><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
+        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" aria-hidden="true"></canvas><div id="jam-markers" class="jam-markers" title="Markers: click one to jump there (its name, Share in chat, Delete), drag one to move it; double-click here, or press M, for a new one"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
       </div>
       <div id="jam-rows"></div>
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track (or drop audio files here)"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
@@ -786,6 +877,8 @@
   <script src="clip-ring.js"></script>
   <script src="clip.js"></script>
   <script src="shortcuts.js"></script>
+  <script src="sync.js"></script>
+  <script src="account.js"></script>
   <script src="boot.js"></script>
 </body>
 </html>

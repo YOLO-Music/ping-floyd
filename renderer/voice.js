@@ -15,7 +15,7 @@ function voiceRow(m) {
   const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
   const clip = clipBadge('●');
   const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), clip, muted, latency);
-  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openPerson(m.id); }
+  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
   return { li, av, latency, muted, clip };
 }
 function voiceTile(m) {
@@ -37,8 +37,8 @@ function voiceTile(m) {
     tile.tabIndex = 0;
     tile.setAttribute('role', 'button');
     tile.setAttribute('aria-label', `${m.name}: volume, mute`);
-    tile.onclick = () => openPerson(m.id);
-    tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPerson(m.id); } };
+    tile.onclick = () => openEars(m.id, tile);
+    tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEars(m.id, tile); } };
   }
   return { tile, av, video, latency, muted, flip, clip };
 }
@@ -86,6 +86,7 @@ function renderVoice() {
   if (!sameChildren($('call-grid'), tiles)) { $('call-grid').replaceChildren(...tiles); fitGrid(); }
   showCall();
   if ($('person-dialog').open) showPerson();
+  renderEars();
 }
 
 // The call area holds the screen shares and the grid; with a share up, the grid is a strip under it (style.css).
@@ -139,12 +140,11 @@ phoneLayout.addEventListener?.('change', placeVoice);
 const fullScreen = (v) => (v.requestFullscreen ? v.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen?.());
 
 // ---------- voice ----------
-function watchLevel(stream, id) {
+function watchLevel(stream, id, analyser = null) { // a friend's stream brings its own (its meter: one source on it)
   const actx = rtc.audio();
-  const analyser = actx.createAnalyser();
-  analyser.fftSize = 512;
-  const src = actx.createMediaStreamSource(stream);
-  src.connect(analyser);
+  const src = analyser ? null : actx.createMediaStreamSource(stream);
+  analyser ??= new AnalyserNode(actx, { fftSize: 512 });
+  src?.connect(analyser);
   const buf = new Uint8Array(analyser.fftSize);
   const timer = setInterval(() => {
     analyser.getByteTimeDomainData(buf);
@@ -153,11 +153,12 @@ function watchLevel(stream, id) {
     const on = peak > 8; // about -24 dBFS
     if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); renderVoice(); }
   }, 100);
-  return () => { clearInterval(timer); src.disconnect(); state.speaking.delete(id); renderVoice(); };
+  return () => { clearInterval(timer); src?.disconnect(); state.speaking.delete(id); renderVoice(); };
 }
 
 async function joinVoice(channel) {
   if (state.voice === channel) return setView('call');
+  if (jamVoiceSong(channel) && jamVoiceSong(state.voice) === undefined) state.voiceBack = state.voice; // Leave jam voice goes back there
   if (state.inVoice) return switchVoice(channel);
   if (state.joiningVoice) return; // a double tap would open a second mic that is never stopped
   rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
@@ -174,7 +175,7 @@ async function joinVoice(channel) {
   } finally {
     state.joiningVoice = false;
   }
-  if (!state.voiceChannels.includes(channel)) { // deleted while the mic was opening: the room ignores a join to it
+  if (!voiceThere(channel)) { // deleted while the mic was opening: the room ignores a join to it
     $('leave-btn').click();
     return notice('That voice channel was deleted.');
   }
@@ -184,6 +185,9 @@ async function joinVoice(channel) {
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true, channel });
+  voiceChanged(); // the Song plays for Just me again (an Into the call picked out of voice never leaks into the call); redraws its pickers
+  jamVoiceTaken(channel);
+  window.recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
   if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
@@ -213,7 +217,26 @@ $('leave-btn').onclick = () => {
 };
 
 // ---------- voice channels: a room has several (state.voiceChannels, default ['lounge']); calls only within one
-const voiceTitle = (c) => c[0].toUpperCase() + c.slice(1).replace(/[-_]/g, ' '); // "movie-night" -> "Movie night"
+const voiceTitle = (c) => (jamVoiceSong(c) !== undefined ? `♪ ${jamVoiceSong(c)?.name ?? 'Jam'}`
+  : c[0].toUpperCase() + c.slice(1).replace(/[-_]/g, ' ')); // "movie-night" -> "Movie night"
+// A song's jam voice (rules.js voiceOf): `jam:<song id>`, a voice sub-channel inside the song (owner: "like a sub channel
+// inside the jam room"), joined from the song's header (jam.js paintJamVoice), shown under the song in the Jams list. There
+// while its song is: the song (null when it's gone), or undefined for a plain channel. In it the song is shared: Play is
+// everyone's (jam-play.js togglePlay), a latecomer joins the song playing (the room keeps its play), takes are heard live.
+const jamVoiceSong = (c) => (typeof c === 'string' && c.startsWith('jam:') ? jam.list.find((s) => s.id === c.slice(4)) ?? null : undefined);
+const voiceThere = (c) => state.voiceChannels.includes(c) || !!jamVoiceSong(c);
+// An older room server ignores a jam voice (voiceOf): its roster never has us there, so we go back after 5 s
+function jamVoiceTaken(channel) {
+  if (jamVoiceSong(channel)) setTimeout(() => {
+    if (state.voice !== channel || state.reconnecting || state.rawMembers?.find((m) => m.id === state.me)?.voice === channel) return;
+    leaveJamVoice();
+    notice("This room's server doesn't have jam voice yet.");
+  }, 5000);
+}
+// Leave jam voice: back to the voice channel you came from, if it's still there, else out of voice
+function leaveJamVoice() {
+  if (state.voiceBack && voiceThere(state.voiceBack)) joinVoice(state.voiceBack); else $('leave-btn').click();
+}
 const sameVoice = (m) => !!m && !!state.voice && m.voice === state.voice; // in our voice channel (us too)
 const voiceMembers = $('voice-members'); // our channel's rows (renderVoice); moved under our channel's button
 const voiceLis = new Map(); // channel -> { li, btn, names }, kept so a roster change doesn't steal focus
@@ -252,10 +275,12 @@ $('dnd-btn').addEventListener('click', paintMe); // after chat.js's own handler:
 paintMe();
 // Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
 function switchVoice(channel) {
-  endTogether(); // a song played for everyone in the old channel (together.js)
+  voiceChanged(); // a song played for everyone in the old channel ends, and the Song plays for you again (together.js)
   rtc.syncPeers([]);
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });
+  jamVoiceTaken(channel);
+  window.recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
   renderVoice();
   setView('call');
 }
@@ -268,7 +293,7 @@ $('add-voice').onclick = () => {
 };
 
 // Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume; their guitar track too
-// (guitarVolume, guitarMuted; also off with their Mute for me, and for everyone with Mute friends' guitars).
+// (guitarVolume, guitarMuted; also off with their Mute for me, and for everyone with Mute friends' instruments).
 let people = {};
 try {
   const saved = JSON.parse(localStorage.people ?? '{}');
@@ -283,9 +308,11 @@ function setPerson(name, change) {
   people[name] = { ...person(name), ...change };
   localStorage.people = JSON.stringify(people);
   state.media.forEach(applyVolume);
+  showEars();
+  renderVoice(); // the muted-for-you badges, the card
 }
 // What you hear of one stream: Deafen wins, then that person's mute and volume (for a screen share: the share's own; for
-// their guitar track: its own volume, off with their mute, its own mute or Mute friends' guitars).
+// their guitar track: its own volume, off with their mute, its own mute or Mute friends' instruments).
 function applyVolume(m) {
   if (m.camera || m.el?.dataset.local) return; // cameras have no sound; never play our own shared audio back to us
   const p = person(nameOf(m.peerId));
@@ -297,17 +324,118 @@ function applyVolume(m) {
 }
 $('mute-btn').onclick = toggleMute;
 
-// Mute friends' guitars: every friend's guitar track (their Low latency strips, backing track, jam song) off for you; their
-// voices stay. In the jam room's transport and the mixer's footer.
+// Mute friends' instruments: every friend's instrument (guitar) track (their Low latency strips, backing track, jam song)
+// off for you; their voices stay. One lamp, on the mixer's master strip.
 state.guitarsOff = localStorage.guitarsOff === 'on';
-const showGuitarsOff = () => ['jam-guitars-off', 'mixer-guitars-off'].forEach((id) => setPressed($(id), state.guitarsOff));
+const showGuitarsOff = () => setPressed($('mixer-guitars-off'), state.guitarsOff);
 showGuitarsOff();
-$('jam-guitars-off').onclick = $('mixer-guitars-off').onclick = () => {
+$('mixer-guitars-off').onclick = () => {
   state.guitarsOff = !state.guitarsOff;
   localStorage.guitarsOff = state.guitarsOff ? 'on' : 'off';
   showGuitarsOff();
   state.media.forEach(applyVolume);
+  showEars(); // their Instrument faders show it's off
 };
+$('ears-deafen').onclick = () => $('deafen-btn').click();
+
+// ---------- my ears: what you hear of each friend in your call, their voice and their instrument apart (owner: "can someone
+// click on me and independently adjust?"). One builder, two places: the mixer's My ears strip (a compact strip per friend)
+// and a quick popover from their call tile or voice row. Saved by name (setPerson); applyVolume does the rest, so Deafen
+// still wins and the iPhone's gain path and share sound stay as they were. 0-100%: no boost (see Your own mix in CLAUDE.md).
+const EAR = {
+  voice: { label: 'Voice', vol: 'volume', mute: 'muted', is: (m) => !m.guitar },
+  instrument: { label: 'Instrument', vol: 'guitarVolume', mute: 'guitarMuted', is: (m) => m.guitar },
+};
+const SILENT = { peak: -100, rms: -100 };
+// their received stream of that kind (state.media entries with a meter: a voice or their instrument track)
+const earMedia = (id, kind) => [...state.media.values()].find((m) => m.peerId === id && m.meter && EAR[kind].is(m));
+// one fader: the label, its %, a mute lamp, the slider and under it the live level of what they send (before your fader)
+function earChannel(id, name, kind) {
+  const k = EAR[kind], what = `${name}'s ${k.label.toLowerCase()}`;
+  const slider = el('input', { type: 'range', className: 'slider', min: 0, max: 100, step: 5, ariaLabel: `${what} volume` });
+  const out = el('output', { ariaHidden: 'true' });
+  const mute = el('button', { type: 'button', className: 'lamp mute ear-mute' });
+  const bar = el('div', { className: 'ear-meter', ariaHidden: 'true' }, el('i'), el('b'));
+  const node = el('div', { className: 'ear-ch' }, el('span', { className: 'ear-label', textContent: k.label }), out, mute, slider, bar);
+  const show = () => {
+    const p = person(name), v = Math.round(p[k.vol] * 100);
+    if (slider.ownerDocument.activeElement !== slider) slider.value = v;
+    fillSlider(slider);
+    out.value = slider.ariaValueText = `${v}%`;
+    setToggle(mute, p[k.mute], ['volume-x', `Unmute ${what}`], ['volume-2', `Mute ${what}`]);
+    // their instrument is also off with their voice's mute (Mute for me) and Instr. off: said, not hidden
+    node.classList.toggle('off', kind === 'instrument' && (p.muted || state.guitarsOff));
+  };
+  slider.oninput = () => setPerson(name, { [k.vol]: slider.value / 100, [k.mute]: false });
+  mute.onclick = () => setPerson(name, { [k.mute]: !person(name)[k.mute] });
+  show();
+  return { node, show, meter: { el: bar, h: true, level: () => { const m = earMedia(id, kind); return m ? rtc.levelOf(m.meter) : SILENT; } } };
+}
+// Voice, and Instrument while they send one
+const earChannels = (m) => ['voice', ...(earMedia(m.id, 'instrument') ? ['instrument'] : [])].map((k) => earChannel(m.id, m.name, k));
+// what a rebuild depends on: who, their name and picture, and whether they send an instrument
+const earKey = (list) => list.map((m) => [m.id, m.name, state.pics.get(m.id)?.length, !!earMedia(m.id, 'instrument')].join(':')).join();
+const bandOf = (m) => NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name); // as the card's band
+let ears = { key: null, chans: [] }, earPop = { id: null, key: null, chans: [] };
+const showEars = () => [...ears.chans, ...earPop.chans].forEach((c) => c.show());
+// the mixer's My ears list (force: the mixer re-rendered or just opened) and the open popover, again when who or what changed
+function renderEars(force = false) {
+  const friends = state.members.filter((m) => sameVoice(m) && m.id !== state.me), key = earKey(friends);
+  if ($('mixer').open && (force || key !== ears.key)) {
+    const strips = friends.map((m) => {
+      const chans = earChannels(m);
+      const head = el('div', { className: 'ear-head' }, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+        styleName(el('span', { className: 'ear-name', textContent: m.name, title: m.name }), m.id, m.name));
+      const strip = el('div', { className: 'ear-strip', role: 'group', ariaLabel: m.name }, head, ...chans.map((c) => c.node));
+      strip.style.setProperty('--strip-color', bandOf(m));
+      return { strip, chans };
+    });
+    ears = { key, chans: strips.flatMap((x) => x.chans) };
+    $('ears-list').replaceChildren(...(strips.length ? strips.map((x) => x.strip)
+      : [el('p', { className: 'hint', textContent: 'Friends in your call show here: set how loud you hear each one\'s voice and instrument.' })]));
+  }
+  if ($('ears-pop').open) showEarPop();
+}
+function openEars(id, from = null) {
+  if (id === state.me || !state.members.find((m) => m.id === id)?.voice) return; // in any voice channel: set them before you join
+  earPop = { id, key: null, chans: [] };
+  showEarPop();
+  if (!$('ears-pop').open) { $('ears-pop').showModal(); requestAnimationFrame(drawEars); } // one meter loop
+  placeEars(from);
+}
+function showEarPop() {
+  const m = state.members.find((x) => x.id === earPop.id);
+  if (!m?.voice) return $('ears-pop').close(); // they left voice
+  const key = earKey([m]);
+  if (key === earPop.key) return;
+  earPop.key = key;
+  paintAvatar($('ears-avatar'), m.name, state.pics.get(m.id));
+  $('ears-name').textContent = m.name;
+  styleName($('ears-name'), m.id, m.name);
+  $('ears-pop').style.setProperty('--strip-color', bandOf(m));
+  earPop.chans = earChannels(m);
+  $('ears-chans').replaceChildren(...earPop.chans.map((c) => c.node));
+}
+// computers: beside what was clicked (below it, else above, else over its middle), kept on screen; phones: the dialog's own place
+function placeEars(from) {
+  const d = $('ears-pop'), on = !!from && !phoneLayout.matches;
+  d.classList.toggle('anchored', on);
+  if (!on) { d.style.left = d.style.top = ''; return; } // the last anchored place must not stick
+  const r = from.getBoundingClientRect(), w = d.offsetWidth, h = d.offsetHeight, fit = (v, room) => Math.min(Math.max(8, v), room - 8);
+  const top = r.bottom + 8 + h <= innerHeight - 8 ? r.bottom + 8 : r.top - 8 - h >= 8 ? r.top - 8 - h : r.top + r.height / 2 - h / 2;
+  d.style.left = `${fit(r.left + r.width / 2 - w / 2, innerWidth - w)}px`;
+  d.style.top = `${fit(top, innerHeight - h)}px`;
+}
+let earsAt = 0;
+function drawEars(now) {
+  if (!$('ears-pop').open) return;
+  const dt = Math.min(100, now - earsAt);
+  earsAt = now;
+  earPop.chans.forEach((c) => drawMeter(c.meter, now, dt));
+  requestAnimationFrame(drawEars);
+}
+$('ears-pop').addEventListener('close', () => { earPop = { id: null, key: null, chans: [] }; });
+$('ears-profile').onclick = () => { const id = earPop.id; $('ears-pop').close(); openPerson(id); };
 
 // iPhone: loudspeaker (on, the default) or earpiece. Replays friends' voices through the other path (see onRemoteStream).
 state.speaker = localStorage.speaker !== 'off';
@@ -332,6 +460,27 @@ async function swapMic(change) {
     (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window
   }
 }
+// Audio quality (QUALITY in sdp.js): the mixer's To call side and User settings, one choice per device (uplinks differ)
+const QUALITY_PICKS = ['audio-quality', 'us-quality'];
+if (Object.hasOwn(QUALITY, localStorage.audioQuality ?? '')) rtc.quality = localStorage.audioQuality;
+rtc.maxAll = localStorage.audioMaxAll === 'on';
+setPressed($('us-max-all'), rtc.maxAll);
+$('us-max-all').onclick = () => { rtc.setQuality(rtc.quality, !rtc.maxAll); setPressed($('us-max-all'), rtc.maxAll); };
+for (const id of QUALITY_PICKS) {
+  $(id).replaceChildren(...Object.entries(QUALITY).map(([value, q]) => el('option', { value, textContent: q.label })));
+  $(id).value = rtc.quality;
+  $(id).onchange = (e) => { rtc.setQuality(e.target.value); QUALITY_PICKS.forEach((p) => { $(p).value = rtc.quality; }); showUpload(); };
+}
+// "Audio to friends is losing packets" (struggling() in sdp.js): a hint only, never a switch by itself
+const NEXT = { max: QUALITY.high.name, high: QUALITY.saver.name };
+function showUpload() {
+  const bad = NEXT[rtc.quality] && state.inVoice && [...rtc.peers.values()].some((p) => struggling(p.up ?? []));
+  for (const id of ['quality-hint', 'us-quality-hint']) {
+    $(id).hidden = !bad;
+    if (bad) $(id).textContent = `Audio to friends is losing packets: try ${NEXT[rtc.quality]}.`;
+  }
+}
+
 $('stereo').onchange = (e) => {
   if (!e.target.checked) { rtc.inputs.forEach((x) => delete x.music); saveInputs(); } // a DAW strip's music mode turned off by hand
   swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
@@ -346,7 +495,8 @@ rtc.onRemoteStream = (peerId, stream) => {
   // their guitar track (labelled before it was offered): played like a voice, but no speaking ring (that's their voice).
   // Older apps don't label it: they play it as another voice stream.
   const guitar = !hasVideo && rtc.remoteKinds.get(stream.id) === 'guitar';
-  const level = () => (guitar ? undefined : watchLevel(stream, peerId));
+  const meter = hasVideo ? null : new AnalyserNode(rtc.audio(), { fftSize: 512 }); // My ears' meter; the speaking light reads it too
+  const level = () => (guitar ? undefined : watchLevel(stream, peerId, meter));
 
   if (hasVideo && rtc.remoteKinds.get(stream.id) === 'camera') {
     state.media.set(stream.id, { camera: true, stream, peerId }); // shown in their tile in the call grid
@@ -359,18 +509,21 @@ rtc.onRemoteStream = (peerId, stream) => {
     const gain = new GainNode(rtc.audio());
     const src = rtc.actx.createMediaStreamSource(stream);
     src.connect(gain).connect(rtc.actx.destination);
+    src.connect(meter);
     const stop = () => { src.disconnect(); gain.disconnect(); };
-    state.media.set(stream.id, { gain, stop, stream, peerId, guitar, stopLevel: level() });
+    state.media.set(stream.id, { gain, stop, stream, peerId, guitar, meter, stopLevel: level() });
   } else {
     const el = document.createElement('audio');
     el.autoplay = true;
     el.srcObject = stream;
     routeOutput(el);
     $('audio-sink').append(el);
-    state.media.set(stream.id, { el, stream, peerId, guitar, stopLevel: level() });
+    const src = rtc.actx.createMediaStreamSource(stream);
+    src.connect(meter);
+    state.media.set(stream.id, { el, stream, peerId, guitar, meter, stop: () => src.disconnect(), stopLevel: level() });
   }
   applyVolume(state.media.get(stream.id));
-  if (guitar && $('person-dialog').open) showPerson(); // its Guitar row
+  if (guitar) renderEars(); // their Instrument fader
 };
 rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
 rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
@@ -421,7 +574,7 @@ function removeMedia(key) {
   if (!m) return;
   m.stopLevel?.();
   m.stop?.();
-  if (m.guitar && $('person-dialog').open) queueMicrotask(showPerson); // after the delete: hides its Guitar row
+  if (m.guitar) queueMicrotask(renderEars); // after the delete: their Instrument fader goes
   if (m.camera) { state.media.delete(key); return renderVoice(); }
   if (!m.el) return state.media.delete(key);
   m.el.srcObject = null;
@@ -624,7 +777,7 @@ rtc.onCameraEnded = () => {
 };
 
 setInterval(async () => {
-  if (!state.inVoice) { state.latencyLog.clear(); return state.latency.clear(); }
+  if (!state.inVoice) { showUpload(); state.latencyLog.clear(); return state.latency.clear(); } // a stale hint clears
   for (const [id, peer] of rtc.peers) {
     const ms = await rtc.latency(peer).catch(() => null);
     if (ms == null) continue;
@@ -635,5 +788,6 @@ setInterval(async () => {
     state.latencyLog.set(id, log);
   }
   for (const map of [state.latency, state.latencyLog]) for (const id of map.keys()) if (!rtc.peers.has(id)) map.delete(id);
+  showUpload();
   renderVoice();
 }, 2000);
