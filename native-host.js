@@ -7,15 +7,18 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { JAM } = require('./rules');
 const fxInstall = require('./fx-install');
-const { nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
+const { WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
 const { cached, takeFile, jamInt, jamNum, jamBool } = require('./jam-files');
 
 // ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
 // pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
 // stereo pair) of that one interface with its own rack of VST3 plug-ins in the driver's callback: PRE effects, the amp
 // (the TONE3000 plug-in, or none for a hardware amp), POST effects, then its fader. Commands go to its stdin as JSON
-// lines, replies and events come back on fd 3 (stderr is the plug-ins' own logging, passed through), and its stdout is the call's stereo (the strips with Send on, plus the
-// track) as float32 48 kHz PCM (unclamped), posted on MessagePorts into the page's worklets like Add app's chunks (app-audio.js). Started on demand. After a crash
+// lines, replies and events come back on fd 3 (stderr is the plug-ins' own logging, passed through), and its stdout is two stereo call buses
+// as float32 48 kHz PCM (unclamped, 4 channels): bus 0 the strips with Send on plus the track (the guitar track), bus 1 the
+// vocal strips with Send on (the voice track); each split here and posted on MessagePorts into the page's worklets like Add
+// app's chunks (app-audio.js). A strip's input may be another input device beside the interface (the aux device: a
+// laptop's mic), which pf-host drift-corrects into the interface's clock. Started on demand. After a crash
 // it is restarted with the last device, strips, racks, mixes and monitoring (the call goes on: the page's worklet plays
 // silence meanwhile). The page names strips by its input.key; pf-host knows them by short ids ("main" first) that never
 // reach the page. Each rack is saved per key in userData/racks/<key>.json and restored when the strip opens. The page never names a file: effects are
@@ -27,14 +30,18 @@ const NATIVE_TEST = !!process.env.PF_NATIVE_NULL || process.argv.includes('--mut
 // Linux has no native engine (guitar isn't offered there, as on the web). macOS: Contents/Resources/pf-host, signed
 // with the app; a child of the app, so macOS asks for the microphone as Ping Floyd (its Info.plist text).
 const NATIVE_TYPE = { win32: 'ASIO', darwin: 'CoreAudio' }[process.platform];
+// the aux device's type (pf-host opens it input-only beside the interface): Windows audio shared, CoreAudio, the null aux in tests
+const AUX_TYPE = NATIVE_TEST ? 'null' : { win32: WASAPI.shared, darwin: 'CoreAudio' }[process.platform];
 const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
 const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
-const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, master: null, crashes: [],
+const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, aux: null, master: null, crashes: [],
   strips: [], ids: 0, adding: null, suspect: null, plugins: null, scanning: null, track: null, trackSend: false, // the track bus's Send (the page's)
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
-// strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), rack, restored, applied, missing, error, mix }]
-// rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1], outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
+// strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, restored, applied, missing, error, mix }]
+// (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
+// rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
+// aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
 // (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo }.
 // plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
 const RACK_KEY = /^[\w-]{1,64}$/;
@@ -112,20 +119,25 @@ const hearOf = (r) => r.hear ?? (r.ampOn === false ? 'track' : 'both');
 const mixCmd = (st) => st.mix && nativeCmd('mix', { strip: st.id, ...st.mix, monitor: !!st.mix.monitor && hearOf(st.rack) === 'both' });
 const TRACK_DIALOG = { title: 'Backing track', properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['wav', 'aiff', 'aif', 'flac', 'ogg', 'mp3'] }] };
 
-// The saved channels if the open device has them, else its first input and outputs 1 + 2
+// The saved channels if the strip's device has them, else its first input and outputs 1 + 2. pf-host numbers the aux
+// device's inputs from 64 (pfRoute); the page and the saved rack count each device's from 0.
 const chans = (a, n, sizes) => Array.isArray(a) && sizes.includes(a.length) && a.every((c, k) => Number.isInteger(c) && c >= 0 && c < n && c === a[0] + k);
-function routeOf(r) {
-  const { inputNames = [], outputNames = [] } = native.opened?.reply ?? {};
-  return { inputs: chans(r.inputs, inputNames.length, [1, 2]) ? r.inputs : [0], outputs: chans(r.outputs, outputNames.length, [2]) ? r.outputs : [0, 1] };
+const mainNames = () => { const { inputNames = [], mainInputs } = native.opened?.reply ?? {}; return inputNames.slice(0, mainInputs ?? inputNames.length); };
+const namesOf = (st) => (st.aux ? native.aux?.names ?? [] : mainNames());
+function routeOf(st) {
+  const { outputNames = [] } = native.opened?.reply ?? {}, r = st.rack;
+  return { inputs: chans(r.inputs, namesOf(st).length, [1, 2]) ? r.inputs : [0], outputs: chans(r.outputs, outputNames.length, [2]) ? r.outputs : [0, 1] };
 }
+const pfRoute = (st) => { const r = routeOf(st), at = st.aux ? 64 : 0; /* pf-host AUX_BASE */ return { ...r, inputs: r.inputs.map((c) => c + at) }; };
+const busOf = (st) => (st.vocal && st.rack.ampOn === false ? 1 : 0); // a vocal (amp None) goes on the voice track
 // What the page draws: pf-host's rack (names, latency, bypass) and the channels. Brings our order in line with pf-host's.
 async function rackView(st) {
   const r = await nativeCmd('rack', { strip: st.id });
   const all = effects(st);
   for (const s of SIDES) st.rack[s] = r[s].map((x) => all.find((e) => e.slot === x.slot)).filter(Boolean);
   rackSave(st);
-  const { inputNames = [], outputNames = [] } = native.opened?.reply ?? {};
-  return { pre: r.pre, post: r.post, amp: r.amp, ampOn: r.ampOn, hear: hearOf(st.rack), latencySamples: r.latencySamples, ...routeOf(st.rack), inputNames, outputNames };
+  const { outputNames = [] } = native.opened?.reply ?? {};
+  return { pre: r.pre, post: r.post, amp: r.amp, ampOn: r.ampOn, hear: hearOf(st.rack), latencySamples: r.latencySamples, ...routeOf(st), inputNames: namesOf(st), outputNames, aux: st.aux ? native.aux?.device : undefined, voice: busOf(st) === 1 };
 }
 // An effect into pf-host, with its saved state and bypass (a restore)
 async function rackAdd(st, side, index, e) {
@@ -159,7 +171,7 @@ async function rackApply(st) {
   await ampLoad(st);
   const running = await nativeCmd('rack', { strip }).catch(() => ({ pre: [], post: [] }));
   for (const s of [...running.pre, ...running.post]) await nativeCmd('remove', { strip, slot: s.slot }).catch(warn);
-  await nativeCmd('route', { strip, ...routeOf(r) }).catch(warn);
+  await nativeCmd('route', { strip, ...pfRoute(st) }).catch(warn);
   await nativeCmd('amp', { strip, on: r.ampOn !== false }).catch(warn);
   if (typeof r.amp === 'string') {
     native.adding = { amp: st }; // the amp's saved state crashing it (an old preset after an update): nativeExit
@@ -186,19 +198,23 @@ async function rackApply(st) {
 // One strip list at a time (the page's, a crash restart's): two interleaved would mix up ids and racks
 const stripsQueued = (list) => (native.stripsQ = (native.stripsQ ?? Promise.resolve()).catch(() => {}).then(() => stripsSet(list)));
 async function stripsSet(list) {
-  const next = list.map(({ key, channel }) => stripOf(key) ?? { key, rack: null, channel });
+  const next = list.map(({ key, channel, aux, vocal }) => {
+    const st = stripOf(key) ?? { key, rack: null, channel };
+    if (st.rack && st.aux !== !!aux) st.rack.inputs = [0]; // moved to or from the aux device: that device's first input
+    return Object.assign(st, { aux: !!aux, vocal: !!vocal });
+  });
   for (const st of next.filter((s) => !s.id)) {
     st.id = native.ids++ ? `s${native.ids}` : 'main'; // main, then s2, s3…, never reused: a removed strip's rack may still be in pf-host
     let rack = null;
     try { rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8')); } catch {} // none yet
-    const r = rack && typeof rack === 'object' ? rack : { inputs: [Number.isInteger(st.channel) ? st.channel : 0] };
+    const r = rack && typeof rack === 'object' ? rack : { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false, hear: 'both' }) }; // a vocal: no amp, heard
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
     Object.assign(st, { rack: r, restored: !!rack, applied: false });
   }
   // the monitor pair is the interface's: a new strip takes the running one, so adding a strip never moves Hear on
   const outputs = (next.find((s) => s.applied) ?? next[0]).rack.outputs;
   for (const st of next) if (outputs) st.rack.outputs = outputs;
-  await nativeCmd('strips', { list: next.map((st) => ({ id: st.id, ...routeOf(st.rack), outputs: undefined })) });
+  await nativeCmd('strips', { list: next.map((st) => ({ id: st.id, inputs: pfRoute(st).inputs, bus: busOf(st) })) });
   // private until the page's mix sends it (pf-host starts a new strip unsent; a reused implicit main was sent)
   for (const st of next) if (!st.applied) await nativeCmd('mix', { strip: st.id, send: false });
   await nativeCmd('mix', { strip: 'track', send: native.trackSend }); // the track bus too (pf-host starts it sent)
@@ -211,13 +227,20 @@ async function stripsSet(list) {
   }
   return out;
 }
+async function auxOpen(device) {
+  native.aux = null;
+  const r = await nativeCmd('aux', { type: AUX_TYPE, device });
+  native.aux = { device, names: r.inputNames.slice(r.mainInputs).map((n) => n.slice(device.length + 2)) }; // "<device>: <channel>"
+  return { aux: device, inputNames: native.aux.names };
+}
 const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native.owner.send('native-event', ev);
 
 function nativeStart() {
   if (native.proc) return native.ready;
   const proc = native.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'pipe', 'inherit', 'pipe'], windowsHide: true }); // fd 3: replies
   native.ready = new Promise((resolve, reject) => {
-    native.onReady = resolve;
+    native.onReady = (m) => (m.pcm === 4 ? resolve(m) // 4 float32 channels on stdout: an older build's PCM would read as noise
+      : (console.error(`pf-host: an old build (pcm ${m.pcm}): rebuild it (npm run native:build)`), reject(new Error('The guitar engine is out of date: reinstall Ping Floyd.'))));
     proc.once('error', reject);
     proc.once('exit', () => reject(new Error('The guitar engine didn\'t start.'))); // e.g. a missing DLL: no caller waits forever
   });
@@ -225,11 +248,18 @@ function nativeStart() {
   let rest = Buffer.alloc(0), text = '';
   proc.stdout.on('data', (d) => {
     const all = rest.length ? Buffer.concat([rest, d]) : d;
-    const n = all.length - (all.length % 8); // whole stereo float32 frames only
+    const n = all.length - (all.length % 16); // whole frames of both buses only (4 float32)
     rest = all.subarray(n);
     if (!n || !native.pcm.size) return;
-    const chunk = new Uint8Array(all.subarray(0, n)); // a copy: a view would clone its whole backing buffer
-    for (const port of native.pcm) port.postMessage(chunk);
+    const four = new Float32Array(new Uint8Array(all.subarray(0, n)).buffer); // a copy: aligned, and a view would clone its whole backing buffer
+    for (const bus of [0, 1]) {
+      const ports = [...native.pcm].filter((p) => p.bus === bus);
+      if (!ports.length) continue; // nobody listens to the voice bus without a vocal strip: not split
+      const two = new Float32Array(four.length / 2);
+      for (let i = 0, j = 2 * bus; i < two.length; i += 2, j += 4) { two[i] = four[j]; two[i + 1] = four[j + 1]; }
+      const chunk = new Uint8Array(two.buffer);
+      for (const port of ports) port.postMessage(chunk);
+    }
   });
   proc.stdio[3].setEncoding('utf8'); // a UTF-8 character split across two chunks stays whole
   proc.stdio[3].on('data', (d) => {
@@ -267,6 +297,13 @@ function nativeLine(line) {
   if (m.event === 'ready') return native.onReady(m);
   if (m.id) { native.waiting.get(m.id)?.(m); return native.waiting.delete(m.id); }
   if (m.event === 'closed') native.opened = null; // the interface went away
+  if (m.event === 'aux') { // pf-host closed it (no callbacks, or another app moved its rate): reopened once (at its new rate), else said
+    const device = m.lost, said = { event: 'error', message: `${device} stopped (unplugged?). Plug it back in, then pick it again.` };
+    const again = Date.now() - (native.auxLost ?? 0) < 10000;
+    native.aux = null; native.auxLost = Date.now();
+    if (again || !native.opened) return nativeSend(said);
+    return auxOpen(device).catch(() => nativeSend(said));
+  }
   if (m.event === 'track' && native.track) native.track.seek = m.pos; // where it comes back after a crash
   if (m.event === 'take.done') m = takeDone(m);
   // pf-host's strip ids never reach the page: its keys instead
@@ -311,27 +348,41 @@ async function nativeRun(cmd, args = {}) {
     if (open.output !== undefined || open.type === 'WASAPI') checkNames(open, await listTypes());
     native.open = open; // a crash restart opens it the same way (WASAPI: exclusive first again)
     native.opened = null;
+    if (native.aux?.device === open.device) { native.aux = null; await nativeCmd('aux', { off: true }); } // it becomes the interface: not opened twice
     // a close (or another open) during the exclusive check stops it: nothing reopens what the page closed
     const reply = await openNative(open, guarded(nativeCmd, () => native.open === open));
     native.opened = { key, reply };
-    for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...routeOf(st.rack) }); // another interface may have fewer channels
+    for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...pfRoute(st) }); // another interface may have fewer channels (the aux device's stay at 64)
     return reply;
   }
   if (cmd === 'close') {
-    native.open = native.opened = native.master = native.track = null; // pf-host keeps the track loaded: unloaded below
+    native.open = native.opened = native.master = native.track = native.aux = null; // pf-host keeps the track loaded: unloaded below; closes the aux device too
     await nativeCmd('track', { unload: true }).catch(() => {});
     nativeSend({ event: 'track', loaded: false });
     return nativeCmd('close');
   }
-  // The page's interface strips (input.key; channel: a strip's input from before racks were saved), in its order, all on
-  // the open interface: each strip's saved rack is applied once per running engine. Answers each strip's rack.
+  // Another input device beside the interface (a laptop's mic: pf-host's aux device), {device} from the aux type's
+  // inputs but the interface itself, or {off: true}. The same device again answers from what's running.
+  if (cmd === 'aux') {
+    if (!native.opened) throw new Error('Your interface isn\'t open.');
+    if (args.off) { if (native.aux) { native.aux = null; await nativeCmd('aux', { off: true }); } return {}; }
+    const device = String(args.device);
+    if (native.aux?.device === device) return { aux: device, inputNames: native.aux.names };
+    const t = (await nativeCmd('list')).types.find((x) => x.type === AUX_TYPE);
+    if (!t?.inputs.includes(device) || device === native.open?.device) throw new Error(`No other input ${device}.`);
+    return auxOpen(device);
+  }
+  // The page's interface strips (input.key; channel: a strip's input from before racks were saved; aux: on the aux device;
+  // vocal: the Vocal preset's), in its order, all on the open interface (or the aux device): each strip's saved rack is
+  // applied once per running engine. Answers each strip's rack.
   if (cmd === 'strips') {
     if (!native.opened) throw new Error('Your interface isn\'t open.');
     const list = Array.isArray(args.list) ? args.list : [];
     if (!list.length || list.length > 16) throw new Error('1 to 16 interface strips.');
     const keys = list.map((x) => String(x?.key));
     if (keys.some((k) => !RACK_KEY.test(k)) || new Set(keys).size !== keys.length) throw new Error('Bad guitar strip key.');
-    return { strips: await stripsQueued(list.map((x, k) => ({ key: keys[k], channel: Number.isInteger(x.channel) && x.channel >= 0 && x.channel < 64 ? x.channel : 0 }))) };
+    if (list.some((x) => x.aux === true) && !native.aux) throw new Error('Your other input isn\'t open.');
+    return { strips: await stripsQueued(list.map((x, k) => ({ key: keys[k], channel: Number.isInteger(x.channel) && x.channel >= 0 && x.channel < 64 ? x.channel : 0, aux: x.aux === true, vocal: x.vocal === true }))) };
   }
   if (cmd === 'forget') { // the strip was removed
     if (!RACK_KEY.test(String(args.key))) throw new Error('Bad guitar strip key.');
@@ -388,8 +439,10 @@ async function nativeRun(cmd, args = {}) {
     return rackView(st);
   }
   if (cmd === 'amp') { // TONE3000, or none (a hardware amp)
+    const bus = busOf(st);
     st.rack.ampOn = !!args.on;
     await nativeCmd('amp', { strip, on: st.rack.ampOn });
+    if (busOf(st) !== bus) await stripsQueued(native.strips); // a vocal with an amp goes on the guitar track, and back
     await mixCmd(st); // the default monitor mode follows the amp
     return rackView(st);
   }
@@ -399,12 +452,12 @@ async function nativeRun(cmd, args = {}) {
     await mixCmd(st);
     return rackView(st);
   }
-  if (cmd === 'route') { // the strip's input (one, or a stereo pair), and the monitor's output pair (the interface's: every strip's), on the open device
-    const { inputNames = [], outputNames = [] } = native.opened?.reply ?? {};
-    if (!chans(args.inputs, inputNames.length, [1, 2]) || !chans(args.outputs, outputNames.length, [2])) throw new Error('No such channel on this interface.');
+  if (cmd === 'route') { // the strip's input (one, or a stereo pair, of its device), and the monitor's output pair (the interface's: every strip's), on the open device
+    const { outputNames = [] } = native.opened?.reply ?? {};
+    if (!chans(args.inputs, namesOf(st).length, [1, 2]) || !chans(args.outputs, outputNames.length, [2])) throw new Error('No such channel on this interface.');
     st.rack.inputs = args.inputs;
     for (const s of native.strips) { s.rack.outputs = args.outputs; if (s !== st) rackSave(s); }
-    await nativeCmd('route', { strip, ...routeOf(st.rack) });
+    await nativeCmd('route', { strip, ...pfRoute(st) });
     return rackView(st);
   }
   // the backing track: a file picked in main's own dialog (the page never names one), played into the outputs and the call
@@ -519,8 +572,8 @@ function nativeExit(proc, code) {
   native.polling = false;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
   for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
-  const { open, adding } = native;
-  Object.assign(native, { opened: null, adding: null });
+  const { open, adding } = native, aux = native.aux?.device;
+  Object.assign(native, { opened: null, adding: null, aux: null });
   for (const st of native.strips) st.applied = false;
   // what was in flight is blamed on its second crash in a row (a restart restores a saved rack's again; an effect the user
   // was adding they add again themselves): a one-off driver crash bans nothing
@@ -551,7 +604,9 @@ function nativeExit(proc, code) {
     if (native.open !== open) return; // the page closed the device (left voice) or opened another meanwhile
     try {
       await nativeRun('open', open);
-      if (native.strips.length) await stripsQueued(native.strips); // every strip, its rack and mix
+      if (aux) await nativeRun('aux', { device: aux }).catch((e) => nativeSend({ event: 'error', message: `${aux} didn't reopen: ${e.message}` }));
+      const strips = native.strips.filter((s) => !s.aux || native.aux); // the aux device's wait for the page's next mix if it didn't reopen
+      if (strips.length) await stripsQueued(strips); // every strip, its rack and mix
       if (native.master) await nativeRun('monitor', native.master); // as it is now: a Deafen may have come meanwhile
       if (native.track) await nativeCmd('track', native.track).catch(() => { native.track = null; nativeSend({ event: 'track', loaded: false }); }); // paused where it was
       nativeSend({ event: 'restarted' });
@@ -566,9 +621,10 @@ function nativeStop() {
 
 function ipc() {
   ipcMain.handle('native-available', () => !!NATIVE_EXE);
-  // a port for pf-host's call bus, straight into the page's worklet like Add app's; outlives pf-host restarts
-  ipcMain.handle('native-pcm', (e, key) => {
+  // a port for a pf-host call bus (0: the guitar track's, 1: the voice's), straight into the page's worklet like Add app's; outlives pf-host restarts
+  ipcMain.handle('native-pcm', (e, key, bus) => {
     const { port1, port2 } = new MessageChannelMain();
+    port1.bus = bus === 1 ? 1 : 0;
     native.pcm.add(port1);
     port1.on('close', () => native.pcm.delete(port1)); // the worklet closed it (its mix stopped) or its page went
     port1.start();
