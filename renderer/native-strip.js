@@ -486,7 +486,9 @@ async function loadFx(rescan) {
   $('fx-error').textContent = '';
   if (!fx.list || rescan) {
     $('fx-list').replaceChildren(el('p', { className: 'hint', textContent: 'Looking for your plug-ins…' }));
-    fx.list = await window.pingFloyd.native.call('plugins', { rescan }).catch((e) => { $('fx-error').textContent = e.message; return null; });
+    const r = await window.pingFloyd.native.call('plugins', { rescan }).catch((e) => ({ error: e.message, plugins: null }));
+    fx.list = r.plugins; // the built-ins even when the VST3 scan failed
+    $('fx-error').textContent = r.error ?? '';
   }
   drawFx();
 }

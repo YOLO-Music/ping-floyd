@@ -399,9 +399,10 @@ async function nativeRun(cmd, args = {}) {
     rackSave(st);
     return reply;
   }
-  if (cmd === 'plugins') { // the effects to pick from (never their files)
-    if (args.rescan || !pluginsLoad()) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; }));
-    return [...BUILTINS, ...native.plugins.plugins.map(({ name, vendor, category, uid }) => ({ name, vendor, category, uid }))];
+  if (cmd === 'plugins') { // the effects to pick from (never their files): the built-ins even when the scan fails
+    let error = '';
+    if (args.rescan || !pluginsLoad()) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; })).catch((e) => { error = e.message; });
+    return { error, plugins: [...BUILTINS, ...(native.plugins?.plugins ?? []).map(({ name, vendor, category, uid }) => ({ name, vendor, category, uid }))] };
   }
   if (cmd === 'monitor') { native.master = { on: !!args.on }; return nativeCmd('monitor', native.master); } // the master switch
   // The track bus's Send (the backing track and the jam song in the call): {track: true, send}

@@ -1053,6 +1053,8 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
     const s = await state(a.slot);
     if ('mix' in s) assert.strictEqual(s.mix, 1, `${name}: a value past its range is clamped`);
     assert.ok(!('nope' in s) && Object.values(s).every(Number.isFinite), JSON.stringify(s));
+    assert.ok((await h.send('setState', { strip: 'fx', slot: a.slot, state: Buffer.from('not json {').toString('base64') })).ok);
+    assert.deepStrictEqual(await state(a.slot), s, `${name}: a state that isn't JSON changes nothing`);
     if (process.env.PF_EDITOR_TEST) { // its window: JUCE's generic sliders (pops up on screen, as the other editor tests)
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: true })).ok, `${name}'s window`);
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: false })).ok);
