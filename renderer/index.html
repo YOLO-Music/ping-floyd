@@ -262,12 +262,12 @@
       </section>
     </div>
     <section id="noise" class="noise" aria-label="Noise suppression and gate"></section>
-    <p id="mixer-status" class="sr-only" role="status"></p> <!-- errors and warnings, said once (app.js announce) --> <!-- filled by app.js, noise section -->
+    <p id="mixer-status" class="sr-only" role="status"></p> <!-- errors and warnings, said once (mixer.js announce) --> <!-- filled by mixer.js, noise section -->
     <footer class="mixer-foot">
       <label>Play friends through <select id="output-device"></select></label>
       <button id="mixer-guitars-off" type="button" class="secondary" aria-pressed="false" title="Friends' guitars, backing tracks and songs off for you; their voices stay">Mute friends' guitars</button>
     </footer>
-    <!-- its own dialogs inside it, so they open in its window on desktop (app.js popMixer) -->
+    <!-- its own dialogs inside it, so they open in its window on desktop (mixer.js popMixer) -->
     <dialog id="fx-dialog" class="card fx-dialog" aria-labelledby="fx-title">
       <form method="dialog">
         <h2 id="fx-title">Add an effect</h2>
@@ -687,6 +687,8 @@
   <script src="alerts.js"></script>
   <script src="clock.js"></script>
   <script src="app.js"></script>
+  <script src="native-strip.js"></script>
+  <script src="mixer.js"></script>
   <script src="admin.js"></script>
   <script src="chat.js"></script>
   <script src="files.js"></script>

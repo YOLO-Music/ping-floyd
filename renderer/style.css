@@ -597,7 +597,7 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .console > .master { flex: 0 0 112px; margin: 16px; }
 .master .lamp { flex: none; }
 
-/* a card per input under the console (app.js renderNoise, nativeRow) */
+/* a card per input under the console (mixer.js renderNoise, native-strip.js nativeRow) */
 .noise { display: grid; gap: 8px; padding: 0 16px 16px; }
 .noise .hint { margin: 0; }
 .noise-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
@@ -617,7 +617,7 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .gate-level input::-webkit-slider-thumb { appearance: none; width: 4px; height: 24px; background: var(--text); border-radius: 2px; box-shadow: 0 0 0 1px #000; }
 .gate-level:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; } /* its own ring is clipped by the bar */
 
-/* the Low latency row (app.js nativeRow) */
+/* the Low latency row (native-strip.js nativeRow) */
 .file-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; background: var(--raised); color: var(--text); border: 1px solid var(--line); }
 .file-btn:hover { background: #3f4147; filter: none; }
 a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
@@ -634,7 +634,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .guitar-row .late { font-size: 13px; color: var(--text); }
 .muted-line { flex-basis: 100%; margin: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: #fa777c; }
 
-/* the guitar's channel strip (app.js nativeTop), like a DAW strip: IN, PRE inserts, AMP, POST inserts, track, HEAR, in a well */
+/* the guitar's channel strip (native-strip.js nativeTop), like a DAW strip: IN, PRE inserts, AMP, POST inserts, track, HEAR, in a well */
 .strip.native { flex-basis: 200px; }
 .strip-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; padding: 6px; border-radius: 8px; background: var(--well); }
 .ins-label { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -1131,7 +1131,7 @@ body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { disp
 }
 @keyframes beth-pop { 0% { opacity: 0; transform: translateX(-50%) scale(.5); } 12%, 75% { opacity: 1; transform: translateX(-50%) scale(1); } 100% { opacity: 0; } }
 
-/* ---------- the mixer in its own window (desktop: popMixer in app.js; a native title bar drags it). The phone rules
+/* ---------- the mixer in its own window (desktop: popMixer in mixer.js; a native title bar drags it). The phone rules
    above skip body.mixer-window: a narrow mixer window isn't a phone. ---------- */
 body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
 .mixer-window .mixer { position: static; width: auto; min-height: 100vh; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
