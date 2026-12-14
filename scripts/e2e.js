@@ -364,6 +364,45 @@ async function multiChecks(X, Y, xPid) {
 // Guitar (pf-host's null device: test tones, no audio I/O) and records a loop over a bar with a count-in; bob sees the lock
 // banner (and can't change anything) while she records, then her take with a lane per pass; he picks another pass. The
 // audio sits in the host's jam folder, alice's take in her cache. hostDir: alice's userData.
+// Export (PF_EXPORT_DIR: main skips its dialogs and writes there, never over a file): the song (one 4 s mono sine track)
+// as WAV 24 (its length, a signal), as MP3 192 (Chromium decodes it: its length past the 1057-sample decoder delay within
+// a frame, SNR > 30 dB against the WAV), stems with an empty track added (one file: the empty one is skipped); main
+// refuses channels of two lengths.
+async function exportChecks(A) {
+  const dir = process.env.PF_EXPORT_DIR, n = 48000 * 4;
+  const ex = (what, format) => A(`${WAIT} const until = async (f, ms = 20000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+    $('jam-export').click(); const pop = $('jam-export-pop').matches(':popover-open');
+    $('jam-export-what').value = '${what}'; $('jam-export-range').value = 'song'; $('jam-export-format').value = '${format}'; $('jam-export-go').click();
+    await until(() => /Saved|failed|Nothing/.test($('jam-status').textContent)); const r = { pop, status: $('jam-status').textContent, closed: !$('jam-export-pop').matches(':popover-open') }; jamStatus(''); return r`);
+  const wavOf = (file) => { // 24-bit PCM: header fields and the left channel
+    const b = fs.readFileSync(path.join(dir, file)), ch = b.readUInt16LE(22), frames = b.readUInt32LE(40) / (ch * 3);
+    return { ch, rate: b.readUInt32LE(24), bits: b.readUInt16LE(34), frames, left: Float32Array.from({ length: frames }, (_, i) => b.readIntLE(44 + i * ch * 3, 3) / (2 ** 23 - 1)) };
+  };
+  const wav = await ex('mix', 'wav24'), w = fs.existsSync(path.join(dir, 'E2E song.wav')) && wavOf('E2E song.wav');
+  const peak = w ? w.left.reduce((m, v) => Math.max(m, Math.abs(v)), 0) : 0;
+  check('jam export: the mixdown as WAV 24 (the popover, then "Saved"): 2 channels at 48 kHz, the song\'s length ±1 frame, a signal',
+    wav.pop && wav.closed && /^Saved “E2E song\.wav”/.test(wav.status) && w.ch === 2 && w.rate === 48000 && w.bits === 24 && Math.abs(w.frames - n) <= 1 && peak > 0.2 && peak < 1,
+    JSON.stringify({ wav, frames: w.frames, peak }));
+  const mp3 = await ex('mix', 'mp3-192'), file = path.join(dir, 'E2E song.mp3');
+  const dec = fs.existsSync(file) && await A(`const bytes = Uint8Array.from(atob('${fs.readFileSync(file).toString('base64')}'), (c) => c.charCodeAt(0));
+    const buf = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(bytes.buffer); return { rate: buf.sampleRate, left: Array.from(buf.getChannelData(0)) }`);
+  let snr = 0;
+  if (dec && w) { let s = 0, e = 0; for (let i = 0; i < n; i++) { s += w.left[i] ** 2; e += (dec.left[i + 1057] - w.left[i]) ** 2; } snr = 10 * Math.log10(s / e); }
+  const tail = dec ? dec.left.length - 1057 - n : -1;
+  check('jam export: MP3 192 decodes in Chromium, the song\'s length within a frame (past the decoder delay), SNR > 30 dB against the WAV',
+    /^Saved “E2E song\.mp3”/.test(mp3.status) && dec.rate === 48000 && tail >= 0 && tail < 1152 && snr > 30, JSON.stringify({ mp3, tail, snr: snr.toFixed(1) }));
+  const stems = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+    $('jam-add-track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
+  const st = await ex('stems', 'wav16');
+  await A(`${WAIT} send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[1].id }); for (let t = 0; t < 8000 && jam.song.tracks.length > 1; t += 100) await wait(100)`);
+  const files = fs.readdirSync(dir).sort(), stem = files.includes('E2E song - Backing.wav') && fs.readFileSync(path.join(dir, 'E2E song - Backing.wav'));
+  check('jam export: stems, a file per track with audio (the empty track has none), 16-bit',
+    stems === 2 && /^Saved “E2E song - Backing\.wav”/.test(st.status) && JSON.stringify(files) === JSON.stringify(['E2E song - Backing.wav', 'E2E song.mp3', 'E2E song.wav']) && stem.readUInt16LE(34) === 16 && Math.abs(stem.readUInt32LE(40) / 4 - n) <= 1,
+    JSON.stringify({ stems, st, files }));
+  const bad = await A(`try { await window.pingFloyd.jamFile('export', { name: 'x', format: 'wav24', channels: [new Float32Array(3), new Float32Array(4)] }); return 'accepted'; } catch (e) { return e.message; }`);
+  check('jam export: main refuses channels of two lengths', /channels differ/.test(bad), bad);
+}
+
 async function jamChecks(A, B, hostDir) {
   const WAITJ = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const made = await A(`${WAITJ} $('add-jam').click(); await until(() => jam.song);
@@ -411,6 +450,7 @@ async function jamChecks(A, B, hostDir) {
     handle({ t: 'drive', linked: false }); r.hidden = $('jam-move').hidden; jamStatus(''); return r`);
   check('jam: "Move 1 take to Google Drive" shows only with a linked Drive; the app\'s own hosting (no Drive) refuses the move',
     move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
+  await exportChecks(A);
   if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
@@ -684,6 +724,7 @@ if (require.main !== module) return;
   for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
+  process.env.PF_EXPORT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-export-')); // jam Export writes here (no dialogs)
   const procs = [launch(9401), launch(9402)];
   try {
     const A = await page(9401);
@@ -992,6 +1033,7 @@ if (require.main !== module) return;
   } finally {
     await Promise.all(procs.map(stop));
     fs.rmSync(wav, { force: true });
+    fs.rmSync(process.env.PF_EXPORT_DIR, { recursive: true, force: true });
   }
   console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
   process.exit(failed ? 1 : 0);
