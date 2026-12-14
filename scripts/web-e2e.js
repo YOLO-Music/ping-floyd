@@ -1058,14 +1058,14 @@ const shot = async (t, name) => {
       await t.run('window.stale = true'); await t.cdp('Page.reload'); let r = null, flashed = false;
       for (const end = Date.now() + 15000; Date.now() < end; await sleep(50)) {
         r = await t.run(`if (window.stale) return null; return { form: $('name').getClientRects().length > 0, joined: !$('app').hidden, error: $('connect-error').textContent,
-          room: state.address ?? '', address: $('address').value, password: $('password').value, retry: !!sessionStorage.retry }`).catch(() => null);
+          room: state.address ?? '', address: $('address').value, password: $('password').value, retry: !!sessionStorage.retry, rooms: $('recent-list').children.length }`).catch(() => null);
         if (!r) continue; flashed ||= r.form; if (r.joined || (r.form && r.error !== 'Connecting…')) break;
       }
       return { ...r, flashed };
     };
     const bad = await relaunch(B); // bobby's last room is webtest2, saved with the wrong password above
     check('launch: a wrong saved password shows the join screen with the error, fields filled, no retrying',
-      !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry, JSON.stringify(bad));
+      !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry && bad.rooms > 0, JSON.stringify(bad));
     await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
     await waitFor(B, `return !$('app').hidden`);
     const again = await relaunch(B);
@@ -1077,7 +1077,7 @@ const shot = async (t, name) => {
     await B.run(`setTimeout(() => { $('leave-room').click(); $('confirm-yes').click(); })`);
     await waitFor(B, `return $('app').hidden && $('name').getClientRects().length > 0`);
     const stay = await relaunch(B);
-    check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest', JSON.stringify(stay));
+    check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest' && stay.rooms > 0, JSON.stringify(stay));
     // Cancel during a launch's auto-join: the form, nothing retrying, and no auto-join on the next reload
     await B.run('delete sessionStorage.left'); await B.cdp('Page.enable'); // for the new-document script
     const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after boot.js starts the join

@@ -178,6 +178,7 @@ function renderRooms() {
   $('recent-list').replaceChildren(...rooms.map(({ address, password }) => {
     // the rail's letter icon, so a room looks the same here and in the app
     const av = el('span', { className: 'avatar' }, railLabel(address));
+    av.setAttribute('aria-hidden', 'true'); // the row's name says it
     av.style.setProperty('--color', colorOf(address));
     const go = el('button', { type: 'button', className: 'recent-go', title: `Join ${address}` }, av, el('span', { className: 'recent-name', textContent: address }));
     go.onclick = () => { $('address').value = address; $('password').value = password; $('connect-form').requestSubmit(); };
@@ -211,7 +212,6 @@ const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...cr
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
 $('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
-addEventListener('DOMContentLoaded', renderRooms); // after every script: railLabel (below) and colorOf (people.js)
 
 function connect(address) {
   state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
