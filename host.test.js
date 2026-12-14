@@ -676,11 +676,11 @@ test('direct messages reach only the two of them, are never stored; strangers an
   const d = client();
   await d.join('dave', 'pw');
   assert.doesNotMatch(JSON.stringify(await d.next('welcome')), /psst/);
-  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
   for (let i = 0; i < 10; i++) a.send({ t: 'dm', to: wb.id, text: `m${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many messages at once.');
   [a, b, c, d].forEach((x) => x.ws.close());
   await host.close();
+  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/); // after close: the save is async (macOS CI hadn't written it yet)
 });
 
 test('rename: trimmed, unique (case aside), rate limited; the roster and a notice tell everyone', async () => {

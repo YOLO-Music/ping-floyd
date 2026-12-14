@@ -1431,18 +1431,18 @@ if (require.main !== module) return;
     // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
     const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
     await A.cdp('Input.insertText', { text: 'helo wrld ' }); await sleep(1500); // spellcheck runs on typed text
-    // polled (macOS CI's VM answered later than 300 ms), clicked again while no spelling fix shows: the spellchecker may answer late
+    // polled: macOS CI's VM answered later than 300 ms. Spelling fixes are optional on Linux (only if a dictionary loaded) and
+    // on a macOS CI runner, whose spellchecker never flagged a word in 10 tries over 5 s (a real Mac does)
+    const spellOptional = process.platform === 'linux' || (!!process.env.CI && process.platform === 'darwin');
     let menu = [];
-    for (let k = 0; k < 10 && !menu.includes('Add to dictionary'); k++) {
+    for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(spellOptional && menu.length); k++) {
       for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
       await sleep(500);
       menu = (await A(`return window.pingFloyd.alertTest()`)).menu ?? [];
-      if (process.platform === 'linux' && menu.length) break; // Linux: spelling only if a dictionary loaded
     }
     await A(`$('chat-input').value = ''`);
-    console.log('DIAG menu', JSON.stringify(menu));
-    check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
-      ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
+    check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux and macOS CI: if its spellchecker answers)',
+      ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || spellOptional), JSON.stringify(menu));
 
     // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
     await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
@@ -1554,9 +1554,10 @@ if (require.main !== module) return;
       changeInputs(() => rtc.inputs.splice(0, 1)); const r = { ...rtc.inputs[0] }; rtc.inputs = keep; saveInputs(); return r`);
     check('a lone app strip keeps its fader and Mute when the other strip goes', lone.app === 'Nope' && lone.muted && lone.gain === 0.5, JSON.stringify(lone));
 
-    const VDIAG = `if (!$('voice-channel')) return JSON.stringify({ href: location.href.slice(-30), ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, lis: $('voice-channels')?.children.length, reconnecting: state.reconnecting, voice: state.voice, connect: $('connect')?.hidden === false, err: $('connect-error')?.textContent });`;
-    A(`${VDIAG} $('voice-channel').click()`).then((d) => d && console.log('DIAG A missing', d), (e) => console.log('DIAG A err', e.message));
-    B(`${VDIAG} $('voice-channel').click()`).then((d) => d && console.log('DIAG B missing', d), (e) => console.log('DIAG B err', e.message)); // both at once: the case that used to hang
+    // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
+    // that ends the run (macOS CI once found no #voice-channel here; not seen again since the joins and the menu are awaited)
+    const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
+    for (const [X, who] of [[A, 'alice'], [B, 'bob']]) X(VOICE).then((d) => d && check(`${who} finds the voice channel to join`, false, d), (e) => check(`${who} joins voice`, false, e.message));
     const t0 = Date.now();
     while ((await A(STATE)) !== 'connected' && Date.now() - t0 < 15000) await sleep(100);
     const ms = Date.now() - t0;

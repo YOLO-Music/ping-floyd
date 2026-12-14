@@ -37,7 +37,6 @@ jobs:
         run: npm test
 
       - name: Install TONE3000 (its official release)
-        if: false # DIAG
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -47,14 +46,12 @@ jobs:
       # the app's Install free effects (fx-install.js: pinned downloads, dmg -> pkg payload, no admin) into this
       # runner's ~/Library/Audio/Plug-Ins/VST3
       - name: Install free effects as the app does
-        if: false # DIAG
         run: |
           node -e "require('./fx-install').install({ progress: (t) => /%$/.test(t) || console.log(t) }).then((r) => { console.log(r); if (r.failed.length || !r.installed.length) process.exit(1); })"
           ls -la ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins
           xattr -lr ~/Library/Audio/Plug-Ins/VST3 | grep -i quarantine || echo 'no quarantine attributes'
           for b in ~/Library/Audio/Plug-Ins/VST3/*.vst3; do codesign --verify --deep --strict "$b" && echo "signature OK: $b" || echo "::warning::signature: $b"; done
       - name: pf-host with the plug-ins (load, state, editor, screenshot)
-        if: false # DIAG
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           p=()
@@ -67,7 +64,6 @@ jobs:
           node --test --test-reporter=spec native-monitor/pf-host.test.js
       # Gatekeeper: would a quarantined plug-in (one a browser downloaded) still load in pf-host? (fx-install's aren't)
       - name: A quarantined plug-in in pf-host (information only)
-        if: false # DIAG
         continue-on-error: true
         run: |
           q="$RUNNER_TEMP/quarantined" && mkdir -p "$q" && ditto ~/Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3 "$q/DragonflyHallReverb.vst3"
@@ -75,7 +71,7 @@ jobs:
           xattr -l "$q/DragonflyHallReverb.vst3"
           PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" node --test --test-reporter=spec native-monitor/pf-host.test.js
       - name: dmgs with pf-host inside
-        if: false # DIAG
+        if: ${{ !cancelled() }}
         run: |
           npx electron-builder --mac --publish never
           for app in dist/mac*/*.app; do
@@ -85,7 +81,7 @@ jobs:
           done
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-      - if: false # DIAG
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac-dmgs
@@ -94,7 +90,7 @@ jobs:
       # The in-app updater (mac-update.js): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
       # code (and its latest-mac.yml) on a local feed; download, stage, swap, relaunch, and a rollback
       - name: In-app update (local feed, installed copy, swap and rollback)
-        if: false # DIAG
+        if: ${{ !cancelled() }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: |
@@ -109,8 +105,6 @@ jobs:
         env:
           PF_NATIVE_NULL: '1'
         run: |
-          system_profiler SPDisplaysDataType || true # DIAG
-          mkdir -p "$RUNNER_TEMP/shots"; export SHOTS="$RUNNER_TEMP/shots" # DIAG
           perl -e 'alarm 600; exec @ARGV' node scripts/e2e.js > "$RUNNER_TEMP/e2e.log" 2>&1 || true # a file, not a pipe: Electron copies outlive a cut
           cat "$RUNNER_TEMP/e2e.log"
           grep -E '^(FAIL|SKIP)' "$RUNNER_TEMP/e2e.log" || true
