@@ -736,17 +736,19 @@ async function jamChecks(A, B, hostDir) {
   const started = await A(`${WAITJ} $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); $('jam-loop').click();
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(500);
-    const r = { state: jam.rec?.state, mine: lockOf()?.id === state.me, counting: $('jam-bar').textContent, banner: $('jam-lock').textContent, label: $('jam-rec').textContent,
+    const r = { state: jam.rec?.state, mine: myLock()?.recTracks?.length === 0, counting: $('jam-bar').textContent, banner: $('jam-lock').textContent, label: $('jam-rec').textContent,
       muted: state.muted, button: $('mute-btn').getAttribute('aria-label') };
     const old = sessionStorage.retry; saveRetry(state.address); r.saved = JSON.parse(sessionStorage.retry).muted; // a reconnect now: not saved as her own mute
     if (old === undefined) sessionStorage.removeItem('retry'); else sessionStorage.retry = old;
     return r`);
+  // her take lands on a new track (none armed): the tempo, meter and Delete song wait; the tracks there stay open (track locks)
   const locked = await B(`${WAITJ} await until(() => $('jam-lock').textContent); const r = { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent,
-      ro: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-add-track').disabled && [...document.querySelectorAll('#jam-rows .jam-vol, #jam-rows .jam-tog.m')].every((e) => e.disabled), recBtn: $('jam-rec').disabled };
+      ro: $('jam-bpm').readOnly && $('jam-beats').readOnly && $('jam-delete').disabled, open: !$('jam-name').readOnly && !$('jam-add-track').disabled
+        && [...document.querySelectorAll('#jam-rows .jam-vol, #jam-rows .jam-tog.m')].every((e) => !e.disabled) && !document.querySelector('#jam-rows .held, #jam-rows .jam-title .jam-rec-dot') };
     send({ t: 'jam', do: 'edit', song: jam.song.id, bpm: 90 }); await until(() => /is recording/.test($('jam-status').textContent), 3000); r.refused = $('jam-status').textContent; return r`);
-  check('jam: alice records (the lock is hers, a bar of count-in first); bob sees "alice is recording" and REC, can change nothing (the server refuses too)',
+  check('jam: alice records (the lock is hers, on a new track, a bar of count-in first); bob sees "alice is recording" and REC, the tempo, meter and Delete song wait (the server refuses too), the tracks stay open',
     started.state === 'recording' && started.mine && started.counting === 'count-in' && /You are recording/.test(started.banner) && started.label === 'Stop'
-      && /^alice is recording/.test(locked.banner) && locked.rec === 'REC' && locked.ro && locked.recBtn && /alice is recording/.test(locked.refused), JSON.stringify({ started, locked }));
+      && /^alice is recording: the tempo and the meter wait/.test(locked.banner) && locked.rec === 'REC' && locked.ro && locked.open && /alice is recording: the tempo and meter wait/.test(locked.refused), JSON.stringify({ started, locked }));
   const during = await gained(2400 + 2400 * 2.5 - 500); // the rest of the take: the song and her guitar both play
   const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2 && !jam.uploading.size, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
@@ -810,7 +812,7 @@ async function jamChecks(A, B, hostDir) {
   // Logic's take folder: alice arms the loop take's track and records over it: the new passes go into its folder as new
   // takes with a file of their own (the newest playing, no clip or track of their own), a comp across both files loads
   // both into pf-host, bob sees them; deleting those takes frees the file on the host
-  const retake = await A(`${WAITJ} const clip = () => jam.song.tracks[1].clips[0], n = clip().lanes.length, first = clip().blob, tracks = jam.song.tracks.length;
+  const retakeRun = A(`${WAITJ} const clip = () => jam.song.tracks[1].clips[0], n = clip().lanes.length, first = clip().blob, tracks = jam.song.tracks.length;
     jam.armed = jam.song.tracks[1].id; renderSong();
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400 * 3.3);
     $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); jam.armed = null; renderSong();
@@ -821,6 +823,21 @@ async function jamChecks(A, B, hostDir) {
     send({ t: 'jam', do: 'clip', song: jam.song.id, track: jam.song.tracks[1].id, clip: c.id, comp: [{ lane: 0, from: 0 }, { lane: c.lane, from: Math.round(beat()) }] });
     const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.[1] ?? []).map((p) => p.blob))].sort().join();
     await until(() => clip().comp && loaded() === blobs.slice().sort().join(), 10000); r.engine = loaded() === blobs.slice().sort().join(); return r`);
+  // meanwhile (track locks) bob is refused on her armed track (its takes, its R) and moves the Backing take there and back:
+  // alice sees it at once, her pf-host waits for the end of the take (a reload mid-take would fail: her status stays empty)
+  const duringTake = await B(`${WAITJ} await until(() => recorders().some((m) => m.recTracks?.[0] === jam.song.tracks[1].id), 15000);
+    const row = (i) => document.querySelectorAll('#jam-rows .jam-row')[i], b = jam.song.tracks[0], bc = b.clips[0], at = bc.start, take = jam.song.tracks[1];
+    const r = { badge: row(1).querySelector('.jam-title .jam-rec-dot')?.textContent, held: row(1).classList.contains('held'), r: row(1).querySelector('.jam-tog.r').disabled,
+      open: !row(0).classList.contains('held') && !row(0).querySelector('.jam-title .jam-rec-dot'), banner: $('jam-lock').textContent };
+    send({ t: 'jam', do: 'clip', song: jam.song.id, track: take.id, clip: take.clips[0].id, start: take.clips[0].start + 4800 });
+    await until(() => /is recording on/.test($('jam-status').textContent), 3000); r.refused = $('jam-status').textContent;
+    send({ t: 'jam', do: 'clip', song: jam.song.id, track: b.id, clip: bc.id, start: at + 4800 }); r.moved = await until(() => jam.song.tracks[0].clips[0].start === at + 4800, 3000);
+    send({ t: 'jam', do: 'clip', song: jam.song.id, track: b.id, clip: bc.id, start: at }); r.back = await until(() => jam.song.tracks[0].clips[0].start === at, 3000);
+    r.still = recorders().length === 1; return r`);
+  const retake = await retakeRun;
+  check('jam track locks: during alice\'s take on her armed track bob sees REC on it (its takes and R held, the other track open), is refused there, and moves a take on the other track (alice\'s pf-host reloads after the take)',
+    duringTake.badge === 'REC' && duringTake.held && duringTake.r && duringTake.open && /^alice is recording on “/.test(duringTake.banner) && /alice is recording on “/.test(duringTake.refused)
+      && duringTake.moved && duringTake.back && duringTake.still, JSON.stringify(duringTake));
   retake.onHost = fs.existsSync(path.join(hostDir, 'jam', retake.blob));
   const bobSees = await B(`${WAITJ} await until(() => jam.song.tracks[1]?.clips[0]?.lanes?.length === ${retake.lanes} && jam.song.tracks[1].clips[0].comp, 10000);
     const c = jam.song.tracks[1].clips[0], row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
