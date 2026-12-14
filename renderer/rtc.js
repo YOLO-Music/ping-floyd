@@ -44,6 +44,7 @@ const rtc = {
   guitar: null,
   stereo: false,
   quality: 'max', // Audio quality: a key of QUALITY (sdp.js); voice.js loads the device's saved choice
+  maxAll: false, // Max everything: speech at the music rate too (micRate in sdp.js); saved per device
   inputs: [{ id: '', gain: 1, muted: false }], // devices summed into what we send; id '' = system default
   mixParts: [], // the mix's strips (rtc.strip), one per input
   actx: null,
@@ -328,8 +329,9 @@ const rtc = {
     if (natives.length) window.pingFloyd.native.call('monitor', { on: heard && !this.deaf }).catch(() => {});
   },
 
-  setQuality(q) {
+  setQuality(q, maxAll = this.maxAll) {
     this.quality = localStorage.audioQuality = q;
+    this.maxAll = maxAll; localStorage.audioMaxAll = maxAll ? 'on' : 'off';
     this.peers.forEach((p) => { p.up = []; this.tune(p); });
   },
   async setStereo(on) { this.stereo = on; return this.restartMic(); },
@@ -501,6 +503,8 @@ const rtc = {
   },
 
   // Bitrate / framerate caps per sender. Only works once negotiated (encodings exist), so it's called often.
+  // a music mix on the voice track (a DAW or app strip, music mode by hand), not just a guitar's own track turning stereo on
+  musicOnMic() { return this.stereo && (!this.guitarStereo || this.inputs.some((i) => i.music || i.app)); },
   tune(peer) {
     for (const sender of peer.pc.getSenders()) {
       if (!sender.track) continue;
@@ -508,7 +512,7 @@ const rtc = {
       if (!params.encodings?.length) continue;
       const enc = params.encodings[0];
       // Audio quality (QUALITY in sdp.js): only the rate; the track's channels and processing are the mixer's
-      if (sender === peer.micSender) enc.maxBitrate = QUALITY[this.quality].voice;
+      if (sender === peer.micSender) enc.maxBitrate = micRate(this.quality, this.musicOnMic(), this.maxAll);
       else if (sender === peer.guitarSender) enc.maxBitrate = QUALITY[this.quality].instrument;
       else if (sender.track.kind === 'audio') enc.maxBitrate = 256000; // shared app/system audio
       else if (peer.cameraSenders.includes(sender)) {
@@ -530,17 +534,14 @@ const rtc = {
   // Checked against the measured track-to-track delay (npm run latency): mean error +2 ms, usually within ±9.
   async latency(peer) {
     const stats = await peer.pc.getStats();
-    let rtt = null, mic = null, avail = null, lost = 0;
+    let rtt = null, mic = null, lost = 0;
     stats.forEach((r) => {
       if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) rtt = r.currentRoundTripTime;
-      if (r.type === 'candidate-pair' && r.nominated && r.availableOutgoingBitrate != null) avail = r.availableOutgoingBitrate;
       if (r.type === 'remote-inbound-rtp' && r.kind === 'audio') lost = Math.max(lost, r.fractionLost ?? 0);
       // the mic is always negotiated before any guitar or share audio, so it has the lowest mid
       if (r.type === 'inbound-rtp' && r.kind === 'audio' && (!mic || Number(r.mid) < Number(mic.mid))) mic = r;
     });
-    // what your upload to this friend does (struggling() in sdp.js): the last 5 polls
-    const q = QUALITY[this.quality];
-    peer.up = [...(peer.up ?? []), { lost, avail, need: q.voice + (peer.guitarSender ? q.instrument : 0) }].slice(-5);
+    peer.up = [...(peer.up ?? []), { lost }].slice(-5); // packets lost to this friend (struggling() in sdp.js): the last 5 polls
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };
     peer.jb = { delay: mic.jitterBufferDelay, count: mic.jitterBufferEmittedCount };

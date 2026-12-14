@@ -335,19 +335,21 @@ async function swapMic(change) {
 // Audio quality (QUALITY in sdp.js): the mixer's To call side and User settings, one choice per device (uplinks differ)
 const QUALITY_PICKS = ['audio-quality', 'us-quality'];
 if (Object.hasOwn(QUALITY, localStorage.audioQuality ?? '')) rtc.quality = localStorage.audioQuality;
+rtc.maxAll = localStorage.audioMaxAll === 'on';
+setPressed($('us-max-all'), rtc.maxAll);
+$('us-max-all').onclick = () => { rtc.setQuality(rtc.quality, !rtc.maxAll); setPressed($('us-max-all'), rtc.maxAll); };
 for (const id of QUALITY_PICKS) {
-  $(id).replaceChildren(...Object.entries(QUALITY).map(([value, q]) => el('option', { value,
-    textContent: value === 'max' ? 'Max (510 kbps)' : `${q.label} (voice ${q.voice / 1000}, instrument ${q.instrument / 1000} kbps)` })));
+  $(id).replaceChildren(...Object.entries(QUALITY).map(([value, q]) => el('option', { value, textContent: q.label })));
   $(id).value = rtc.quality;
   $(id).onchange = (e) => { rtc.setQuality(e.target.value); QUALITY_PICKS.forEach((p) => { $(p).value = rtc.quality; }); showUpload(); };
 }
-// "Your upload is struggling" (struggling() in sdp.js): a hint only, never a switch by itself
-const NEXT = { max: 'High', high: 'Data saver' };
+// "Audio to friends is losing packets" (struggling() in sdp.js): a hint only, never a switch by itself
+const NEXT = { max: QUALITY.high.name, high: QUALITY.saver.name };
 function showUpload() {
   const bad = NEXT[rtc.quality] && state.inVoice && [...rtc.peers.values()].some((p) => struggling(p.up ?? []));
   for (const id of ['quality-hint', 'us-quality-hint']) {
     $(id).hidden = !bad;
-    if (bad) $(id).textContent = `Your upload is struggling: try ${NEXT[rtc.quality]}.`;
+    if (bad) $(id).textContent = `Audio to friends is losing packets: try ${NEXT[rtc.quality]}.`;
   }
 }
 
@@ -643,7 +645,7 @@ rtc.onCameraEnded = () => {
 };
 
 setInterval(async () => {
-  if (!state.inVoice) { state.latencyLog.clear(); return state.latency.clear(); }
+  if (!state.inVoice) { showUpload(); state.latencyLog.clear(); return state.latency.clear(); } // a stale hint clears
   for (const [id, peer] of rtc.peers) {
     const ms = await rtc.latency(peer).catch(() => null);
     if (ms == null) continue;

@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const { startHost } = require('./host');
-const { mungeOpus, QUALITY, struggling } = require('./renderer/sdp');
+const { mungeOpus, QUALITY, micRate, struggling } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
@@ -260,16 +260,15 @@ test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently
   assert.equal(mungeOpus('v=0\r\n'), 'v=0\r\n');
 });
 
-test('audio quality: the rates per choice, and "struggling" only when sustained', () => {
+test('audio quality: the rates per choice, and "losing packets" only when sustained', () => {
   assert.deepEqual(Object.keys(QUALITY), ['max', 'high', 'saver']); // the first is the default's order in the pickers
-  assert.deepEqual([QUALITY.max.voice, QUALITY.max.instrument, QUALITY.high.voice, QUALITY.high.instrument, QUALITY.saver.voice, QUALITY.saver.instrument],
-    [510000, 510000, 128000, 320000, 64000, 128000]);
-  const ok = { lost: 0, avail: 900000, need: 1020000 }, lossy = { lost: 0.1, avail: 900000, need: 1020000 }, thin = { lost: 0, avail: 200000, need: 1020000 };
+  // the voice track: quality × music on it × Max everything; the instrument track: the quality's instrument rate
+  const rates = Object.keys(QUALITY).map((q) => [micRate(q, false, false), micRate(q, true, false), micRate(q, false, true), micRate(q, true, true), QUALITY[q].instrument]);
+  assert.deepEqual(rates, [[128000, 510000, 510000, 510000, 510000], [96000, 320000, 320000, 320000, 320000], [64000, 128000, 128000, 128000, 128000]]);
+  const ok = { lost: 0.02 }, lossy = { lost: 0.1 };
   assert.equal(struggling([lossy, lossy, lossy, lossy]), false); // not yet 10 s
-  assert.equal(struggling([lossy, thin, lossy, thin, lossy]), true);
+  assert.equal(struggling([ok, lossy, lossy, lossy, lossy, lossy]), true);
   assert.equal(struggling([lossy, lossy, lossy, lossy, ok]), false); // a good poll ends it
-  assert.equal(struggling([ok, ok, ok, ok, ok]), false); // a little under the ask is the estimate ramping, not trouble
-  assert.equal(struggling(Array(5).fill({ lost: 0, avail: null, need: 1020000 })), false); // no estimate (an older browser)
 });
 
 // main's PCM port, handed to the worklet as rtc.pcmInto does: chunks go to its onmessage
