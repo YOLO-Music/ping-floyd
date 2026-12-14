@@ -257,7 +257,8 @@ struct Aux final : AudioIODeviceCallback
         if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
         avg += (ready - avg) * jmin (1.0, n / 4800.0); // ~100 ms: the blocks' jitter averaged out
         const double e = avg - tgt;
-        integ = jlimit (-MAX_DEV, MAX_DEV, integ + 1e-10 * e * n); // PI: settles at the target, not beside it
+        if (std::abs (e) <= 2 * block + n * base) // PI: settles at the target, not beside it; anti-windup: a starved or flooded
+            integ = jlimit (-MAX_DEV, MAX_DEV, integ + 1e-10 * e * n); // stretch (a stall) never winds the learned offset off
         ratio = base * (1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e)); // its rate's, steered: the steer locks the long-term rate
         const int need = (int) (pos + (n - 1) * ratio) + 3;
         if (ready < need)

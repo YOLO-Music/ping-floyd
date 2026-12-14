@@ -546,6 +546,25 @@ test('vendored noise suppressor files are the installed package\'s', () => {
   assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
 });
 
+test('setLocal: our own SDP is munged; a refused edit falls back to the plain one, but glare never does', async () => {
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, { mungeOpus, console: { warn() {} } });
+  const SDP = 'a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10\r\n';
+  const fake = (refuse) => {
+    const pc = { signalingState: 'stable', set: [], createOffer: async () => ({ type: 'offer', sdp: SDP }),
+      async setLocalDescription(d) { this.set.push(d); if (d) refuse(this); } };
+    return pc;
+  };
+  const ok = fake(() => {});
+  assert.equal(await rtc.setLocal(ok), true);
+  assert.match(ok.set[0].sdp, /stereo=1;sprop-stereo=1/);
+  const refused = fake(() => { throw new Error('munging refused'); }); // (a) state unchanged: one plain fallback
+  assert.equal(await rtc.setLocal(refused), true);
+  assert.deepEqual(refused.set.map((d) => d?.type ?? 'plain'), ['offer', 'plain']);
+  const glare = fake((pc) => { pc.signalingState = 'have-remote-offer'; throw new Error('InvalidStateError'); }); // (b) their offer landed
+  assert.equal(await rtc.setLocal(glare), false);
+  assert.equal(glare.set.length, 1);
+});
+
 test('a guitar input is never voice-processed (its sound comes from pf-host)', () => {
   const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
   const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
