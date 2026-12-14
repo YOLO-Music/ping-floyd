@@ -959,7 +959,7 @@ function notify(m) {
   let n;
   try { n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` }); }
   catch { return; } // Android Chrome throws: it shows notifications only from a service worker
-  n.onclick = () => { window.focus(); openChannel(m.channel, m.ts); n.close(); };
+  n.onclick = () => { window.focus(); window.pingFloyd?.showWindow(); openChannel(m.channel, m.ts); n.close(); };
 }
 function askToNotify() {
   if (desktop || !('Notification' in window) || Notification.permission !== 'default' || localStorage.notifyAsked) return;
@@ -2052,7 +2052,9 @@ function applyMicState() {
   setToggle($('deafen-btn'), state.deafened, ['headphone-off', 'Undeafen'], ['headphones', 'Deafen']);
   setPressed($('master-mute'), state.muted || state.deafened);
   state.media.forEach(applyVolume);
+  window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened });
 }
+window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute/Deafen: the buttons' own handlers
 
 // Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
 // Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume.

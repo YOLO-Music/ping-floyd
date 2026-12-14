@@ -15,6 +15,10 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
   onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
   installUpdate: () => ipcRenderer.invoke('install-update'),
+  // The tray menu (main.js): cb('mute' | 'deafen') on its clicks; trayState tells it what Mute and Deafen show
+  onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
+  trayState: (s) => ipcRenderer.send('tray-state', s),
+  showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; onPcm(cb) gets the processed stereo (16-bit 48 kHz) and returns a function that stops it.
   native: {
