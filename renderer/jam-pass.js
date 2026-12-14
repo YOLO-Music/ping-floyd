@@ -24,13 +24,14 @@ function takePlace(passes, punch) {
 // what the pass recorded), its seams overlapping SEAM samples (5 ms) with linear crossfades that sum to 1.
 // At most PIECES in all (pf-host's jam.load refuses more; racing uploads can pass rules.js's cap by one): the rest is left out.
 // shortcut: the clip's own fades go on the first and last segment only (cut to their length); upgrade if comps get fades.
+// A take folder's retake lane plays its own file (lane blob/ext: rules.js intoFolder), others the clip's.
 const SEAM = 240, PIECES = 512;
 function playable(song) {
   let left = PIECES;
   return (song?.tracks ?? []).map((t) => (t.clips ?? []).flatMap((c) => {
-    const plain = (start, at, length, fadeIn, fadeOut) => {
+    const plain = (start, at, length, fadeIn, fadeOut, f = c) => {
       fadeIn = Math.max(0, Math.min(fadeIn, length));
-      return { blob: c.blob, ext: c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
+      return { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
     };
     const comp = Array.isArray(c.comp) && Array.isArray(c.lanes) ? c.comp : [];
     if (!comp.length) return [plain(c.start, c.in, c.length, c.fadeIn ?? 0, c.fadeOut ?? 0)];
@@ -43,7 +44,7 @@ function playable(song) {
     segs.forEach((s, i) => {
       // then cut to the clip and to what the pass recorded
       const a = Math.max(i ? s.from - half(i) : s.from, s.src.start, c.start), b = Math.min(i + 1 < segs.length ? s.to + half(i + 1) : s.to, s.src.start + s.src.length, end);
-      if (b > a) out.push({ ...plain(a, s.src.in + (a - s.src.start), b - a, 0, 0), first: i === 0, last: i + 1 === segs.length });
+      if (b > a) out.push({ ...plain(a, s.src.in + (a - s.src.start), b - a, 0, 0, s.src), first: i === 0, last: i + 1 === segs.length });
     });
     // fades where neighbours overlap: the same samples fade one out and the next in (constant sum)
     for (let i = 1; i < out.length; i++) {
@@ -54,7 +55,7 @@ function playable(song) {
     if (out[0]?.first) out[0].fadeIn = Math.min(Math.max(out[0].fadeIn, c.fadeIn ?? 0), out[0].length - out[0].fadeOut);
     const z = out.at(-1);
     if (z?.last) z.fadeOut = Math.min(Math.max(z.fadeOut, c.fadeOut ?? 0), z.length - z.fadeIn);
-    return out.map(({ first, last, ...x }) => plain(x.start, x.in, x.length, x.fadeIn, x.fadeOut));
+    return out.map(({ first, last, ...x }) => plain(x.start, x.in, x.length, x.fadeIn, x.fadeOut, x));
   })).map((clips) => { const kept = clips.slice(0, Math.max(0, left)); left -= kept.length; return kept; });
 }
 
@@ -103,6 +104,8 @@ function clipEdit(t, c, change, was = c) {
   if (was.comp && ('in' in change || 'length' in change || 'lane' in change)) before.comp = was.comp; // the room cuts or clears it
   return { kind: 'clip', track: t.id, clip: c.id, before, after: fieldsOf(change, keys) };
 }
+// one take folder (rules.js join refuses parts whose lanes differ: a retake in one half only would lose its file)
+const sameLanes = (a, b) => JSON.stringify(a.lanes ?? null) === JSON.stringify(b.lanes ?? null);
 function editStep(song, e, dir) {
   const t = song?.tracks.find((x) => x.id === e.track), c = t?.clips.find((x) => x.id === e.clip);
   if (!c) return null;
@@ -116,7 +119,7 @@ function editStep(song, e, dir) {
   // the second part: the same file, right after it on the timeline and in the file (its id is the room's to give), with
   // no fade at the seam and the same gain (a join would drop someone else's fades there)
   const b = c.start === e.whole.start && c.start + c.length === e.at && !c.fadeOut
-    && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length && !x.fadeIn && (x.gain ?? 1) === (c.gain ?? 1));
+    && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length && !x.fadeIn && (x.gain ?? 1) === (c.gain ?? 1) && sameLanes(x, c));
   return b ? { ...head, do: 'join', with: b.id } : null;
 }
 // Sending a step: a join remembers the part it removes; a split that brings one back gets a new id for it from the room,
@@ -151,11 +154,14 @@ function swipeComp(c, k, x0, x1, grid = 1) {
   if (out.length > COMP) return undefined;
   return out.length === 1 && out[0].lane === c.lane ? null : out;
 }
-// The file under clip sample u (from its start), for drawing: file sample = u + off, recorded in [lo, hi) (a comp's
-// segment: its pass; else the clip's own window)
+// The file under clip sample u (from its start), for drawing: blob, file sample = u + off, recorded in [lo, hi) (a comp's
+// segment: its pass, in its own file for a retake; else the clip's own window)
 function sourceAt(c, u) {
   const s = Array.isArray(c.comp) && c.lanes ? c.comp.findLast((x) => x.from <= u) : null, l = s && c.lanes[s.lane];
-  return l ? { off: l.in - l.start + c.start, lo: l.in, hi: l.in + l.length } : { off: c.in, lo: c.in, hi: c.in + c.length };
+  return l ? { blob: l.blob ?? c.blob, off: l.in - l.start + c.start, lo: l.in, hi: l.in + l.length } : { blob: c.blob, off: c.in, lo: c.in, hi: c.in + c.length };
 }
+// Every file a clip plays, one per blob ({blob, ext, by, start, drive}: downloads, the cache, waveforms, moves): its
+// window's, and a take folder's retake lanes' own (rules.js filesOf)
+const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt };
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
