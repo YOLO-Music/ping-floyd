@@ -7,7 +7,7 @@ const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 const macUpdate = require('./mac-update');
-const { globalOk } = require('./renderer/keys');
+const { globalOk, MAC_TAKEN } = require('./renderer/keys');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
 const { native, nativeRun, nativeStop } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
@@ -72,6 +72,7 @@ function setHotkeys(keys) {
   hotkeys = {};
   for (const [action, acc] of Object.entries(keys)) {
     if (!acc) continue;
+    if (process.platform === 'darwin' && MAC_TAKEN.has(acc)) { hotkeys[action] = 'macOS uses this key. Pick another.'; continue; } // register says yes for these (see MAC_TAKEN)
     let ok = false;
     try { ok = TEST_COPY || globalShortcut.register(acc, () => pressed(action)); } catch {} // a bad saved one throws
     hotkeys[action] = ok ? '' : 'Another app (or the other hotkey) has this key. Pick another.';
