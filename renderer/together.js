@@ -122,5 +122,6 @@ function paintTogether(error) {
   $('together-status').textContent = error ?? [c ? `Clock in sync ±${Math.max(1, Math.ceil(c.rtt / 2))} ms.` : 'Syncing the clock…',
     k && `${whose(k.id)} click: ${k.bpm} BPM, ${k.beats}/4.`, 'Each of you hears it on your own output, never in the call.'].filter(Boolean).join(' ');
   $('jam-together').setAttribute('aria-pressed', !!together.play);
-  $('jam-together').textContent = together.play ? 'Stop for everyone' : 'Play for everyone';
+  $('jam-together').setAttribute('aria-label', together.play ? 'Stop for everyone' : 'Play for everyone'); // an icon key: its name in aria-label and title
+  $('jam-together').title = together.play ? 'Stop for everyone: the song stops for everyone in your voice channel' : 'Play for everyone: the song for everyone in your voice channel, in time (each app plays its own copy; your track Send is off meanwhile, so nobody hears it twice)';
 }

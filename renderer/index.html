@@ -69,6 +69,7 @@
     <symbol id="i-circle-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m12 15 4 4"/><path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z"/><path d="m5 8 4 4"/></symbol>
+    <symbol id="i-brackets" viewBox="0 0 24 24"><path d="M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3"/><path d="M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></symbol>
     <symbol id="i-metronome" viewBox="0 0 24 24"><path d="M12 11.4V9.1"/><path d="m12 17 6.59-6.59"/><path d="m15.05 5.7-.218-.691a3 3 0 0 0-5.663 0L4.418 19.695A1 1 0 0 0 5.37 21h13.253a1 1 0 0 0 .951-1.31L18.45 16.2"/><circle cx="20" cy="9" r="2"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/></symbol>
     <symbol id="i-file-audio" viewBox="0 0 24 24"><path d="M4 6.835V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-.343"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M2 19a2 2 0 0 1 4 0v1a2 2 0 0 1-4 0v-4a6 6 0 0 1 12 0v4a2 2 0 0 1-4 0v-1a2 2 0 0 1 4 0"/></symbol>
@@ -690,19 +691,29 @@
 
   <!-- the jam room (jam.js, jam-timeline.js, jam-play.js): a song's timeline (tracks of regions), filling the window. The web app views and listens only. -->
   <dialog id="jam-dialog" class="jam" aria-labelledby="jam-name">
+    <!-- the header: the song's name, then what acts on the whole song (Export, Delete, its own window, Close) -->
     <header class="jam-head">
       <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
-      <button id="jam-delete" type="button" class="jam-icon desktop-only" title="Delete song" aria-label="Delete song"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
-      <button id="jam-popout" type="button" class="jam-icon jam-popout desktop-only" title="Open in its own window" aria-label="Open in its own window">⧉</button>
-      <button id="jam-close" type="button" class="jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
+      <div id="jam-export-pop" class="jam-pop" popover>
+        <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
+        <label class="jam-pop-row"><span>Range</span><select id="jam-export-range" aria-label="Export range"><option value="song">Song</option><option value="cycle">Cycle</option></select></label>
+        <label class="jam-pop-row"><span>Format</span><select id="jam-export-format" aria-label="Export format"><option value="wav24">WAV 24-bit</option><option value="wav16">WAV 16-bit</option><option value="mp3-320">MP3 320</option><option value="mp3-192">MP3 192</option></select></label>
+        <button id="jam-export-go" type="button" class="jam-pill"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Export</button>
+      </div>
+      <button id="jam-delete" type="button" class="btn-ghost btn-icon jam-icon desktop-only" title="Delete song" aria-label="Delete song"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
+      <button id="jam-popout" type="button" class="btn-ghost btn-icon jam-icon jam-popout desktop-only" title="Open in its own window" aria-label="Open in its own window"><svg class="icon" aria-hidden="true"><use href="#i-external-link"/></svg></button>
+      <button id="jam-close" type="button" class="btn-ghost btn-icon jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </header>
     <p id="jam-lock" class="jam-lock" role="status"></p>
-    <!-- the control bar: transport left, the LCD in the middle (tempo and meter are typed in it), modes right; the rest in ⚙ -->
+    <!-- the control bar, one row (Logic's): the transport left, the LCD in the middle (tempo and meter are typed in it), the
+         modes as icon lamps right, then ⚙ (the rest); zoom floats over the tracks' bottom-right corner -->
     <div class="jam-transport" role="toolbar" aria-label="Transport">
       <div class="jam-tp jam-tp-left">
         <button id="jam-start" type="button" class="jam-key" title="Back to the start" aria-label="Back to the start"><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
         <button id="jam-play" type="button" class="jam-key jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
+        <button id="jam-together" type="button" class="jam-key jam-together desktop-only" aria-pressed="false" aria-label="Play for everyone" title="Play for everyone: the song for everyone in your voice channel, in time (each app plays its own copy; your track Send is off meanwhile, so nobody hears it twice)"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></button>
         <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-arms" class="jam-arms" role="group" aria-label="Inputs to record"></span><span id="jam-rec-why" class="jam-rec-why"></span></span>
       </div>
       <div class="jam-lcd" aria-live="off">
@@ -712,27 +723,20 @@
         <label class="jam-lcd-cell" title="Beats per bar (for everyone)"><span class="jam-sig"><input id="jam-beats" type="number" min="1" max="12" step="1" aria-label="Beats per bar">/4</span><small>Meter</small></label>
       </div>
       <div class="jam-tp jam-tp-right">
-        <button id="jam-loop" type="button" class="jam-pill" aria-pressed="false" title="Loop the cycle on the ruler (record a loop: a take per pass)"><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg>Loop</button>
-        <button id="jam-punch" type="button" class="jam-pill desktop-only" aria-pressed="false" title="Auto punch: a take keeps only what you play inside the red brace on the ruler (Record starts your count-in, or a bar, before it)">Punch</button>
-        <button id="jam-click" type="button" class="jam-pill" aria-pressed="false" title="Metronome (only you hear it)">Click</button>
-        <button id="jam-guitars-off" type="button" class="jam-pill" aria-pressed="false" title="Friends' guitars, backing tracks and songs off for you; their voices stay">Mute friends' guitars</button>
-        <button id="jam-together" type="button" class="jam-pill desktop-only" aria-pressed="false" title="Play the song for everyone in your voice channel, in time: each app plays its own copy (your track Send is off meanwhile, so nobody hears it twice)">Play for everyone</button>
-        <button id="jam-snap" type="button" class="jam-pill desktop-only" aria-pressed="true" title="Moving a take snaps to whole beats (hold Alt or Shift to move freely)">Snap</button>
-        <span class="jam-zoom"><button id="jam-zoom-out" type="button" class="jam-pill" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out">−</button><button id="jam-zoom-in" type="button" class="jam-pill" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in">+</button></span>
-        <button id="jam-export" type="button" class="jam-pill desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file">Export</button>
-        <div id="jam-export-pop" class="jam-pop" popover>
-          <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
-          <label class="jam-pop-row"><span>Range</span><select id="jam-export-range" aria-label="Export range"><option value="song">Song</option><option value="cycle">Cycle</option></select></label>
-          <label class="jam-pop-row"><span>Format</span><select id="jam-export-format" aria-label="Export format"><option value="wav24">WAV 24-bit</option><option value="wav16">WAV 16-bit</option><option value="mp3-320">MP3 320</option><option value="mp3-192">MP3 192</option></select></label>
-          <button id="jam-export-go" type="button" class="jam-pill">Export</button>
-        </div>
-        <button id="jam-settings" type="button" class="jam-icon" popovertarget="jam-settings-pop" title="Settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
-        <div id="jam-settings-pop" class="jam-pop" popover>
+        <span class="jam-modes" role="group" aria-label="Modes">
+          <button id="jam-loop" type="button" class="jam-mode" aria-pressed="false" aria-label="Loop" title="Loop the cycle on the ruler (record a loop: a take per pass)"><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg></button>
+          <button id="jam-punch" type="button" class="jam-mode desktop-only" aria-pressed="false" aria-label="Punch" title="Punch: a take keeps only what you play inside the red brace on the ruler (Record starts your count-in, or a bar, before it)"><svg class="icon" aria-hidden="true"><use href="#i-brackets"/></svg></button>
+          <button id="jam-click" type="button" class="jam-mode" aria-pressed="false" aria-label="Click" title="Click: the metronome (only you hear it)"><svg class="icon" aria-hidden="true"><use href="#i-metronome"/></svg></button>
+          <button id="jam-snap" type="button" class="jam-mode desktop-only" aria-pressed="true" aria-label="Snap" title="Snap: moving a take snaps to whole beats (hold Alt or Shift to move freely)"><svg class="icon" aria-hidden="true"><use href="#i-magnet"/></svg></button>
+        </span>
+        <button id="jam-settings" type="button" class="btn-ghost btn-icon jam-icon" popovertarget="jam-settings-pop" title="Settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+        <div id="jam-settings-pop" class="jam-pop jam-settings" popover>
           <div class="jam-pop-row"><span>Loop bars</span><input id="jam-loop-from" type="number" min="1" max="999" step="1" value="1" aria-label="Loop from bar"><span>to</span><input id="jam-loop-to" type="number" min="1" max="999" step="1" value="4" aria-label="Loop through bar (included)"></div>
           <div class="jam-pop-row desktop-only"><span>Punch bars</span><input id="jam-punch-from" type="number" min="1" max="999" step="any" value="2" aria-label="Punch in at bar"><span>out at</span><input id="jam-punch-to" type="number" min="1" max="1000" step="any" value="3" aria-label="Punch out at bar"></div>
           <label class="jam-pop-row desktop-only" title="Bars of clicks before a take"><span>Count-in</span><select id="jam-countin" aria-label="Count-in"><option value="0">Off</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
           <label class="jam-pop-row desktop-only" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface (or, without Low latency, the browser) doesn't report. Saved for the first armed input's device."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
           <p class="hint desktop-only">+ moves your takes earlier. Saved for this interface.</p>
+          <div class="jam-pop-row"><span>Listening</span><button id="jam-guitars-off" type="button" class="jam-pill" aria-pressed="false" title="Friends' guitars, backing tracks and songs off for you; their voices stay">Mute friends' guitars</button></div>
           <p id="jam-how" class="jam-how desktop-only"></p>
         </div>
       </div>
@@ -740,14 +744,17 @@
     <p id="jam-status" class="jam-status" role="status"></p>
     <div id="jam-pending" class="jam-pending desktop-only" hidden><span id="jam-pending-text"></span><button id="jam-pending-up" type="button" class="jam-pill">Upload your last take</button><button id="jam-pending-drop" type="button" class="link">Discard</button></div>
     <div id="jam-move" class="jam-pending desktop-only" hidden><span id="jam-move-text" role="status"></span><button id="jam-move-go" type="button" class="jam-pill" title="Copies each take from this computer to the room's Google Drive, then frees the room's storage">Move takes to Google Drive</button></div>
-    <!-- one scroll box: heads stick left, the ruler (one viewport-wide canvas, the cycle brace over it) sticks to the top -->
+    <!-- one scroll box: heads stick left, the ruler (one viewport-wide canvas, the cycle brace over it) sticks to the top; under
+         the tracks an empty row fills the rest of the window (Logic's empty track area: a click or drop target for a new track) -->
     <div id="jam-tracks" class="jam-tracks">
       <div class="jam-row jam-ruler-row">
-        <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track">+ Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3"></label></span></div>
+        <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3"></label></span></div>
         <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" aria-hidden="true"></canvas><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
       </div>
       <div id="jam-rows"></div>
+      <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track (or drop audio files here)"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
     </div>
+    <div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
   </dialog>
 
 

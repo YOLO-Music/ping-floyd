@@ -101,7 +101,11 @@ function renderJams() {
     b.onclick = () => openSong(s.id);
     return el('li', {}, b);
   }));
-  if (!jam.list.length) $('jams').append(el('li', { className: 'jam-empty', textContent: desktop ? 'No songs yet: + starts one.' : 'No songs yet.' }));
+  if (!jam.list.length) { // a muted row; desktop: a ghost New song (the heading's + is easy to miss)
+    const li = el('li', { className: 'jam-empty' }, 'No songs yet.');
+    if (desktop) li.append(el('button', { type: 'button', className: 'btn-ghost jam-new', title: 'Start a new song', onclick: () => $('add-jam').click() }, iconOf('plus'), 'New song'));
+    $('jams').append(li);
+  }
 }
 $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 120 });
 

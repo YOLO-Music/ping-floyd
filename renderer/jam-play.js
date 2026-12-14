@@ -161,7 +161,8 @@ function paintTransport() {
     : block ? `${block.name} is recording ${block.recTracks ? 'on the track you armed: disarm it to record onto a new track' : 'in this song'}` : '';
   $('jam-rec-why').textContent = why;
   paintArms();
-  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your inputs');
+  recBtn.title = why ? `Record: ${why}` : !jam.rec ? 'Record a take from your inputs' // its word isn't shown (a round key): the title says it
+    : { locking: 'Cancel: stop starting the take', stopping: 'Saving the take…' }[jam.rec.state] ?? 'Stop recording';
   paintHow();
   if (on && !jam.raf) { jam.headAt = undefined; jam.raf = jview().requestAnimationFrame(frame); } // playing starts: the view may follow
 }

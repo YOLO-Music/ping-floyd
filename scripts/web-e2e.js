@@ -705,7 +705,31 @@ const shot = async (t, name) => {
       await shot(B, 'web-10e-jam-gain-computer.png');
       await B.run(`document.querySelector('.jam-edit').hidePopover()`);
     }
-    await B.run(`$('jam-settings-pop').hidePopover(); document.body.classList.add('web')`);
+    // the control bar on one row and the timeline filling the window (the desktop's parts shown), at the song window's sizes:
+    // a big screen, its default 1200×760, its 720×420 minimum, and tall
+    await B.run(`$('jam-settings-pop').hidePopover()`);
+    const fits = {};
+    for (const [w, h, name] of [[1440, 900, 'web-10g-jam-bar-1440.png'], [1200, 760, 'web-10g-jam-bar-1200.png'], [720, 420, 'web-10g-jam-bar-720.png'], [1200, 1300, 'web-10h-jam-tall.png']]) {
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+      await sleep(300);
+      fits[`${w}x${h}`] = await B.run(`const bar = document.querySelector('.jam-transport').getBoundingClientRect(), box = $('jam-tracks').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
+        const parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
+        const rows = [...document.querySelectorAll('#jam-tracks > *')].filter((e) => e.checkVisibility()), last = rows.at(-1).getBoundingClientRect();
+        // one row: every control inside the bar and on screen, all of them side by side (each overlaps every other's height)
+        return { oneRow: parts.every((p) => p.top >= bar.top && p.bottom <= bar.bottom && p.left >= 0 && p.right <= innerWidth) && Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)),
+          filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height) }`);
+      await shot(B, name);
+    }
+    // at 720 px with two R arms (a guitar and a mic): the modes may wrap under, but every control stays on screen and in the bar
+    const arms = await B.run(`$('jam-arms').append(...['R1', 'R2'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t })));
+      const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
+      const r = { n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), height: Math.round(bar.height) };
+      $('jam-arms').replaceChildren(); return r`);
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await sleep(300);
+    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with two R arms every control (⚙ too) stays on screen',
+      Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.n >= 12, JSON.stringify({ fits, arms }));
+    await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
       const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')], far = boxes.find((b) => b.wave.c.id === 9);
@@ -737,8 +761,18 @@ const shot = async (t, name) => {
       r.sel = [...jam.sel].join() + '|' + document.querySelectorAll('#jam-rows .jam-clip.sel').length;
       const lane = clipEl(8).closest('.jam-lane'), lr = lane.getBoundingClientRect();
       ev('pointerdown', lane, lr.left + 2, lr.top + 40); r.cleared = jam.sel.size === 0 && !document.querySelector('#jam-rows .jam-clip.sel');
+      select(shotSong.tracks[0].clips[0], false); const fill = $('jam-fill').querySelector('.jam-lane'), fq = fill.getBoundingClientRect(), pos0 = jam.pos;
+      fill.dispatchEvent(new MouseEvent('click', { clientX: fq.left + 300, clientY: fq.top + 20, bubbles: true })); // a click (a phone's swipe there only scrolls)
+      r.fill = jam.sel.size === 0 && jam.pos !== pos0 && Math.abs(jam.pos - (300 / jam.pps) * 48000) < 480;
       openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
     await sleep(300); await shot(B, 'web-10d-jam-empty-computer.png');
+    const emptyDrop = await B.run(`// the desktop's drop path, called directly (the web app shows no ghost: it can't import)
+      const card = document.querySelector('.jam-empty-card'), box = $('jam-tracks'), x = box.getBoundingClientRect().left + HEAD_W - box.scrollLeft + px(2 * bar() + 0.3 * beat()), y = card.getBoundingClientRect().top + 60;
+      const over = () => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(8)], 'take.wav')); const e = new DragEvent('dragover', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }); card.dispatchEvent(e); dropGhost(e); return e; };
+      over(); const e = over(), g = document.querySelector('.jam-drop-ghost'), row = document.querySelector('.jam-drop-new');
+      const r = { start: dropPlace(e).start / bar(), under: !!row && row.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1, ghost: Number(g?.style.getPropertyValue('--x')) * 48000 / bar() };
+      dropGhost(); return r`);
+    check('jam: a file dragged over an empty song at bar 3 shows its ghost row under the drop zone and lands at bar 3', emptyDrop.start === 2 && emptyDrop.ghost === 2 && emptyDrop.under, JSON.stringify(emptyDrop));
     // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
     const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 300));
       const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;
@@ -777,9 +811,9 @@ const shot = async (t, name) => {
       overFolder.n === 4 && overFolder.top === 'Take 4 of 4 by cat, playing' && overFolder.drawn && overFolder.noDel && overFolder.pressed === 'true', JSON.stringify(overFolder));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-    check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it; an empty song says what to do',
+    check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',
       tl.ruler && tl.lazy && tl.zoom.more && tl.zoom.kept && tl.zoom.prevented && tl.slice && tl.resized === '5,11,10,true' && tl.drawn === '1,4,1,true' && tl.toggled === false
-        && tl.follow && tl.tap && tl.sel === '1,2|2' && tl.cleared && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
+        && tl.follow && tl.tap && tl.sel === '1,2|2' && tl.cleared && tl.fill && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
