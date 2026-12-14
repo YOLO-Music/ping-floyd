@@ -189,7 +189,7 @@ function renderRooms() {
 function showConnectError(msg) { $('connect-error').textContent = msg; }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => { clearTimeout(state.retryTimer); delete sessionStorage.retry; $('connect').classList.remove('joining'); };
-$('connect-cancel').onclick = () => { stopRetry(); sessionStorage.left = 1; state.ws?.close(); state.ws = null; showConnectError(''); };
+$('connect-cancel').onclick = () => { stopRetry(); sessionStorage.left = 1; state.ws?.close(); state.ws = null; showConnectError(''); $(localStorage.name ? 'address' : 'name').focus(); };
 
 // A name is a room on the room server; a dot or colon means a friend hosting (Tailscale or LAN); ws:// is used as is.
 const isRoom = (address) => !/[.:]/.test(address);
@@ -244,7 +244,8 @@ function connect(address) {
 if (sessionStorage.removed) { showConnectError(sessionStorage.removed); delete sessionStorage.removed; sessionStorage.left = 1; }
 // Launch straight into the last room (saved, so its password worked) through the retry path: a server that's down is
 // retried, a rejection shows the join screen. Not after you left (Leave, Cancel, removed) until this app/tab closes.
-const last = !sessionStorage.left && localStorage.name && savedRoom(localStorage.address ?? '');
+// only named rooms: a friend's hosted IP is often off, and would sit retrying every launch
+const last = !sessionStorage.left && localStorage.name && isRoom(localStorage.address ?? '') && savedRoom(localStorage.address ?? '');
 const resume = sessionStorage.retry ? JSON.parse(sessionStorage.retry) : last && { address: last.address, password: last.password, n: 0 };
 $('connect').classList.toggle('joining', !!resume);
 if (resume) { sessionStorage.retry = JSON.stringify(resume); $('password').value = resume.password; connect(resume.address); }
@@ -410,7 +411,7 @@ function renderRail() {
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
       e.preventDefault();
-      ask(`Forget ${address}? This device drops it and its saved password${address === here ? ', and you leave it' : ''}.`, 'Forget', () => {
+      ask(`Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}` : '.'}`, 'Forget', () => {
         forgetRoom(address);
         if (address === here) leaveRoom(); else renderRail();
       });
