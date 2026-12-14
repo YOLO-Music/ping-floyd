@@ -4,6 +4,10 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 const call = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
   .catch((e) => { throw new Error(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); });
 
+// Main's PCM ports (Add app's capture, pf-host's call bus) go on to the page, which moves each into its worklet
+// (rtc.pcmInto): contextBridge can't carry a MessagePort
+ipcRenderer.on('pcm-port', (e, key) => window.postMessage({ pcmPort: key }, '*', e.ports));
+
 contextBridge.exposeInMainWorld('pingFloyd', {
   listSources: () => ipcRenderer.invoke('list-sources'),
   pickSource: (src) => ipcRenderer.invoke('pick-source', src),
@@ -20,7 +24,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   trayState: (s) => ipcRenderer.send('tray-state', s),
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
-  // restarts and errors; onPcm(cb) gets the call bus (float32 stereo 48 kHz) and returns a function that stops it.
+  // restarts and errors; pcm(key) has main post a MessagePort for the call bus (float32 stereo 48 kHz) as { pcmPort: key }.
   native: {
     available: () => ipcRenderer.invoke('native-available'),
     call: (cmd, args) => call('native-call', cmd, args),
@@ -32,21 +36,14 @@ contextBridge.exposeInMainWorld('pingFloyd', {
       return call('fx-install').finally(() => ipcRenderer.removeListener('fx-progress', listener));
     },
     onEvent: (cb) => ipcRenderer.on('native-event', (_e, ev) => cb(ev)),
-    onPcm: (cb) => {
-      const listener = (_e, chunk) => cb(chunk);
-      ipcRenderer.on('native-pcm', listener);
-      return () => ipcRenderer.removeListener('native-pcm', listener);
-    },
+    pcm: (key) => call('native-pcm', key),
   },
   // The jam room's files on disk (main.js jamFiles: has, get, put, take, keep, drop), by blob or take id, never a path.
   // pf-host's jam commands go through native.call('jam.<cmd>').
   jamFile: (cmd, args) => call('jam-file', cmd, args),
-  // onChunk gets 16-bit stereo 48 kHz PCM; resolves to a function that stops the capture
-  startAppAudio: async (key, name, onChunk) => {
-    const listener = (_e, k, chunk) => { if (k === key) onChunk(chunk); };
-    ipcRenderer.on('app-audio', listener);
-    const stop = () => { ipcRenderer.removeListener('app-audio', listener); return ipcRenderer.invoke('stop-app-audio', key); };
-    try { await call('start-app-audio', key, name); } catch (e) { stop(); throw e; }
-    return stop;
+  // Its 16-bit stereo 48 kHz PCM comes on a MessagePort posted as { pcmPort: key }; resolves to a function that stops it
+  startAppAudio: async (key, name) => {
+    await call('start-app-audio', key, name);
+    return () => ipcRenderer.invoke('stop-app-audio', key);
   },
 });

@@ -1,0 +1,37 @@
+# Checks every pull request before merge (release.yml only tests after a merge). Linux only: no Electron binary,
+# no pf-host (its tests skip when it isn't built); native-mac.yml covers the Mac engine.
+name: CI
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - run: npm test
+      - working-directory: server
+        run: |
+          npm ci
+          npm test
+      - name: node --check every tracked .js
+        run: git ls-files '*.js' | xargs -n1 node --check

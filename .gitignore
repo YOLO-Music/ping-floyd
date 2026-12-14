@@ -4,3 +4,4 @@ scripts/linux-docker/app.AppImage
 .wrangler/
 native-monitor/engine/build/
 .dev.vars
+.claude/worktrees/

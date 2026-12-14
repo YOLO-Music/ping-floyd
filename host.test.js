@@ -260,21 +260,24 @@ test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently
   assert.equal(mungeOpus('v=0\r\n'), 'v=0\r\n');
 });
 
+// main's PCM port, handed to the worklet as rtc.pcmInto does: chunks go to its onmessage
+const pcmPort = (proc) => { const pcm = { close() { pcm.closed = true; } }; proc.port.onmessage({ data: { pcm } }); return pcm; };
+
 test('app-audio worklet waits for 20 ms, plays in order, refills after running dry, and drops backlog; float32 unclipped', () => {
   // run the worklet file with stand-ins for the AudioWorklet globals
   let Proc;
   const vm = require('vm');
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
-    AudioWorkletProcessor: class { constructor() { this.port = {}; } },
+    AudioWorkletProcessor: class { constructor() { this.port = { sent: [], postMessage(m) { this.sent.push(m); } }; } },
     registerProcessor: (_name, cls) => { Proc = cls; },
     Int16Array, Float32Array,
   });
-  const p = new Proc();
+  const p = new Proc(), pcm = pcmPort(p);
   let next = 0; // frame counter: left = n, right = -n, so order and channels are checkable
   const send = (frames) => {
-    const pcm = new Int16Array(frames * 2);
-    for (let i = 0; i < frames; i++) { pcm[i * 2] = next % 30000; pcm[i * 2 + 1] = -(next % 30000); next++; }
-    p.port.onmessage({ data: new Uint8Array(pcm.buffer) });
+    const chunk = new Int16Array(frames * 2);
+    for (let i = 0; i < frames; i++) { chunk[i * 2] = next % 30000; chunk[i * 2 + 1] = -(next % 30000); next++; }
+    pcm.onmessage({ data: new Uint8Array(chunk.buffer) });
   };
   const quantum = () => { const out = [new Float32Array(128), new Float32Array(128)]; p.process([], [out]); return out; };
 
@@ -286,6 +289,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(Math.round(r[5] * 32768), -5);
   for (let i = 0; i < 6; i++) quantum(); // 896 of 960 frames played
   assert.equal(quantum()[0][0], 0); // only 64 left: ran dry, silent until 20 ms is queued again
+  assert.deepEqual(p.port.sent, ['dry']); // the e2e counts these
   send(5000); // a stall's backlog (> 100 ms): drop to the newest 20 ms instead of staying late
   assert.equal(p.queued, 960);
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
@@ -293,21 +297,24 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   // pf-host's call bus: float32, played as is, past full scale (the mix's soft clip shapes it later)
   const f = new Proc({ processorOptions: { float: true } });
   const hot = new Float32Array(960 * 2).map((_, i) => (i % 2 ? -1.5 : 1.5));
-  f.port.onmessage({ data: new Uint8Array(hot.buffer) });
+  pcmPort(f).onmessage({ data: new Uint8Array(hot.buffer) });
   const out = [new Float32Array(128), new Float32Array(128)];
   f.process([], [out]);
   assert.deepEqual([out[0][5], out[1][5]], [1.5, -1.5]);
+  p.port.onmessage({ data: 'close' }); // the strip went: main stops posting to it
+  assert.ok(pcm.closed);
+  assert.equal(p.process([], [[new Float32Array(128), new Float32Array(128)]]), false); // ended: collectable
 });
 
 test('app-audio worklet tracks ±0.1% clock drift for 2 minutes: no dropout, no skip, a continuous sine', () => {
   let Proc;
   require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
-    AudioWorkletProcessor: class { constructor() { this.port = {}; } },
+    AudioWorkletProcessor: class { constructor() { this.port = { postMessage() {} }; } },
     registerProcessor: (_name, cls) => { Proc = cls; },
     Int16Array, Float32Array,
   });
   for (const ratio of [1.001, 0.999]) {
-    const p = new Proc();
+    const p = new Proc(), port = pcmPort(p);
     const w = 2 * Math.PI * 440 / 48000 / ratio; // a 440 Hz sine at the sender's clock
     let sent = 0, started = false, last = null, worst = 0;
     const out = [new Float32Array(128), new Float32Array(128)];
@@ -318,7 +325,7 @@ test('app-audio worklet tracks ±0.1% clock drift for 2 minutes: no dropout, no 
         for (let i = 0; i < 480; i++) pcm[i * 2] = pcm[i * 2 + 1] = Math.round(16384 * Math.sin(w * (sent + i)));
         sent += 480;
         const q0 = p.queued;
-        p.port.onmessage({ data: new Uint8Array(pcm.buffer) });
+        port.onmessage({ data: new Uint8Array(pcm.buffer) });
         assert.equal(p.queued, q0 + 480, `${ratio}: backlog dropped at ${q} quanta`);
       }
       out[0].fill(0);
@@ -1008,4 +1015,12 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   const got = takePlace(loop);
   assert.deepEqual([got.lane, got.place, got.lanes.length, got.lanes[0]], [2, { start: 0, in: 170400, length: 115200 }, 4, { start: 60000, in: 0, length: 55200 }]);
   assert.equal(takePlace([p(0, 0, 115200), p(0, 115200, 115200)]).lane, 1);
+});
+
+test('the Beth easter egg: the ways people say it, not names or words that only start the same', () => {
+  const { BETH } = require('./renderer/beth');
+  for (const s of ['beth is gay', 'beths gay', "beth's gay", 'beth’s gay', 'beth is so gay', 'Beth is sooo very gay', 'beth iz gay',
+    'beth = gay', 'beth=gay', 'BETH IS GAY!!!', 'gay beth', 'lol beth is totally gayyy', 'beth gay']) assert.ok(BETH.test(s), s);
+  for (const s of ["bethany's gaye", 'bethgay', 'elizabeth is gay', 'beth is not gay', "beth isn't gay", 'gay bethany',
+    "beth's gaming", 'beth is great', 'beth is gaye', 'gaye beth']) assert.ok(!BETH.test(s), s);
 });
