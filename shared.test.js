@@ -19,6 +19,7 @@ test("jam.js's limits match rules.js JAM", () => {
   assert.equal(value(jam, /\bCLIPS = (\d+)/), JAM.CLIPS);
   assert.equal(value(jam, /\bJAM_FILE_MAX = ([^;]+);/), JAM.FILE_MAX);
   assert.deepStrictEqual(value(jam, /\bJAM_EXTS = (\[[^\]]*\])/), JAM.EXTS);
+  assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
@@ -28,9 +29,9 @@ test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)?.[1]), JAM.TRACKS);
 });
 
-test("app.js's name colors and fonts are rules.js's keys, its reactions rules.js's list", () => {
-  const app = src('app.js');
-  assert.deepStrictEqual(value(app, /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);
-  assert.deepStrictEqual(Object.keys(value(app, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
-  assert.deepStrictEqual(Object.keys(value(app, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
+test("people.js's name colors and fonts are rules.js's keys, chat.js's reactions rules.js's list", () => {
+  const people = src('people.js');
+  assert.deepStrictEqual(value(src('chat.js'), /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);
+  assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
+  assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });

@@ -62,7 +62,10 @@ $('jam-export-go').onclick = async () => {
       const channels = await mixdown({ from, to, only: job.only }, song);
       clipped ||= peakOf(channels) > 1;
       jamStatus(`Exporting ${of}saving…`);
-      const r = await window.pingFloyd.jamFile('export', { name: job.name, format, channels, ...(token && { token }) }, (p) => jamStatus(`Exporting ${of}encoding MP3… ${Math.round(p * 100)}%`));
+      const r = await window.pingFloyd.jamFile('export', { name: job.name, format, channels, ...(token && { token }) }, (p) => { // every 10%: a live region reads each change
+        const pc = Math.floor(p * 10) * 10;
+        if (pc !== job.pc) jamStatus(`Exporting ${of}encoding MP3… ${(job.pc = pc)}%`);
+      });
       if (r.canceled) return jamStatus('');
       saved.push(r.saved);
     }

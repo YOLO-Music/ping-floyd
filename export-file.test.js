@@ -4,10 +4,10 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { checkAudio, wavBytes, mp3Bytes, encode, safeName, writeNew, MAX } = require('./export-file');
+const { checkAudio, clamp, wavBytes, encode, safeName, writeNew, MAX } = require('./export-file');
 
-test('wav: header fields, 24-bit samples, clamped', () => {
-  const b = wavBytes([Float32Array.of(0, 0.5, 2, -3), Float32Array.of(-1, 1, NaN, 0)], 24);
+test('wav (in the worker): header fields, 24-bit samples, clamped', async () => {
+  const b = await encode('wav24', [Float32Array.of(0, 0.5, 2, -3), Float32Array.of(-1, 1, NaN, 0)]);
   assert.strictEqual(b.length, 44 + 4 * 2 * 3);
   assert.strictEqual(b.toString('latin1', 0, 4), 'RIFF');
   assert.strictEqual(b.readUInt32LE(4), b.length - 8);
@@ -21,14 +21,14 @@ test('wav: header fields, 24-bit samples, clamped', () => {
   assert.deepStrictEqual(s, [0, -top, Math.round(0.5 * top), top, top, 0, -top, 0]); // interleaved L R; over 1 clamped, NaN silent
 });
 
-test('wav: 16-bit TPDF dither stays within ±1 LSB of the signal and averages out', () => {
-  const n = 20000, b = wavBytes([new Float32Array(n).fill(0.25)], 16);
+test('wav: 16-bit TPDF dither stays within ±1 LSB of the signal and averages out', async () => {
+  const n = 20000, b = await encode('wav16', [new Float32Array(n).fill(0.25)]);
   assert.deepStrictEqual([b.readUInt16LE(22), b.readUInt32LE(28), b.readUInt16LE(32), b.readUInt16LE(34), b.readUInt32LE(40)], [1, 96000, 2, 16, n * 2]);
   const want = 0.25 * 32767, got = [...Array(n)].map((_, i) => b.readInt16LE(44 + i * 2));
   assert.ok(got.every((v) => Math.abs(v - want) <= 1.5), 'within the dither');
   assert.ok(new Set(got).size >= 2, 'dithered, not just rounded');
   assert.ok(Math.abs(got.reduce((a, v) => a + v, 0) / n - want) < 0.05, 'no DC from the dither');
-  const fixed = wavBytes([Float32Array.of(1, -1, 0)], 16, () => 0.5); // a known rand: no dither, full scale exact
+  const ones = [Float32Array.of(1, -1, 0)], fixed = (clamp(ones), wavBytes(ones, 16, () => 0.5)); // a known rand: no dither, full scale exact
   assert.deepStrictEqual([0, 1, 2].map((i) => fixed.readInt16LE(44 + i * 2)), [32767, -32767, 0]);
 });
 
@@ -38,7 +38,7 @@ test('mp3: encoded in a worker thread (input over full scale clamped first), wit
   assert.deepStrictEqual([mp3[0], mp3[1]], [0xff, 0xfb]);
   assert.ok(Math.abs(mp3.length - (192000 / 8) * (n + 1057 + 1152) / 48000) < 2000, `about a second at 192k: ${mp3.length}`);
   assert.strictEqual(ps.at(-1), 1);
-  await assert.rejects(mp3Bytes([new Float32Array(10)], 999), /stopped|kbps|bitrate/i); // a bad rate fails the worker, not main
+  await assert.rejects(encode('mp3-999', [new Float32Array(10)]), /kbps/); // a bad rate fails the worker, not main
 });
 
 test('the page\'s audio is checked: 1–2 Float32Arrays of one length, ≤ 30 min, a known format', () => {
@@ -60,6 +60,10 @@ test('file names: no path or reserved characters, ≤ 80, never empty or a devic
   assert.strictEqual(safeName(''), 'Song');
   assert.strictEqual(safeName('...'), 'Song');
   assert.strictEqual(safeName('CON'), '_CON');
+  assert.strictEqual(safeName('nul.x'), '_nul.x');
+  assert.strictEqual(safeName('Com1 .tar.gz'), '_Com1 .tar.gz');
+  assert.strictEqual(safeName('conout$'), '_conout$');
+  assert.strictEqual(safeName('console'), 'console');
   assert.strictEqual(safeName('tab\there\nnew'), 'tab_here_new');
 });
 

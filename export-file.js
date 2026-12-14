@@ -1,5 +1,5 @@
-// The jam room's Export, main's side (main.js jamFiles export/exportDir): the WAV writer, the MP3 encoder
-// (renderer/mp3.js) in a worker thread, file names and never overwriting. No Electron here: export-file.test.js.
+// The jam room's Export, main's side (main.js jamFiles export/exportDir): the WAV writer and the MP3 encoder
+// (renderer/mp3.js), both in a worker thread, file names and never overwriting. No Electron here: export-file.test.js.
 const fs = require('fs');
 const path = require('path');
 const { Worker } = require('worker_threads');
@@ -15,12 +15,12 @@ function checkAudio(format, channels) {
   const n = channels[0].length;
   if (n < 1 || n > MAX || channels.some((c) => c.length !== n)) throw new Error('Export is empty, longer than 30 minutes, or its channels differ.');
 }
-// At most ±1 (no normalising), NaN as silence
+// At most ±1 (no normalising: mp3.js would normalise a peak over 1; the page says "Export clipped"), NaN as silence
 function clamp(channels) {
   for (const c of channels) for (let i = 0; i < c.length; i++) c[i] = Math.max(-1, Math.min(1, c[i] || 0));
 }
 
-// A PCM WAV (the 44-byte header), 16-bit with TPDF dither (±1 LSB triangular) or 24-bit, interleaved, 48 kHz
+// A PCM WAV (the 44-byte header) of clamped channels, 16-bit with TPDF dither (±1 LSB triangular) or 24-bit, interleaved
 function wavBytes(channels, bits, rand = Math.random) {
   const ch = channels.length, n = channels[0].length, bytes = bits / 8, size = n * ch * bytes, b = Buffer.alloc(44 + size);
   b.write('RIFF', 0); b.writeUInt32LE(36 + size, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
@@ -29,41 +29,36 @@ function wavBytes(channels, bits, rand = Math.random) {
   const top = 2 ** (bits - 1) - 1;
   for (let i = 0, o = 44; i < n; i++) {
     for (let k = 0; k < ch; k++, o += bytes) {
-      const x = Math.max(-1, Math.min(1, channels[k][i] || 0)) * top;
-      const v = Math.max(-top - 1, Math.min(top, Math.round(bits === 16 ? x + rand() - rand() : x)));
+      const x = channels[k][i] * top;
+      const v = Math.max(-top - 1, Math.min(top, Math.round(bits === 16 ? x + rand() - rand() : x))); // the dither can pass full scale
       if (bits === 16) b.writeInt16LE(v, o); else b.writeIntLE(v, o, 3);
     }
   }
   return b;
 }
 
-// renderer/mp3.js in a worker thread (main's event loop stays free). Its source goes in as eval code: a worker can't
-// read the packaged app's asar. The channels' buffers are moved there, not copied. onProgress(0..1).
-function mp3Bytes(channels, kbps, onProgress) {
+// The file's bytes, made in a worker thread: main's thread forwards pf-host's call PCM, and a 5-minute WAV 16 written
+// there stalled it ~0.9 s. clamp, then wavBytes or renderer/mp3.js; it runs as eval code (a worker can't read the
+// packaged app's asar), the buffers moved both ways, not copied. onProgress(0..1): the MP3's encoding.
+function encode(format, channels, onProgress) {
   const src = fs.readFileSync(path.join(__dirname, 'renderer', 'mp3.js'), 'utf8');
-  const code = `${src}\n;{ const { parentPort: port, workerData: d } = require('worker_threads');
-    const out = encodeMp3(d.channels, ${RATE}, d.kbps, (p) => port.postMessage({ p }));
+  const code = `${src}\n;const RATE = ${RATE};\n${clamp}\n${wavBytes}\n{ const { parentPort: port, workerData: d } = require('worker_threads');
+    clamp(d.channels);
+    const out = d.format.startsWith('wav') ? wavBytes(d.channels, d.format === 'wav16' ? 16 : 24) : encodeMp3(d.channels, RATE, Number(d.format.slice(4)), (p) => port.postMessage({ p }));
     port.postMessage({ out }, [out.buffer]); }`;
   return new Promise((resolve, reject) => {
-    const w = new Worker(code, { eval: true, workerData: { channels, kbps }, transferList: [...new Set(channels.map((c) => c.buffer))] });
+    const w = new Worker(code, { eval: true, workerData: { format, channels }, transferList: [...new Set(channels.map((c) => c.buffer))] });
     w.on('message', (m) => (m.out ? resolve(Buffer.from(m.out.buffer, m.out.byteOffset, m.out.byteLength)) : onProgress?.(m.p)));
     w.on('error', reject);
-    w.on('exit', (code) => reject(new Error(`The MP3 encoder stopped (${code}).`))); // after resolve: ignored
+    w.on('exit', (c) => reject(new Error(`The encoder stopped (${c}).`))); // after resolve: ignored
   });
-}
-
-// mp3.js would normalise a peak over 1: clamped first, as the WAV writer does (the page says "Export clipped")
-function encode(format, channels, onProgress) {
-  if (format.startsWith('wav')) return Promise.resolve(wavBytes(channels, format === 'wav16' ? 16 : 24));
-  clamp(channels);
-  return mp3Bytes(channels, Number(format.slice(4)), onProgress);
 }
 
 // A file name from the page's text: no / \ : * ? " < > | or control characters, no leading/trailing dots or spaces
 // (Windows drops them), not a Windows device name, at most 80 characters
 function safeName(name) {
   let s = String(name ?? '').replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, '_').slice(0, 80).replace(/^[.\s]+|[.\s]+$/g, '');
-  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s)) s = `_${s}`;
+  if (/^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]|conin\$|conout\$)(\s*\..*)?$/i.test(s)) s = `_${s}`; // Windows' devices, with any extension
   return s || 'Song';
 }
 // Writes `bytes` as dir/<base>.<ext>, never over a file: "<base> (2).<ext>"… (wx: created only if absent). Its path.
@@ -79,4 +74,4 @@ async function writeNew(dir, base, ext, bytes) {
   throw new Error('Too many files with that name.');
 }
 
-module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, mp3Bytes, encode, safeName, writeNew };
+module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, encode, safeName, writeNew };

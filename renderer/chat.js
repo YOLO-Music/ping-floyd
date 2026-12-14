@@ -1,0 +1,649 @@
+// Text chat: channels, messages, images and GIFs, formatting, mentions, unread, typing, search, message tools.
+// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// ---------- text chat ----------
+function renderChannels() {
+  $('channels').replaceChildren(...state.channels.map((c) => {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className = 'channel';
+    b.textContent = `# ${c}`;
+    unreadBadge(b, c);
+    b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
+    b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
+    li.append(b);
+    return li;
+  }));
+  $('channel-title').textContent = `# ${state.channel}`;
+  $('chat-input').placeholder = `Message #${state.channel}`;
+  renderDms();
+}
+
+function renderMessages() {
+  if (state.dm) return renderDm();
+  const since = seen[state.channel]; // before chatShown marks it all seen
+  let fresh = since !== undefined;
+  below = 0;
+  $('messages').replaceChildren();
+  state.history[state.channel].forEach((m, i, h) => {
+    const isNew = fresh && m.ts > since && m.from !== state.me;
+    if (isNew) fresh = false;
+    $('messages').append(...breaksBefore(m, h[i - 1], isNew));
+    appendMessage(m);
+  });
+  $('messages').querySelector('.new-line')?.scrollIntoView({ block: 'center' }); // else it stays at the bottom
+  stuck = atBottom();
+  paintJump();
+  chatShown();
+}
+
+// Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
+let stuck = true, below = 0; // at the bottom (new messages scroll into view); messages that arrived below the view
+const atBottom = (box = $('messages')) => box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+function paintJump() {
+  if (stuck) below = 0;
+  const text = below ? `${below} new message${below > 1 ? 's' : ''}` : 'Jump to present';
+  $('jump-btn').hidden = stuck;
+  if ($('jump-text').textContent !== text) $('jump-text').textContent = text;
+}
+$('messages').addEventListener('scroll', () => { if (atBottom() !== stuck) { stuck = !stuck; paintJump(); } }, { passive: true });
+$('jump-btn').onclick = () => {
+  const box = $('messages');
+  box.scrollTo({ top: box.scrollHeight, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  if (!phoneLayout.matches) $('chat-input').focus(); // the pill goes: the focus mustn't fall to the page (phones: no keyboard)
+};
+
+// A line with the date before each day's first message, and "New" before the first one you hadn't seen (only when the
+// channel is drawn: renderMessages, and the day line for live ones; redraw reuses appendMessage, so never there).
+// The last li is always a message; a divider has no <p>, just its readable text (a date, or New).
+const dayOf = (ts) => new Date(ts).toDateString();
+function breaksBefore(m, prev, isNew) {
+  const line = (text, className) => el('li', { className }, el('span', { textContent: text }));
+  const out = [];
+  if (!prev || dayOf(prev.ts) !== dayOf(m.ts)) out.push(line(new Date(m.ts).toLocaleDateString([], { dateStyle: 'long' }), 'divider'));
+  if (isNew) out.push(line('New', 'divider new-line'));
+  return out;
+}
+// a message's time: the time of day, its full date and time as the tooltip
+function timeOf(ts) {
+  const d = new Date(ts);
+  return el('time', { dateTime: d.toISOString(), title: d.toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }),
+    textContent: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
+}
+
+function appendMessage(m) {
+  const box = $('messages');
+  const nearBottom = atBottom(box);
+  const li = document.createElement('li');
+  markMessage(li, m);
+  const who = document.createElement('strong');
+  who.textContent = m.name;
+  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
+  const time = timeOf(m.ts);
+  const text = document.createElement('p');
+  text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
+  li.append(who, time);
+  const fileId = m.text.match(FILE_TAG)?.[1];
+  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')), fileButton(m, fileId));
+  const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
+  const linked = imagesIn(m.text);
+  const images = [...sent, ...linked].slice(0, MAX_PICS);
+  // a message that is only image links shows just the images (the link text comes back if they all fail)
+  const links = m.text.match(/https:\/\/\S+/g) ?? [];
+  const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
+  if (!onlyLinks) li.append(text);
+  if (images.length) {
+    const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
+    for (const pic of images) {
+      const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+      if (pic.w && pic.h) { img.width = pic.w; img.height = pic.h; } // reserves its space, so the chat doesn't jump
+      img.onload = () => { if (stuck || m.from === state.me) box.scrollTop = box.scrollHeight; }; // size wasn't known; not if you scrolled away (or to the New line)
+      img.onerror = () => { // gone, blocked or not an image: fall back to the link
+        fig.remove();
+        if (!wrap.children.length) { wrap.remove(); if (!text.isConnected) li.append(text); }
+      };
+      img.onclick = () => viewImage(pic);
+      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
+      // where a picture comes from, when its link isn't shown (the GIF services are obvious)
+      if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
+      if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
+      wrap.append(fig);
+    }
+    li.append(wrap);
+  }
+  messageTools(li, m);
+  box.append(li);
+  if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+  return li;
+}
+
+// ---------- images and GIFs in chat ----------
+// Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
+// that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
+// (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
+// which becomes its GIF), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
+// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
+const MAX_PICS = 4;
+function imageOf(link) {
+  let u;
+  try { u = new URL(link); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  const host = u.hostname;
+  let src = null, gif = false;
+  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) { src = u.href; gif = true; }
+  else if (/^(www\.)?giphy\.com$/.test(host)) {
+    const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
+    if (id) { src = `https://media.giphy.com/media/${id}/giphy.gif`; gif = true; }
+  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
+    src = u.href;
+    gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
+  }
+  if (!src) return null;
+  const size = (k) => { const n = Number(u.searchParams.get(k)); return n > 0 && n < 5000 ? n : 0; };
+  const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
+  return { link, src, gif, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
+}
+// Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
+function imageHost(u) {
+  return (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images')
+    || /^lh\d\.googleusercontent\.com$/.test(u.hostname)
+    || (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/'))
+    || (u.hostname === 'images.unsplash.com' && u.pathname.length > 1);
+}
+function imagesIn(text) {
+  const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
+  return [...new Set(links)].filter((l) => l.length <= 1000).map(imageOf).filter(Boolean).slice(0, MAX_PICS);
+}
+
+// Tap a picture: full size (fit to the window), with its link to copy. Tap anywhere or Esc to close.
+function viewImage(pic) {
+  $('viewer-img').src = pic.src;
+  $('viewer-img').alt = pic.gif ? 'GIF' : 'Image';
+  $('viewer-link').textContent = pic.link;
+  $('viewer').showModal();
+}
+$('viewer').onclick = (e) => { if (e.target !== $('viewer-link')) $('viewer').close(); };
+$('viewer').onclose = () => { $('viewer-img').removeAttribute('src'); };
+
+const gifCache = new Map(); // search + page -> { results, next }, for this session
+let gifQuery = '';
+let gifTimer = 0;
+// pos: where the next page starts (More GIFs), '' for the first
+function searchGifs(q, pos = '') {
+  gifQuery = q;
+  $('gif-error').textContent = '';
+  const hit = gifCache.get(`${q}\n${pos}`);
+  if (hit) return showGifs(hit, !!pos);
+  if (!pos) $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'Searching…' }));
+  send({ t: 'gifs', q, pos });
+}
+function gotGifs(msg) {
+  const page = { results: msg.results, next: msg.next };
+  if (msg.results) gifCache.set(`${msg.q}\n${msg.pos ?? ''}`, page);
+  if (msg.q !== gifQuery || !$('gif-dialog').open) return;
+  if (msg.error) {
+    if (msg.pos) $('gif-results').querySelector('.gif-more')?.remove(); else $('gif-results').replaceChildren(); // keep what's shown
+    $('gif-error').textContent = msg.error;
+    return;
+  }
+  showGifs(page, !!msg.pos);
+}
+function showGifs({ results, next }, more) {
+  if (!results.length && !more) return $('gif-results').replaceChildren(el('p', { className: 'hint', textContent: 'No GIFs found.' }));
+  $('gif-results').querySelector('.gif-more')?.remove();
+  const q = gifQuery; // '' for trending: no caption
+  const picks = results.map((r) => {
+    const b = el('button', { type: 'button', className: 'gif-pick', title: r.title || 'GIF' });
+    b.setAttribute('aria-label', r.title || 'GIF');
+    b.append(el('img', { src: r.preview, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer' }));
+    b.onclick = () => {
+      let link = r.url;
+      try {
+        const u = new URL(r.url);
+        if (r.w && r.h) { u.searchParams.set('ww', r.w); u.searchParams.set('hh', r.h); }
+        if (q) u.searchParams.set('gq', q);
+        link = u.href;
+      } catch {}
+      send({ t: 'chat', channel: state.channel, text: link });
+      $('gif-dialog').close();
+    };
+    return b;
+  });
+  if (more) $('gif-results').append(...picks); else { $('gif-results').replaceChildren(...picks); $('gif-results').scrollTop = 0; }
+  if (!next) return;
+  // a button, not endless scrolling: each page is a KLIPY search, and those are rationed
+  const b = el('button', { type: 'button', className: 'secondary gif-more', textContent: 'More GIFs' });
+  b.onclick = () => { b.disabled = true; b.textContent = 'Loading…'; searchGifs(gifQuery, next); };
+  $('gif-results').append(b);
+}
+$('gif-btn').onclick = () => {
+  $('gif-search').value = '';
+  $('gif-dialog').showModal();
+  searchGifs(''); // trending
+  if (matchMedia('(pointer: fine)').matches) $('gif-search').focus(); // phones: don't pop the keyboard over the GIFs
+};
+// wait for a pause in typing: the server's GIF searches are rationed
+$('gif-search').oninput = () => {
+  clearTimeout(gifTimer);
+  const q = $('gif-search').value.trim().toLowerCase();
+  gifTimer = setTimeout(() => searchGifs(q.length >= 2 ? q : ''), 600);
+};
+$('gif-search').onkeydown = (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); // the dialog form would close
+  clearTimeout(gifTimer);
+  const q = $('gif-search').value.trim().toLowerCase();
+  searchGifs(q.length >= 2 ? q : '');
+};
+
+$('chat-form').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('chat-input').value;
+  if (!text.trim()) return;
+  if (!runCommand(text.trim())) send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
+  $('chat-input').value = '';
+  $('suggest').hidden = true;
+};
+
+// ---------- chat extras: formatting, mentions, unread, typing, search ----------
+// Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
+// wins, and at the same spot the earlier alternative: code first (nothing inside is formatted), then links (so * and _
+// in a URL stay), then spoiler, bold, strike, italic, which are formatted inside too. \x60 is the backquote.
+const FORMAT = new RegExp([
+  String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
+  String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
+  String.raw`(https?:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
+  String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
+  String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
+  String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
+  String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
+  String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
+].join('|'), 'g');
+function formatText(text) {
+  const out = document.createDocumentFragment();
+  let last = 0;
+  for (const m of text.matchAll(FORMAT)) {
+    out.append(mentionsIn(text.slice(last, m.index)));
+    last = m.index + m[0].length;
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2] = m;
+    if (block !== undefined) out.append(codeBlock(block, lang));
+    else if (code !== undefined) out.append(el('code', { textContent: code }));
+    // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
+    else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
+    else if (spoiler !== undefined) {
+      const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, formatText(spoiler));
+      s.setAttribute('role', 'button');
+      const show = () => { s.classList.add('shown'); s.removeAttribute('role'); s.removeAttribute('tabindex'); s.removeAttribute('title'); };
+      s.onclick = (e) => { if (!s.classList.contains('shown')) { e.stopPropagation(); show(); } };
+      s.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && !s.classList.contains('shown')) { e.preventDefault(); show(); } };
+      out.append(s);
+    } else out.append(el(bold !== undefined ? 'b' : strike !== undefined ? 's' : 'i', {}, formatText(bold ?? strike ?? i1 ?? i2)));
+  }
+  out.append(mentionsIn(text.slice(last)));
+  return out;
+}
+// ```lang blocks: colored by Highlight (highlight.js), the language in the corner, a Copy button
+function codeBlock(code, lang = '') {
+  const copy = el('button', { type: 'button', className: 'code-copy', textContent: 'Copy' });
+  copy.setAttribute('aria-label', 'Copy code');
+  copy.onclick = () => navigator.clipboard.writeText(code).then(() => {
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+  }, () => {});
+  return el('div', { className: 'code-block' }, el('div', { className: 'code-head' }, el('span', { textContent: lang.toLowerCase() }), copy),
+    el('pre', {}, el('code', {}, Highlight.highlight(code, lang))));
+}
+
+// @mentions: @name of someone here (names may have spaces), or @everyone. Yours are highlighted and notify you.
+const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
+const mentionsMe = (m) => m.from !== state.me && mentionOf(['everyone', myName()]).test(m.text);
+let mentionCache = { key: null };
+function mentionsIn(s) {
+  const names = [...new Set(['everyone', myName(), ...state.members.map((m) => m.name)])].sort((a, b) => b.length - a.length); // longest first
+  if (mentionCache.key !== names.join('\n')) mentionCache = { key: names.join('\n'), re: mentionOf(names) };
+  const out = document.createDocumentFragment();
+  let last = 0;
+  for (const m of s.matchAll(mentionCache.re)) {
+    const me = /^(everyone)$/i.test(m[1]) || m[1].toLowerCase() === myName().toLowerCase();
+    out.append(s.slice(last, m.index), el('span', { className: me ? 'mention me' : 'mention', textContent: m[0] }));
+    last = m.index + m[0].length;
+  }
+  out.append(s.slice(last));
+  return out;
+}
+// in the suggestion list: @ then the start of a name (called by suggestions())
+function mentionSuggestions(text) {
+  const typed = /(?:^|\s)@([^\s@]*)$/.exec(text)?.[1];
+  if (typed === undefined) return null;
+  return ['everyone', ...state.members.filter((m) => m.id !== state.me).map((m) => m.name)]
+    .filter((n) => n.toLowerCase().startsWith(typed.toLowerCase()))
+    .map((n) => ({ text: `${text.slice(0, text.length - typed.length)}${n} `, label: `@${n}`, help: n === 'everyone' ? 'Notify everyone here' : '' }));
+}
+function markMessage(li, m) {
+  li.dataset.ts = m.ts; // search results find their message by time
+  if (mentionsMe(m)) li.classList.add('mentioned');
+}
+
+// Unread: per channel, messages newer than the last one seen (by ts, saved per room), and how many mention you.
+const unread = new Map(); // channel -> { n, mentions }
+let seen = {}; // channel -> ts of the newest message seen
+const seenKey = () => `seen:${urlFor(state.address)}`;
+const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
+const chatInView = () => !state.dm && document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+function loadUnread() { // on welcome
+  try { seen = JSON.parse(localStorage[seenKey()]); } catch { seen = null; }
+  seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  unread.clear();
+  for (const c of state.channels) for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
+  paintUnread(); // welcome's renderMessages marks the open channel seen (after drawing its New line)
+  askToNotify();
+}
+function countUnread(c, m) {
+  const u = unread.get(c) ?? { n: 0, mentions: 0 };
+  u.n++;
+  if (mentionsMe(m)) u.mentions++;
+  unread.set(c, u);
+}
+function chatShown() { // the open channel counts as seen while it's on screen
+  paintTyping();
+  if (!state.joined || !chatInView()) return;
+  seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
+  localStorage[seenKey()] = JSON.stringify(seen);
+  if (unread.delete(state.channel)) { renderChannels(); paintUnread(); }
+}
+function unreadBadge(b, c) { // called by renderChannels
+  const u = unread.get(c);
+  b.classList.toggle('unread', !!u);
+  if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
+}
+function paintUnread() {
+  const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
+  document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
+  document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
+}
+function noteChat(m) { // every chat message that arrives
+  typing.delete(m.from);
+  if (m.channel === state.channel && chatInView()) chatShown();
+  else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
+  notify(m);
+}
+document.addEventListener('visibilitychange', chatShown);
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', chatShown));
+
+// Desktop notifications while the window is hidden or in the background: mentions, or every message (the bell).
+// The web app asks for permission once, on the first click after joining (browsers want a click for it).
+function notify(m) {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || m.from === state.me) return;
+  if (!document.hidden && document.hasFocus()) return;
+  if (localStorage.notify !== 'all' && !mentionsMe(m)) return;
+  let n;
+  try { n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` }); }
+  catch { return; } // Android Chrome throws: it shows notifications only from a service worker
+  n.onclick = () => { window.focus(); window.pingFloyd?.showWindow(); openChannel(m.channel, m.ts); n.close(); };
+}
+function askToNotify() {
+  if (desktop || !('Notification' in window) || Notification.permission !== 'default' || localStorage.notifyAsked) return;
+  addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
+}
+const paintNotify = () => { setIcon($('notify-btn'), localStorage.notify === 'all' ? 'bell-ring' : 'bell', 'Notify me of every message'); setPressed($('notify-btn'), localStorage.notify === 'all'); };
+paintNotify();
+$('notify-btn').onclick = () => {
+  localStorage.notify = localStorage.notify === 'all' ? 'mentions' : 'all';
+  paintNotify();
+  notice(localStorage.notify === 'all' ? 'Notifications for every message while Ping Floyd is in the background.' : 'Notifications only when someone mentions you.');
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
+};
+// Opens a channel (from a notification or a search result) and shows that message if it is loaded.
+function openChannel(c, ts) {
+  if (!state.channels.includes(c)) return;
+  if ($('search-dialog').open) $('search-dialog').close();
+  state.channel = c;
+  document.querySelector('.tabs [data-tab="chat"]').click(); // phones
+  setView('chat');
+  renderMessages();
+  const li = [...$('messages').children].find((x) => x.dataset.ts === String(ts));
+  if (!li) return;
+  li.scrollIntoView({ block: 'center' });
+  li.classList.add('flash');
+  setTimeout(() => li.classList.remove('flash'), 2000);
+}
+
+// Typing: a note to the room at most every 3 s while typing; others show it for 5 s or until that person's message.
+const typing = new Map(); // member id -> { channel, until }
+let typingSent = 0;
+function gotTyping(msg) {
+  typing.set(msg.id, { channel: msg.channel, until: Date.now() + 5000 });
+  setTimeout(paintTyping, 5100);
+  paintTyping();
+}
+function paintTyping() {
+  for (const [id, t] of typing) if (t.until <= Date.now() || !state.members.some((m) => m.id === id)) typing.delete(id);
+  const names = [...typing].filter(([, t]) => t.channel === state.channel).map(([id]) => nameOf(id));
+  const verb = ` ${names.length > 1 ? 'are' : 'is'} typing…`;
+  const text = names.length > 2 ? 'Several people are typing…' : names.length ? names.join(' and ') + verb : '';
+  if ($('typing').textContent === text) return; // a live region: unchanged, it isn't said again
+  if (names.length > 2 || !names.length) $('typing').textContent = text;
+  else $('typing').replaceChildren(...names.flatMap((n, i) => [i ? ' and ' : '', el('strong', { textContent: n })]), verb); // the names stand out
+}
+const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
+// phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
+$('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
+$('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
+// Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
+let shortest = innerHeight;
+$('chat-input').addEventListener('focus', () => { shortest = innerHeight; });
+addEventListener('resize', () => {
+  shortest = Math.min(shortest, innerHeight);
+  if (document.activeElement === $('chat-input') && innerHeight > shortest + 150) $('chat-input').blur();
+});
+$('chat-input').addEventListener('input', () => {
+  fitInput();
+  const text = $('chat-input').value;
+  if (!text.trim() || text.startsWith('/') || Date.now() - typingSent < 3000) return;
+  typingSent = Date.now();
+  if (!state.dm) send({ t: 'typing', channel: state.channel }); // DMs show no typing (the channel would see it)
+});
+// Enter sends; Shift+Enter, or Enter inside an unclosed ``` block, is a new line, like Discord
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return; // defaultPrevented: a suggestion was picked
+  if ((($('chat-input').value.slice(0, $('chat-input').selectionStart)).match(/```/g) ?? []).length % 2) return;
+  e.preventDefault();
+  $('chat-form').requestSubmit();
+});
+$('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); });
+
+// Search: all channels on the server (stored chat, not only what's loaded), newest first.
+let searchTimer = 0;
+$('search-btn').onclick = () => { $('search-dialog').showModal(); $('search-input').select(); };
+function runSearch() {
+  clearTimeout(searchTimer);
+  const q = $('search-input').value.trim();
+  $('search-error').textContent = '';
+  if (q.length >= 2) send({ t: 'search', q }); else $('search-results').replaceChildren();
+}
+$('search-input').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 400); };
+$('search-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }; // the dialog form would close
+function gotSearch(msg) {
+  if (msg.q !== $('search-input').value.trim().slice(0, 100)) return; // an older search
+  if (msg.error) { $('search-error').textContent = msg.error; return; }
+  if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: 'No messages found.' }));
+  $('search-results').replaceChildren(...msg.results.map((r) => {
+    const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const go = el('button', { type: 'button', className: 'link search-go', textContent: `# ${r.channel} · ${r.name} · ${when}` });
+    go.setAttribute('aria-label', `Go to ${r.name}'s message in #${r.channel}, ${when}`);
+    go.onclick = () => openChannel(r.channel, r.ts);
+    const li = el('li', {}, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
+    li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); };
+    return li;
+  }));
+}
+
+// ---------- messages: reactions, replies, edits, pins ----------
+// Each message has an id from its server (older stored ones have none and get no controls). Changes come back to
+// everyone as {t:'update', msg}: the message as it is now (or deleted), redrawn in place. Hover a message for its tools;
+// touch screens have a ⋯ button instead.
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
+let replyTo = null; // { id, name, text, channel }
+
+function messageTools(li, m) {
+  if (!m.id) return;
+  li.dataset.id = m.id;
+  const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
+  // an emoji's text, or a Lucide icon (its label is the tooltip and what screen readers say)
+  const tool = (label, text, onclick, icon) => {
+    const b = el('button', { type: 'button', textContent: text, title: label, onclick });
+    b.setAttribute('aria-label', label);
+    return icon ? setIcon(b, icon, label) : b;
+  };
+  const time = li.querySelector('time');
+  if (m.edited) time.after(el('span', { className: 'edited', textContent: '(edited)' }));
+  if (m.pinned) {
+    const mark = el('span', { className: 'pinned-mark', title: 'Pinned' }, iconOf('pin'));
+    mark.setAttribute('role', 'img');
+    mark.setAttribute('aria-label', 'Pinned');
+    time.after(mark);
+  }
+  if (m.reply) {
+    // the quoted message as it is now when loaded here; missing but newer than the oldest loaded means deleted (ids only grow)
+    const h = state.history[m.channel] ?? [];
+    const now = h.find((x) => x.id === m.reply.id);
+    const gone = !now && m.reply.id > (h.find((x) => x.id)?.id ?? Infinity);
+    const text = now ? now.text.replace(FILE_TAG, '').trim().slice(0, 100) : gone ? 'Original message was deleted' : m.reply.text;
+    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => jumpTo(m.reply.id) },
+      el('strong', { textContent: m.reply.name }), text);
+    li.prepend(quote);
+  }
+  // the history is drawn before the roster arrives: then our name is the one we joined with (as the server trims it)
+  const me = state.members.find((x) => x.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon');
+  const reacted = Object.entries(m.reactions ?? {});
+  if (reacted.length) {
+    li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
+      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => change('react', { emoji }));
+      chip.className = 'reaction';
+      chip.title = names.join(', ');
+      chip.setAttribute('aria-pressed', names.includes(me));
+      return chip;
+    })));
+  }
+  const mine = m.from === state.me; // ids change every join: "mine" is what you sent this visit
+  const tools = el('div', { className: 'msg-tools' });
+  // built when shown, not drawn: whether we're an admin is known only once the roster is in
+  const fill = () => tools.replaceChildren(
+    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
+    el('span', { className: 'tools-sep' }),
+    tool('Reply', '', () => startReply(m), 'reply'),
+    tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
+    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
+    ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
+  // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
+  // (built once on a touch, though: a touch laptop shows them on :hover)
+  li.addEventListener('pointerenter', (e) => (e.pointerType !== 'touch' || !tools.childElementCount) && fill());
+  li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
+  // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
+  const more = tool('Message actions', '', () => { fill(); li.classList.toggle('tools-open'); }, 'ellipsis');
+  more.className = 'tools-toggle';
+  tools.addEventListener('click', () => li.classList.remove('tools-open')); // a tool was picked: the bar goes
+  li.append(more, tools);
+}
+
+const askDelete = (then) => ask('Delete this message?', 'Delete', then);
+
+function messageUpdate(m) {
+  // only changes that can touch the list: a reaction burst must not resend it (each costs reads and the change ration)
+  if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
+  const h = state.history[m.channel] ?? [];
+  const i = h.findIndex((x) => x.id === m.id);
+  if (i < 0) return; // not loaded here
+  if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
+  if (m.deleted) h.splice(i, 1); else h[i] = m;
+  if (m.channel !== state.channel) return;
+  redraw(m);
+  h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
+}
+
+// A message drawn again in its place (or removed), keeping the scroll. Not while it's being edited: that redraws when it ends.
+function redraw(m) {
+  const box = $('messages');
+  const old = box.querySelector(`li[data-id="${m.id}"]`);
+  if (!old || m.deleted) {
+    // its day and New lines go with it when nothing of theirs is left after it (else two date lines, or a line last)
+    if (old && !old.nextElementSibling?.matches(':not(.divider)')) while (old.previousElementSibling?.classList.contains('divider')) old.previousElementSibling.remove();
+    return old?.remove();
+  }
+  if (old.querySelector('.edit-box')) return;
+  const top = box.scrollTop;
+  appendMessage(m); // drawn like any message, then moved into the old one's place
+  const li = box.lastElementChild;
+  li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
+  old.replaceWith(li);
+  box.scrollTop = top;
+}
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function jumpTo(id) {
+  const li = $('messages').querySelector(`li[data-id="${Number(id)}"]`);
+  if (!li) return; // deleted, or older than the history loaded
+  li.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  li.classList.add('flash');
+  setTimeout(() => li.classList.remove('flash'), 1500);
+}
+
+function startReply(m) {
+  replyTo = { id: m.id, name: m.name, text: m.text.replace(FILE_TAG, '').trim().slice(0, 100), channel: m.channel };
+  $('reply-name').textContent = m.name;
+  $('reply-bar').hidden = false;
+  $('chat-input').focus();
+}
+function cancelReply() { replyTo = null; $('reply-bar').hidden = true; }
+// the reply for the message being sent ({} if none), and the reply bar goes
+function takeReply() {
+  const r = replyTo?.channel === state.channel && replyTo;
+  cancelReply();
+  return r ? { reply: { id: r.id, name: r.name, text: r.text } } : {};
+}
+$('reply-cancel').onclick = cancelReply;
+$('channels').addEventListener('click', cancelReply); // a reply belongs to its channel
+$('chat-input').addEventListener('keydown', (e) => { if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply(); });
+
+// Inline: Enter saves, Shift+Enter is a new line, Esc cancels. The server's update redraws the message.
+function startEdit(li, m) {
+  li.classList.remove('tools-open');
+  if (li.querySelector('.edit-box')) return;
+  const text = li.querySelector(':scope > p');
+  const box = el('textarea', { className: 'edit-box', value: m.text, rows: Math.min(8, m.text.split('\n').length) });
+  box.setAttribute('aria-label', 'Edit message');
+  const done = () => {
+    box.remove();
+    if (text) text.hidden = false;
+    const now = state.history[m.channel]?.find((x) => x.id === m.id);
+    if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
+  };
+  box.onkeydown = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); done(); }
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (box.value.trim() && box.value !== m.text) send({ t: 'edit', channel: m.channel, id: m.id, text: box.value });
+    done();
+  };
+  if (text) { text.hidden = true; text.after(box); } else li.querySelector('time').after(box);
+  box.focus();
+}
+
+$('pins-btn').onclick = () => {
+  $('pins-title').textContent = `Pinned in #${state.channel}`;
+  $('pins-list').replaceChildren(el('li', { className: 'hint', textContent: 'Loading…' }));
+  $('pins-dialog').showModal();
+  send({ t: 'pins', channel: state.channel });
+};
+function showPins(msg) {
+  if (!$('pins-dialog').open || msg.channel !== state.channel) return;
+  $('pins-list').replaceChildren(...msg.msgs.map((m) => {
+    const when = new Date(m.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    const b = el('button', { type: 'button', className: 'pin-item', title: 'Show it in the chat' },
+      el('strong', { textContent: m.name }), el('time', { textContent: when }), el('span', { textContent: m.text.replace(FILE_TAG, '') }));
+    b.onclick = () => { $('pins-dialog').close(); jumpTo(m.id); };
+    return el('li', {}, b);
+  }));
+  if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
+}

@@ -1,0 +1,395 @@
+// Members, profile pictures, profiles, the person dialog, direct messages, rename.
+// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// ---------- members ----------
+function renderMembers() {
+  $('members').replaceChildren(...state.members.map((m) => {
+    const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+      styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+      el('span', { className: 'member-tags', textContent: [m.id === state.me && '(you)', m.admin && '👑', m.voice && '🔊'].filter(Boolean).join(' ') }));
+    if (m.voice) li.title = `In 🔊 ${voiceTitle(m.voice)}`;
+    li.className = 'tappable';
+    li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
+    return li;
+  }));
+  $('members-title').textContent = `Online — ${state.members.length}`;
+  $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
+  renderVoiceChannels(); // who's in which voice channel (pictures too)
+  if ($('person-dialog').open) showPerson();
+  restyleNames(); // older messages find their sender by name once the roster is here
+}
+
+const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
+const colorOf = (name) => COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % COLORS.length];
+// A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs several times a second.
+function paintAvatar(av, name, pic = null) {
+  const key = `${name}\n${pic}`;
+  if (av.painted === key) return av;
+  av.painted = key;
+  av.style.setProperty('--color', colorOf(name));
+  av.replaceChildren(pic ? el('img', { src: pic, alt: '' }) : ([...name.trim()][0] ?? '?').toUpperCase());
+  return av;
+}
+const phoneLayout = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // as in style.css
+phoneLayout.addEventListener?.('change', () => renderVoice());
+const mutedBadge = () => setIcon(el('span', { className: 'muted-badge' }), 'volume-x', 'Muted for you');
+
+// ---------- profile picture
+// Picked on the join screen (or by clicking your own in the sidebar), kept on this device, sent on every join.
+async function avatarFrom(file) { // a 128 px square JPEG from the middle of the picture
+  const bmp = await createImageBitmap(file);
+  try {
+    const s = Math.min(bmp.width, bmp.height);
+    const c = el('canvas', { width: 128, height: 128 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#2b2d31'; // JPEG has no transparency
+    g.fillRect(0, 0, 128, 128);
+    g.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 128, 128);
+    return c.toDataURL('image/jpeg', 0.85); // ~10 KB; the rooms take up to 40,000 characters
+  } finally { bmp.close(); }
+}
+function paintOwnAvatar() {
+  const name = $('name').value.trim() || '?';
+  paintAvatar($('pic-btn'), name, localStorage.pic);
+  paintAvatar($('me-pic'), name, localStorage.pic);
+  paintAvatar($('profile-pic'), name, localStorage.pic);
+  $('pic-remove').hidden = $('profile-pic-remove').hidden = !localStorage.pic;
+}
+function setAvatar(pic) {
+  if (pic) localStorage.pic = pic; else delete localStorage.pic;
+  paintOwnAvatar();
+  if (state.joined) send({ t: 'avatar', pic: pic ?? null });
+}
+$('pic-btn').onclick = $('profile-pic').onclick = () => $('pic-file').click();
+$('pic-remove').onclick = $('profile-pic-remove').onclick = () => setAvatar(null);
+$('pic-file').onchange = async () => {
+  const file = $('pic-file').files[0];
+  $('pic-file').value = ''; // the same file again still fires
+  if (!file) return;
+  try { setAvatar(await avatarFrom(file)); } catch { (state.joined ? notice : showConnectError)("Couldn't read that picture. Try a JPEG or PNG."); }
+};
+$('name').addEventListener('input', paintOwnAvatar);
+paintOwnAvatar();
+
+// ---------- profiles: name color and font, about me (everyone sees them); your chat font (only you)
+// Each name color has contrast >= 4.5:1 (WCAG AA) on both --bg #313338 and --bg-2 #2b2d31; host.test.js checks that,
+// and that these are the keys the room servers take (rules.js).
+const NAME_COLORS = { red: '#ff7b7b', orange: '#ff9f43', gold: '#f5c542', lime: '#a3e635', green: '#4ade80', teal: '#2dd4bf', sky: '#38bdf8', blue: '#7fa7ff', violet: '#b69bff', purple: '#d68cff', pink: '#ff7eb6', silver: '#c7ccd4' };
+// Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
+// the last is a generic every system has.
+const NAME_FONTS = {
+  serif: 'Georgia, Cambria, "Times New Roman", "Noto Serif", "DejaVu Serif", serif',
+  mono: 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", monospace',
+  rounded: 'ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Varela Round", Nunito, system-ui, sans-serif',
+  hand: '"Segoe Print", "Bradley Hand", "Comic Sans MS", "Comic Neue", cursive',
+  narrow: '"Arial Narrow", "Avenir Next Condensed", "Roboto Condensed", "sans-serif-condensed", "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif',
+};
+const CHAT_FONTS = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
+const profiles = new Map(); // member id -> { color, font, about }
+const myProfile = () => { try { return JSON.parse(localStorage.profile ?? '{}'); } catch { return {}; } };
+// ids change every join (and host.js counts from 1 again after a restart, keeping the chat): an older message's sender
+// is the member with that id and name, else someone with that name, else nobody (never whoever has that id now)
+const whoIs = (id, name) => (state.members.find((m) => m.id === id && m.name === name) ?? state.members.find((m) => m.name === name))?.id;
+function paintName(node, p) {
+  node.style.setProperty('color', NAME_COLORS[p.color] ?? '');
+  node.style.setProperty('font-family', NAME_FONTS[p.font] ?? '');
+  node.style.setProperty('font-size-adjust', NAME_FONTS[p.font] ? '0.5' : ''); // the default font's x-height: no font looks bigger or smaller
+}
+const restyleName = (n) => paintName(n, profiles.get(whoIs(n.who.id, n.who.name)) ?? {});
+const restyleAvatar = (av) => paintAvatar(av, av.who.name, state.pics.get(whoIs(av.who.id, av.who.name)));
+// A name drawn anywhere (chat, members, voice, the person card), kept in its owner's color and font as profiles change.
+function styleName(node, id, name) {
+  node.classList.add('styled-name');
+  node.who = { id, name };
+  restyleName(node);
+  return node;
+}
+function restyleNames() {
+  document.querySelectorAll('.styled-name').forEach(restyleName);
+  document.querySelectorAll('.msg-avatar').forEach(restyleAvatar);
+}
+// A chat message's sender, like Discord: their picture and name (click either for their card, or your own profile).
+// A message from the same person within 5 minutes of the last one goes under it without them (.cont).
+function byline(li, who, m, prev) {
+  const av = el('span', { className: 'avatar msg-avatar' });
+  av.who = { id: m.from, name: m.name };
+  av.setAttribute('aria-hidden', 'true'); // the name says who
+  restyleAvatar(av);
+  styleName(who, m.from, m.name);
+  who.tabIndex = 0;
+  who.setAttribute('role', 'button');
+  const open = () => { const id = whoIs(m.from, m.name); if (id === state.me) openProfile(); else openPerson(id); };
+  av.onclick = who.onclick = open;
+  who.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+  const p = prev?.sender;
+  li.sender = { from: m.from, name: m.name, ts: m.ts };
+  li.classList.toggle('cont', !!p && p.from === m.from && p.name === m.name && m.ts - p.ts < 5 * 60000);
+  li.append(av);
+}
+function showProfileOf(m) { // in the person card, under their name
+  styleName($('person-name'), m.id, m.name);
+  $('person-about').textContent = profiles.get(m.id)?.about ?? '';
+  $('person-about').hidden = !$('person-about').textContent;
+}
+function gotProfiles(all) { // welcome
+  profiles.clear();
+  for (const [id, p] of Object.entries(all ?? {})) profiles.set(Number(id), p);
+  styleName($('me-name'), state.me, $('me-name').textContent);
+  restyleNames(); // the chat was drawn before the pictures and profiles came
+  sentProfile = '{}'; // a new connection: the room has nothing of ours yet
+  sendProfile();
+}
+function gotProfile(msg) {
+  profiles.set(msg.id, msg.profile);
+  restyleNames();
+  if ($('person-dialog').open) showPerson();
+}
+let sentProfile = '{}', profileAt = 0, profileTimer = null;
+function sendProfile() {
+  clearTimeout(profileTimer);
+  const p = localStorage.profile ?? '{}';
+  if (!state.joined || p === sentProfile) return;
+  // the room server takes one change per 2 s
+  profileTimer = setTimeout(() => { sentProfile = p; profileAt = Date.now(); send({ t: 'profile', profile: JSON.parse(p) }); },
+    Math.max(0, profileAt + 2100 - Date.now()));
+}
+function applyChatFont() {
+  const f = CHAT_FONTS[localStorage.chatFont];
+  if (f) document.documentElement.style.setProperty('--chat-font', f); else document.documentElement.style.removeProperty('--chat-font');
+}
+applyChatFont();
+const capital = (s) => s[0].toUpperCase() + s.slice(1);
+$('profile-colors').append(...['', ...Object.keys(NAME_COLORS)].map((key) => {
+  const radio = el('input', { type: 'radio', name: 'name-color', value: key });
+  radio.setAttribute('aria-label', key ? capital(key) : 'Default');
+  const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Default' }, radio);
+  swatch.style.setProperty('--swatch', NAME_COLORS[key] ?? 'var(--text)');
+  return swatch;
+}));
+function previewProfile() {
+  $('profile-preview').textContent = $('me-name').textContent || $('name').value.trim() || 'You';
+  paintName($('profile-preview'), myProfile());
+}
+function openProfile() {
+  const p = myProfile();
+  for (const r of document.getElementsByName('name-color')) r.checked = r.value === (p.color ?? '');
+  $('profile-font').value = p.font ?? '';
+  $('profile-about').value = p.about ?? '';
+  $('chat-font').value = localStorage.chatFont ?? '';
+  previewProfile();
+  $('profile-dialog').showModal();
+}
+$('me-pic').onclick = openProfile;
+$('profile-dialog').oninput = () => { // kept as you go; sent when the dialog closes
+  const color = document.querySelector('input[name="name-color"]:checked')?.value;
+  const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
+  localStorage.profile = JSON.stringify(p);
+  if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
+  applyChatFont();
+  previewProfile();
+  if (state.joined) { profiles.set(state.me, p); restyleNames(); }
+};
+$('profile-dialog').addEventListener('close', sendProfile);
+
+// One person's volume and mute, only for you (tap their tile or name); for an admin, also kick, ban and admin.
+let personId = null;
+function openPerson(id) {
+  if (id === state.me || !state.members.some((m) => m.id === id)) return;
+  personId = id;
+  graphX = null;
+  showPerson();
+  $('person-dialog').showModal();
+}
+function showPerson() {
+  const m = state.members.find((x) => x.id === personId);
+  if (!m) return $('person-dialog').close();
+  $('person-voice').hidden = $('person-mute').hidden = !m.voice;
+  $('person-admin').hidden = !amAdmin();
+  $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
+  $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
+  const p = person(m.name);
+  $('person-name').textContent = m.name;
+  showProfileOf(m);
+  paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
+  const ms = state.latency.get(m.id);
+  $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
+  // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
+  // The graph's 2-min average, not the last sample: a LAN reads ~40-55, and a tip blinking every 2 s moved the buttons under it.
+  const log = state.latencyLog.get(m.id) ?? [];
+  $('person-tip').hidden = !(log.reduce((a, s) => a + s.ms, 0) / log.length > 50);
+  drawGraph();
+  if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);
+  $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;
+  setPressed($('person-mute'), p.muted);
+  $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
+  $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
+}
+// Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
+const LOG_MS = 120000, GW = 296, GH = 72;
+let graphX = null; // pointer position in graph units, null when off the graph
+function drawGraph() {
+  const log = state.latencyLog.get(personId) ?? [];
+  $('person-graph').hidden = log.length < 2;
+  if (log.length < 2) return;
+  const now = Date.now(), all = log.map((s) => s.ms);
+  const top = Math.max(50, ...all) * 1.2; // room above the highest point; a 50 ms floor keeps small wobbles small
+  const x = (t) => GW - ((now - t) / LOG_MS) * GW, y = (ms) => GH - 2 - (ms / top) * (GH - 4);
+  $('person-line').setAttribute('points', log.map((s) => `${x(s.t).toFixed(1)},${y(s.ms).toFixed(1)}`).join(' '));
+  const summary = `Last 2 min: low ${Math.min(...all)}, avg ${Math.round(all.reduce((a, b) => a + b) / all.length)}, high ${Math.max(...all)} ms`;
+  $('person-graph').querySelector('svg').setAttribute('aria-label', summary);
+  const pick = graphX == null ? null : log.reduce((a, b) => (Math.abs(x(b.t) - graphX) < Math.abs(x(a.t) - graphX) ? b : a));
+  $('person-dot').style.display = $('person-cursor').style.display = pick ? '' : 'none';
+  if (pick) {
+    $('person-dot').setAttribute('cx', x(pick.t)); $('person-dot').setAttribute('cy', y(pick.ms));
+    $('person-cursor').setAttribute('x1', x(pick.t)); $('person-cursor').setAttribute('x2', x(pick.t));
+  }
+  $('person-graph-text').textContent = pick ? `${pick.ms} ms, ${Math.round((now - pick.t) / 1000)} s ago` : summary;
+}
+{
+  const svg = $('person-graph').querySelector('svg');
+  const at = (e) => { const r = svg.getBoundingClientRect(); graphX = ((e.clientX - r.left) / r.width) * GW; drawGraph(); };
+  svg.onpointermove = svg.onpointerdown = at;
+  svg.onpointerleave = () => { graphX = null; drawGraph(); };
+}
+const personName = () => state.members.find((x) => x.id === personId)?.name;
+$('person-volume').oninput = () => { if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
+$('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); renderVoice(); };
+$('person-full').onclick = () => {
+  const v = voiceTiles.get(personId)?.video;
+  $('person-dialog').close();
+  if (v) fullScreen(v);
+};
+
+// ---------- direct messages: live only (the owner's choice). The room passes them on and stores nothing; each app keeps
+// them in memory per friend's member id, so they're gone when either side leaves or reloads (ids change every join).
+// Shown in the main column like a channel (state.dm = their id; null for channels), as plain text.
+const dms = new Map(); // member id -> { name, msgs, unread, left }
+state.dm = null;
+const chatTab = document.querySelector('.tabs [data-tab="chat"]');
+const dmOf = (id) => {
+  if (!dms.has(id)) dms.set(id, { name: nameOf(id), msgs: [], unread: false, left: false });
+  return dms.get(id);
+};
+// on screen now: the open conversation, in the chat view (computers) or on the Chat tab (phones)
+const dmVisible = (id) => state.dm === id && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+function openDm(id) {
+  dmOf(id);
+  state.dm = id;
+  cancelReply(); // a reply is to a channel message
+  if (phoneLayout.matches) chatTab.click();
+  setView('chat'); // also draws the list (renderChannels)
+  renderMessages();
+  $('chat-input').focus();
+}
+function closeDm(id) {
+  dms.delete(id);
+  if (state.dm !== id) return renderDms();
+  state.dm = null;
+  renderChannels();
+  renderMessages();
+}
+function gotDm(m) {
+  const peer = m.from === state.me ? m.to : m.from;
+  const c = dmOf(peer);
+  if (m.from === peer) c.name = m.name;
+  c.msgs.push(m);
+  if (state.dm === peer) appendDm(m);
+  if (!dmVisible(peer) && m.from === peer) c.unread = true;
+  renderDms();
+}
+// The list (sidebar; the drawer on phones), and the title and message box while one is open.
+let shownDm = null;
+function renderDms() {
+  if (shownDm !== state.dm && shownDm !== null) $('chat-input').value = ''; // a half-typed DM must not go to a channel or someone else
+  shownDm = state.dm;
+  const open = dms.get(state.dm);
+  if (open && dmVisible(state.dm)) open.unread = false;
+  $('dm-head').hidden = $('dms').hidden = !dms.size;
+  $('dms').replaceChildren(...[...dms].map(([id, c]) => {
+    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm', textContent: `@${c.name}` });
+    b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
+    b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
+    b.onclick = () => openDm(id);
+    const x = el('button', { type: 'button', className: 'link', textContent: '×' });
+    x.setAttribute('aria-label', `Close the conversation with ${c.name}`);
+    x.onclick = () => closeDm(id);
+    return el('li', { className: 'dm-row' }, b, x);
+  }));
+  paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
+  $('chat-input').disabled = !!open?.left;
+  $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
+  if (!open) return;
+  $('channel-title').textContent = `@${open.name}`;
+  $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
+  $('channels').querySelectorAll('.channel').forEach((b) => b.setAttribute('aria-current', false));
+}
+function renderDm() {
+  const c = dms.get(state.dm);
+  $('messages').replaceChildren(el('li', { className: 'notice', textContent: "Direct messages aren't saved: they're gone when either of you leaves or reloads." }));
+  c.msgs.forEach(appendDm);
+  if (c.left) notice(`${c.name} left.`);
+  below = 0;
+  stuck = atBottom();
+  paintJump();
+}
+function appendDm(m) {
+  const box = $('messages');
+  const nearBottom = atBottom(box);
+  const li = el('li'), who = el('strong', { textContent: m.name });
+  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
+  li.append(who, timeOf(m.ts), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  box.append(li);
+  if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+}
+// A text channel closes the conversation: capture runs before the channel button's own click
+$('channels').addEventListener('click', (e) => { if (e.target.closest('button')) state.dm = null; }, true);
+chatTab.addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
+$('person-dm').onclick = () => { const id = personId; $('person-dialog').close(); openDm(id); };
+
+// The roster changed: follow renames (your own name; the volume you saved for them by name; open conversations)
+// and mark conversations with people who left.
+function rosterChanged(members) {
+  const now = new Map(members.map((m) => [m.id, m]));
+  for (const old of state.members) {
+    const m = now.get(old.id);
+    if (!m || m.name === old.name) continue;
+    voiceRows.delete(m.id); // their name is drawn once per row and tile
+    voiceTiles.delete(m.id);
+    queueMicrotask(() => state.media.forEach(applyVolume)); // once state.members has the new name (handle stores it next)
+    if (m.id === state.me) { localStorage.name = $('name').value = $('me-name').textContent = m.name; paintOwnAvatar(); }
+    else if (people[old.name] && !people[m.name]) {
+      people[m.name] = people[old.name];
+      delete people[old.name];
+      localStorage.people = JSON.stringify(people);
+    }
+  }
+  let redraw = false;
+  for (const [id, c] of dms) {
+    const name = now.get(id)?.name ?? c.name;
+    if (name === c.name && (c.left || now.has(id))) continue;
+    Object.assign(c, { name, left: c.left || !now.has(id) });
+    redraw ||= id === state.dm;
+  }
+  renderDms();
+  if (redraw) renderMessages();
+}
+
+// ---------- rename: click your own name (sidebar; the People tab on phones) to change it in the room
+$('me-name').onclick = () => {
+  $('rename-input').value = $('me-name').textContent;
+  $('me-name').hidden = true;
+  $('rename-input').hidden = false;
+  $('rename-input').focus();
+  $('rename-input').select();
+};
+function endRename(save) {
+  if ($('rename-input').hidden) return;
+  const name = $('rename-input').value.trim();
+  $('rename-input').hidden = true;
+  $('me-name').hidden = false;
+  // the room answers with the roster (rosterChanged saves it for reconnects) or a notice why not
+  if (save && name && name !== $('me-name').textContent) send({ t: 'rename', name });
+}
+$('rename-input').onkeydown = (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); endRename(true); } else if (e.key === 'Escape') endRename(false);
+};
+$('rename-input').onblur = () => endRename(true);

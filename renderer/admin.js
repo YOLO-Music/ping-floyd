@@ -1,0 +1,197 @@
+// Admin commands (/ in chat) and the room settings dialog.
+// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// ---------- admin commands: type / in chat (with suggestions), or the buttons on a person and by Text channels ----------
+const COMMANDS = [
+  { name: 'kick', arg: 'person', help: 'Remove someone (they can join again)' },
+  { name: 'ban', arg: 'person', help: 'Remove someone and keep their internet connection out' },
+  { name: 'unban', help: 'Let everyone banned join again' },
+  { name: 'admin', arg: 'person', help: 'Make someone a room admin' },
+  { name: 'unadmin', arg: 'person', help: 'Take away an admin' },
+  { name: 'newchannel', arg: 'name', help: 'Add a text channel' },
+  { name: 'deletechannel', arg: 'channel', help: 'Delete a text channel and its messages' },
+  { name: 'newvoice', arg: 'name', help: 'Add a voice channel' },
+  { name: 'deletevoice', arg: 'voice channel', help: 'Delete a voice channel (its people leave voice)' },
+  { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
+  { name: 'claim', help: 'Become the admin of a room that has none', anyone: true },
+];
+const amAdmin = () => !!state.members.find((m) => m.id === state.me)?.admin;
+const myCommands = () => COMMANDS.filter((c) => (c.anyone ? !state.members.some((m) => m.admin) : amAdmin()));
+const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
+function notice(text) {
+  const li = el('li', { className: 'notice', textContent: text });
+  if ($('settings-dialog').open) $('settings-status').textContent = text; // e.g. "Admins can't be removed", seen where you clicked
+  $('messages').append(li);
+  li.scrollIntoView({ block: 'end' });
+}
+
+// What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
+function suggestions(text) {
+  const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
+  if (!m) return mentionSuggestions(text) ?? [];
+  const [, word, rest] = m;
+  if (rest === undefined) {
+    return myCommands().filter((c) => c.name.startsWith(word.toLowerCase()))
+      .map((c) => ({ text: `/${c.name}${c.arg ? ' ' : ''}`, label: `/${c.name}${c.arg ? ` <${c.arg}>` : ''}`, help: c.help }))
+      .filter((s) => s.text !== text);
+  }
+  const cmd = myCommands().find((c) => c.name === word.toLowerCase());
+  const pool = cmd?.arg === 'person' ? state.members.filter((x) => x.id !== state.me || cmd.name === 'unadmin').map((x) => x.name)
+    : cmd?.arg === 'channel' ? state.channels : cmd?.arg === 'voice channel' ? state.voiceChannels : [];
+  return pool.filter((s) => s.toLowerCase().startsWith(rest.toLowerCase()) && s !== rest)
+    .map((s) => ({ text: `/${cmd.name} ${s}`, label: s, help: '' }));
+}
+// A known command runs (true); anything else, even starting with /, is sent as chat.
+function runCommand(text) {
+  const [, word = '', rest = ''] = /^\/(\S+)(?: (.*))?$/s.exec(text) ?? [];
+  const cmd = COMMANDS.find((c) => c.name === word.toLowerCase());
+  if (!cmd) return false;
+  const arg = rest.trim();
+  if (cmd.arg && !arg) notice(`Type /${cmd.name} <${cmd.arg}>`);
+  else if (cmd.arg === 'person') {
+    const who = state.members.find((m) => m.name.toLowerCase() === arg.toLowerCase());
+    if (who) admin(cmd.name, { id: who.id }); else notice(`Nobody called "${arg}" is in the room.`);
+  } else if (cmd.name === 'password') changePassword(arg);
+  else admin(cmd.name, { name: arg });
+  return true;
+}
+function changePassword(password) {
+  admin('password', { password });
+  if (amAdmin()) { $('password').value = password; saveRoom(state.address, password); } // our own reconnects need the new one
+}
+// kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a ban or dropping your own admin
+function act(what, m, done) {
+  if (!m) return;
+  const go = () => { admin(what, { id: m.id }); done?.(); };
+  if (what === 'ban') ask(`Ban ${m.name}? Nobody on their internet connection can join until you let everyone banned back in.`, 'Ban', go);
+  else if (what === 'unadmin' && m.id === state.me) ask("Remove your own admin? You'll lose admin in this room.", 'Remove my admin', go);
+  else go();
+}
+// The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button.
+function ask(text, yes, then) {
+  const d = $('confirm-dialog');
+  $('confirm-text').textContent = text;
+  $('confirm-yes').textContent = yes;
+  $('confirm-yes').onclick = then; // on the click itself (the close event was sometimes missed); the form then closes the dialog
+  d.showModal();
+}
+
+let pick = 0;
+function showSuggest() {
+  const list = suggestions($('chat-input').value);
+  pick = Math.min(pick, Math.max(0, list.length - 1));
+  $('suggest').hidden = !list.length;
+  $('suggest').replaceChildren(...list.map((s, i) => {
+    const li = el('li', { role: 'option', className: 'suggest-item' }, el('strong', { textContent: s.label }), el('span', { textContent: s.help }));
+    li.setAttribute('aria-selected', i === pick);
+    li.onmousedown = (e) => { e.preventDefault(); choose(s); }; // before the input's blur hides the list
+    return li;
+  }));
+  return list;
+}
+function choose(s) {
+  $('chat-input').value = s.text;
+  pick = 0;
+  showSuggest();
+  $('chat-input').focus();
+}
+$('chat-input').addEventListener('input', () => { pick = 0; showSuggest(); });
+$('chat-input').addEventListener('blur', () => { $('suggest').hidden = true; });
+$('chat-input').addEventListener('keydown', (e) => {
+  if ($('suggest').hidden) return;
+  const list = suggestions($('chat-input').value);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    pick = (pick + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length;
+    showSuggest();
+  } else if (e.key === 'Tab' || e.key === 'Enter') {
+    e.preventDefault();
+    choose(list[pick]);
+  } else if (e.key === 'Escape') $('suggest').hidden = true;
+});
+$('add-channel').onclick = () => {
+  showTab('chat');
+  setView('chat');
+  $('chat-input').value = '/newchannel ';
+  $('chat-input').focus();
+  showSuggest();
+};
+const personMember = () => state.members.find((m) => m.id === personId);
+$('person-kick').onclick = () => act('kick', personMember(), () => $('person-dialog').close());
+$('person-ban').onclick = () => act('ban', personMember(), () => $('person-dialog').close());
+$('person-op').onclick = () => act(personMember()?.admin ? 'unadmin' : 'admin', personMember());
+
+// ---------- room settings: what the admin commands do, as a dialog (the gear by the room name), like Discord's ----------
+// renderAdmin runs after every message from the room (signals and chat too, several a second in a call), so the open
+// dialog is rebuilt only when what it shows changed: a rebuild between press and release would swallow the click.
+let adminShown = '';
+function renderAdmin() {
+  $('settings-btn').hidden = !amAdmin();
+  $('cmd-btn').hidden = !myCommands().length;
+  if (!$('settings-dialog').open) return;
+  if (!amAdmin()) return $('settings-dialog').close();
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive]);
+  if (shown === adminShown) return;
+  adminShown = shown;
+  const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
+  const row = (name, ...buttons) => el('li', {}, el('span', { className: 'set-name', textContent: name }), ...buttons);
+  const button = (key, text, label, onclick, className = 'secondary') => {
+    const b = el('button', { type: 'button', className, textContent: text, title: label, onclick });
+    b.setAttribute('aria-label', label);
+    b.dataset.key = key;
+    return b;
+  };
+  const trash = (key, label, question, then) =>
+    setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'link set-del'), 'trash-2', label);
+  $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
+    trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
+  // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
+  $('set-voice-section').hidden = !Array.isArray(state.voiceChannels);
+  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row(`🔊 ${v}`,
+    trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
+  $('set-members').replaceChildren(...state.members.map((m) => {
+    const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m))
+      : button(`${m.id}:admin`, 'Make admin', `Make ${m.name} admin`, () => act('admin', m));
+    // admins can't be kicked or banned (take their admin first); you can only drop your own admin
+    return row(`${m.name}${m.id === state.me ? ' (you)' : ''}${m.admin ? ' 👑' : ''}`, op, ...(m.admin ? [] : [
+      button(`${m.id}:kick`, 'Kick', `Kick ${m.name}`, () => act('kick', m)),
+      button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
+  }));
+  $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
+  const drive = state.drive;
+  $('set-drive-section').hidden = !drive;
+  if (drive) {
+    $('set-drive-status').textContent = drive.linked ? `Linked${drive.email ? ` to ${drive.email}` : ''}: new jam recordings go to its "Ping Floyd: <room>" folder.`
+      : drive.error ?? 'Not linked: jam recordings use the room server\'s storage (200 MB).';
+    $('set-drive-link').textContent = drive.linked ? 'Unlink Google Drive' : 'Link Google Drive';
+    if (drive.linked) $('set-drive-go').hidden = true;
+  }
+  if (focused) $('settings-dialog').querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+}
+$('settings-btn').onclick = () => {
+  $('settings-status').textContent = '';
+  adminShown = '';
+  $('settings-dialog').showModal();
+  renderAdmin();
+};
+$('settings-close').onclick = () => $('settings-dialog').close();
+const addFrom = (input, what) => (e) => { e.preventDefault(); admin(what, { name: $(input).value }); $(input).value = ''; };
+$('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
+$('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');
+$('set-password-form').onsubmit = (e) => {
+  e.preventDefault();
+  if ($('set-password').value !== $('set-password2').value) return ($('settings-status').textContent = "The passwords don't match.");
+  changePassword($('set-password').value);
+  $('set-password-form').reset();
+};
+$('set-unban').onclick = () => admin('unban');
+$('set-drive-link').onclick = () => {
+  if (!state.drive?.linked) return send({ t: 'drive', do: 'link' });
+  ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));
+};
+// the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
+$('cmd-btn').onclick = () => {
+  setView('chat');
+  $('chat-input').value = '/';
+  $('chat-input').focus();
+  showSuggest();
+};

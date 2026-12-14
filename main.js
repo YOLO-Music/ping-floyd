@@ -823,8 +823,10 @@ async function jamExport(a, e) {
   let dir = EXPORT_TEST, file = null;
   if (a.token !== undefined) {
     for (const [t, d] of exportDirs) if (d.until < Date.now()) exportDirs.delete(t);
-    dir = exportDirs.get(String(a.token))?.dir;
-    if (!dir) throw new Error('Pick the folder again: that one expired.');
+    const d = exportDirs.get(String(a.token));
+    if (!d) throw new Error('Pick the folder again: that one expired.');
+    d.until = Date.now() + 10 * 60e3; // 10 min from its last stem: a long song's stems take a while
+    dir = d.dir;
   } else if (!dir) {
     const r = await dialog.showSaveDialog(dialogWin(), { title: 'Export', defaultPath: path.join(app.getPath('downloads'), `${base}.${ext}`),
       filters: [ext === 'mp3' ? { name: 'MP3 audio', extensions: ['mp3'] } : { name: 'WAV audio', extensions: ['wav'] }] });

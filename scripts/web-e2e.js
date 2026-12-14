@@ -534,6 +534,65 @@ const shot = async (t, name) => {
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
+    // the timeline at a computer's size with a made-up song (no audio: made-up waveform peaks): track colors (own and by
+    // name), regions, a loop take's passes, a muted track, the cycle, a selection; then zoom, the brace, selection, lazy waveforms
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await B.run(`const R = 48000, bpm = 96, bar = R * 60 / bpm * 4;
+      const peaks = (n, f) => Float32Array.from({ length: n }, (_, i) => Math.abs(Math.sin(i / f)) * (0.25 + 0.7 * Math.abs(Math.sin(i / (f * 9)))) * (0.75 + 0.25 * Math.sin(i * 1.7)));
+      const clip = (id, start, bars, more = {}) => { jam.peaks.set('b' + id, peaks(Math.ceil(bars * bar / 240) + 1, 2 + (id % 4))); return { id, blob: 'b' + id, ext: 'wav', by: 'ann', size: 1, ts: 0, start: Math.round(start * bar), in: 0, length: Math.round(bars * bar), ...more }; };
+      const track = (id, name, by, clips, more = {}) => ({ id, name, by, gain: 1, pan: 0, stereo: true, mute: false, clips, ...more });
+      const pass = (k) => ({ in: Math.round(k * 2 * bar), start: Math.round(4 * bar), length: Math.round(2 * bar) });
+      window.shotSong = { id: 'shot', name: 'Sunday groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 99, tracks: [
+        track('t1', 'Drums', 'bob', [clip(1, 0, 16)], { color: 0 }),
+        track('t2', 'Bass', 'ann', [clip(2, 0, 7.5), clip(3, 8, 8)], { color: 6 }),
+        track('t3', 'Rhythm guitar', 'bob', [clip(4, 4, 2, { lanes: [pass(0), pass(1), pass(2)], lane: 2 }), clip(5, 8, 4)]),
+        track('t4', 'Lead', 'cat', [clip(6, 10, 5.5), clip(9, 60, 64)], { pan: -0.3, color: 9 }),
+        track('t5', 'Keys', 'dan', [clip(7, 2, 10)], { mute: true }),
+        track('t6', 'Vocals', 'eve', [clip(8, 6, 9)], { color: 2 })] };
+      openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
+      jam.pos = 6.5 * bar; paintHead();`);
+    await sleep(500); await shot(B, 'web-10b-jam-timeline-computer.png');
+    await B.run(`document.body.classList.remove('web'); $('jam-settings').click()`); await sleep(300);
+    await shot(B, 'web-10c-jam-desktop-controls-computer.png'); // the desktop-only parts shown (disabled here: this is the web app)
+    await B.run(`$('jam-settings-pop').hidePopover(); document.body.classList.add('web')`);
+    const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
+      r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
+      const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')], far = boxes.find((b) => b.wave.c.id === 9);
+      r.lazy = boxes.filter((b) => b.wave.c.id !== 9).every((b) => b.drawn) && !far.drawn; // the region at bar 61 is out of view: not drawn
+      // Ctrl + wheel zooms around the pointer: the time under it stays put
+      const x = 400, t0 = at(x), pps = jam.pps, wheel = new WheelEvent('wheel', { deltaY: -300, ctrlKey: true, clientX: box.getBoundingClientRect().left + HEAD_W + x, cancelable: true, bubbles: true });
+      box.dispatchEvent(wheel);
+      r.zoom = { more: jam.pps > pps, kept: Math.abs(at(x) - t0) * jam.pps < 1.5, prevented: wheel.defaultPrevented };
+      // the far region now: in view only around the view (a slice narrower than the region)
+      far.scrollIntoView({ inline: 'center' }); box.dispatchEvent(new Event('scroll')); await new Promise((res) => setTimeout(res, 200));
+      r.slice = !!far.drawn && far.wave.canvas.getBoundingClientRect().width < far.getBoundingClientRect().width && far.wave.canvas.getBoundingClientRect().width > 0;
+      // playing, the view turns the page with the playhead, but not once you scrolled away from it
+      box.scrollLeft = 0; jam.headAt = undefined; followHead(40 * bar()); const turned = box.scrollLeft > 0; box.scrollLeft = 0; followHead(41 * bar()); r.follow = turned && box.scrollLeft === 0;
+      box.scrollLeft = 0; zoomTo(40); await new Promise((res) => setTimeout(res, 100));
+      // drag the cycle brace's right end two bars on (whole bars), then draw a new one along the ruler's top
+      const ev = (type, el, x, y, more = {}) => el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, pointerId: 1, bubbles: true, ...more }));
+      const band = $('jam-loop-band').getBoundingClientRect(), b = px(bar()), top = ruler.getBoundingClientRect().top + 8;
+      ev('pointerdown', $('jam-loop-band'), band.right - 3, top); ev('pointermove', ruler, band.right - 3 + 2 * b, top); ev('pointerup', ruler, band.right - 3 + 2 * b, top);
+      r.resized = [jam.loop.from, jam.loop.to, $('jam-loop-to').value, jam.loop.on].join();
+      const rl = ruler.getBoundingClientRect().left;
+      ev('pointerdown', $('jam-ruler-canvas'), rl + 0.5 * b, top); ev('pointermove', ruler, rl + 2.5 * b, top); ev('pointerup', ruler, rl + 2.5 * b, top);
+      r.drawn = [jam.loop.from, jam.loop.to, $('jam-loop-from').value, jam.loop.on].join();
+      ev('pointerdown', $('jam-loop-band'), rl + 1.5 * b, top); ev('pointerup', ruler, rl + 1.5 * b, top); r.toggled = jam.loop.on;
+      // read-only (the web app), a tap on a take moves the playhead there; selection (the desktop's click, Shift-click) shows, and an empty lane clears it
+      const clipEl = (id) => boxes.find((x) => x.wave.c.id === id), mid = (el) => { const q = el.getBoundingClientRect(); return [q.left + 10, q.top + 30]; };
+      const [tx, ty] = mid(clipEl(1)); ev('pointerdown', clipEl(1), tx, ty); ev('pointerup', clipEl(1), tx, ty);
+      r.tap = Math.abs(jam.pos - ((tx - clipEl(1).closest('.jam-lane').getBoundingClientRect().left) / jam.pps) * 48000) < 480;
+      select(shotSong.tracks[0].clips[0], false); select(shotSong.tracks[1].clips[0], true);
+      r.sel = [...jam.sel].join() + '|' + document.querySelectorAll('#jam-rows .jam-clip.sel').length;
+      const lane = clipEl(8).closest('.jam-lane'), lr = lane.getBoundingClientRect();
+      ev('pointerdown', lane, lr.left + 2, lr.top + 40); r.cleared = jam.sel.size === 0 && !document.querySelector('#jam-rows .jam-clip.sel');
+      openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
+    await sleep(300); await shot(B, 'web-10d-jam-empty-computer.png');
+    await B.run(`$('jam-close').click()`);
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it; an empty song says what to do',
+      tl.ruler && tl.lazy && tl.zoom.more && tl.zoom.kept && tl.zoom.prevented && tl.slice && tl.resized === '5,11,10,true' && tl.drawn === '1,4,1,true' && tl.toggled === false
+        && tl.follow && tl.tap && tl.sel === '1,2|2' && tl.cleared && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
@@ -761,7 +820,7 @@ const shot = async (t, name) => {
     check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest', JSON.stringify(stay));
     // Cancel during a launch's auto-join: the form, nothing retrying, and no auto-join on the next reload
     await B.run('delete sessionStorage.left'); await B.cdp('Page.enable'); // for the new-document script
-    const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after app.js starts the join
+    const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after boot.js starts the join
       window.cancelled = { joining: $('connect').classList.contains('joining') }; $('connect-cancel').click(); Object.assign(window.cancelled, { retry: !!sessionStorage.retry, focus: document.activeElement.id }); }); return new W(url); }` });
     const cancelled = await relaunch(B);
     await B.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });

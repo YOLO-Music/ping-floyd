@@ -417,6 +417,19 @@ async function jamChecks(A, B, hostDir) {
     return { open: $('jam-dialog').open, track: jam.song.tracks[0]?.name, clip: c && [c.ext, c.start, c.in, c.length], cached: !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length, rec: $('jam-rec').disabled, how: $('jam-how').textContent }`);
   check('jam: + makes a song and opens it; rename, BPM 100, a WAV imported as a track (and kept in the local cache); Record waits for a Low latency input',
     made.open && made.track === 'Backing' && made.clip?.join() === `wav,0,0,${48000 * 4}` && made.cached === 1 && made.rec && /turn on Low latency/.test(made.how), JSON.stringify(made));
+  // the timeline's mouse: dragging the take a beat right moves it a beat for everyone (Snap) and selects it; ⋯'s "Move to the
+  // playhead" (at 0) puts it back; the chip's swatches set the track's color for everyone
+  const edited = await A(`${WAITJ} const c0 = () => jam.song.tracks[0].clips[0], old = c0().start, box = document.querySelector('#jam-rows .jam-clip'), q = box.getBoundingClientRect();
+    const ev = (type, x) => box.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: q.top + 30, button: 0, pointerId: 1, bubbles: true }));
+    const x0 = q.left + 20, dx = px(beat()); ev('pointerdown', x0); ev('pointermove', x0 + dx); ev('pointerup', x0 + dx);
+    await until(() => c0().start !== old); const r = { old, moved: c0().start, beat: beat(), sel: [...jam.sel].join() === String(c0().id) };
+    seek(0); document.querySelector('#jam-rows .jam-clip').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Move to the playhead')?.click();
+    await until(() => c0().start === 0); r.back = c0().start;
+    document.querySelector('#jam-rows .jam-chip').click(); r.swatches = document.querySelectorAll('.jam-menu .jam-swatch').length; document.querySelectorAll('.jam-menu .jam-swatch')[3].click();
+    await until(() => jam.song.tracks[0].color === 3); r.color = jam.song.tracks[0].color; r.painted = document.querySelector('#jam-rows .jam-row').style.getPropertyValue('--c') === JAM_COLORS[3]; return r`);
+  check('jam: dragging a take a beat right moves it a beat for everyone and selects it; "Move to the playhead" puts it back; the chip sets the track color (12 swatches)',
+    edited.moved === edited.old + Math.round(edited.beat) && edited.sel && edited.back === 0 && edited.swatches === 12 && edited.color === 3 && edited.painted, JSON.stringify(edited));
   const seen = await B(`${WAITJ} await until(() => jam.list.some((s) => s.name === 'E2E song' && s.trackCount === 1)); const b = document.querySelector('#jams .jam-song');
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
