@@ -1455,3 +1455,31 @@ test('the Beth easter egg: the ways people say it, not names or words that only 
   for (const s of ["bethany's gaye", 'bethgay', 'elizabeth is gay', 'beth is not gay', "beth isn't gay", 'gay bethany',
     "beth's gaming", 'beth is great', 'beth is gaye', 'gaye beth']) assert.ok(!BETH.test(s), s);
 });
+
+test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, deafened, sound off; the badge', () => {
+  const { alertOf, badgeOf, LEVELS } = require('./renderer/alerts');
+  const a = (o) => alertOf({ away: true, ...o });
+  assert.deepEqual(LEVELS, ['all', 'mentions', 'none']);
+  // Mentions (the default): only a mention notifies, sounds and flashes
+  assert.deepEqual(a({}), { notify: false, sound: false, attention: false });
+  assert.deepEqual(a({ mention: true }), { notify: true, sound: true, attention: true });
+  // All: every message notifies and sounds; only a mention flashes
+  assert.deepEqual(a({ level: 'all' }), { notify: true, sound: true, attention: false });
+  // Nothing: not even a mention
+  assert.deepEqual(a({ level: 'none', mention: true }), { notify: false, sound: false, attention: false });
+  // a DM always counts, whatever the level
+  assert.deepEqual(a({ dm: true, level: 'none' }), { notify: true, sound: true, attention: true });
+  // focused: no notification or flash; the sound only when that channel isn't the one on screen
+  assert.deepEqual(alertOf({ mention: true }), { notify: false, sound: true, attention: false });
+  assert.deepEqual(alertOf({ mention: true, here: true }), { notify: false, sound: false, attention: false });
+  // Do Not Disturb silences all three; deafened and sound off only the sound
+  assert.deepEqual(a({ dm: true, dnd: true }), { notify: false, sound: false, attention: false });
+  assert.deepEqual(a({ mention: true, deafened: true }), { notify: true, sound: false, attention: true });
+  assert.deepEqual(a({ mention: true, sound: false }), { notify: true, sound: false, attention: true });
+  // the badge: mentions + DMs as a number, else a dot for other unread; Nothing channels don't count
+  const levels = { quiet: 'none' }, levelOf = (c) => levels[c] ?? 'mentions';
+  assert.deepEqual(badgeOf([], levelOf), { count: 0, dot: false });
+  assert.deepEqual(badgeOf([['general', { n: 3, mentions: 0 }]], levelOf), { count: 0, dot: true });
+  assert.deepEqual(badgeOf([['general', { n: 3, mentions: 1 }], ['quiet', { n: 9, mentions: 4 }]], levelOf, 2), { count: 3, dot: false });
+  assert.deepEqual(badgeOf([['quiet', { n: 9, mentions: 4 }]], levelOf), { count: 0, dot: false });
+});
