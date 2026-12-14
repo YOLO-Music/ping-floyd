@@ -648,14 +648,15 @@ export class Room extends DurableObject {
   async admin(ws, me, msg) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
-    if (msg.do === 'claim') { // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
+    const claim = msg.do === 'claim'; // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
+    if (claim) {
       if (this.sql('SELECT 1 FROM admins LIMIT 1').length) return tell('This room already has an admin.');
       msg = { do: 'admin', id: me.id };
       me = { ...me, admin: true };
     }
     const target = this.members().find((m) => m.id === msg.id); // after the claim's rewrite: admin.js sends no id
-    const self = msg.do === 'admin' && msg.id === me.id; // only through claim
-    const error = self ? null : adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
+    // only a claim skips adminError: do 'admin' with your own id is refused like any other non-admin request
+    const error = claim ? null : adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
     if (error) return tell(error);
     const { ws: tws, ...them } = target ?? {};
     switch (msg.do) {
