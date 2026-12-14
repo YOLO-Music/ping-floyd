@@ -1148,13 +1148,16 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 /* Record: a round key with the red dot, the height of Play; its word ("Record", "Stop", "Saving…": tests read it) is its
    name for screen readers and in its title, not shown */
 .jam-recbox { flex: 1 1 0; display: flex; align-items: center; gap: 6px; }
-.jam-rec { flex: none; display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; border-radius: 50%; font-size: 0; background: var(--raised); border: 1px solid color-mix(in srgb, var(--led-red) 45%, transparent); }
+.jam-rec { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; padding: 0; border-radius: 50%; font-size: 0; background: var(--raised); border: 1px solid color-mix(in srgb, var(--led-red) 45%, transparent); } /* flex: the hidden "Record" text was a second grid row that pushed the dot up */
 .jam-rec::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--led-red); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .25); }
 .jam-rec:hover:not(:disabled) { background: color-mix(in srgb, var(--led-red) 16%, var(--raised)); filter: none; }
 .jam-rec[aria-pressed="true"] { background: #c42b2f; border-color: transparent; }
 .jam-rec[aria-pressed="true"]::before { width: 12px; height: 12px; background: #fff; border-radius: 2px; box-shadow: none; }
 .jam-arms { flex: none; display: inline-flex; gap: 4px; }
 .jam-arms:empty { display: none; }
+/* an armed strip without Low latency (jam-play.js lateWhy): never blocks, says it in amber */
+.jam-tog.r.late { border-color: var(--led-amber); }
+.jam-rec-why.warn { padding-left: 6px; border-left: 2px solid var(--led-amber); color: #ffc966; }
 /* why Record is off: what room is left (size-contained, so it never pushes the LCD); its words are also Record's description */
 .jam-rec-why { flex: 1 1 0; contain: inline-size; font-size: var(--fs-sm); line-height: 1.25; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .jam-lcd { flex: none; display: flex; align-items: stretch; padding: 3px; border-radius: var(--r-3); background: var(--well); border: 1px solid var(--line-2); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .6); color: #dff3ff; }
@@ -1281,7 +1284,9 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 2px; font-size: var(--fs-xs); color: var(--muted); }
 .jam-more { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; opacity: 0; }
 .jam-head-cell:is(:hover, :focus-within) .jam-more { opacity: 1; }
-.jam-head-cell:is(:hover, :focus-within) .jam-who { opacity: 0; }
+.jam-head-cell:is(:hover, :focus-within) :is(.jam-who, .jam-route) { opacity: 0; }
+/* the input that records onto the track (a track's R), under M S R */
+.jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-2); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
 .jam-ctl .jam-tog::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }
