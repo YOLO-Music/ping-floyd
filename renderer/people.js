@@ -225,6 +225,10 @@ function showPerson() {
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
+  $('person-guitar').hidden = !m.voice || ![...state.media.values()].some((x) => x.guitar && x.peerId === m.id); // while they send one
+  if (document.activeElement !== $('person-guitar-volume')) $('person-guitar-volume').value = Math.round(p.guitarVolume * 100);
+  $('person-guitar-out').textContent = `${Math.round(p.guitarVolume * 100)}%`;
+  setToggle($('person-guitar-mute'), p.guitarMuted, ['volume-x', 'Unmute guitar'], ['volume-2', 'Mute guitar']);
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
 const LOG_MS = 120000, GW = 296, GH = 72;
@@ -256,6 +260,8 @@ function drawGraph() {
 const personName = () => state.members.find((x) => x.id === personId)?.name;
 $('person-volume').oninput = () => { if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
 $('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); renderVoice(); };
+$('person-guitar-volume').oninput = () => { if (personName()) setPerson(personName(), { guitarVolume: $('person-guitar-volume').value / 100, guitarMuted: false }); showPerson(); };
+$('person-guitar-mute').onclick = () => { if (personName()) setPerson(personName(), { guitarMuted: !person(personName()).guitarMuted }); showPerson(); };
 $('person-full').onclick = () => {
   const v = voiceTiles.get(personId)?.video;
   $('person-dialog').close();

@@ -68,15 +68,15 @@ function clipOff() {
   paintClip();
 }
 function dropRing(r) {
-  r.src?.disconnect();
-  r.clone?.stop();
+  for (const s of r.srcs.values()) { s.src.disconnect(); s.clone.stop(); }
   r.node.port.postMessage('stop');
   r.node.disconnect();
 }
 // The rings follow the call (every second, on each roster, on Mute/Deafen from applyMicState and on a mix swap), and
-// only while the roster shows our clip: one for your mix and one per friend's voice stream; a track that changed (your mix swapped direct <-> mixed, a friend's new stream) moves the ring's source,
-// the ring goes on. shortcut: a friend who leaves takes their ring (their part of the last minutes) with them; keep it
-// until it ages out if that's missed.
+// only while the roster shows our clip: one per person, fed by every track of theirs (yours: your mix and your guitar
+// track; a friend's: each audio stream but a share's, so their voice and guitar), summed into it; a track that changed
+// (your mix swapped direct <-> mixed, a friend's new stream) moves its source, the ring goes on. shortcut: a friend
+// who leaves takes their ring (their part of the last minutes) with them; keep it until it ages out if that's missed.
 function clipSync() {
   if (!clip.on) return;
   const shown = !!state.members.find((m) => m.id === state.me)?.clip;
@@ -86,11 +86,11 @@ function clipSync() {
     return; // not yet: nothing recorded
   }
   if (!clip.shown) { clip.shown = true; paintClip(); }
-  const want = new Map(), mine = rtc.mic?.getAudioTracks()[0], had = clip.rings.size;
-  if (mine) want.set(state.me, mine);
-  state.media.forEach((m) => { const t = !m.tile && !m.camera && m.stream?.getAudioTracks()[0]; if (t && !want.has(m.peerId)) want.set(m.peerId, t); });
+  const want = new Map(), mine = [rtc.mic, rtc.guitar].map((s) => s?.getAudioTracks()[0]).filter(Boolean), had = clip.rings.size;
+  if (mine.length) want.set(state.me, mine);
+  state.media.forEach((m) => { const t = !m.tile && !m.camera && m.stream?.getAudioTracks()[0]; if (t) want.set(m.peerId, [...(want.get(m.peerId) ?? []), t]); });
   for (const [id, r] of clip.rings) if (!want.has(id)) { dropRing(r); clip.rings.delete(id); }
-  for (const [id, track] of want) {
+  for (const [id, tracks] of want) {
     let r = clip.rings.get(id);
     if (!r) {
       if (clip.rings.size >= CLIP_STREAMS) {
@@ -99,19 +99,20 @@ function clipSync() {
         continue;
       }
       const frames = +$('clip-minutes').value * 60 * CLIP_RATE;
-      r = { node: new AudioWorkletNode(rtc.actx, 'clip-ring', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1], processorOptions: { frames } }) };
+      r = { srcs: new Map(), node: new AudioWorkletNode(rtc.actx, 'clip-ring', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1], processorOptions: { frames } }) };
       r.node.connect(clip.sink);
       clip.rings.set(id, r);
     }
-    if (r.of !== track) {
-      r.src?.disconnect();
-      r.clone?.stop();
-      r.of = track;
-      r.clone = track.clone(); // a second MediaStreamSource on a track starved both (see the mixer)
-      r.src = rtc.actx.createMediaStreamSource(new MediaStream([r.clone]));
-      r.src.connect(r.node);
+    for (const [t, s] of r.srcs) if (!tracks.includes(t)) { s.src.disconnect(); s.clone.stop(); r.srcs.delete(t); }
+    for (const track of tracks) {
+      let s = r.srcs.get(track);
+      if (!s) {
+        const clone = track.clone(); // a second MediaStreamSource on a track starved both (see the mixer)
+        r.srcs.set(track, s = { clone, src: rtc.actx.createMediaStreamSource(new MediaStream([clone])) });
+        s.src.connect(r.node); // the ring's input sums them
+      }
+      s.clone.enabled = track.enabled; // muted (or a direct mic's Send off): friends hear silence, so does the clip
     }
-    r.clone.enabled = track.enabled; // muted (or a direct mic's Send off): friends hear silence, so does the clip
   }
   if (clip.rings.size !== had) paintClip();
 }

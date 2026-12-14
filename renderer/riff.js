@@ -173,9 +173,12 @@ async function startRiff() {
     rec.meter = new AnalyserNode(ctx, { fftSize: 1024 });
     rec.src.connect(rec.node).connect(new GainNode(ctx, { gain: 0 })).connect(ctx.destination); // pulled by the graph, silent
     rec.src.connect(rec.meter);
+    // the guitar track (its own sender) is what friends hear too: its bus summed in, under the same Mute
+    if (rtc.gbus) { rec.gbus = rtc.gbus; rec.guitar = new GainNode(ctx); rec.gbus.out.connect(rec.guitar); rec.guitar.connect(rec.node); rec.guitar.connect(rec.meter); }
     rec.node.port.onmessage = ({ data }) => {
       if (data === 'done') return riffDone(rec);
       rec.track.enabled = track.enabled; // Mute while recording silences the riff too
+      if (rec.guitar) rec.guitar.gain.value = track.enabled ? 1 : 0;
       // a rebuild that swapped the sent track (direct <-> mixed): the clone hears the old one, so stop here
       if (rtc.mic?.getAudioTracks()[0] !== track && !rec.stopping) { notice('Your mix changed, so the riff stopped there.'); stopRiff(); }
       data.forEach((c, k) => rec.parts[k].push(c));
@@ -208,6 +211,7 @@ function endRec(rec) {
   if (riff.rec !== rec) return;
   riff.rec = null;
   rec.src?.disconnect();
+  if (rec.guitar) { rec.gbus.out.disconnect(rec.guitar); rec.guitar.disconnect(); }
   rec.node?.disconnect();
   rec.track?.stop();
   rtc.release('riff');
