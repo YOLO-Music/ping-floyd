@@ -155,8 +155,8 @@ function paintTransport() {
   const recBtn = $('jam-rec');
   recBtn.setAttribute('aria-pressed', !!jam.rec);
   recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
-  recBtn.disabled = !jam.rec && (!recStrips().length || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
-  const why = jam.rec || !desktop ? '' : !recStrips().length ? 'Needs an input (Mixer: Add input)' : lockedOut() ? `${lockOf().name} is recording` : '';
+  recBtn.disabled = !jam.rec && (!armedStrips().length || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
+  const why = jam.rec || !desktop ? '' : !rtc.inputs.length ? 'Needs an input (Mixer: Add input)' : !armedStrips().length ? 'Its Low latency input isn\'t open yet' : lockedOut() ? `${lockOf().name} is recording` : '';
   $('jam-rec-why').textContent = why;
   paintArms();
   recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your inputs');
@@ -171,7 +171,8 @@ const recStrips = () => (desktop ? rtc.inputs.filter((i) => i.type !== 'guitar' 
 const armKey = (i) => i.key ?? i; // a browser strip has no key: the input itself (rtc.inputs keeps its objects)
 function armedStrips() {
   const all = recStrips(), on = all.filter((i) => jam.arms.has(armKey(i)));
-  return on.length ? on : [all.find((i) => i.type === 'guitar') ?? all[0]].filter(Boolean);
+  const g = rtc.inputs.find((i) => i.type === 'guitar'); // a voice mic never stands in for it (closed: nothing records)
+  return on.length ? on : g ? all.filter((i) => i === g) : all.slice(0, 1);
 }
 function paintArms() {
   const all = recStrips(), armed = armedStrips();

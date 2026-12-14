@@ -1460,6 +1460,10 @@ test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf
     [{ in: 300, start: 0, length: 96000 }, { in: 96300, start: 0, length: 96000 }]);
   assert.deepEqual(passesOf({ at: 60000, recorded: 300000, latency: 0, loop: { start: 0, end: 115200 } }).slice(0, 2), [{ in: 0, start: 60000, length: 55200 }, { in: 55200, start: 0, length: 115200 }]);
   assert.equal(takePlace(passesOf({ at: 0, recorded: 400000, latency: 300, loop: { start: 0, end: 96000 }, head: 96000 })).lanes[0].in, 96300);
+  // the e2e's loop take (bar 1 at 100 BPM, a bar of count-in in the file, ~2.5 passes): a lane per pass, each from the loop's start
+  const e2eLoop = passesOf({ at: 0, recorded: 288000, latency: 1440, loop: { start: 0, end: 115200 }, head: 115200 });
+  assert.deepEqual(e2eLoop, [{ in: 116640, start: 0, length: 115200 }, { in: 231840, start: 0, length: 115200 }, { in: 347040, start: 0, length: 56160 }]);
+  assert.deepEqual([takePlace(e2eLoop).lanes.length, takePlace(e2eLoop).lane, takePlace(e2eLoop).place.start], [3, 1, 0]); // the last full pass plays
   // pf-host's playhead as seen here: true offset 1000 ms, each event 0.2–6 ms late, the loop (2 s) wrapping between them
   const loop = { start: 0, end: 96000 }, late = [3, 0.2, 5, 1, 6, 2.5, 4, 0.9];
   const events = Array.from({ length: 40 }, (_, i) => ({ t: 1000 + i * 250 + late[i % late.length], pos: (i * 12000) % 96000 }));
