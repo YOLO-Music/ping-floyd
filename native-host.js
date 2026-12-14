@@ -285,7 +285,7 @@ function nativeCmd(cmd, args = {}) {
       native.waiting.get(id)?.({ ok: false, error: `the guitar engine didn't answer (${cmd})` });
       // an effect that loads after all (a licence dialog) would play unseen and unremovable: out when its answer comes
       if (cmd === 'add') native.waiting.set(id, (m) => { native.waiting.delete(id); if (m.ok) nativeCmd('remove', { strip: args.strip, slot: m.slot }).catch(() => {}); });
-    }, cmd === 'add' ? 120000 : 20000); // an add may wait on a licence dialog
+    }, cmd === 'add' || cmd === 'render' ? 120000 : 20000); // an add may wait on a licence dialog; a big sampler loads slowly
     native.waiting.set(id, (m) => { clearTimeout(timer); native.waiting.delete(id); return m.ok ? resolve(m) : reject(new Error(m.error)); });
     native.proc.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`);
   });
@@ -525,6 +525,7 @@ async function jamRun(cmd, a) {
   // Notes are [on, length, key, velocity, …] in samples from the region's start (pf-host checks their ranges). A plug-in
   // instrument is one this computer scanned: by the song's cid, else vendor and name; the page never names a file.
   if (cmd === 'render') {
+    if (native.rendering) throw new Error('a render is running'); // before the rm: it could take the running one's file
     const file = cached({ blob: `r-${a.render}`, ext: 'flac' }); // a plain id, or it throws
     if (!Array.isArray(a.notes) || !a.notes.every(Number.isInteger)) throw new Error('Notes are whole numbers.');
     let sound = { kind: String(a.sound?.kind) }, plugin; // a built-in kind (pf-host refuses others)
@@ -535,8 +536,8 @@ async function jamRun(cmd, a) {
       sound = { plugin: { file: plugin.file, uid: plugin.uid } }; // shortcut: no saved state yet (the plan's PR 5 uploads it with the song)
     }
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    for (const f of [file, `${file}.wav`, file.replace(/\.flac$/, '.wav')]) await fs.promises.rm(f, { force: true }); // an older render of it
-    native.rendering = { render: a.render, plugin }; // if pf-host dies now, the plug-in did it
+    native.rendering = { render: a.render, plugin, file }; // if pf-host dies now, the plug-in did it
+    for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
     try {
       return await nativeCmd('render', { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR, 1),
         pre: jamInt(a.pre, 0, 2 * JAM.RATE, JAM.RATE / 2), tail: jamInt(a.tail, 0, 10 * JAM.RATE, 10 * JAM.RATE), sound, rt: jamBool(a.rt) });
@@ -545,6 +546,9 @@ async function jamRun(cmd, a) {
   if (cmd === 'render.stop') return nativeCmd('render.stop', { render: String(a.render) });
   throw new Error(`Unknown jam command: ${cmd}`);
 }
+
+// a render's file and what pf-host writes on the way to it (renderDone renames a WAV it fell back to)
+const renderFiles = (file) => [file, `${file}.wav`, file.replace(/\.flac$/, '.wav'), file.replace(/\.flac$/, '.part.flac')];
 
 function nativeExit(proc, code) {
   if (native.proc !== proc) return;
@@ -555,7 +559,10 @@ function nativeExit(proc, code) {
   for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
   const { open, rendering } = native, adding = native.adding ?? rendering?.plugin;
   Object.assign(native, { opened: null, adding: null, rendering: null });
-  if (rendering) nativeSend({ event: 'render.error', render: rendering.render, error: 'the guitar engine stopped' });
+  if (rendering) { // its half-written files go too
+    for (const f of renderFiles(rendering.file)) try { fs.rmSync(f, { force: true }); } catch {}
+    nativeSend({ event: 'render.error', render: rendering.render, error: 'the guitar engine stopped' });
+  }
   for (const st of native.strips) st.applied = false;
   // what was in flight is blamed on its second crash in a row (a restart restores a saved rack's again; an effect the user
   // was adding they add again themselves): a one-off driver crash bans nothing

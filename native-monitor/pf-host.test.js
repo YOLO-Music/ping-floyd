@@ -1022,6 +1022,11 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   // the same notes make the same bytes
   const again = await rendered(h, { ...base, render: 'again', file: path.join(dir, 'again.wav'), sound: { kind: 'keys' }, notes: [k, 24000, 60, 100] });
   assert.ok(readFileSync(again.file).equals(readFileSync(path.join(dir, 'keys-60.wav'))), 'a render is deterministic');
+  // full velocity stacked: a soft clip keeps it under full scale
+  for (const [kind, notes] of [['keys', [0, 24000, 60, 127, 0, 24000, 64, 127, 0, 24000, 67, 127]], ['pad', [0, 24000, 48, 127, 0, 24000, 60, 127, 0, 24000, 67, 127]], ['drums', [0, 100, 36, 127, 0, 100, 49, 127, 0, 100, 38, 127]]]) {
+    const loud = await rendered(h, { ...base, render: `loud-${kind}`, file: path.join(dir, `loud-${kind}.wav`), sound: { kind }, notes });
+    assert.ok(loud.peak > 0.3 && loud.peak < 1, `${kind} at 127, stacked: peak ${loud.peak}`);
+  }
   // FLAC 24, converted from the WAV it writes first
   const flac = await rendered(h, { ...base, render: 'flac', file: path.join(dir, 'b.flac'), sound: { kind: 'drums' }, notes: [0, 100, 36, 127, 24000, 100, 38, 90] });
   assert.ok(flac.file.endsWith('b.flac') && readFileSync(flac.file).subarray(0, 4).toString() === 'fLaC' && !existsSync(`${flac.file}.wav`), JSON.stringify(flac));
@@ -1049,11 +1054,41 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   // refused while a take records (it would compete for the CPU), fine again after
   const take = path.join(dir, 'take.wav');
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  // a take starting stops a render (its file goes)
+  assert.ok((await h.send('render', { render: 'cut', file: slow, length: 48000 * 30, rt: true, sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] })).ok);
   assert.ok((await h.send('jam.arm', { file: take })).ok && (await h.send('jam.record', { on: true })).ok);
+  assert.deepStrictEqual((({ render, error }) => ({ render, error }))(await h.event('render.error')), { render: 'cut', error: 'stopped' });
+  assert.ok(!existsSync(slow), 'the stopped render leaves no file');
   assert.match((await h.send('render', { ...base, render: 'rec', file: path.join(dir, 'rec.wav'), sound: { kind: 'keys' }, notes: [] })).error, /Bounce after the take/);
   assert.ok((await h.send('jam.record', { on: false })).ok);
   await h.event('take.done');
   await rendered(h, { ...base, render: 'rec', file: path.join(dir, 'rec.wav'), sound: { kind: 'keys' }, notes: [0, 4800, 64, 80] });
+});
+
+// native-host.js (main) over pf-host: one render at a time; pf-host dying mid-render leaves no file, tells the page and
+// strikes the instrument in flight like an effect being added (a second crash in a row takes it out)
+test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
+  const { native, nativeRun, nativeStop } = require('../native-host');
+  t.after(nativeStop);
+  const events = [];
+  native.owner = { isDestroyed: () => false, send: (ch, ev) => events.push(ev) };
+  const args = { render: 'slow', length: 48000 * 30, rt: true, sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] };
+  assert.ok((await nativeRun('jam.render', args)).ok);
+  await assert.rejects(nativeRun('jam.render', { ...args, render: 'two' }), /a render is running/);
+  const file = path.join(dir, 'jam-cache', 'r-slow.flac');
+  for (let i = 0; i < 50 && !existsSync(`${file}.wav`); i++) await sleep(100);
+  assert.ok(existsSync(`${file}.wav`), 'it is writing');
+  native.rendering.plugin = { uid: 'inst', name: 'Big Sampler' }; // as for a plug-in instrument (none needed to crash)
+  const proc = native.proc;
+  proc.kill('SIGKILL');
+  await new Promise((r) => (native.proc === proc ? proc.once('exit', () => setImmediate(r)) : r()));
+  assert.deepStrictEqual(events.filter((e) => e.event === 'render.error'), [{ event: 'render.error', render: 'slow', error: 'the guitar engine stopped' }]);
+  for (const f of [file, `${file}.wav`, file.replace(/\.flac$/, '.part.flac')]) assert.ok(!existsSync(f), `${path.basename(f)} is gone`);
+  assert.strictEqual(native.suspect, 'inst', 'the instrument has its first strike');
+  assert.ok(events.some((e) => e.event === 'error' && /Big Sampler may have stopped/.test(e.message)), JSON.stringify(events));
 });
 
 // an installed VST3 instrument; on a Mac without one, Apple's own DLS synth (an AU: the same hosting path)

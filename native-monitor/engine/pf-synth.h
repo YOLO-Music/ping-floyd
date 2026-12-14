@@ -29,6 +29,7 @@ public:
 
     void processBlock (AudioBuffer<float>& buf, MidiBuffer& midi) override
     {
+        ScopedNoDenormals noDenormals;
         buf.clear();
         const int n = buf.getNumSamples();
         int at = 0;
@@ -42,6 +43,8 @@ public:
             else if (msg.isNoteOff()) noteOff (msg.getNoteNumber());
         }
         render (buf, at, n);
+        for (int ch = 0; ch < buf.getNumChannels(); ++ch) // a soft clip: chords and stacked drums never pass full scale
+            for (auto* p = buf.getWritePointer (ch), *e = p + n; p < e; ++p) *p = std::tanh (*p);
     }
 
 private:
@@ -97,8 +100,8 @@ private:
 
     void noteOn (int key, float vel)
     {
-        if (kind == drums && (key == 42 || key == 44)) // a closed hat chokes the open one
-            for (auto& v : voices) if (v.on && v.key == 46) v.left = jmin<int64> (v.left, (int64) (0.01 * rate));
+        if (kind == drums && (key == 42 || key == 44)) // a closed hat chokes the open one (a 3 ms fade, no click)
+            for (auto& v : voices) if (v.on && v.key == 46) { v.k3 = jmin (v.k3, coef (0.003)); v.left = jmin<int64> (v.left, (int64) (0.04 * rate)); }
         Voice* v = nullptr;
         for (auto& x : voices) if (! x.on) { v = &x; break; }
         if (v == nullptr) { v = &voices[0]; for (auto& x : voices) if (x.age > v->age) v = &x; } // all busy: the oldest goes
@@ -170,7 +173,8 @@ private:
             case keys: // 2-op FM electric piano: a ratio-1 modulator whose index falls, and a ratio-14 tine for the attack
             {
                 v.a = jmin (1.0f, v.a + (float) (1 / (0.002 * rate)));
-                const double mod = (1.2 + 2.5 * v.vel) * v.e2 * std::sin (TAU * v.ph[1]) + 0.8 * v.vel * v.e3 * std::sin (TAU * v.ph[2]);
+                const double tine = 0.8 * v.vel * jmax (0.0, 1 - 14 * v.f / (0.45 * rate)); // none where it would alias (from about C6)
+                const double mod = (1.2 + 2.5 * v.vel) * v.e2 * std::sin (TAU * v.ph[1]) + tine * v.e3 * std::sin (TAU * v.ph[2]);
                 l = r = (float) std::sin (TAU * v.ph[0] + mod) * v.a * v.d * v.r * (0.15f + 0.3f * v.vel);
                 v.ph[0] += dt; v.ph[1] += dt; v.ph[2] += 14 * dt;
                 for (int i = 0; i < 3; ++i) v.ph[i] -= std::floor (v.ph[i]);

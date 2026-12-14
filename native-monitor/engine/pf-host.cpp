@@ -41,7 +41,8 @@
 //   file: a new .flac | .wav, notes: [on, length, key, velocity, …] (samples from the region's start), length, pre?: 0-2 s
 //   (0.5 s), tail?: 0-10 s (10 s), sound: {kind: keys | bass | pad | drums} (PfSynth, pf-synth.h) | {plugin: {file, uid?},
 //   state?: base64}, rt?}; render.stop {render}. Events render {render, pct}, render.done {render, file, end, pre, tail,
-//   peak, latencySamples}, render.error {render, error} ("stopped" after render.stop).
+//   peak, latencySamples}, render.error {render, error} ("stopped" after render.stop or jam.record {on}), sent once
+//   the render is gone (the next one may start).
 // pf-host --scan [--skip <file>]...: lists the VST3 effects and instruments in the standard folders as JSON lines on stdout
 //   ({"scanning": file}, then {"plugin": {..., inst, cid}} per plug-in, then {"done": true}) and quits. main.js runs it as its own
 //   process with a timeout, so a plug-in that crashes or hangs while scanned never takes down the engine or the call.
@@ -973,7 +974,8 @@ struct Render final : private Thread
     int64 length = 0, pre = 0, tailMax = 0;
     bool rt = false;
     std::unique_ptr<AudioProcessor> proc; // made, prepared and freed on the message thread
-    std::function<void (Render*)> done;   // the thread finished (posted to the message thread)
+    std::function<void (Render*)> done;   // the thread finished (posted to the message thread), with
+    var result;                           // its last event (render.done or render.error), sent once it's gone
 
     Render() : Thread ("pf-render") {}
     ~Render() override { stopThread (60000); }
@@ -984,7 +986,7 @@ struct Render final : private Thread
 private:
     static constexpr int64 QUIET = 9600; // 200 ms
     void say (const var& v) { emit (v); }
-    void finish() { MessageManager::callAsync ([d = done, self = this] { d (self); }); }
+    void finish (const var& v) { result = v; MessageManager::callAsync ([d = done, self = this] { d (self); }); }
 
     void run() override
     {
@@ -996,11 +998,12 @@ private:
                 ev.push_back ({ pre + notes[i], (int) notes[i + 2], (float) notes[i + 3] / 127.0f });
                 ev.push_back ({ pre + jmin (length, notes[i] + notes[i + 1]), (int) notes[i + 2], 0.0f }); // cut at the region's end
             }
+        ScopedNoDenormals noDenormals;
         std::stable_sort (ev.begin(), ev.end(), [] (const Ev& a, const Ev& b) { return a.at < b.at || (a.at == b.at && a.vel == 0 && b.vel > 0); });
 
         const auto rec = Jam::recPath (file);
         auto w = Jam::fileWriter (rec, 2);
-        if (w == nullptr) { say (object ({ { "event", "render.error" }, { "render", id }, { "error", "can't write " + file.getFileName() } })); return finish(); }
+        if (w == nullptr) return finish (object ({ { "event", "render.error" }, { "render", id }, { "error", "can't write " + file.getFileName() } }));
         const int latency = jmax (0, proc->getLatencySamples()), outs = proc->getTotalNumOutputChannels();
         AudioBuffer<float> buf (jmax (2, proc->getTotalNumInputChannels(), outs), BLOCK), body (2, BLOCK);
         std::vector<float> tail[2]; // held until we know where the sound ends
@@ -1048,16 +1051,14 @@ private:
             w->writeFromFloatArrays (chans, 2, (int) tl);
         }
         w = nullptr; // closes the file
-        if (threadShouldExit()) // render.stop, or a quit
+        if (threadShouldExit()) // render.stop, a take starting, or a quit
         {
             rec.deleteFile();
-            say (object ({ { "event", "render.error" }, { "render", id }, { "error", "stopped" } }));
-            return finish();
+            return finish (object ({ { "event", "render.error" }, { "render", id }, { "error", "stopped" } }));
         }
         const auto out = Jam::finish (file); // the FLAC, or the WAV if converting failed
-        say (object ({ { "event", "render.done" }, { "render", id }, { "file", out.getFullPathName() }, { "end", bodyEnd + tl },
-                       { "pre", pre }, { "tail", tl }, { "peak", peak }, { "latencySamples", latency } }));
-        finish();
+        finish (object ({ { "event", "render.done" }, { "render", id }, { "file", out.getFullPathName() }, { "end", bodyEnd + tl },
+                          { "pre", pre }, { "tail", tl }, { "peak", peak }, { "latencySamples", latency } }));
     }
 };
 
@@ -1553,6 +1554,7 @@ private:
         {
             if (! (bool) msg["on"]) { j.punchOut(); return {}; }
             if (! nullOpen && device() == nullptr) return "no device open";
+            if (render != nullptr) render->stop(); // the take comes first: a render would compete with it for the CPU
             // each take lags the playhead by the round trip; a processed one also by its strip's plug-ins
             return j.record (engine->getDeviceLatency());
         }
@@ -1859,7 +1861,9 @@ private:
         {
             if (render.get() != x) return;
             render->proc->releaseResources();
+            const auto v = render->result;
             render = nullptr; // the instrument is freed here, on the message thread
+            emit (v); // only now: the next render may start
         };
         render = std::move (r);
         render->begin();
