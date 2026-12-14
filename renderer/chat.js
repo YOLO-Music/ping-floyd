@@ -403,8 +403,10 @@ function unreadBadge(b, c) { // called by renderChannels
   b.classList.toggle('unread', !!u);
   if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
 }
+let songsPainted = '';
 function paintUnread() {
-  window.renderJams?.(); // a song chat's dot in the Jams list, and the count on its Chat (jam.js)
+  const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c, u]) => `${c}:${u.n}`).join();
+  if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } // a song chat's dot in the Jams list, the count on its Chat (jam.js): only on a change
   const counted = ([c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
   const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has

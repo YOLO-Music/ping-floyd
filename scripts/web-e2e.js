@@ -683,7 +683,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && await clipBadge(false), JSON.stringify({ clipOnBadge, grab }));
     // consent: a room server that never shows the flag (an older one; here bob's socket drops it) gets no rings, and the
     // buffer turns itself off with a reason
-    const unshown = await B.run(`const ws = state.ws, real = ws.send; ws.send = (s) => (JSON.parse(s).t === 'clip' ? undefined : real.call(ws, s));
+    const unshown = await B.run(`const ws = state.ws, real = ws.send; ws.send = (s) => (s !== 'ping' && JSON.parse(s).t === 'clip' ? undefined : real.call(ws, s)); // the 30 s 'ping' isn't JSON
       $('clip-pop').showPopover(); await clipOn(); let rings = 0; const t0 = Date.now();
       while (clip.on && Date.now() - t0 < 8000) { rings = Math.max(rings, clip.rings.size); await new Promise((r) => setTimeout(r, 100)); }
       delete ws.send; const r = { on: clip.on, rings, ms: Date.now() - t0, status: $('clip-status').textContent }; $('clip-pop').hidePopover(); return r`);
@@ -1128,7 +1128,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && midi.lit.every((n) => n > 50) && midi.stale.join() === 'true,true' && midi.who === 'Drums · bob' && midi.noR && midi.playable === 1, JSON.stringify(midi));
     // importMid checks the room's limits before it sends anything, and paces what it sends (send stubbed: the page is read-only)
     const midImport = await B.run(`const sent = [], ws = state.ws;
-      ws.send = (s) => { const m = JSON.parse(s); if (m.t === 'jam') sent.push([performance.now(), m]); };
+      ws.send = (s) => { const m = s === 'ping' ? {} : JSON.parse(s); if (m.t === 'jam') sent.push([performance.now(), m]); };
       const file = (parts) => new File([writeMid(parts, 96, 4)], 'big.mid');
       const part = (n) => ({ notes: Array.from({ length: n }, (_, i) => [i * 120, 100, 60 + (i % 12), 90]).flat() });
       const tryIt = async (f) => { try { await importMid(f); return ''; } catch (e) { return e.message; } };
