@@ -2795,7 +2795,7 @@ function nativeRow(input, i, head) {
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
   const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack && firstGuitar(input) ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []), // the interface's monitor pair, for every strip
-    el('label', {}, 'Buffer ', buffer), el('div', { className: 'row-break' }));
+    ...(firstGuitar(input) ? [el('label', {}, 'Buffer ', buffer)] : []), el('div', { className: 'row-break' })); // the buffer is the interface's too
   if (native.output && firstGuitar(input)) { // an input-only device (a Mac's mic): you hear yourself and the song on another
     const out = el('select', { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
       ...(nativeState.outputs ?? []).map((o) => new Option(o, o, false, o === native.output)));
