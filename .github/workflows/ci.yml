@@ -1,16 +1,21 @@
-# Checks every pull request before merge (release.yml only tests after a merge). Linux only: no pf-host (its tests skip
-# when it isn't built; native-mac.yml covers the Mac engine); Electron's binary only for the MP3 decode check.
+# Checks every pull request before merge, and main after each merge (two green PRs can still clash). Linux only: no
+# pf-host (its tests skip when it isn't built; native-mac.yml covers the Mac engine); Electron's binary only for the MP3
+# decode check. No path filter on pull requests: `test` is meant to be a required check, and a filtered-out required
+# check stays "pending" forever. Pushes to main skip docs-only changes.
 name: CI
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }} # each push to main its own run: a queued one never replaces another
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # main's runs all finish
 
 jobs:
   test:
@@ -28,10 +33,16 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      # what ships: permissive licenses only (scripts/license-check.js reads the lockfiles), no known high or critical
+      # vulnerability (dev tools such as electron-builder's chain are Dependabot's job, not a gate)
+      - name: Production dependencies are permissive
+        run: node scripts/license-check.js package-lock.json server/package-lock.json
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm test
       - working-directory: server
         run: |
           npm ci
+          npm audit --omit=dev --audit-level=high
           npm test
       - name: MP3 encoder decoded by Chromium (muted Electron under Xvfb)
         run: |

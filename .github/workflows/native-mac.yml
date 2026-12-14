@@ -8,6 +8,10 @@ on:
   workflow_dispatch:
   push:
     branches: [mac-native]
+
+permissions:
+  contents: read
+
 concurrency: # a newer push replaces a running build (macOS minutes cost 10x)
   group: native-mac-${{ github.ref }}
   cancel-in-progress: true
