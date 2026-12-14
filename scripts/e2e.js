@@ -674,6 +674,8 @@ async function jamChecks(A, B, hostDir) {
     const probe = new AnalyserNode(ctx, { fftSize: 256 }), pb = new Float32Array(256); rtc.part(rtc.inputs[1]).pre.connect(probe); // did it reach the strip?
     const heard = setInterval(() => { probe.getFloatTimeDomainData(pb); if (r.strip === undefined && pb.some((x) => Math.abs(x) > 0.1)) r.strip = Math.round(ctx.currentTime * 1000 - when * 1000); }, 5);
     r.counting = $('jam-bar').textContent; r.held = rtc.holds.has('rec');
+    // a room switch mid-take only asks to stop the take (no reload): the take records on and lands below
+    switchRoom('elsewhere', ''); r.switchAsk = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); r.stillRec = jam.rec?.state === 'recording';
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
@@ -682,8 +684,8 @@ async function jamChecks(A, B, hostDir) {
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`${WAITJ} return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
   const want = web.at + 24000 - web.lat;
-  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
-    web.armed === 'Click' && /placed from what the browser reports/.test(web.how) && web.counting === 'count-in' && web.held && web.ext === 'wav' && web.by === 'alice'
+  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
+    web.armed === 'Click' && /^Stop recording\?/.test(web.switchAsk) && web.stillRec && /placed from what the browser reports/.test(web.how) && web.counting === 'count-in' && web.held && web.ext === 'wav' && web.by === 'alice'
       && Math.abs(web.start - (web.at - web.lat)) <= 48 && web.length > 1.9 * 48000 && web.length < 2.6 * 48000 && web.peak?.[1] >= 0 && web.clickAt - want >= -480 && web.clickAt - want <= 1920
       && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
   await A(`${WAITJ} send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${web.tracks} - 1)`); // the later checks count tracks

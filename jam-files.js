@@ -78,6 +78,7 @@ async function jamFiles(cmd, a, e) {
     return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a));
   }
   if (cmd === 'export') return jamExport(a, e);
+  if (cmd === 'saveTake') return saveTake(a);
   if (cmd === 'riff') { // a chat riff (renderer/riff.js): 1-2 channels, ≤ 60 s, as MP3 192 (a worker), its bytes back
     exportFile.checkAudio('mp3-192', a.channels);
     if (a.channels[0].length > JAM.RATE * RIFF.SECONDS + JAM.RATE) throw new Error('A riff is up to 60 seconds.'); // a second's slack: the recorder stops itself at 60
@@ -126,6 +127,24 @@ async function jamExport(a, e) {
   const bytes = await exportFile.encode(format, channels, (p) => !e.sender.isDestroyed() && e.sender.send('jam-progress', p));
   if (file) await fs.promises.writeFile(file, bytes);
   else file = await exportFile.writeNew(dir, base, ext, bytes);
+  lastExport = file;
+  return { saved: path.basename(file) };
+}
+// A take whose song is gone (renderer/jam.js takeToFile): a copy of its own file where the save dialog says (default
+// <Downloads>/<name>.<ext>; PF_EXPORT_DIR in tests, never over a file). The page names the take id, never a path; it
+// drops the take only after {saved}.
+async function saveTake(a) {
+  const ext = a.ext === 'wav' ? 'wav' : 'flac', from = takeFile(a.take, ext), base = exportFile.safeName(typeof a.name === 'string' ? a.name : '');
+  await fs.promises.access(from);
+  let file;
+  if (EXPORT_TEST) file = await exportFile.writeNew(EXPORT_TEST, base, ext, await fs.promises.readFile(from));
+  else {
+    const r = await dialog.showSaveDialog(dialogWin(), { title: 'Save take', defaultPath: path.join(app.getPath('downloads'), `${base}.${ext}`),
+      filters: [{ name: ext === 'wav' ? 'WAV audio' : 'FLAC audio', extensions: [ext] }] });
+    if (r.canceled || !r.filePath) return { canceled: true };
+    file = r.filePath; // the dialog asked before replacing a file
+    await fs.promises.copyFile(from, file);
+  }
   lastExport = file;
   return { saved: path.basename(file) };
 }
