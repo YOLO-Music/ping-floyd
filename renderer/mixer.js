@@ -372,6 +372,7 @@ function renderMixer() {
     const warn = input.music && input.listen && dawHear(dawLabel(input), systemOut()).warn; // sure only: feedback or a loopback heard twice
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
       || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
+    if (set) presetSettings(input, i, n, set); // Save/Load strip preset, last in its popover (scenes.js)
     strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), ...(readout ? [readout] : []), body);
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear

@@ -728,6 +728,18 @@ button.preset { flex: 1; display: flex; flex-direction: column; gap: 2px; width:
 button.preset:focus-visible, button.preset:focus { outline: 2px solid #00a8fc; outline-offset: 1px; }
 button.preset span { color: #b5bac1; font-size: 13px; }
 button.preset small { color: var(--muted); font-size: 12px; }
+/* Scenes (scenes.js): the Add input preset look for each row, ⋯ for Rename/Delete under it, Save current as scene */
+.scene-list { margin: 0 0 8px; padding: 0; list-style: none; }
+div.preset { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-2); }
+div.preset small { color: var(--muted); font-size: 12px; }
+.scene-list .preset-row > input { flex: 1; min-width: 0; }
+.scene-tools { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
+.scene-save { display: flex; gap: 6px; }
+.scene-save input { flex: 1; min-width: 0; }
+.strip-presets { border-top: 1px solid var(--line); padding-top: 10px; }
+.strip-presets details { display: grid; gap: 8px; }
+.strip-presets summary { cursor: pointer; color: var(--text); }
+.strip-presets .scene-save { margin: 8px 0; }
 
 .strip.add {
   flex: 0 0 88px; align-items: center; justify-content: center; gap: 4px; padding: 0; background: none; border: 1px dashed var(--line-2); box-shadow: none;

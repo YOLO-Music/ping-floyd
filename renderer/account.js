@@ -9,7 +9,7 @@
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
 // A classic script sharing app.js's globals; loaded after every other but boot.js.
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
-const acct = { mode: 'in', scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false };
+const acct = { mode: 'in', scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
 let stamps = {};
 try { stamps = JSON.parse(localStorage.accountSync ?? '{}') ?? {}; } catch {}
 const saveStamps = () => { if (localStorage.account) localStorage.accountSync = JSON.stringify(stamps); };
@@ -61,7 +61,10 @@ async function pushSettings(keepalive = false) {
   acct.pushing = true;
   try {
     const out = await accountCall('settings', { set }, keepalive);
-    for (const [k, { t }] of Object.entries(set)) if (stamps[k]?.[0] === t) stamps[k] = stamps[k].slice(0, 2); // sent (skipped ones too: never kept)
+    for (const [k, { t }] of Object.entries(set)) {
+      if (stamps[k]?.[0] === t) stamps[k] = stamps[k].slice(0, 2); // sent (skipped ones too: never kept)
+      if (out.skipped?.includes(k)) acct.full.add(k); else acct.full.delete(k);
+    }
     saveStamps();
     return out.settings;
   } catch { acct.wait = Date.now() + 30000; // offline: try again in 30 s
@@ -72,7 +75,9 @@ addEventListener('pagehide', () => { if (localStorage.account) { scanSettings();
 
 // The account's settings into localStorage: a newer value wins (a removal removes). first: this device's first sign-in,
 // a merge: the account's values, but Your rooms united, nothing removed here, and this device's own keys sent up.
-// true when anything here changed (the page then reloads to use them).
+// true when anything here changed (the page then reloads to use them). Scenes and strip presets are always united
+// (listUnion, minus the ids deleted anywhere), so neither side's are lost; what the account lacks goes up.
+const UNITED = ['presetsGone', 'scenes', 'stripPresets'];
 function applySettings(remote, first) {
   let changed = false;
   const put = (k, v) => {
@@ -82,7 +87,7 @@ function applySettings(remote, first) {
     if (v === null) { if (k in localStorage) { localStorage.removeItem(k); changed = true; } } else if (localStorage[k] !== v) { localStorage[k] = v; changed = true; } };
   const skip = skipped();
   for (const [k, { v, t }] of Object.entries(remote ?? {})) {
-    if (!synced(k, skip)) continue;
+    if (!synced(k, skip) || UNITED.includes(k)) continue;
     if (first) {
       if (v === null) continue;
       const value = k === 'rooms' ? roomsUnion(v, localStorage[k]) : v;
@@ -92,6 +97,14 @@ function applySettings(remote, first) {
       put(k, v);
       stamps[k] = [t, v === null ? null : syncHash(v)];
     }
+  }
+  const gone = goneFrom(goneUnion(remote?.presetsGone?.v, localStorage.presetsGone));
+  for (const k of UNITED) {
+    const r = remote?.[k];
+    if (!synced(k, skip) || (!r?.v && !(k in localStorage))) continue;
+    const value = k === 'presetsGone' ? JSON.stringify(gone) : listUnion(r?.v, localStorage[k], k, gone);
+    put(k, value);
+    stamps[k] = value === r?.v ? [r.t, syncHash(value)] : [Date.now(), syncHash(value), true];
   }
   if (first) for (const [k, v] of Object.entries(syncedNow())) if (!stamps[k]) stamps[k] = [Date.now(), syncHash(v), true];
   saveStamps();

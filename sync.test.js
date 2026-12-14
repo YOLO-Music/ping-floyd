@@ -7,7 +7,7 @@ const { SYNC_KEYS, isSynced, roomsUnion, syncHash } = require('./renderer/sync.j
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
   for (const k of ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'jamAlerts', 'notify',
-    'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
+    'scenes', 'stripPresets', 'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
   for (const k of ['inputs', 'outputId', 'camera', 'speaker', 'zoom', 'jamOffset:Mic', 'jamTake:1', 'midi', 'account', 'accountSync', 'address',
     'adminKey:', 'notify:', `adminKey:${'x'.repeat(200)}`, 'notifyAsked', 'seen:x', 'soundVolume']) assert.ok(!isSynced(k), k);
   // every synced key is one the page really uses
