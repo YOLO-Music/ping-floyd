@@ -164,7 +164,7 @@ async function keyChecks(X) {
 
 // The native guitar engine (native-host.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
 // device (internal clock, 4 test-tone inputs, 4 outputs, no audio I/O). Guitar is offered only with it; the strip streams
-// it into the mix and to Y, picks its channels, its amp (or none) and effects (any installed VST3: skipped without one),
+// it into the mix and to Y, picks its channels, its amp (or none) and effects (the built-in Reverb, first in the + list),
 // plays a backing track (PF_TEST_TRACK: main's file dialog can't be clicked), saves its rack (in X's userData, dir),
 // survives pf-host being killed, and closes the device when it goes. xPid: X's Electron.
 async function nativeChecks(X, Y, xPid, dir) {
@@ -289,6 +289,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent); await until(() => fx.list || $('fx-error').textContent);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
+    r.builtins = fx.list?.filter((p) => p.category === 'Built-in').map((p) => `${p.name}/${p.vendor}`).join();
     if (!fx.list?.length) { $('fx-dialog').close(); return r; }
     const name = r.name = fx.list[0].name;
     $('fx-search').value = 'zzz-none'; $('fx-search').dispatchEvent(new Event('input')); r.nothing = $('fx-list').textContent;
@@ -308,17 +309,18 @@ async function nativeChecks(X, Y, xPid, dir) {
     await dragTo('Add an effect before the amp', () => part.native.rack.pre.length); r.dragged += '/' + [part.native.rack.pre.length, part.native.rack.post.length].join();
     return r`);
   check('native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver\'s names',
-    rack.strip === 'PRE,AMP,POST' && /^Add effects: chorus, delay, reverb… \(any VST3 you've installed\) Get free effectsInstall free effects /.test(rack.empty)
+    rack.strip === 'PRE,AMP,POST' && /^Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you've installed\. Get free effectsInstall free effects /.test(rack.empty)
       && rack.free === 'github.com,github.com,www.airwindows.com,surge-synth-team.org,tal-software.com,valhalladsp.com,kilohearts.com'
       && rack.ins === '0|1|2|3|0,1|2,3' && rack.outs === '0,1|2,3' && rack.route === '2,3/2,3', JSON.stringify(rack));
   check('native rack: amp None (hardware amp) leaves out TONE3000\'s steps', rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
-  check('native rack: + opens the effects list (scanned in its own process), grouped by category', rack.dialog && (rack.count === 0 || (rack.count > 0 && rack.groups.length > 0)), JSON.stringify(rack));
+  check('native rack: + opens the effects list (scanned in its own process), grouped by category, the Built-in group first (Reverb, Delay, EQ, Compressor: no VST3 needed)',
+    rack.dialog && rack.groups.split(',')[0] === 'Built-in' && rack.builtins === 'Reverb/Ping Floyd,Delay/Ping Floyd,EQ/Ping Floyd,Compressor/Ping Floyd' && rack.name === 'Reverb', JSON.stringify(rack));
   if (rack.name) {
     check('native rack: search, add after the amp, insert slot by keyboard (its LED, its name opens it, its menu: replace, up, down, to PRE, remove), bypass, move across the amp by menu and by dragging',
       /No effect matches/.test(rack.nothing) && rack.closed && rack.post === rack.name && !rack.empty2
         && rack.chip === `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} down (off)|Move ${rack.name} to PRE|Remove ${rack.name}`
         && rack.bypass === 'true,true,false' && rack.menu === `true,Replace ${rack.name}` && rack.moved === '1,0' && rack.dragged === '0,1/1,0', JSON.stringify(rack));
-  } else console.log('SKIP  native rack effects (no VST3 effect installed)');
+  } else console.log('SKIP  native rack effects (no effects list)');
   const track = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done); };
     const r = { hear: q('Input 1 hear').value };
@@ -370,8 +372,8 @@ async function nativeChecks(X, Y, xPid, dir) {
   check('native guitar: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
   if (rack.name) {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8'));
-    check('native rack: the effect comes back after the restart (bypassed, before the amp) and is saved for the strip',
-      back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && typeof saved.pre[0].uid === 'string' && !('slot' in saved.pre[0]), JSON.stringify({ back, saved: saved.pre }));
+    check('native rack: the effect (the built-in Reverb) comes back after the restart (bypassed, before the amp) and is saved for the strip',
+      back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && saved.pre[0].uid === 'builtin:reverb' && !('slot' in saved.pre[0]), JSON.stringify({ back, saved: saved.pre }));
   }
   await multiChecks(X, Y, xPid);
   const off = await X(`${WAIT} const q = (l) => $('strips').querySelector(\`[aria-label="Input 1 \${l}"]\`);

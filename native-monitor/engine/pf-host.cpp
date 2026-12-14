@@ -19,6 +19,7 @@
 //   close; load {path?: only with --test (pf-host.test.js)} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
+//   add's uid "builtin:reverb" | "builtin:delay" | "builtin:eq" | "builtin:compressor" is a built-in effect (pf-fx.h, no file).
 // The console: strips {list: [{id, inputs: [i] | [i, j]}]} (1-16; a surviving id keeps its rack and mix, a new
 //   one starts with send off: private until its mix sends it); mix {strip?,
 //   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?}; mix {strip: "track", send?} is the track bus's own
@@ -66,6 +67,7 @@
 #endif
 
 using namespace juce;
+#include "pf-fx.h" // the built-in effects
 
 static FILE* replies = stderr; // fd 3 once initialise opens it (repliesFile): one fprintf per line, under the FILE's lock
 static void emit (const var& v) { std::fprintf (replies, "%s\n", JSON::toString (v, true).toRawUTF8()); std::fflush (replies); }
@@ -129,7 +131,7 @@ struct Slot
 {
     int id = 0;
     String uid, name;
-    std::unique_ptr<AudioPluginInstance> plugin;
+    std::unique_ptr<AudioProcessor> plugin; // a hosted plug-in, or a built-in effect (pf-fx.h)
     std::atomic<bool> bypass { false };
 };
 
@@ -1125,9 +1127,21 @@ private:
     using Slots = std::vector<std::unique_ptr<Slot>>;
 
     // ---------- the rack
-    // A plug-in from a file (and, for effects, the scanned uid main.js checked), prepared for the running device.
+    // A plug-in from a file (and, for effects, the scanned uid main.js checked), or a built-in effect by its uid
+    // ("builtin:<name>", pf-fx.h; no file), prepared for the running device.
     std::unique_ptr<Slot> make (const String& file, const String& uid, String& err)
     {
+        if (uid.startsWith ("builtin:"))
+        {
+            auto p = pfFx (uid);
+            if (! p) { err = "no built-in effect " + uid; return nullptr; }
+            auto s = std::make_unique<Slot>();
+            s->uid = uid;
+            s->name = p->getName();
+            s->plugin = std::move (p);
+            engine->prepareSlot (*s);
+            return s;
+        }
         OwnedArray<PluginDescription> found;
         for (auto* fmt : formats.getFormats()) if (fmt->fileMightContainThisPluginType (file)) fmt->findAllTypesForFile (found, file);
         PluginDescription* d = nullptr;

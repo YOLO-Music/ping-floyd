@@ -221,7 +221,7 @@ function nativeRow(input, i, ms) {
     }
   }
   if (rack) {
-    if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));
+    if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you\'ve installed. ', freeEffects()));
     const slow = [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0);
     if (slow.length) {
       row.append(el('p', { className: 'cpu-warn', textContent: `Adds delay to what you hear: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.` }));
@@ -258,7 +258,7 @@ function routePick(input, n, rack, which) {
 // ---------- the guitar's channel strip (native guitar)
 // Like a DAW mixer strip, top to bottom: the input, PRE inserts, the AMP slot, POST inserts, the backing track, Hear
 // (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
-// with the whole rack (part.native.rack). Effects are any VST3 the user installed (pf-host --scan), picked by uid.
+// with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
 function nativeTop(input, n, slots) {
   const part = rtc.part(input), rack = part?.native?.rack;
@@ -449,16 +449,16 @@ async function pickFx(p) {
   if (replace && full && !await rackDo(input, 'remove', { slot: replace.slot })) return;
   if (await rackDo(input, 'add', { side, index, uid: p.uid }) && replace && !full) rackDo(input, 'remove', { slot: replace.slot });
 }
-// the scanned effects, grouped by their VST3 category, filtered by the search
+// the built-in effects first (category Built-in), then the scanned ones grouped by their VST3 category, filtered by the search
 function drawFx() {
   const q = $('fx-search').value.trim().toLowerCase();
   const kind = (p) => p.category.split('|').find((c) => !['Fx', 'Stereo', 'Mono', 'Surround'].includes(c)) ?? 'Other';
   const hits = (fx.list ?? []).filter((p) => `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q));
-  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => a.localeCompare(b));
+  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => (b === 'Built-in') - (a === 'Built-in') || a.localeCompare(b));
   $('fx-list').replaceChildren(...groups.map(([group, list]) => el('section', {}, el('h3', { textContent: group }),
     ...list.map((p) => el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) },
       el('b', { textContent: p.name }), el('small', { textContent: p.vendor }))))));
-  if (fx.list && !fx.list.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }), freeEffects());
+  if (fx.list?.every((p) => p.category === 'Built-in') && !q) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }), freeEffects());
   else if (fx.list && !hits.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No effect matches.' }));
 }
 $('fx-search').oninput = drawFx;
