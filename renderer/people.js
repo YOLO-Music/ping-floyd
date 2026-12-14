@@ -1,12 +1,20 @@
 // Members, profile pictures, profiles, the person dialog, direct messages, rename.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- members ----------
+// A small icon with a name (members' tags, room settings): its tooltip, and what a screen reader says
+function tagIcon(name, label, className = '') {
+  const tag = el('span', { className: `tag-icon ${className}`, title: label }, iconOf(name));
+  tag.setAttribute('role', 'img');
+  tag.setAttribute('aria-label', label);
+  return tag;
+}
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
     const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-      el('span', { className: 'member-tags', textContent: [m.id === state.me && '(you)', m.admin && '👑', m.voice && '🔊'].filter(Boolean).join(' ') }));
-    if (m.voice) li.title = `In 🔊 ${voiceTitle(m.voice)}`;
+      el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
+        m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)));
+    if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
     li.className = 'tappable';
     li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
     return li;
@@ -329,8 +337,7 @@ function renderDms() {
     b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
     b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => openDm(id);
-    const x = el('button', { type: 'button', className: 'link', textContent: '×' });
-    x.setAttribute('aria-label', `Close the conversation with ${c.name}`);
+    const x = setIcon(el('button', { type: 'button', className: 'btn-ghost dm-x' }), 'x', `Close the conversation with ${c.name}`);
     x.onclick = () => closeDm(id);
     return el('li', { className: 'dm-row' }, b, x);
   }));
@@ -414,3 +421,12 @@ $('rename-input').onkeydown = (e) => {
   if (e.key === 'Enter') { e.preventDefault(); endRename(true); } else if (e.key === 'Escape') endRename(false);
 };
 $('rename-input').onblur = () => endRename(true);
+
+// ---------- user settings: your own settings in one place (the gear by your name), like Discord's; the profile and keyboard
+// shortcuts dialogs stay their own and open from it
+$('me-settings').onclick = () => $('user-settings').showModal();
+const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user-settings').close(); go?.(); });
+fromSettings('us-profile', openProfile);
+fromSettings('us-rename', () => $('me-name').click());
+fromSettings('us-mixer', () => $('mixer-open').click());
+fromSettings('keys-open'); // shortcuts.js opens #keys-dialog

@@ -7,6 +7,7 @@
 //   (setView). Cameras live only here (screen shares are the big #stage tiles).
 const voiceRows = new Map();
 const voiceTiles = new Map();
+const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls (placeVoice)
 
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
@@ -25,7 +26,7 @@ function voiceTile(m) {
   const muted = mutedBadge();
   const clip = clipBadge('● clip buffer on');
   const tile = el('figure', { className: 'ptile' }, av, video,
-    el('figcaption', {}, styleName(el('span', { textContent: me ? `${m.name} (you)` : m.name }), m.id, m.name), clip, muted, latency));
+    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), clip, muted, latency));
   let flip = null;
   if (me) {
     flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
@@ -67,6 +68,7 @@ function renderVoice() {
     row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
     paintAvatar(t.av, m.name, state.pics.get(m.id));
     paintAvatar(row.av, m.name, state.pics.get(m.id));
+    if (t.color !== t.av.style.getPropertyValue('--color')) t.tile.style.setProperty('--tc', t.color = t.av.style.getPropertyValue('--color')); // a camera-less tile tinted by their color
     row.li.classList.toggle('speaking', speaking);
     t.tile.classList.toggle('speaking', speaking);
     row.muted.hidden = t.muted.hidden = !mutedForMe;
@@ -89,7 +91,7 @@ function renderVoice() {
 // The call area holds the screen shares and the grid; with a share up, the grid is a strip under it (style.css).
 function showCall() {
   const sharing = !$('stage').hidden;
-  $('call').hidden = !sharing && $('call-grid').hidden;
+  $('call').hidden = !sharing && $('call-grid').hidden && !callBtns.classList.contains('call-dock'); // the dock shows before the roster has us
   $('call').classList.toggle('sharing', sharing);
 }
 // Like Discord: the column count that gives the biggest tiles with all of them in view (they scroll only past ~120 px).
@@ -110,9 +112,29 @@ new ResizeObserver(fitGrid).observe($('call-grid'));
 // (style.css). Joining voice shows the call; a text channel shows its chat. Phones switch with their tabs instead.
 function setView(view) {
   document.body.dataset.view = view;
+  placeVoice();
   renderVoiceChannels();
   renderChannels();
 }
+// One set of call controls, moved (ids and labels kept, so nothing is found twice), like Discord desktop. Phones: one row at the
+// bottom (index.html's order). Computers in the call view: that row is a dock at the bottom of the call. In the chat view: the
+// sidebar's voice panel (status with Mixer and Leave, then Share, Camera…) and Mute and Deafen by your name.
+function placeVoice() {
+  const desk = !phoneLayout.matches && state.inVoice, dock = desk && document.body.dataset.view === 'call';
+  const meRow = $('me-settings').parentNode;
+  if (desk && !dock) {
+    if ($('mute-btn').parentNode !== meRow) meRow.insertBefore($('mute-btn'), $('me-settings')).after($('deafen-btn'));
+    if ($('leave-btn').parentNode !== $('voice-head')) $('voice-head').append($('mixer-btn'), $('leave-btn'));
+  } else {
+    if ($('mute-btn').parentNode !== callBtns) callBtns.prepend($('mute-btn'), $('deafen-btn'));
+    if ($('leave-btn').parentNode !== callBtns) callBtns.append($('mixer-btn'), $('leave-btn'));
+  }
+  const home = dock ? $('call') : $('voice-bar');
+  if (callBtns.parentNode !== home) home.append(callBtns);
+  callBtns.classList.toggle('call-dock', dock);
+  showCall();
+}
+phoneLayout.addEventListener?.('change', placeVoice);
 // iPhone Safari can put only a video itself in full screen (webkitEnterFullscreen), not an element
 const fullScreen = (v) => (v.requestFullscreen ? v.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen?.());
 
@@ -200,7 +222,7 @@ function renderVoiceChannels() {
   for (const c of voiceLis.keys()) if (!state.voiceChannels.includes(c)) voiceLis.delete(c);
   const lis = state.voiceChannels.map((c, i) => {
     if (!voiceLis.has(c)) {
-      const btn = el('button', { type: 'button', className: 'channel voice-channel', textContent: `🔊 ${voiceTitle(c)}` });
+      const btn = el('button', { type: 'button', className: 'channel voice-channel' }, iconOf('volume-2'), voiceTitle(c)); // its text is the name
       btn.onclick = () => { showTab('voice'); joinVoice(c); };
       voiceLis.set(c, { li: el('li', {}, btn), btn, names: el('ul', { className: 'voice-members' }) });
     }
@@ -215,10 +237,19 @@ function renderVoiceChannels() {
     return li;
   });
   if (!sameChildren($('voice-channels'), lis)) $('voice-channels').replaceChildren(...lis);
-  $('call-title').textContent = state.voice ? `🔊 ${voiceTitle(state.voice)}` : '';
+  const title = state.voice ? voiceTitle(state.voice) : '';
+  if ($('call-title').textContent !== title) $('call-title').replaceChildren(...(title ? [iconOf('volume-2'), title] : []));
   const where = state.voice ? `${voiceTitle(state.voice)} / ${$('room-name').textContent}` : '';
   if ($('voice-where').textContent !== where) $('voice-where').textContent = where; // the voice bar's second line
+  paintMe();
 }
+// The status line under your name: Do Not Disturb (its switch is in User settings), the voice channel you're in
+function paintMe() {
+  const text = [localStorage.dnd === '1' && 'Do Not Disturb', state.voice && `In ${voiceTitle(state.voice)}`].filter(Boolean).join(' · ');
+  if ($('me-status').textContent !== text) $('me-status').textContent = text;
+}
+$('dnd-btn').addEventListener('click', paintMe); // after chat.js's own handler: it set localStorage.dnd
+paintMe();
 // Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
 function switchVoice(channel) {
   endTogether(); // a song played for everyone in the old channel (together.js)
