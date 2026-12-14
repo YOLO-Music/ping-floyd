@@ -126,6 +126,22 @@ function attention() {
   if (process.platform === 'darwin') app.dock?.bounce('informational');
   else win?.flashFrame(true); // stopped when the window gets focus (createWindow)
 }
+// ---------- right-click menu: spelling fixes in a text field, then Cut/Copy/Paste/Select all where they apply. Every
+// window: the page's and its pop-outs (they have no preload). A page's own contextmenu handler (preventDefault) wins.
+// Test copies (--mute-audio) don't open it (a native menu waits for a click): alert-test answers what it would show.
+function textMenu(wc, p) {
+  const f = p.editFlags, edit = p.isEditable;
+  const items = [
+    ...p.dictionarySuggestions.slice(0, 5).map((s) => ({ label: s, click: () => wc.replaceMisspelling(s) })),
+    ...(p.misspelledWord ? [{ label: 'Add to dictionary', click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, { type: 'separator' }] : []),
+    ...(edit ? [{ role: 'cut', enabled: f.canCut }] : []),
+    ...(edit || p.selectionText.trim() ? [{ role: 'copy', enabled: f.canCopy }] : []),
+    ...(edit ? [{ role: 'paste', enabled: f.canPaste }, { role: 'selectAll', enabled: f.canSelectAll }] : []),
+  ];
+  if (TEST_COPY) alerts.menu = items.map((i) => i.role ?? i.label ?? '-');
+  else if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(wc) });
+}
+app.on('web-contents-created', (_e, wc) => wc.on('context-menu', (_e2, p) => textMenu(wc, p)));
 app.on('before-quit', () => { quitting = true; }); // tray Quit, Cmd+Q, quitAndInstall, mac's Restart to update
 app.on('activate', showWindow); // mac: the Dock icon
 // A second launch shows this one. Packaged only: dev runs `npm start` twice (and the e2e two copies) on purpose.
