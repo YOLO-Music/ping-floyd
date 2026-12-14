@@ -57,9 +57,12 @@ async function page(port, tries = 60) {
           fs.writeFileSync(path.join(process.env.SHOTS, file), Buffer.from(m.result.data, 'base64'));
         };
         run.key = async (key, code = key, keyCode = 0) => { // a real key press (Enter, Escape: untrusted events don't close dialogs)
-          for (const type of ['rawKeyDown', 'keyUp']) {
+          for (const [method, params] of [['Page.bringToFront', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]]) { // keys and focus without the OS focus
+            const id = ++n; ws.send(JSON.stringify({ id, method, params })); await new Promise((r) => pending.set(id, r));
+          }
+          for (const type of ['keyDown', 'keyUp']) { // keyDown with Enter's text: a button activates on it
             const id = ++n;
-            ws.send(JSON.stringify({ id, method: 'Input.dispatchKeyEvent', params: { type, key, code, windowsVirtualKeyCode: keyCode } }));
+            ws.send(JSON.stringify({ id, method: 'Input.dispatchKeyEvent', params: { type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) } }));
             await new Promise((r) => pending.set(id, r));
           }
         };
@@ -122,13 +125,15 @@ async function nativeChecks(X, Y, xPid, dir) {
   check('one kind of strip: Add input and Add app only; the Low latency switch shows only with the native engine (pf-host); an interface\'s input starts On, a mic you talk into Off',
     without.tiles === '+Add input|♪Add app' && !without.low && without.withTiles === '+Add input|♪Add app' && without.withLow === 'false' && without.voiceFirst === 'false,false,false,true,true', JSON.stringify(without));
   // the ? beside it explains it in plain words, by keyboard: Enter opens it with the focus inside, Escape closes it back onto the ?
-  await X(`document.querySelector('#mixer [aria-label="What is Low latency?"]').focus()`);
+  await X.key('Shift', 'ShiftLeft', 16); // focus emulation on before focus()
+  const reach = await X(`const b = document.querySelector('#mixer [aria-label="What is Low latency?"]'); b.focus(); return document.activeElement === b`);
   await X.key('Enter', 'Enter', 13); await sleep(300);
   const help = await X(`const d = $('ll-help'); return { open: d.open, focus: d.contains(document.activeElement), text: d.textContent.replace(/\\s+/g, ' ').trim(), wide: d.getBoundingClientRect().width }`);
-  await X.key('Escape', 'Escape', 27); await sleep(300);
-  const closed = await X(`return { open: $('ll-help').open, back: document.activeElement?.getAttribute('aria-label') }`);
+  if (help.open) await X.key('Escape', 'Escape', 27); else await X(`$('ll-help').close()`); // never Escape the mixer itself
+  await sleep(300);
+  const closed = await X(`return { open: $('ll-help').open, back: document.activeElement?.getAttribute('aria-label'), mixer: $('mixer').open }`);
   check('Low latency: "What is Low latency?" opens a dialog by keyboard (On, Off, the tip), Escape closes it back on the button',
-    help.open && help.focus && /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) && help.wide <= 440 && !closed.open && closed.back === 'What is Low latency?', JSON.stringify({ help, closed }));
+    reach && help.open && help.focus && closed.mixer && /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) && help.wide <= 440 && !closed.open && closed.back === 'What is Low latency?', JSON.stringify({ reach, help, closed }));
   const named = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`), r = { placeholder: q('name').placeholder };
     q('name').value = ' Vocals '; q('name').dispatchEvent(new Event('change')); q('color').value = 'teal'; q('color').dispatchEvent(new Event('change'));
     Object.assign(r, { saved: JSON.parse(localStorage.inputs)[0], color: $('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color'), row: $('noise').querySelector('.noise-name').textContent });
@@ -266,7 +271,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   await multiChecks(X, Y);
   const off = await X(`${WAIT} const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
-    q('low latency').click(); await rtc.rebuilding; await wait(300);
+    $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; await wait(300);
     const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') }; $('mixer').close(); return r`);
   check('native guitar: Voice again closes the device', off.users === 0 && off.stats.open === false, JSON.stringify({ users: off.users, open: off.stats.open }));
 }
@@ -343,8 +348,8 @@ async function jamChecks(A, B, hostDir) {
     await until(() => jam.song.tracks.length && jam.song.bpm === 100 && jam.song.name === 'E2E song');
     const c = jam.song.tracks[0]?.clips[0];
     return { open: $('jam-dialog').open, track: jam.song.tracks[0]?.name, clip: c && [c.ext, c.start, c.in, c.length], cached: !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length, rec: $('jam-rec').disabled, how: $('jam-how').textContent }`);
-  check('jam: + makes a song and opens it; rename, BPM 100, a WAV imported as a track (and kept in the local cache); Record waits for a Guitar strip',
-    made.open && made.track === 'Backing' && made.clip?.join() === `wav,0,0,${48000 * 4}` && made.cached === 1 && made.rec && /Guitar strip/.test(made.how), JSON.stringify(made));
+  check('jam: + makes a song and opens it; rename, BPM 100, a WAV imported as a track (and kept in the local cache); Record waits for a Low latency input',
+    made.open && made.track === 'Backing' && made.clip?.join() === `wav,0,0,${48000 * 4}` && made.cached === 1 && made.rec && /turn on Low latency/.test(made.how), JSON.stringify(made));
   const seen = await B(`${WAITJ} await until(() => jam.list.some((s) => s.name === 'E2E song' && s.trackCount === 1)); const b = document.querySelector('#jams .jam-song');
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
@@ -415,7 +420,7 @@ async function jamChecks(A, B, hostDir) {
     $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.arms.clear();
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.after = (await until(() => !$('jam-arms').children.length, 3000)) ? 0 : 1; return r`);
   check('jam: with two guitar strips each gets an R; both armed, one take records each onto its own new track, from the same sample',
-    multi.arms === 'true,false' && multi.armed === 'true,true' && /2 armed Guitar strips/.test(multi.how) && multi.takes === 2 && multi.tracks === 2 && multi.keys === 'true,true'
+    multi.arms === 'true,false' && multi.armed === 'true,true' && /2 armed Low latency inputs/.test(multi.how) && multi.takes === 2 && multi.tracks === 2 && multi.keys === 'true,true'
       && multi.at[0] === multi.at[1] && multi.lengths.every((l) => l > 48000) && multi.by === 'alice,alice' && multi.lock === '' && multi.status === '' && multi.after === 0, JSON.stringify(multi));
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
   const alone = await A(`${WAITJ} $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
@@ -508,7 +513,7 @@ async function anytimeChecks(A, B) {
     const back = { state: await connected(), ...(await A(`return { same: rtc.mic === mic0, builds: builds - builds0 }`)) };
     check('leaving voice with the mixer open keeps the guitar\'s interface and monitoring; rejoining reuses the mix',
       !left.inVoice && left.same && left.users === 1 && left.device && left.rms > -40 && left.listen && back.state === 'connected' && back.same && back.builds === 0, JSON.stringify({ left, back }));
-    await A(`${UNTIL} $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); rtc.setGain(0, 1); q('low latency').click(); await rtc.rebuilding;`);
+    await A(`${UNTIL} $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); rtc.setGain(0, 1); $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding;`);
   }
   // a lone voice input with a steady tone: Send on is sent direct; Send off takes it into Web Audio with its send at 0
   const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
