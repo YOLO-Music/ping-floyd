@@ -92,6 +92,7 @@ function trimmed(c, edge, to, min = 480) {
 const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : k === 'comp' ? null : 0)]));
 function clipEdit(t, c, change, was = c) {
   const keys = Object.keys(change), before = fieldsOf(was, keys);
+  if ('lane' in change) Object.assign(before, fieldsOf(was, ['start', 'in', 'length'])); // a pick may cut or shift a trimmed window
   if (was.comp && ('in' in change || 'length' in change || 'lane' in change)) before.comp = was.comp; // the room cuts or clears it
   return { kind: 'clip', track: t.id, clip: c.id, before, after: fieldsOf(change, keys) };
 }

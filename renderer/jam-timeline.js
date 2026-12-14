@@ -261,6 +261,7 @@ function takeFolder(w, t, c, color, ro) {
   panel.setAttribute('aria-label', `Takes of the take ${at}`);
   for (let k = n - 1; k >= 0; k--) panel.append(takeLane(panel, t, c, k, color, ro));
   paintComp(panel, c, c.comp);
+  panel.shown = JSON.stringify(c.comp ?? null);
   w.append(panel);
 }
 function takeLane(panel, t, c, k, color, ro) {
@@ -275,7 +276,7 @@ function takeLane(panel, t, c, k, color, ro) {
   const canvas = el('canvas');
   lane.append(canvas, head);
   lane.wave = { c: { ...c, comp: [{ lane: k, from: 0 }], gain: 1, fadeIn: 0, fadeOut: 0 }, canvas, color: darker(color, 0.45) }; // drawn by paintWave: this pass under the region
-  if (ro) return lane;
+  if (ro) { lane.setAttribute('aria-disabled', 'true'); return lane; }
   lane.setAttribute('aria-description', 'Enter plays this whole take; Shift + Left and Right arrows mark from the playhead, then Enter plays this take there.');
   head.onclick = () => pickTake(t, c, k);
   lane.onpointerdown = (e) => swipeTake(e, panel, lane, t, c, k);
@@ -305,6 +306,9 @@ function paintComp(panel, c, comp) {
   }
 }
 function compPreview(panel, c, comp) { // a swipe or a mark as it would play (comp: the room's again, to undo it)
+  const key = JSON.stringify(comp ?? null);
+  if (panel.shown === key) return; // a pointer move inside the same beat
+  panel.shown = key;
   paintComp(panel, c, comp);
   const box = panel.parentNode.querySelector('.jam-clip');
   box.wave.c = { ...c, comp: comp ?? undefined };
@@ -314,12 +318,13 @@ function compPreview(panel, c, comp) { // a swipe or a mark as it would play (co
 function swipeTake(e, panel, lane, t, c, k) {
   if (e.button !== 0 || !canEdit() || e.target.closest('.jam-take-head')) return; // the header is a click (a capture would take it)
   try { lane.setPointerCapture(e.pointerId); } catch {}
-  const left = lane.getBoundingClientRect().left, pos = (ev) => c.start + ((ev.clientX - left) / jam.pps) * RATE;
+  // timeline samples under the pointer, measured each time (the view may scroll under it while playing: followHead)
+  const pos = (ev) => c.start + ((ev.clientX - lane.getBoundingClientRect().left) / jam.pps) * RATE, x0 = pos(e);
   let comp = c.comp ?? null, moved = false, over = false;
   lane.onpointermove = (ev) => {
     if (!moved && Math.abs(ev.clientX - e.clientX) < 3) return;
     moved = true;
-    const next = swipeComp(c, k, pos(e), pos(ev), ev.altKey ? 1 : jam.snap ? beat() : RATE / 100);
+    const next = swipeComp(c, k, x0, pos(ev), ev.altKey ? 1 : jam.snap ? beat() : RATE / 100);
     over = next === undefined;
     if (!over) compPreview(panel, c, comp = next);
   };
@@ -336,6 +341,7 @@ function takeKey(e, panel, t, c, k) {
     e.preventDefault();
     takeMark = null;
     if (!m) return pickTake(t, c, k);
+    jamStatus('');
     const comp = swipeComp(c, k, m.from, m.to);
     if (comp === undefined) jamStatus(COMP_CAP);
     if (comp === undefined || !sendComp(t, c, comp)) compPreview(panel, c, c.comp);
@@ -343,12 +349,13 @@ function takeKey(e, panel, t, c, k) {
     e.preventDefault();
     const step = jam.snap && !e.altKey ? beat() : RATE / 100, from = m?.from ?? Math.round(nowPos() / step) * step;
     takeMark = { id: c.id, k, from, to: Math.max(0, (m?.to ?? from) + (e.key === 'ArrowRight' ? step : -step)) };
-    const comp = swipeComp(c, k, takeMark.from, takeMark.to);
-    if (comp === undefined) jamStatus(COMP_CAP);
+    const comp = swipeComp(c, k, takeMark.from, takeMark.to), bb = (x) => `${Math.floor(x / bar()) + 1}.${Math.floor((x % bar()) / beat()) + 1}`;
+    jamStatus(comp === undefined ? COMP_CAP : `Bars ${bb(Math.min(from, takeMark.to))} to ${bb(Math.max(from, takeMark.to))}: Enter plays Take ${k + 1} there.`); // the screen reader hears it
     compPreview(panel, c, comp === undefined ? c.comp : comp);
   } else if (e.key === 'Escape' && m) { // the mark goes (not the song)
     e.preventDefault();
     takeMark = null;
+    jamStatus('');
     compPreview(panel, c, c.comp);
   }
 }

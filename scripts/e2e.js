@@ -56,13 +56,13 @@ async function page(port, tries = 60) {
           const m = await new Promise((r) => pending.set(id, r));
           fs.writeFileSync(path.join(process.env.SHOTS, file), Buffer.from(m.result.data, 'base64'));
         };
-        run.key = async (key, code = key, keyCode = 0) => { // a real key press (Enter, Escape: untrusted events don't close dialogs)
+        run.key = async (key, code = key, keyCode = 0, modifiers = 0) => { // a real key press (Enter, Escape: untrusted events don't close dialogs); modifiers: CDP's (Shift 8)
           for (const [method, params] of [['Page.bringToFront', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]]) { // keys and focus without the OS focus
             const id = ++n; ws.send(JSON.stringify({ id, method, params })); await new Promise((r) => pending.set(id, r));
           }
           for (const type of ['keyDown', 'keyUp']) { // keyDown with Enter's text: a button activates on it
             const id = ++n;
-            ws.send(JSON.stringify({ id, method: 'Input.dispatchKeyEvent', params: { type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) } }));
+            ws.send(JSON.stringify({ id, method: 'Input.dispatchKeyEvent', params: { type, key, code, windowsVirtualKeyCode: keyCode, modifiers, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) } }));
             await new Promise((r) => pending.set(id, r));
           }
         };
@@ -566,6 +566,23 @@ async function jamChecks(A, B, hostDir) {
   const compB = await B(`${WAITJ} await until(() => JSON.stringify(jam.song.tracks[1].clips[0].comp) === ${JSON.stringify(comp.want)}); return JSON.stringify(jam.song.tracks[1].clips[0].comp)`);
   check('jam: a swipe across Take 2 over beat 2 makes the comp (snapped to the beats) for everyone and pf-host reloads its pieces; Take 2\'s header plays it whole (no comp); undo brings the comp back',
     comp.comp === comp.want && comp.lit === '1,2' && comp.engine && comp.whole === '1,,true' && comp.undone && compB === comp.want, JSON.stringify({ comp, compB }));
+  // the keyboard (real keys): on Take 2 from the playhead at beat 2, Shift + → twice marks two beats (said in the status
+  // line), Enter plays Take 2 there; another mark, then Escape drops it and leaves the song open and the comp as it was
+  const lane2 = `document.querySelectorAll('#jam-rows .jam-row')[1].querySelector('.jam-take[data-lane="1"]')`;
+  const keys = await A(`${WAITJ} const c = jam.song.tracks[1].clips[0], b = beat(); seek(Math.round(b)); await wait(300); ${lane2}.focus();
+    return { want: JSON.stringify([{ lane: 0, from: 0 }, { lane: 1, from: Math.round(b) - c.start }, { lane: 0, from: Math.round(3 * b) - c.start }]) }`);
+  for (let i = 0; i < 2; i++) await A.key('ArrowRight', 'ArrowRight', 39, 8);
+  keys.said = await A('return $("jam-status").textContent');
+  await A.key('Enter', 'Enter', 13);
+  Object.assign(keys, await A(`${WAITJ} await until(() => JSON.stringify(jam.song.tracks[1].clips[0].comp) === ${JSON.stringify(keys.want)} && !jam.editWait);
+    ${lane2}.focus(); return { comp: JSON.stringify(jam.song.tracks[1].clips[0].comp) }`));
+  await A.key('ArrowRight', 'ArrowRight', 39, 8);
+  keys.marked = await A(`return !!takeMark && $('jam-status').textContent`);
+  await A.key('Escape', 'Escape', 27);
+  Object.assign(keys, await A(`${WAITJ} await wait(300); return { open: $('jam-dialog').open, mark: takeMark, after: JSON.stringify(jam.song.tracks[1].clips[0].comp), lit: ${lane2}.querySelectorAll('.jam-comp').length }`));
+  check('jam: on a take lane Shift + → twice marks two beats from the playhead (said in the status line) and Enter plays that take there; Escape drops a mark, the song stays open and the comp as it was',
+    /^Bars \d+\.2 to \d+\.4: Enter plays Take 2 there\.$/.test(keys.said) && keys.comp === keys.want && /Enter plays Take 2/.test(keys.marked)
+      && keys.open && keys.mark === null && keys.after === keys.want && keys.lit === 1, JSON.stringify(keys));
   // a tempo change moves the loop's bars in pf-host (and the click with them)
   const tempo = await A(`${WAITJ} $('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
     await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));

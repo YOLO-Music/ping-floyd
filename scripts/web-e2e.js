@@ -612,7 +612,7 @@ const shot = async (t, name) => {
       const lane = takes[2], q = lane.getBoundingClientRect(), ev = (type, x) => lane.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: q.top + 12, button: 0, pointerId: 1, bubbles: true }));
       ev('pointerdown', q.left + 5); ev('pointermove', q.left + 80); ev('pointerup', q.left + 80); lane.querySelector('.jam-take-head').click();
       r.ro = !jam.undo.length && !jam.editWait && JSON.stringify(jam.song.tracks[2].clips[0].comp) === JSON.stringify(c.comp)
-        && [...lane.querySelectorAll('.jam-comp')].length === 1;
+        && [...lane.querySelectorAll('.jam-comp')].length === 1 && takes.every((x) => x.getAttribute('aria-disabled') === 'true');
       return r`);
     await sleep(200); await shot(B, 'web-10f-jam-take-folder-computer.png');
     Object.assign(folder, await B.run(`const row = document.querySelector('#jam-rows .jam-row[data-id="t3"]'); row.querySelector('.jam-fold').click();
