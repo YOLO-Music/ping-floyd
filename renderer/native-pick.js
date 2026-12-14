@@ -1,4 +1,4 @@
-// Which device a Low latency strip opens in pf-host, and how (desktop only). The page (app.js) picks the device per strip:
+// Which device a Low latency strip opens in pf-host, and how (desktop only). The page (native-strip.js) picks the device per strip:
 // its ASIO driver if it has one (CoreAudio on a Mac), else the same device through Windows audio (WASAPI). main.js opens
 // it: WASAPI tries exclusive mode (it takes the device over: the least delay) and falls back to shared mode. Loaded by
 // index.html, required by main.js and native-pick.test.js.
@@ -107,7 +107,7 @@ function openError(open, e) {
 
 // A virtual audio device a DAW plays into, by its name as a mic: VB-Audio's cables ("CABLE Output (VB-Audio Virtual
 // Cable)") and Voicemeeter, Banana, Potato ("Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)") on Windows; BlackHole
-// ("BlackHole 2ch"), Loopback ("Loopback Audio"), Virtual Audio Cable, Soundflower and Background Music on a Mac. Add input's DAW / Music preset (app.js)
+// ("BlackHole 2ch"), Loopback ("Loopback Audio"), Virtual Audio Cable, Soundflower and Background Music on a Mac. Add input's DAW / Music preset (mixer.js)
 const VIRTUAL = /vb-audio|virtual audio cable|\bcable(-[a-d])? output\b|voicemeeter|blackhole|soundflower|background music|\bloopback audio\b/i; // not a Focusrite's "Loopback 1 + 2"
 // A DAW strip on Voicemeeter can be Low latency when pf-host lists Voicemeeter's own ASIO driver (Windows)
 const dawLowLatency = (label, devices) => /voicemeeter/i.test(label ?? '') && devices.some((d) => d.type === 'ASIO' && /voicemeeter.*asio/i.test(d.name));

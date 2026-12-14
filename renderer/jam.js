@@ -437,7 +437,7 @@ const stampOf = (ctx = rtc.actx) => { const s = ctx.getOutputTimestamp?.(); retu
 async function startWeb(rec, inputs) {
   if (!inputs.length) return;
   const ctx = rtc.audio();
-  await (rtc.recWorklet ??= ctx.audioWorklet.addModule('jam-rec.js'));
+  await (rtc.recWorklet ??= ctx.audioWorklet.addModule(workletUrl('jam-rec.js')));
   rec.web = [];
   for (const input of inputs) {
     const part = rtc.part(input), n = rtc.inputs.indexOf(input) + 1;

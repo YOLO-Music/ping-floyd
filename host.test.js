@@ -497,6 +497,13 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
+test('worklet modules carry the web deploy\'s build (?v=), none in dev or without the meta', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8');
+  const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });
+  assert.equal(url('3f2c1ab'), 'app-audio.js?v=3f2c1ab');
+  assert.equal(url('dev'), 'app-audio.js');
+  assert.equal(url(null), 'app-audio.js');
+});
 
 test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never past −1 dBFS', () => {
   const curve = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nSOFT_CLIP`, {});
