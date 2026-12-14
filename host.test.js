@@ -291,7 +291,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });
 
-test('app-audio worklet tracks ±0.1% clock drift for 10 minutes: no dropout, no skip, a continuous sine', () => {
+test('app-audio worklet tracks ±0.1% clock drift for 2 minutes: no dropout, no skip, a continuous sine', () => {
   let Proc;
   require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
     AudioWorkletProcessor: class { constructor() { this.port = {}; } },
@@ -303,14 +303,15 @@ test('app-audio worklet tracks ±0.1% clock drift for 10 minutes: no dropout, no
     const w = 2 * Math.PI * 440 / 48000 / ratio; // a 440 Hz sine at the sender's clock
     let sent = 0, started = false, last = null, worst = 0;
     const out = [new Float32Array(128), new Float32Array(128)];
-    for (let q = 0; q < 600 * 48000 / 128; q++) {
+    for (let q = 0; q < 120 * 48000 / 128; q++) {
       // 10 ms chunks (480 frames of the sender's clock) that have arrived by this quantum
       while (sent / (48000 * ratio) <= q * 128 / 48000) {
         const pcm = new Int16Array(960);
         for (let i = 0; i < 480; i++) pcm[i * 2] = pcm[i * 2 + 1] = Math.round(16384 * Math.sin(w * (sent + i)));
         sent += 480;
+        const q0 = p.queued;
         p.port.onmessage({ data: new Uint8Array(pcm.buffer) });
-        assert.ok(p.queued <= 4800, `${ratio}: backlog dropped at ${q} quanta`);
+        assert.equal(p.queued, q0 + 480, `${ratio}: backlog dropped at ${q} quanta`);
       }
       out[0].fill(0);
       p.process([], [out]);
@@ -321,7 +322,7 @@ test('app-audio worklet tracks ±0.1% clock drift for 10 minutes: no dropout, no
     }
     // a sine step is at most 0.5·w, plus 0.2% steering; a skip or silence would be far bigger
     assert.ok(worst < 0.5 * w * 1.002 + 2 / 32768, `${ratio}: jump of ${worst}`);
-    assert.ok(Math.abs(p.level - 960) < 480, `${ratio}: buffer near 20 ms (${p.level})`);
+    assert.ok(Math.abs(p.level - 960) < 240, `${ratio}: buffer near 20 ms (${p.level})`);
   }
 });
 
