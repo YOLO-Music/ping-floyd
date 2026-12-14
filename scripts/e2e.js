@@ -565,10 +565,10 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
     $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
     $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing; $('jam-play').click(); await until(() => !jam.eng.playing);
-    $('jam-close').click(); await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.inputs.pop();
+    $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !rtc.nativeUsers && !jamWin); r.after = rtc.nativeUsers; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
   check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host; closing the song closes it',
-    alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.after === 0, JSON.stringify(alone));
+    alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold, JSON.stringify(alone));
   check('jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
     alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1, JSON.stringify(alone));
   await shot(A, 'e2e-jam-alice.png');
@@ -742,7 +742,7 @@ async function jamPopChecks(X, port) {
   const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page').length;
   const WAITJ = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const out = await X(`${WAITJ} $('add-jam').click(); await until(() => jam.song); const id = jam.song.id; $('jam-popout').click(); await until(() => jamWin);
-    const w = jamWin, d = $('jam-dialog').ownerDocument;
+    const w = jamWin, d = $('jam-dialog').ownerDocument; await until(() => w.getComputedStyle($('jam-popout')).display === 'none'); // its stylesheet loads after the move
     const r = { id, own: d === w?.document && d.body.classList.contains('jam-window'), title: d.title, modal: $('jam-dialog').matches(':modal'), preload: typeof w?.pingFloyd,
       button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d };
     const rate = 48000, n = rate * 4, v = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
@@ -777,7 +777,7 @@ async function jamPopChecks(X, port) {
     !shut.open && shut.back && shut.win === null && shut.song === null && !shut.hold && shut.raf === 0 && shut.confirm && !shut.playing && (await pages()) === 1, JSON.stringify(shut));
   // opens in the page again (a button each time); out again at its last size and place; × closes the window too; deleted from the page
   const again = await X(`${WAITJ} document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song);
-    const r = { docked: $('jam-dialog').ownerDocument === document && $('jam-dialog').matches(':modal') }; $('jam-popout').click(); await until(() => jamWin);
+    const r = { docked: $('jam-dialog').ownerDocument === document && $('jam-dialog').matches(':modal') }; $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); // laid out after window.open returns
     r.size = [jamWin.outerWidth, jamWin.outerHeight, jamWin.screenX, jamWin.screenY].join(); $('jam-close').click(); await until(() => !jamWin && !$('jam-dialog').open);
     r.closed = !$('jam-dialog').open && $('jam-dialog').ownerDocument === document && jam.openId === null;
     document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song); $('jam-delete').click();
