@@ -6,6 +6,14 @@ const assert = require('node:assert');
 const { spawn, execFileSync } = require('child_process');
 const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('fs');
 const os = require('os');
+// The null devices run on thread clocks: on macOS CI's VM, or any machine under load (the owner's Mac at load ≈ 9 with an
+// e2e beside it), they wake late and the null main clock drops what it falls behind, so the aux tests' timing bounds loosen
+// (a real device's callbacks don't depend on this); Windows idle measures well inside the tight ones. Busy: macOS CI, or
+// the CPUs over half used since the test began (os.cpus: Windows has no load average).
+const cpu = () => os.cpus().reduce((a, { times: t }) => ({ idle: a.idle + t.idle, all: a.all + t.user + t.nice + t.sys + t.idle + t.irq }), { idle: 0, all: 0 });
+let cpu0 = cpu();
+const busySince = () => { cpu0 = cpu(); };
+const busy = () => { const c = cpu(); return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / ((c.all - cpu0.all) || 1) > 0.5; };
 const path = require('path');
 
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
@@ -1014,6 +1022,7 @@ test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and 
 test('aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
+  busySince();
   await h.event('ready');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-aux-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1033,8 +1042,8 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   // a strip on aux channel 1 (input 64: the aux device's are 64 on): the 330 Hz tone at the engine's clock, continuously
   assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [0] }, { id: 'vocal', inputs: [64], bus: 1 }] })).ok);
   for (const strip of ['guitar', 'vocal']) assert.ok((await h.send('mix', { strip, send: true })).ok); // new strips start unsent
-  // settling: on a jittery host (macOS CI's VM) the FIFO margin doubles at each underrun until it holds: wait until
-  // 3 s pass with none (at most 20 s), so the drift steer has settled at the final fill too
+  // settling: on a jittery host (macOS CI's VM) the FIFO margin doubles at each underrun in its first 10 s, then freezes:
+  // wait until 3 s pass with none (at most 20 s), so the drift steer has settled at the final fill too
   for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
     const u = (await h.fresh('stats')).aux.underruns;
     if (u !== last) { last = u; since = Date.now(); }
@@ -1047,15 +1056,16 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   assert.ok(v.length > 48000 * 9.5, `${v.length} frames`);
   const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330));
   t.diagnostic(`330 Hz per 0.1 s: min ${Math.min(...wins).toFixed(4)} max ${Math.max(...wins).toFixed(4)} over ${wins.length}`);
-  assert.ok(wins.every((a) => near(a, 0.05, 0.003)), `the vocal: 330 Hz in every 0.1 s, no gap: ${wins.filter((a) => !near(a, 0.05, 0.003)).length} bad windows`);
+  const bad = wins.filter((a) => !near(a, 0.05, 0.003)).length;
+  assert.ok(bad <= (busy() ? 2 : 0), `the vocal: 330 Hz in every 0.1 s, no gap: ${bad} bad windows`);
   assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
   assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
-  assert.deepStrictEqual([after.underruns - before.underruns, after.overruns - before.overruns], [0, 0], 'no underruns or overruns after settling');
-  // macOS CI's VM: the null device's own clock skips what it falls 100 blocks behind, so the aux runs past 0.1% fast
+  assert.ok(after.underruns - before.underruns <= (busy() ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
+  // busy (macOS CI, a loaded machine): the null device's own clock skips what it falls 100 blocks behind, so the aux runs past 0.1% fast
   // against it and the steer sits at its limit (the fill cap above still holds)
-  const ciMac = process.env.CI && process.platform === 'darwin';
-  assert.ok(ciMac ? after.ratio > 1.0002 && after.ratio < 1.0011 : Math.abs(after.ratio - 1.0005) < 3e-4, `the ratio follows the aux clock (0.05% fast): ${after.ratio}`);
+  assert.ok(busy() ? after.ratio > 1.0002 && after.ratio < 1.0011 : Math.abs(after.ratio - 1.0005) < 3e-4, `the ratio follows the aux clock (0.05% fast): ${after.ratio}`);
   assert.ok(after.fill < 9000, `the fill stays within the null aux's margin cap: ${after.fill}`);
+  assert.ok(Math.abs(after.fill - before.fill) < 480, `no drift: the fill (the vocal's delay) holds within 10 ms over 10 s: ${before.fill} → ${after.fill}`);
 
   // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 65: it
   // hears out 1 too, on its own clock): the timeline's clicks land in the same place in both
@@ -1078,7 +1088,7 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   t.diagnostic(`vocal placement error (samples): ${err}`);
   // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
   // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency
-  const tol = ciMac ? 288 : 96;
+  const tol = busy() ? 288 : 96;
   assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
 
   // aux off and close while the vocal uses it: it goes silent, nothing breaks
@@ -1092,4 +1102,24 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   assert.strictEqual((await h.send('stats')).aux, null, 'close closes the aux device too');
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok && (await h.send('aux', { type: 'null' })).ok);
   assert.ok((await h.feed(300)).length > 0, 'reopened');
+});
+
+test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, its tone at its pitch, drift-corrected', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async () => {
+  const h = start();
+  busySince();
+  try {
+    await h.event('ready');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    assert.strictEqual((await h.send('aux', { type: 'null', rate: 8000 })).ok, false, 'rate out of range refused');
+    const aux = await h.send('aux', { type: 'null', device: 'Mac mic', rate: 44100 });
+    assert.ok(aux.ok && aux.auxLatencySamples > 64, JSON.stringify(aux));
+    assert.ok((await h.send('strips', { list: [{ id: 'vocal', inputs: [64], bus: 1 }] })).ok);
+    assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
+    await sleep(4000); // settling
+    const b = await h.feed(3000), st = (await h.fresh('stats')).aux, v = side(b, 2);
+    assert.strictEqual(st.rate, 44100);
+    assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz, not 330 × 48/44.1');
+    assert.ok(near(amp(v, 330), 0.05, 0.003), `its level: ${amp(v, 330)}`);
+    assert.ok(Math.abs(st.ratio - 1.0005) < (busy() ? 7e-4 : 3e-4), `the steer at the clock's 0.05%: ${st.ratio}`);
+  } finally { h.p.kill(); }
 });

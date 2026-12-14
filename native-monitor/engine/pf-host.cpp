@@ -32,10 +32,12 @@
 //   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, voice: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0
 //   is over full scale: the monitor clamps it, the call buses go on unclamped), once a strips command came.
 // A second input device (aux {type, device}; aux {off: true}; close closes it too), e.g. the built-in mic beside the
-//   interface: input-only, 48 kHz, its channels numbered from 64 (AUX_BASE: an input >= 64 is aux channel input - 64;
+//   interface: input-only, at its own rate (CoreAudio: never switched; Windows audio shared: Windows converts to 48 kHz)
+//   resampled into the 48 kHz engine, its channels numbered from 64 (AUX_BASE: an input >= 64 is aux channel input - 64;
 //   mainInputs says how many the interface has), drift-corrected into the main clock. open, aux and deviceInfo answer inputNames (main, then
 //   "<aux>: <channel>"), mainInputs, aux (its name or null) and auxLatencySamples (its input latency + the resampler's
-//   FIFO); stats has aux {underruns, overruns, fill, ratio}. A take of an aux strip is placed by that path (+ main output
+//   FIFO); stats has aux {underruns, overruns, fill, ratio, rate}. With no callbacks for a second, or its rate moved by
+//   another app, it is closed: event {aux, lost: <name>, rate?: the new rate} (main reopens it once). A take of an aux strip is placed by that path (+ main output
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
 //   1 plays (a mic in the room), on its own clock 0.05% fast.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
@@ -177,7 +179,8 @@ struct Aux final : AudioIODeviceCallback
     std::unique_ptr<AudioIODevice> device; // none: the null test device, fed by `clock`
     String name;
     StringArray names; // its channels
-    int channels = 2, block = 64, inLatency = 64;
+    int channels = 2, block = 64, inLatency = 64; // block, inLatency, the FIFO: in its own samples
+    double rate = 48000, base = 1; // its rate, and its samples per engine (48 kHz) sample
     AbstractFifo fifo { RING };
     AudioBuffer<float> ring;
     std::atomic<int> underruns { 0 }, overruns { 0 };
@@ -187,12 +190,14 @@ struct Aux final : AudioIODeviceCallback
     std::atomic<bool> running { true };
 
     ~Aux() override { if (device) device->stop(); running = false; if (clock.joinable()) clock.join(); }
-    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin that doubles at each underrun
-    // (to marginMax: 20 ms; the null aux 8192, as CI VMs wake its clock late) and halves after `wait` clean (60 s, doubled
-    // to 600 s each time a halving underruns), so one glitch never keeps you late; held while a take records
+    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin (to marginMax: 20 ms; the null
+    // aux 8192, as CI VMs wake its clock late). Owner: no drifts. Each margin change moves the vocal against the guitar, so
+    // it settles once: it doubles at each underrun in the first 10 s after open, then is frozen (calls and takes alike)
+    // but for a device really struggling (3 underruns within 10 s: doubles again). It never shrinks; a reopen resets it.
+    // The ratio steer (not the margin) keeps the two clocks from drifting apart.
     std::atomic<int> margin { 64 };
     int marginMax = 960;
-    int target (int n) const { return 2 * block + n + margin; }
+    int target (int n) const { return 2 * block + (int) std::ceil (n * base) + margin; }
 
     // ----- the aux device's thread: overrun (the engine isn't reading): drop and count
     void write (const float* const* in, int numIn, int n)
@@ -222,6 +227,7 @@ struct Aux final : AudioIODeviceCallback
     // holds its target; an underrun is silence and a new start (counted).
     void read (AudioBuffer<float>& out, int n, bool hold)
     {
+        age += n;
         const int tgt = target (n);
         int ready = fifo.getNumReady();
         if (! primed)
@@ -232,16 +238,18 @@ struct Aux final : AudioIODeviceCallback
             primed = true; avg = tgt; integ = 0; pos = 0;
             return;
         }
-        if (ready > tgt + 2 * block + n + 480 + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
+        if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
         avg += (ready - avg) * jmin (1.0, n / 4800.0); // ~100 ms: the blocks' jitter averaged out
         const double e = avg - tgt;
         integ = jlimit (-MAX_DEV, MAX_DEV, integ + 1e-10 * e * n); // PI: settles at the target, not beside it
-        ratio = 1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e);
+        ratio = base * (1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e)); // its rate's, steered: the steer locks the long-term rate
         const int need = (int) (pos + (n - 1) * ratio) + 3;
         if (ready < need)
         {
             out.clear (0, n); ++underruns; primed = false;
-            if (! hold) { if (shrunk) wait = jmin (wait * 2, (int64) 600 * 48000); shrunk = false; clean = 0; margin = jmin (2 * margin.load(), marginMax); }
+            if (age - burstAt > SETTLE) { burstAt = age; burst = 0; } // a new 10 s window
+            const bool settling = age < SETTLE, struggling = ++burst >= 3;
+            if (! hold && (settling || struggling)) { margin = jmin (2 * margin.load(), marginMax); burst = 0; }
             return;
         }
         int s1, n1, s2, n2;
@@ -265,15 +273,15 @@ struct Aux final : AudioIODeviceCallback
         const int used = (int) end;
         pos = end - used;
         fifo.finishedRead (used);
-        fillNow = (float) avg; ratioNow = (float) ratio;
-        if (! hold && (clean += n) >= wait && margin > 64) { margin = margin / 2; clean = 0; shrunk = true; primed = false; } // re-primes at the lower fill
+        fillNow = (float) avg; ratioNow = (float) (ratio / base);
     }
 
 private:
     bool primed = false;
     double pos = 0, avg = 0, integ = 0, ratio = 1; // the engine's audio thread only
-    int64 clean = 0, wait = 60 * 48000;
-    bool shrunk = false;
+    static constexpr int64 SETTLE = 10 * 48000; // the first 10 s after open; also the window for "struggling"
+    int64 age = 0, burstAt = 0; // samples the engine has asked for since open; the current window's start
+    int burst = 0; // underruns in it
 };
 
 // ---------- the jam room: a multitrack player and a take recorder
@@ -818,7 +826,7 @@ public:
         callBus.clear (0, n);
         voiceBus.clear (0, n);
         monBus.clear (0, n);
-        if (aux != nullptr) aux->read (auxBuf, n, jam.isRecording()); // a take's placement holds: no margin change mid-take
+        if (aux != nullptr) aux->read (auxBuf, n, jam.isRecording()); // a take's placement holds: no margin change mid-take, ever
         constexpr int mi = AUX_BASE;
         const auto input = [&] (int i) -> const float* // a main input, or an aux channel after them
         {
@@ -1783,6 +1791,12 @@ private:
         {
             a->block = a->inLatency = 256; // like a built-in mic's buffer
             a->marginMax = 8192; // a test device on a thread clock: CI VMs wake it late, in bursts
+            if (msg.hasProperty ("rate")) // a mic at another rate (tests: 44100)
+            {
+                a->rate = (double) msg["rate"];
+                if (! (a->rate >= 32000 && a->rate <= 96000)) return "rate must be 32000-96000";
+                a->base = a->rate / 48000.0;
+            }
             a->names = { "330 Hz", "440 Hz + Out 1" };
         }
         else
@@ -1796,10 +1810,18 @@ private:
             if (a->device == nullptr) return "can't open " + name;
             BigInteger ins;
             ins.setRange (0, jmin (32, a->device->getInputChannelNames().size()), true);
-            if (auto err = a->device->open (ins, {}, 48000.0, mainBlock()); err.isNotEmpty()) return err;
-            if (a->device->getCurrentSampleRate() != 48000.0) return name + " runs at " + String (a->device->getCurrentSampleRate()) + " Hz, not 48000";
-            a->names = a->device->getInputChannelNames();
-            a->names.removeRange (32, a->names.size());
+            // Windows audio shared: Windows converts to the 48 kHz asked and never changes the device; anything else (CoreAudio)
+            // is opened at its own rate (0: JUCE keeps the nominal rate; asking 48 kHz would switch the mic system-wide, for
+            // every app, and leave it switched)
+            const bool shared = type.startsWith ("Windows Audio");
+            if (auto err = a->device->open (ins, {}, shared ? 48000.0 : 0.0, mainBlock()); err.isNotEmpty()) return err;
+            a->rate = a->device->getCurrentSampleRate();
+            // shortcut: no anti-alias filter above 48 kHz (Hermite only): a 88.2/96 kHz mic may alias a little; add one if heard
+            if (a->rate < 32000 || a->rate > 96000) return name + " runs at " + String (a->rate / 1000.0, 1) + " kHz: set it to 48 kHz in Audio MIDI Setup";
+            a->base = a->rate / 48000.0;
+            const auto names = a->device->getInputChannelNames();
+            for (int i = 0; i < jmin (32, names.size()); ++i) // an aggregate device may name two channels alike: numbered
+                a->names.add (names.indexOf (names[i]) != i || names.indexOf (names[i], false, i + 1) >= 0 ? names[i] + " (" + String (i + 1) + ")" : names[i]);
             a->block = a->device->getCurrentBufferSizeSamples();
             a->inLatency = a->device->getInputLatencyInSamples();
         }
@@ -1815,7 +1837,7 @@ private:
                 // excess fill drains), input latency one block
                 const int b = a->block;
                 AudioBuffer<float> ins (2, b);
-                const double r = 48000.0 * 1.0005, start = Time::getMillisecondCounterHiRes();
+                const double r = a->rate * 1.0005, start = Time::getMillisecondCounterHiRes();
                 int64 done = 0;
                 while (a->running)
                 {
@@ -1856,7 +1878,7 @@ private:
     {
         const int n = mainBlock();
         const double fill = aux->fillNow > 0 ? (double) aux->fillNow : (double) aux->target (n);
-        return aux->inLatency + (int) std::lround (fill) - n + aux->block / 2;
+        return (int) std::lround ((aux->inLatency + fill + aux->block / 2.0) / aux->base) - n; // its samples to 48 kHz ones
     }
     // What a strip's input lags the playhead by: the driver's in + out, or (on the aux device) main out + the aux path.
     int pathLatency (const Strip& s)
@@ -1942,7 +1964,7 @@ private:
         o->setProperty ("dropouts", nullOpen ? 0 : own != nullptr ? jmax (0, own->getXRunCount()) : devices.getXRunCount()); // since the device opened
         o->setProperty ("cpu", nullOpen ? 0.0 : devices.getCpuUsage());
         o->setProperty ("aux", aux ? object ({ { "underruns", aux->underruns.load() }, { "overruns", aux->overruns.load() },
-                                               { "fill", std::round (aux->fillNow.load()) }, { "ratio", aux->ratioNow.load() } }) : var());
+                                               { "fill", std::round (aux->fillNow.load()) }, { "ratio", aux->ratioNow.load() }, { "rate", aux->rate } }) : var());
         return v;
     }
 
@@ -1988,12 +2010,13 @@ private:
         // a WASAPI device that stopped (unplugged) or that Windows moved off 48 kHz (its mixer rate changed): gone
         if (own != nullptr && (! own->isOpen() || own->getCurrentSampleRate() != 48000.0)) { own = nullptr; return lost(); }
         if (stripsSent) emit (levels()); // 20x a second, once the app speaks strips (today's page re-renders on any unknown event)
-        if (++ticks % 20 == 0 && aux) // the aux device: no callbacks for a second (unplugged) or off 48 kHz: closed, and said
-        {
+        if (++ticks % 20 == 0 && aux) // the aux device: no callbacks for a second (unplugged), or another app moved its rate
+        {                                 // (the resampler's ratio would be wrong): closed, and said (main reopens it once)
             const auto b = aux->blocks.load();
-            const bool dead = b == auxBlocks || (aux->device && (! aux->device->isOpen() || aux->device->getCurrentSampleRate() != 48000.0));
+            const double r = aux->device ? aux->device->getCurrentSampleRate() : aux->rate;
+            const bool dead = b == auxBlocks || (aux->device && ! aux->device->isOpen()), moved = ! dead && r != aux->rate;
             auxBlocks = b;
-            if (dead) { const auto name = aux->name; closeAux(); emit (object ({ { "event", "aux" }, { "lost", name } })); }
+            if (dead || moved) { const auto name = aux->name; closeAux(); emit (object ({ { "event", "aux" }, { "lost", name }, { "rate", moved ? var (r) : var() } })); }
         }
         if (ticks % 5) return;
         if (trackSource) { auto v = trackInfo(); v.getDynamicObject()->setProperty ("event", "track"); emit (v); } // 4x a second

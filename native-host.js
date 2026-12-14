@@ -225,6 +225,12 @@ async function stripsSet(list) {
   }
   return out;
 }
+async function auxOpen(device) {
+  native.aux = null;
+  const r = await nativeCmd('aux', { type: AUX_TYPE, device });
+  native.aux = { device, names: r.inputNames.slice(r.mainInputs).map((n) => n.slice(device.length + 2)) }; // "<device>: <channel>"
+  return { aux: device, inputNames: native.aux.names };
+}
 const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native.owner.send('native-event', ev);
 
 function nativeStart() {
@@ -289,7 +295,13 @@ function nativeLine(line) {
   if (m.event === 'ready') return native.onReady(m);
   if (m.id) { native.waiting.get(m.id)?.(m); return native.waiting.delete(m.id); }
   if (m.event === 'closed') native.opened = null; // the interface went away
-  if (m.event === 'aux') { native.aux = null; m = { event: 'error', message: `${m.lost} stopped (unplugged?). Plug it back in, then pick it again.` }; } // pf-host closed it
+  if (m.event === 'aux') { // pf-host closed it (no callbacks, or another app moved its rate): reopened once (at its new rate), else said
+    const device = m.lost, said = { event: 'error', message: `${device} stopped (unplugged?). Plug it back in, then pick it again.` };
+    const again = Date.now() - (native.auxLost ?? 0) < 10000;
+    native.aux = null; native.auxLost = Date.now();
+    if (again || !native.opened) return nativeSend(said);
+    return auxOpen(device).catch(() => nativeSend(said));
+  }
   if (m.event === 'track' && native.track) native.track.seek = m.pos; // where it comes back after a crash
   if (m.event === 'take.done') m = takeDone(m);
   // pf-host's strip ids never reach the page: its keys instead
@@ -356,10 +368,7 @@ async function nativeRun(cmd, args = {}) {
     if (native.aux?.device === device) return { aux: device, inputNames: native.aux.names };
     const t = (await nativeCmd('list')).types.find((x) => x.type === AUX_TYPE);
     if (!t?.inputs.includes(device) || device === native.open?.device) throw new Error(`No other input ${device}.`);
-    native.aux = null;
-    const r = await nativeCmd('aux', { type: AUX_TYPE, device });
-    native.aux = { device, names: r.inputNames.slice(r.mainInputs).map((n) => n.slice(device.length + 2)) }; // "<device>: <channel>"
-    return { aux: device, inputNames: native.aux.names };
+    return auxOpen(device);
   }
   // The page's interface strips (input.key; channel: a strip's input from before racks were saved; aux: on the aux device;
   // vocal: the Vocal preset's), in its order, all on the open interface (or the aux device): each strip's saved rack is
