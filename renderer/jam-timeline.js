@@ -38,7 +38,8 @@ function renderSong() {
     // a rebuilt row keeps the keyboard where it was: the same clip (data-f), else the control with the same name
     const focus = focused?.dataset?.f ?? focused?.getAttribute?.('aria-label');
     $('jam-rows').replaceChildren(...rows);
-    if (focus && !$('jam-rows').contains(jview().document.activeElement)) [...$('jam-rows').querySelectorAll('[data-f], [aria-label]')].find((x) => (x.dataset.f ?? x.getAttribute('aria-label')) === focus)?.focus();
+    if (jam.emptyCard?.contains(focused) && rows[0] !== jam.emptyCard) $('jam-rows').querySelector('.jam-label')?.focus(); // the card's + Track or Import: on to the new track
+    else if (focus && !$('jam-rows').contains(jview().document.activeElement)) [...$('jam-rows').querySelectorAll('[data-f], [aria-label]')].find((x) => (x.dataset.f ?? x.getAttribute('aria-label')) === focus)?.focus();
     waveSeen.disconnect(); // only the regions on the page now
     $('jam-rows').querySelectorAll('.jam-clip').forEach((b) => waveSeen.observe(b));
   }
@@ -130,7 +131,7 @@ function trackRow(t, i, ro) {
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
     toggle('s', 'S', 'Solo (only for you)', `Solo ${name}`, jam.solo.has(t.id), () => { jam.solo.has(t.id) ? jam.solo.delete(t.id) : jam.solo.add(t.id); applyMix(); renderSong(); }));
   if (desktop) ctl.append(toggle('r', 'R', 'Record your next take onto this track (else a new track)', `Record onto ${name}`, jam.armed === t.id, () => { jam.armed = jam.armed === t.id ? null : t.id; renderSong(); paintHow(); }, ro));
-  const title = el('div', { className: 'jam-title' }, el('span', { className: 'jam-chip' }), label);
+  const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (desktop && t.clips.every(mine)) {
     const del = el('button', { type: 'button', className: 'jam-del', textContent: '×', title: 'Delete this track', disabled: ro });
     del.setAttribute('aria-label', `Delete ${name}`);
@@ -148,6 +149,15 @@ function trackRow(t, i, ro) {
   row.style.setProperty('--c', color);
   row.style.setProperty('--ink', inkOn(color));
   return row;
+}
+// The chip picks the track's color, for everyone: 12 swatches in the menu
+const COLOR_NAMES = ['Red', 'Orange', 'Yellow', 'Lime', 'Green', 'Teal', 'Sky', 'Blue', 'Violet', 'Purple', 'Pink', 'Silver'];
+function chipButton(t, name) {
+  const b = el('button', { type: 'button', className: 'jam-chip', title: 'Track color (for everyone)' });
+  b.setAttribute('aria-label', `Color of ${name}`);
+  b.setAttribute('aria-haspopup', 'menu');
+  b.onclick = () => openMenu(b, JAM_COLORS.map((hex, k) => [COLOR_NAMES[k], () => editTrack(t, { color: k }), hex, k === t.color]));
+  return b;
 }
 // A region (a clip): a slider (its place, by bar) holding its name strip and waveform; beside it, not inside, a loop take's
 // pass buttons and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).
@@ -185,7 +195,7 @@ function clipBox(t, c, color, ro, lane) {
     w.classList.add('has-lanes');
   }
   loadWave(w, box, c);
-  draggable(box, w, t, c, ro);
+  draggable(box, w, t, c, ro, lane);
   if (ro) return w;
   const del = () => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
   const items = () => [['Move to the playhead', () => moveClip(t, c, Math.max(0, Math.round(nowPos())))], ...(mine(c) ? [['Delete take', del]] : [])];
@@ -243,9 +253,11 @@ const paintSel = () => $('jam-rows').querySelectorAll('.jam-clip').forEach((b) =
 const menu = el('div', { className: 'jam-menu', role: 'menu' });
 menu.popover = 'auto';
 $('jam-dialog').append(menu);
-function openMenu(anchor, items) {
-  menu.replaceChildren(...items.map(([text, act]) => {
-    const b = el('button', { type: 'button', role: 'menuitem', textContent: text });
+function openMenu(anchor, items) { // [text, action, swatch?, checked?]: swatches are a grid of colors, named by their label
+  menu.classList.toggle('swatches', !!items[0]?.[2]);
+  menu.replaceChildren(...items.map(([text, act, swatch, on]) => {
+    const b = el('button', { type: 'button', role: swatch ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
+    if (swatch) { Object.assign(b, { className: 'jam-swatch', title: text }); b.style.background = swatch; b.setAttribute('aria-label', text); b.setAttribute('aria-checked', !!on); }
     b.onclick = () => { menu.hidePopover(); anchor.focus(); act(); };
     return b;
   }));
@@ -270,9 +282,10 @@ function paintWave(box) {
   if (!peaks || !box.isConnected) return;
   const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.parentNode.style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn;
-  if (d?.peaks === peaks && d.pps === jam.pps && d.a <= lo && d.b >= hi) return; // still covers what shows
+  const dpr = jview().devicePixelRatio || 1;
+  if (d?.peaks === peaks && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return; // still covers what shows
   const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)];
-  const dpr = jview().devicePixelRatio || 1, h = canvas.offsetHeight;
+  const h = canvas.offsetHeight;
   if (b <= a || !h) return;
   canvas.style.left = `${a}px`;
   canvas.style.width = `${b - a}px`;
@@ -286,7 +299,7 @@ function paintWave(box) {
     const y = Math.max(dpr / 2, Math.min(1, p) * mid * 0.9);
     g.fillRect(x, mid - y, 1, 2 * y);
   }
-  box.drawn = { peaks, pps: jam.pps, a, b };
+  box.drawn = { peaks, pps: jam.pps, dpr, a, b };
 }
 // The clip's waveform. A take that won't download or decode says why on the clip itself (the status line gets
 // overwritten), with Retry: it drops the failed download, the cached file and the buffer, and loads it again.
@@ -316,12 +329,12 @@ function seekAt(e, lane) {
   if (jam.rec) return;
   seek(Math.max(0, Math.round(((e.clientX - lane.getBoundingClientRect().left) / jam.pps) * RATE)));
 }
-// A region: a click selects it, a drag moves its start for everyone. Snapping moves it by whole beats, so a take keeps its own timing.
-function draggable(box, w, t, c, ro) {
+// A region: a click selects it (read-only: moves the playhead), a drag moves its start for everyone. Snapping moves it by whole beats, so a take keeps its own timing.
+function draggable(box, w, t, c, ro, lane) {
   box.onpointerdown = (e) => {
     if (e.button !== 0) return;
     const add = e.shiftKey || e.ctrlKey || e.metaKey;
-    if (!add && !jam.sel.has(c.id)) select(c, false);
+    if (!ro && !add && !jam.sel.has(c.id)) select(c, false);
     try { box.setPointerCapture(e.pointerId); } catch {}
     const x0 = e.clientX;
     let moved = false, start = c.start;
@@ -332,10 +345,11 @@ function draggable(box, w, t, c, ro) {
       const free = !jam.snap || ev.altKey || ev.shiftKey;
       start = Math.max(0, Math.round(c.start + (free ? dx : Math.round(dx / beat()) * beat())));
       w.style.setProperty('--x', start / RATE);
+      paintWave(box); // a wide region's slice follows it into view
     };
     box.onpointerup = box.onpointercancel = () => {
       box.onpointermove = box.onpointerup = box.onpointercancel = null;
-      if (!moved) return select(c, add);
+      if (!moved) return ro ? seekAt(e, lane) : select(c, add); // the web app (read-only): a tap moves the playhead
       paintWave(box);
       moveClip(t, c, start);
     };
@@ -364,7 +378,11 @@ $('jam-ruler').onpointerdown = (e) => {
     jam.loop = { ...jam.loop, from: Math.min(from, 999), to: Math.min(to, 1000) };
     paintLoop();
   };
-  ruler.onpointercancel = () => { ruler.onpointermove = ruler.onpointerup = ruler.onpointercancel = null; loopChanged(); }; // a touch pan: no click
+  ruler.onpointercancel = () => { // a touch pan: no click, and the cycle stays as it was
+    ruler.onpointermove = ruler.onpointerup = ruler.onpointercancel = null;
+    jam.loop = { ...jam.loop, from: from0, to: to0 };
+    loopChanged();
+  };
   ruler.onpointerup = () => {
     ruler.onpointermove = ruler.onpointerup = ruler.onpointercancel = null;
     if (!moved && !onBand) return seekAt(e, ruler);
@@ -401,7 +419,9 @@ $('jam-dialog').addEventListener('keydown', (e) => { // Ctrl/⌘ + ← → zoom 
 $('jam-tracks').addEventListener('scroll', paintView, { passive: true });
 new ResizeObserver(() => { if (!jam.song || !$('jam-dialog').open) return; layout(); paintView(); paintLoop(); paintHead(); }).observe($('jam-tracks'));
 // While playing, the view turns the page when the playhead leaves it (also back to the loop's start)
+// only if it was in view the frame before (jam.headAt, a position; reset when playing starts): you can scroll or zoom elsewhere meanwhile
 function followHead(pos) {
-  const box = $('jam-tracks'), x = px(pos);
-  if (x < box.scrollLeft || x > box.scrollLeft + box.clientWidth - headW() - 24) box.scrollLeft = x - 24;
+  const box = $('jam-tracks'), was = jam.headAt, shown = (p) => px(p) >= box.scrollLeft && px(p) <= box.scrollLeft + box.clientWidth - headW() - 24;
+  jam.headAt = pos;
+  if ((was === undefined || shown(was)) && !shown(pos)) box.scrollLeft = px(pos) - 24;
 }

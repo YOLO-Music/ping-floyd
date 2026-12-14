@@ -130,7 +130,7 @@ function paintTransport() {
   paintArms();
   recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Low latency inputs');
   paintHow();
-  if (on && !jam.raf) jam.raf = jview().requestAnimationFrame(frame);
+  if (on && !jam.raf) { jam.headAt = undefined; jam.raf = jview().requestAnimationFrame(frame); } // playing starts: the view may follow
 }
 // An R per guitar strip (pf-host's strips): Record takes each armed one to its own track, all from the same sample
 const guitarStrips = () => rtc.inputs.filter((i) => i.type === 'guitar' && rtc.part(i)?.native);

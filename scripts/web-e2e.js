@@ -538,6 +538,8 @@ const shot = async (t, name) => {
       // the far region now: in view only around the view (a slice narrower than the region)
       far.scrollIntoView({ inline: 'center' }); box.dispatchEvent(new Event('scroll')); await new Promise((res) => setTimeout(res, 200));
       r.slice = !!far.drawn && far.wave.canvas.getBoundingClientRect().width < far.getBoundingClientRect().width && far.wave.canvas.getBoundingClientRect().width > 0;
+      // playing, the view turns the page with the playhead, but not once you scrolled away from it
+      box.scrollLeft = 0; jam.headAt = undefined; followHead(40 * bar()); const turned = box.scrollLeft > 0; box.scrollLeft = 0; followHead(41 * bar()); r.follow = turned && box.scrollLeft === 0;
       box.scrollLeft = 0; zoomTo(40); await new Promise((res) => setTimeout(res, 100));
       // drag the cycle brace's right end two bars on (whole bars), then draw a new one along the ruler's top
       const ev = (type, el, x, y, more = {}) => el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, pointerId: 1, bubbles: true, ...more }));
@@ -548,10 +550,11 @@ const shot = async (t, name) => {
       ev('pointerdown', $('jam-ruler-canvas'), rl + 0.5 * b, top); ev('pointermove', ruler, rl + 2.5 * b, top); ev('pointerup', ruler, rl + 2.5 * b, top);
       r.drawn = [jam.loop.from, jam.loop.to, $('jam-loop-from').value, jam.loop.on].join();
       ev('pointerdown', $('jam-loop-band'), rl + 1.5 * b, top); ev('pointerup', ruler, rl + 1.5 * b, top); r.toggled = jam.loop.on;
-      // a click selects a region, Shift adds one, an empty lane clears (and moves the playhead)
+      // read-only (the web app), a tap on a take moves the playhead there; selection (the desktop's click, Shift-click) shows, and an empty lane clears it
       const clipEl = (id) => boxes.find((x) => x.wave.c.id === id), mid = (el) => { const q = el.getBoundingClientRect(); return [q.left + 10, q.top + 30]; };
-      ev('pointerdown', clipEl(1), ...mid(clipEl(1))); ev('pointerup', clipEl(1), ...mid(clipEl(1)));
-      ev('pointerdown', clipEl(2), ...mid(clipEl(2)), { shiftKey: true }); ev('pointerup', clipEl(2), ...mid(clipEl(2)), { shiftKey: true });
+      const [tx, ty] = mid(clipEl(1)); ev('pointerdown', clipEl(1), tx, ty); ev('pointerup', clipEl(1), tx, ty);
+      r.tap = Math.abs(jam.pos - ((tx - clipEl(1).closest('.jam-lane').getBoundingClientRect().left) / jam.pps) * 48000) < 480;
+      select(shotSong.tracks[0].clips[0], false); select(shotSong.tracks[1].clips[0], true);
       r.sel = [...jam.sel].join() + '|' + document.querySelectorAll('#jam-rows .jam-clip.sel').length;
       const lane = clipEl(8).closest('.jam-lane'), lr = lane.getBoundingClientRect();
       ev('pointerdown', lane, lr.left + 2, lr.top + 40); r.cleared = jam.sel.size === 0 && !document.querySelector('#jam-rows .jam-clip.sel');
@@ -559,9 +562,9 @@ const shot = async (t, name) => {
     await sleep(300); await shot(B, 'web-10d-jam-empty-computer.png');
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-    check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the cycle brace resizes, draws and toggles by whole bars; click, Shift-click and an empty lane select; an empty song says what to do',
+    check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it; an empty song says what to do',
       tl.ruler && tl.lazy && tl.zoom.more && tl.zoom.kept && tl.zoom.prevented && tl.slice && tl.resized === '5,11,10,true' && tl.drawn === '1,4,1,true' && tl.toggled === false
-        && tl.sel === '1,2|2' && tl.cleared && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
+        && tl.follow && tl.tap && tl.sel === '1,2|2' && tl.cleared && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
