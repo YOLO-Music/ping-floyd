@@ -125,7 +125,7 @@ $('jam-popout').onclick = () => {
   watchView();
   $('jam-play').focus();
 };
-function dockJam() { const w = jamWin; jamWin = null; dock($('jam-dialog'), w); if (w) watchView(); }
+function dockJam() { const j = $('jam-dialog'), w = jamWin; jamWin = null; dock(j, w); if (w) watchView(); } // $ finds the node in jamWin: look it up first
 $('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); if (!jam.sel.size) return closeSong(); jam.sel.clear(); paintSel(); }); // Escape: deselect, then close
 $('jam-dialog').addEventListener('close', () => {
   if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile (or popped out)

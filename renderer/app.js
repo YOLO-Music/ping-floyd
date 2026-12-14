@@ -891,7 +891,7 @@ function popMixer() {
   if (mixWin) $('mixer').show();
   return !!mixWin;
 }
-function dockMixer() { const w = mixWin; mixWin = null; dock($('mixer'), w); }
+function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 addEventListener('pagehide', () => { mixWin?.close(); jamWin?.close(); }); // a reload (reconnect) or quit: main.js closes them too
 $('mixer-close').onclick = () => $('mixer').close();
 $('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
