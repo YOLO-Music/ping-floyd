@@ -441,13 +441,16 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .meter i {
   position: absolute; inset: 0; display: block;
   background: linear-gradient(0deg, var(--led-green) 0 66%, var(--led-amber) 66% 88%, var(--led-red) 88%);
-  clip-path: inset(calc((1 - var(--level, 0)) * 100%) 0 0 0);
   -webkit-mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 4px);
           mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 4px);
 }
 .master .meter { width: 16px; }
 /* peak hold (1 s) as a bright line, and a clip LED on top that lights for 1 s at full scale */
-.meter::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; bottom: calc(var(--peak, 0) * 100% - 2px); background: rgba(255, 255, 255, .7); }
+/* drawMeters moves only these layers (transforms: no style cascade, no repaint of the masked scale): the cover hides
+   the unlit part, the peak line rides on top */
+.meter b, .gate-level b { position: absolute; inset: 0; background: var(--slot); will-change: transform; }
+.meter b { transform-origin: top; }
+.meter u { position: absolute; inset: 0; border-top: 2px solid rgba(255, 255, 255, .7); transform: translateY(100%); will-change: transform; }
 .meter::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 4px; z-index: 1; background: #4a1d1d; }
 .meter.clip::before { background: var(--led-red); box-shadow: 0 0 6px var(--led-red); }
 
@@ -519,9 +522,10 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .gate output { font-variant-numeric: tabular-nums; min-width: 48px; }
 /* the live level under the slider; the thumb is the threshold mark, the level turns green above it */
 .gate-level { position: relative; flex: 1; height: 18px; border-radius: 3px; background: var(--slot); overflow: hidden; }
-.gate-level i { position: absolute; inset: 0; background: var(--led-amber); opacity: .55; clip-path: inset(0 calc((1 - var(--level, 0)) * 100%) 0 0); }
+.gate-level i { position: absolute; inset: 0; background: var(--led-amber); opacity: .55; }
+.gate-level b { transform-origin: right; }
 .gate-level.open i { background: var(--led-green); opacity: .8; }
-.gate-level input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; appearance: none; }
+.gate-level input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; background: none; appearance: none; }
 .gate-level input::-webkit-slider-runnable-track { height: 100%; background: none; }
 .gate-level input::-webkit-slider-thumb { appearance: none; width: 4px; height: 18px; background: var(--text); border-radius: 1px; box-shadow: 0 0 0 1px #000; }
 .gate-level:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; } /* its own ring is clipped by the bar */
