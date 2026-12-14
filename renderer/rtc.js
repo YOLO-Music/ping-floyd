@@ -19,7 +19,7 @@ const SOFT_CLIP = Float32Array.from({ length: 4097 }, (_, k) => {
 const dbfs = (samples) => {
   let peak = 0, sum = 0;
   for (const v of samples) { peak = Math.max(peak, Math.abs(v)); sum += v * v; }
-  return { peak: Math.max(-100, 20 * Math.log10(peak)), rms: Math.max(-100, 10 * Math.log10(sum / samples.length)) };
+  return { peak: Math.max(-100, 20 * Math.log10(peak)) || -100, rms: Math.max(-100, 10 * Math.log10(sum / samples.length)) || -100 }; // a NaN sample would freeze the meter
 };
 
 const rtc = {
@@ -221,7 +221,7 @@ const rtc = {
       (soloing ? (input.solo ? part.pre : null) : (input.listen ? gain : null))?.connect(this.monitor);
     };
     return Object.assign(part, {
-      set: (patch) => { Object.assign(input, patch); if (part.native) native(); else web(patch); },
+      set: (patch) => { if (part.native) native(); else web(patch); },
       level: () => (part.native ? nativeState.levels?.[input.key] ?? { peak: -100, rms: -100 } // pf-host's: the PCM part carries every sent strip and the track
         : this.levelOf(part.meter ?? (tap ??= gain.connect(new AnalyserNode(this.actx, { fftSize: 512 }))))),
       close: () => {
