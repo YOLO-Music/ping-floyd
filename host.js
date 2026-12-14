@@ -194,9 +194,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         no(413, 'Bigger than announced.');
         req.destroy();
       });
-      stream.pipeline(req, fs.createWriteStream(file), (e) => {
+      const out = fs.createWriteStream(file);
+      stream.pipeline(req, out, (e) => {
         if (e || got !== up.size) {
-          fs.unlink(file, () => {});
+          const drop = () => fs.unlink(file, () => {});
+          if (out.closed) drop(); else out.once('close', drop); // a pipeline cut at once ends before the file is even open: its late open would outlive the unlink
           return no(...(e && req.complete ? [500, "Couldn't save the recording on the host."] : [400, 'The upload was cut short, or not the size announced.']));
         }
         // after the write: the songs (and riffs) as they are now

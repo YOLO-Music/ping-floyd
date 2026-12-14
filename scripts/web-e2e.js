@@ -481,7 +481,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       g.fillStyle = '#e33'; g.fillRect(0, 0, 300, 200); const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
       const dt = new DataTransfer(); dt.items.add(new File([blob], 'me.png', { type: 'image/png' }));
       $('pic-file').files = dt.files; $('pic-file').dispatchEvent(new Event('change'))`);
-    await sleep(700);
+    // decoded, cropped, encoded, written by the room and sent on: a fixed 700 ms wait failed once on a loaded machine
+    await waitFor(B, `return state.pics.has(state.members.find((m) => m.name === 'ann')?.id) && !!document.querySelector('#call-grid .ptile img')`);
     const pic = await B.run(`const ann = state.members.find((m) => m.name === 'ann');
       const img = [...document.querySelectorAll('#members li')].find((li) => li.textContent.startsWith('ann'))?.querySelector('img');
       const size = img && await new Promise((r) => { const i = new Image(); i.onload = () => r(i.width + 'x' + i.height); i.src = img.src; });
