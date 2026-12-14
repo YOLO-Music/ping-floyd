@@ -257,7 +257,8 @@ function freedOf(gone, songs) {
 const segmentsOf = (song) => clipsOf(song).reduce((n, c) => n + (c.comp?.length || 1), 0);
 // How far into its file a clip may play. The server never decodes the audio, so this is what it was told at upload:
 // the window and every pass (a pass is audio in the file), kept as `end` once the clip is trimmed or split, so a trim
-// can grow back. A file shorter than that was announced wrong by its uploader; players stop at the file's real end.
+// can grow back. A file shorter than that was announced wrong by its uploader; the player clamps or skips a clip past
+// the file's real end.
 const endOf = (c) => c.end ?? Math.max(c.in + c.length, ...(c.lanes ?? []).map((l) => l.in + l.length));
 // a comp cut to the window [from, from + length) of its clip (relative to the clip's start), rebased to that window
 function cutComp(comp, from, length) {
@@ -325,7 +326,8 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
   const withTrack = (t, extra) => changed(song.tracks.map((x) => (x === track ? t : x)), extra);
   const withClips = (clips, extra) => {
     const r = withTrack({ ...track, clips }, extra);
-    return segmentsOf(r.song) > JAM.SEGMENTS ? { error: `A song plays ${JAM.SEGMENTS} pieces at most: join or delete some first.` } : r;
+    // only edits that add pieces: two uploads racing past the cap must not lock every edit
+    return segmentsOf(r.song) > Math.max(JAM.SEGMENTS, segmentsOf(song)) ? { error: `A song plays ${JAM.SEGMENTS} pieces at most: join or delete some first.` } : r;
   };
   // a delete: what it frees, against the songs as they are after it
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone, r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });

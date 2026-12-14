@@ -948,6 +948,7 @@ test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, tr
   assert.match(jamChange(songs, { do: 'split', song: s.id, track: t.id, clip: id, at: 196000 }, bob).error, /inside/);
   apply(jamChange(songs, { do: 'split', song: s.id, track: t.id, clip: id, at: 145000 }, bob));
   let [a, b] = clips();
+  assert.match(jamChange(songs, { do: 'delclip', song: s.id, track: t.id, clip: b.id }, bob).error, /Only whoever/, "a split part is still its recorder's");
   assert.deepEqual([a.id, a.blob, a.start, a.in, a.length, a.fadeIn, a.fadeOut, a.gain, a.comp], [id, 'blob-1', 100000, 192128, 45000, 100, undefined, 2, comp.slice(0, 2)]);
   assert.deepEqual([b.blob, b.start, b.in, b.length, b.fadeIn, b.fadeOut, b.gain, b.lanes, b.by], ['blob-1', 145000, 237128, 51000, undefined, 200, 2, a.lanes, 'alice']);
   assert.deepEqual(b.comp, [{ lane: 1, from: 0 }, { lane: 2, from: 15000 }]);
@@ -1005,6 +1006,11 @@ test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, tr
   assert.ok(jamChange(songs, { do: 'split', song: s.id, track: t.id, clip: 100, at: 155000 }, bob).song, 'on a piece\'s edge: no new piece');
   songs[0].tracks[0].clips = [{ ...many[0], comp: full.slice(0, 31) }, ...many.slice(1), { ...b, id: 120 }]; // 512 again
   assert.match(jamChange(songs, { do: 'clip', song: s.id, track: t.id, clip: 100, comp: full }, bob).error, /512 pieces/);
+  // two uploads that raced past the cap (513): edits that add no piece still go; ones that add are refused
+  songs[0].tracks[0].clips = [...many, { ...b, id: 121 }];
+  assert.ok(jamChange(songs, { do: 'clip', song: s.id, track: t.id, clip: 121, gain: 0.5 }, bob).song, 'over the cap: a gain still changes');
+  assert.ok(jamChange(songs, { do: 'clip', song: s.id, track: t.id, clip: 100, comp: full.slice(0, 2) }, bob).song, 'and a comp that drops pieces');
+  assert.match(jamChange(songs, { do: 'split', song: s.id, track: t.id, clip: 100, at: 155500 }, bob).error, /512 pieces/);
   songs[0].tracks[0].clips = Array.from({ length: JAM.CLIPS }, (_, i) => ({ ...b, id: 100 + i }));
   assert.match(jamChange(songs, { do: 'split', song: s.id, track: t.id, clip: 100, at: 155000 }, bob).error, /128 takes/);
 
