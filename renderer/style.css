@@ -71,7 +71,7 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
-.connect { display: grid; place-items: center; height: 100vh; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static */
+.connect { display: grid; place-items: center; height: 100vh; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; scrolls: ten saved rooms outgrow a short window */
 .card { background: var(--bg); border: 0; border-radius: var(--r-4); padding: 32px; color: var(--text); box-shadow: var(--e-3); }
 /* dialogs: one title style, and a short rise as they open (translateY only: tests measure their width) */
 dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
@@ -79,18 +79,36 @@ dialog.card[open] { animation: pf-rise var(--t-3) var(--ease); }
 dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 #connect-form { width: 400px; display: grid; gap: 14px; }
 #connect-form h1 { margin: 0; text-align: center; }
-#connect-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--muted); }
+/* labels in sentence case, like the dialogs (--text-2 is 7:1 on the card) */
+#connect-form label { display: grid; gap: 6px; font-size: var(--fs-md); font-weight: 600; color: var(--text-2); }
 .tagline { margin: -8px 0 4px; text-align: center; color: var(--muted); font-style: italic; }
-.or { text-align: center; color: var(--muted); font-size: 13px; }
+/* your picture left of your name: the avatar lines up with the field, Remove picture under it */
+#connect-form .pic-row { display: grid; grid-template-columns: 44px 1fr; align-items: end; gap: 4px 12px; }
+#connect-form .pic-btn:hover { box-shadow: 0 0 0 2px var(--line-2); filter: none; }
+#pic-remove { grid-column: 2; justify-self: start; padding: 0; font-size: var(--fs-sm); }
+.join-btn { padding: 10px 12px; font-weight: 600; }
+/* hosting: a quiet text row under Join, not a second big button */
+.host-btn { justify-self: center; padding: 6px 10px; font-size: var(--fs-md); color: var(--text-2); }
 /* opening the last room by itself (launch, reconnect, switch): only the status and Cancel, not the form */
 .connect.joining form > :not(h1, .tagline, #connect-error, #connect-cancel, .update, .version), .connect:not(.joining) #connect-cancel { display: none; }
 .connect.joining #connect-error { color: var(--muted); text-align: center; }
+.card .update { margin: 0; text-align: center; }
+.card .update button { font-size: var(--fs-md); }
+/* Your rooms: one row per room, the rail's letter icon, the name, and x to forget it (like Discord's server list) */
 .recent { min-width: 0; } /* a long room name must not widen the card */
-.recent h2 { margin: 0 0 6px; }
-.recent ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
-.recent li { display: flex; gap: 6px; }
-.recent .secondary { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent .link { font-size: 18px; color: var(--muted); }
+.recent h2 { margin: 0 0 6px; font-size: var(--fs-md); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text-2); }
+.recent ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 0 -8px; }
+.recent li { display: flex; align-items: center; gap: 4px; padding-right: 4px; border-radius: var(--r-md); }
+.recent li:hover { background: var(--hover); } /* not on focus: the focus ring is 4.8:1 on the card, 3.8:1 on --hover */
+.recent-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 8px; background: none; color: var(--text); text-align: left; border-radius: var(--r-md); }
+.recent-go:hover { filter: none; }
+.recent-go .avatar { flex: none; width: 36px; font-size: var(--fs-sm); } /* the rail's 48 px icon scaled: "MN3" fits */
+.recent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent .btn-icon .icon { width: 16px; height: 16px; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .recent-go { min-height: 44px; } /* a finger's target */
+  .recent .btn-icon { width: 40px; height: 40px; }
+}
 
 /* app layout */
 .app { display: grid; grid-template-columns: 72px 260px 1fr 220px; height: 100vh; }

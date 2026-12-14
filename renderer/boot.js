@@ -1,5 +1,6 @@
 // Joins the last room at launch (or resumes a reconnect). Loaded last, so every script is in place before a welcome.
 // A classic script sharing app.js's globals.
+renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and people.js's colorOf: here every script is in)
 if (sessionStorage.removed) { showConnectError(sessionStorage.removed); delete sessionStorage.removed; sessionStorage.left = 1; }
 // Launch straight into the last room (saved, so its password worked) through the retry path: a server that's down is
 // retried, a rejection shows the join screen. Not after you left (Leave, Cancel, removed) until this app/tab closes.
