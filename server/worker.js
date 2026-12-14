@@ -121,7 +121,7 @@ export class Room extends DurableObject {
   }
   pushRoster(except) {
     const members = this.members(except);
-    const msg = { t: 'members', members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...(recOf(m) && { rec: recOf(m) }) })) };
+    const msg = { t: 'members', members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...(recOf(m) && { rec: recOf(m) }), ...(m.voice && m.clip && { clip: true }) })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -144,11 +144,16 @@ export class Room extends DurableObject {
       if (voice === undefined) return;
       // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere
       const click = voice && this.members(ws).find((m) => m.voice === voice && m.click)?.click;
-      const { click: _, ...rest } = me;
-      ws.serializeAttachment(click ? { ...rest, voice, click } : { ...rest, voice });
+      const { click: _, clip, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
+      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(voice && clip && { clip }) });
       this.send(ws, click ?? { t: 'click' });
       this.pushRoster();
       if (voice && me.room) await registry(this.env).note(me.room);
+    } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
+      if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
+      const { clip: _, ...rest } = me;
+      ws.serializeAttachment(msg.on ? { ...rest, clip: true } : rest);
+      this.pushRoster();
     } else if (msg.t === 'avatar') {
       const pic = avatarOf(msg.pic);
       const now = Date.now();

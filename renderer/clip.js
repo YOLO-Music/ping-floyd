@@ -1,0 +1,183 @@
+// Clip that (gap analysis #3; desktop): ✂ in the voice bar opens #clip-pop. With the clip buffer on (off by default,
+// each call: leaving voice turns it off), the app keeps the last 2–5 minutes of the call in memory: your own mix (what
+// friends hear: a clone of rtc.mic's track, silent while you're muted, as a riff) and each friend's received voice, a
+// clip-ring.js ring each (16-bit mono 48 kHz: 5.8 MB a minute a person; CLIP_STREAMS rings at most, so ≤ 5 min × 6 =
+// ~173 MB). Everyone in the channel sees "● clip buffer on" on your tile (the roster's clip: {t:'clip', on}), so nobody
+// is recorded without knowing. Clip that (or its global hotkey) takes the last 30 s / 1 min / 2 min / all of it at once,
+// every ring lined up on the context's clock (clipAlign); then Save as a jam song (a new song, a track per person named
+// after them, all starting at 0: WAV 16 through the jam upload path and its caps) or Make it a riff (everyone summed, the
+// last ≤ 60 s, into the riff bar: play, Send or Discard). Nothing leaves this computer until you save it.
+// A classic script sharing app.js's globals, loaded after the jam scripts and riff.js (upload, roomAsk, makeRiff).
+/* global $, state, rtc, send, notice, nameOf, clock, setPressed, setView, jamFile, upload, lockedOut, lockOf, riff, makeRiff, RIFF_SECONDS, clipAlign, wav16 */
+const CLIP_STREAMS = 6, CLIP_RATE = 48000, CLIP_MB = 5.76; // MB a minute a stream
+const clip = { on: false, rings: new Map(), grab: null, sink: null, timer: 0, made: null, busy: false, full: false };
+$('clip-minutes').value = String([2, 3, 4, 5].includes(+localStorage.clipMinutes) ? +localStorage.clipMinutes : 2);
+$('clip-len').value = ['30', '60', '120', '0'].includes(localStorage.clipLen) ? localStorage.clipLen : '60';
+$('clip-minutes').onchange = (e) => { localStorage.clipMinutes = e.target.value; paintClip(); };
+$('clip-len').onchange = (e) => { localStorage.clipLen = e.target.value; };
+$('clip-on').onclick = () => (clip.on ? clipOff() : clipOn().catch((e) => clipSay(`Couldn't start the clip buffer: ${e.message}`)));
+$('clip-btn').onclick = () => clipThat();
+$('clip-song').onclick = () => clipSong();
+$('clip-riff').onclick = () => clipRiff();
+$('clip-drop').onclick = () => { clip.grab = null; clipSay(''); paintClip(); };
+$('leave-btn').addEventListener('click', () => clipOff()); // after its own handler (the room ended ours with voice)
+const clipSay = (text) => { $('clip-status').textContent = text; };
+// the hotkey works with the popover shut (or the window hidden): say it in chat too
+const clipTell = (text) => { clipSay(text); if (!$('clip-pop').matches(':popover-open')) notice(text); };
+
+function paintClip() {
+  const mins = +$('clip-minutes').value, g = clip.grab;
+  setPressed($('clipbuf-btn'), clip.on);
+  setPressed($('clip-on'), clip.on);
+  $('clip-on').textContent = clip.on ? 'Turn the clip buffer off' : 'Turn the clip buffer on';
+  $('clip-minutes').disabled = clip.on;
+  $('clip-about').textContent = clip.on
+    ? `Keeping the last ${mins} min of the call: ${clip.rings.size} stream${clip.rings.size === 1 ? '' : 's'}, about ${Math.round(mins * CLIP_MB * clip.rings.size)} MB, in this app's memory only. Everyone in the call sees "● clip buffer on" on your tile.`
+    : `Off. On, this app keeps the last ${mins} min of the call (you and each friend, about ${Math.round(mins * CLIP_MB)} MB each) in memory until you save a clip. Everyone in the call sees that it's on.`;
+  $('clip-got').hidden = !g;
+  if (g) $('clip-what').textContent = `Your clip: ${clock(g.length / CLIP_RATE)} of ${g.parts.map((p) => p.name).join(', ')}.`;
+  $('clip-song').disabled = $('clip-riff').disabled = $('clip-drop').disabled = clip.busy;
+}
+paintClip();
+
+async function clipOn() {
+  if (!state.inVoice) return clipSay('Join voice first: the buffer keeps the call.');
+  const ctx = rtc.audio();
+  await ctx.resume();
+  await (clip.worklet ??= ctx.audioWorklet.addModule('clip-ring.js').catch((e) => { clip.worklet = null; throw e; }));
+  if (!state.inVoice || clip.on) return; // left (or a second click) while it loaded
+  if (!clip.sink) (clip.sink = new GainNode(ctx, { gain: 0 })).connect(ctx.destination); // pulls the rings, silent
+  clip.on = true;
+  clip.full = false;
+  clip.timer = setInterval(clipSync, 1000);
+  clipSync();
+  send({ t: 'clip', on: true });
+  clipSay('');
+  paintClip();
+}
+function clipOff() {
+  if (!clip.on) return;
+  clip.on = false;
+  clearInterval(clip.timer);
+  for (const r of clip.rings.values()) dropRing(r);
+  clip.rings.clear();
+  if (state.inVoice) send({ t: 'clip', on: false }); // out of voice the room has ended it already
+  paintClip();
+}
+function dropRing(r) {
+  r.src?.disconnect();
+  r.clone?.stop();
+  r.node.port.postMessage('stop');
+  r.node.disconnect();
+}
+// The rings follow the call (every second, and on Mute/Deafen from applyMicState): one for your mix and one per friend's
+// voice stream; a track that changed (your mix swapped direct <-> mixed, a friend's new stream) moves the ring's source,
+// the ring goes on. shortcut: a friend who leaves takes their ring (their part of the last minutes) with them; keep it
+// until it ages out if that's missed.
+function clipSync() {
+  if (!clip.on) return;
+  const want = new Map(), mine = rtc.mic?.getAudioTracks()[0], had = clip.rings.size;
+  if (mine) want.set(state.me, mine);
+  state.media.forEach((m) => { const t = !m.tile && !m.camera && m.stream?.getAudioTracks()[0]; if (t && !want.has(m.peerId)) want.set(m.peerId, t); });
+  for (const [id, r] of clip.rings) if (!want.has(id)) { dropRing(r); clip.rings.delete(id); }
+  for (const [id, track] of want) {
+    let r = clip.rings.get(id);
+    if (!r) {
+      if (clip.rings.size >= CLIP_STREAMS) {
+        if (!clip.full) clipTell(`The clip buffer keeps ${CLIP_STREAMS} people at most: ${nameOf(id)} isn't in it.`);
+        clip.full = true;
+        continue;
+      }
+      const frames = +$('clip-minutes').value * 60 * CLIP_RATE;
+      r = { node: new AudioWorkletNode(rtc.actx, 'clip-ring', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1], processorOptions: { frames } }) };
+      r.node.connect(clip.sink);
+      clip.rings.set(id, r);
+    }
+    if (r.of !== track) {
+      r.src?.disconnect();
+      r.clone?.stop();
+      r.of = track;
+      r.clone = track.clone(); // a second MediaStreamSource on a track starved both (see the mixer)
+      r.src = rtc.actx.createMediaStreamSource(new MediaStream([r.clone]));
+      r.src.connect(r.node);
+    }
+    r.clone.enabled = track.enabled; // muted (or a direct mic's Send off): friends hear silence, so does the clip
+  }
+  if (clip.rings.size !== had) paintClip();
+}
+
+// Clip that: the last N seconds of every ring, lined up, kept here until saved or discarded
+async function clipThat() {
+  if (!clip.on || !clip.rings.size) return clipTell('Turn the clip buffer on first (✂ in the voice bar).');
+  if (clip.grabbing) return; // a second press while the rings answer (each port has one answer handler)
+  clip.grabbing = true;
+  const secs = +$('clip-len').value || +$('clip-minutes').value * 60, frames = secs * CLIP_RATE;
+  const rings = [...clip.rings];
+  const answers = await Promise.all(rings.map(([, r]) => new Promise((res) => {
+    r.node.port.onmessage = ({ data }) => res(data);
+    r.node.port.postMessage(frames);
+    setTimeout(() => res(null), 2000); // a ring stopped meanwhile (that friend left) never answers
+  }))).finally(() => { clip.grabbing = false; });
+  const got = rings.map(([id], i) => ({ id, ...answers[i] })).filter((p) => p.pcm);
+  const { length, pcm } = got.length ? clipAlign(got, frames) : { length: 0, pcm: [] };
+  const parts = got.map((p, i) => ({ name: nameOf(p.id), pcm: pcm[i] })).filter((p) => p.pcm.some((v) => v)); // silent the whole time: nothing to keep
+  if (length < CLIP_RATE / 2 || !parts.length) return clipTell('Nothing to clip yet: the buffer holds under half a second, or only silence.');
+  clip.grab = { length, parts, at: new Date() };
+  clipTell(`Clipped ${clock(length / CLIP_RATE)}: save it as a jam song or a riff (✂ in the voice bar).`);
+  paintClip();
+}
+
+// A new song (its jamSong comes back through jam.js gotJamSong, which hands it here instead of opening it), then a
+// track per person, one upload at a time (the jam caps and the upload ration apply, as for an import)
+function clipMade(song) {
+  if (!clip.made) return false;
+  clip.made(song);
+  return true;
+}
+async function clipSong() {
+  const g = clip.grab;
+  if (!g || clip.busy) return;
+  if (lockedOut()) return clipSay(`${lockOf().name} is recording: wait for the take.`);
+  clip.busy = true;
+  paintClip();
+  try {
+    clipSay('Making the song…');
+    const name = `Clip ${g.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    const song = await new Promise((res, rej) => {
+      clip.made = res;
+      send({ t: 'jam', do: 'new', name });
+      setTimeout(() => rej(new Error("the room didn't make the song (a room holds 20).")), 15000);
+    }).finally(() => { clip.made = null; });
+    for (const [i, p] of g.parts.entries()) {
+      clipSay(`Uploading ${p.name}'s track (${i + 1} of ${g.parts.length})…`);
+      const bytes = wav16(p.pcm), tmp = `clip-${crypto.randomUUID()}`; // in the cache under a local name until the room names it
+      await jamFile('put', { blob: tmp, ext: 'wav', bytes });
+      const blob = await upload(song.id, { name: p.name, ext: 'wav', size: bytes.length, start: 0, in: 0, length: g.length }, { file: { blob: tmp, ext: 'wav' }, bytes })
+        .catch((e) => { jamFile('forget', { clips: [{ blob: tmp, ext: 'wav' }] }).catch(() => {}); throw e; });
+      await jamFile('move', { blob: tmp, ext: 'wav', to: blob });
+    }
+    clip.grab = null;
+    clipSay(`Saved as “${song.name}” in Jams.`);
+  } catch (e) {
+    clipSay(`Couldn't save the clip: ${e.message}`);
+  }
+  clip.busy = false;
+  paintClip();
+}
+
+// Everyone summed (as you heard them, at unity; the encoder clamps), the last ≤ 60 s, into the riff bar of this channel
+async function clipRiff() {
+  const g = clip.grab;
+  if (!g || clip.busy) return;
+  if (riff.rec || riff.take) return clipSay('Send or discard the riff in chat first.');
+  if (state.dm) return clipSay('Riffs go in a text channel: open one first.');
+  const n = Math.min(g.length, RIFF_SECONDS * CLIP_RATE), from = g.length - n, sum = new Float32Array(n);
+  for (const p of g.parts) for (let i = 0; i < n; i++) sum[i] += p.pcm[from + i] / 32768;
+  clip.busy = true;
+  paintClip();
+  clipSay(`The last ${clock(n / CLIP_RATE)} is in #${state.channel}'s riff bar: play it, then Send.`);
+  setView('chat'); // the riff bar is under the chat
+  await makeRiff([sum], state.channel);
+  clip.busy = false;
+  paintClip();
+}

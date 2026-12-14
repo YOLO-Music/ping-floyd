@@ -496,6 +496,21 @@ const shot = async (t, name) => {
       JSON.stringify({ a: ka?.heard.slice(0, 2), b: kb?.heard.slice(0, 2) }));
     await B.run("send({ t: 'click' })"); // anyone stops it
     check('click for everyone: anyone stops it for all', !!(await waitFor(A, 'return !together.click', 3000)));
+    // Clip that (clip.js: desktop only, but its buffer runs in a browser): bob turns it on, ann sees "● clip buffer on" on
+    // his tile; 2.5 s later Clip that holds his mix's ring and ann's received voice (the tone), lined up, the tone heard;
+    // off, the badge goes
+    const clipBadge = (on) => waitFor(A, `const t = [...document.querySelectorAll('#call-grid .ptile')].find((x) => /bob/.test(x.textContent));
+      const b = t?.querySelector('.clip-badge'); return !!b && b.hidden === ${!on} && (b.hidden || b.textContent)`, 5000);
+    await B.run("$('clip-pop').showPopover(); await clipOn(); return clip.on");
+    const clipOnBadge = await clipBadge(true);
+    await sleep(2500);
+    const grab = await B.run(`$('clip-len').value = '30'; await clipThat(); const g = clip.grab;
+      return g && { length: g.length, rings: clip.rings.size, parts: g.parts.map((p) => ({ name: p.name, n: p.pcm.length, peak: p.pcm.reduce((m, v) => Math.max(m, Math.abs(v)), 0) })) }`);
+    await B.run("clipOff(); clip.grab = null; $('clip-pop').hidePopover()");
+    const ann = grab?.parts.find((p) => p.name === 'ann');
+    check('clip buffer: ann sees "● clip buffer on" on bob\'s tile; Clip that holds bob\'s mix and ann\'s voice, ~2.5 s, lined up, ann\'s tone in it; off, the badge goes',
+      clipOnBadge === '● clip buffer on' && grab?.rings === 2 && grab.length > 2 * 48000 && grab.length < 4 * 48000 && grab.parts.every((p) => p.n === grab.length) && ann?.peak > 1000
+        && await clipBadge(false), JSON.stringify({ clipOnBadge, grab }));
     // A is the "iPhone" (user agent only: desktop Chrome can't play a WebRTC stream through Web Audio alone, so the
     // sound itself is checked on B's normal path and must be heard on a real iPhone)
     const ios = await A.run(`const remote = () => [...state.media.values()].find((x) => x.peerId !== state.me);

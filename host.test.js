@@ -1763,3 +1763,69 @@ test('playing together: time answered (rate limited), click and play relayed to 
   [a, b, c].forEach((x) => x.ws.close());
   await host.close();
 });
+
+test('clip ring (renderer/clip-ring.js): 16-bit mono, wraps, reads the last n in order; clips line up on the context clock; WAV 16', () => {
+  const { ringPut, ringLast, clipAlign, wav16 } = require('./renderer/clip-ring');
+  const ring = new Int16Array(5);
+  let w = ringPut(ring, 0, [Float32Array.of(0.5, 2, -2), Float32Array.of(-0.5, 2, -2)], 3); // (L + R) / 2, clamped
+  assert.deepEqual([...ring.subarray(0, 3)], [0, 32767, -32767]);
+  w = ringPut(ring, w, [Float32Array.of(0.25, 0.5, 1)], 3); // mono: L alone; wraps past the end
+  assert.equal(w, 1);
+  assert.deepEqual([...ring], [32767, 32767, -32767, 8192, 16384]);
+  assert.deepEqual([...ringLast(ring, w, 5, 4)], [-32767, 8192, 16384, 32767]); // oldest first, across the wrap
+  assert.deepEqual([...ringLast(ring, w, 5, 99)], [32767, -32767, 8192, 16384, 32767]); // never more than the ring
+  assert.deepEqual([...ringLast(ring, 3, 3, 5)], [32767, 32767, -32767]); // only what was written (3 of 5)
+  w = ringPut(ring, 0, undefined, 2); // nothing connected: silence keeps time
+  assert.deepEqual([...ring.subarray(0, 2)], [0, 0]);
+
+  // three rings asked a block apart: a ends at frame 1000 (10 samples), b one block later (1128: 128 more), c joined late
+  const a = { end: 1000, pcm: Int16Array.from({ length: 10 }, (_, i) => i + 1) };
+  const b = { end: 1128, pcm: Int16Array.from({ length: 138 }, (_, i) => 100 + i) };
+  const c = { end: 1000, pcm: Int16Array.of(7, 8) };
+  const { length, pcm } = clipAlign([a, b, c], 6);
+  assert.equal(length, 6);
+  assert.deepEqual([...pcm[0]], [5, 6, 7, 8, 9, 10]);
+  assert.deepEqual([...pcm[1]], [104, 105, 106, 107, 108, 109]); // b's last 128 are after the window: dropped, same instants as a
+  assert.deepEqual([...pcm[2]], [0, 0, 0, 0, 7, 8]); // a late joiner: silence first, so every track starts at 0
+  assert.equal(clipAlign([a, c], 60).length, 10); // no longer than the longest stream
+  assert.equal(clipAlign([{ end: 5, pcm: new Int16Array(0) }], 60).length, 0);
+
+  const wav = wav16(Int16Array.of(1, -2, 300));
+  const d = new DataView(wav.buffer);
+  assert.equal(Buffer.from(wav.subarray(0, 4)).toString(), 'RIFF');
+  assert.equal(d.getUint32(4, true), 36 + 6);
+  assert.equal(Buffer.from(wav.subarray(8, 16)).toString(), 'WAVEfmt ');
+  assert.deepEqual([d.getUint16(20, true), d.getUint16(22, true), d.getUint32(24, true), d.getUint32(28, true), d.getUint16(32, true), d.getUint16(34, true)], [1, 1, 48000, 96000, 2, 16]);
+  assert.equal(d.getUint32(40, true), 6);
+  assert.deepEqual([d.getInt16(44, true), d.getInt16(46, true), d.getInt16(48, true)], [1, -2, 300]);
+  assert.equal(wav.length, 50);
+});
+
+test('clip buffer: the roster shows clip only while in voice; leaving voice or the room ends it', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  for (const [x, n] of [[a, 'alice'], [b, 'bob']]) { await x.join(n, 'pw'); await x.next('welcome'); }
+  const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  a.send({ t: 'clip', on: true }); // not in voice: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined);
+  a.send({ t: 'clip', on: 'yes' }); // junk: ignored
+  a.send({ t: 'clip', on: true });
+  assert.equal((await alice((m) => m.clip)).voice, 'lounge');
+  a.send({ t: 'voice', joined: false });
+  assert.equal((await alice((m) => !m.voice)).clip, undefined); // leaving voice ends it
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined); // and it stays off on the way back
+  a.send({ t: 'clip', on: true });
+  await alice((m) => m.clip);
+  a.send({ t: 'clip', on: false });
+  await alice((m) => !m.clip);
+  a.send({ t: 'clip', on: true });
+  await alice((m) => m.clip);
+  a.ws.close();
+  let left;
+  do left = (await b.next('members')).members; while (left.some((m) => m.name === 'alice')); // the roster drops it with its member
+  b.ws.close();
+  await host.close();
+});

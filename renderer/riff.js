@@ -217,8 +217,12 @@ async function riffDone(rec) {
   const join = (parts) => { const out = new Float32Array(rec.frames); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
   const [l, r] = rec.parts.map(join);
   if (rec.frames < 48000 / 2) { paintRiff(); return notice('Too short: record at least half a second.'); }
-  const channels = l.every((v, i) => v === r[i]) ? [l] : [l, r]; // a mono source: a mono MP3
-  const take = riff.take = { id: crypto.randomUUID(), channel: rec.channel, length: rec.frames / 48000, peaks: riffPeaks(channels) };
+  await makeRiff(l.every((v, i) => v === r[i]) ? [l] : [l, r], rec.channel); // a mono source: a mono MP3
+}
+// A take for the riff bar from 1–2 channels (48 kHz, ≤ 60 s): encoded in main, then played, sent or discarded there.
+// Also Clip that's (clip.js).
+async function makeRiff(channels, channel) {
+  const take = riff.take = { id: crypto.randomUUID(), channel, length: channels[0].length / 48000, peaks: riffPeaks(channels) };
   paintRiff();
   try {
     take.bytes = await window.pingFloyd.jamFile('riff', { channels });

@@ -26,7 +26,7 @@ function keyRow(k, label, text, onSet, onClear) {
 }
 
 // global hotkeys: main keeps and registers them (userData), the page only shows and changes them
-const HOT = { mute: 'Mute', deafen: 'Deafen' };
+const HOT = { mute: 'Mute', deafen: 'Deafen', clip: 'Clip that' }; // a press clicks #<action>-btn (app.js onTray)
 let hot = { keys: {}, status: {} };
 async function setHot(keys) {
   try { hot = await window.pingFloyd.keys(keys); } catch (e) { keysStatus(e.message); }

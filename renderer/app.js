@@ -486,13 +486,14 @@ function applyMicState() {
   setPressed($('master-mute'), state.muted || state.deafened);
   state.media.forEach(applyVolume);
   window.paintLock?.(); // the jam room's "muted in voice while recording"
+  window.clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }
 // main's tray: Mute/Deafen labels, and whether X may restart into a ready update (not in voice)
 function trayState() {
   window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened, inVoice: state.inVoice });
 }
-window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute/Deafen: the buttons' own handlers
+window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute/Deafen (and the Clip that hotkey): the buttons' own handlers
 
 // Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
 

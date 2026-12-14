@@ -173,7 +173,7 @@ function gotJamSong({ song, from, created }) {
     jam.known.set(song.id, now);
   }
   if (from === state.me && !song.deleted) markSeen(song);
-  if (created && from === state.me) return openSong(song.id, song);
+  if (created && from === state.me) return window.clipMade?.(song) || openSong(song.id, song); // Clip that's song stays shut
   if (song.id !== jam.openId) return;
   if (song.deleted) return $('jam-dialog').close();
   const was = jam.song;
