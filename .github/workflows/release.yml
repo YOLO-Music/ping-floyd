@@ -40,7 +40,7 @@ jobs:
       release: ${{ steps.v.outputs.release }}
       sha: ${{ steps.v.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: v
         env:
           BUMP: ${{ inputs.bump }}
@@ -88,10 +88,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60 # a cold pf-host build (JUCE from scratch) included; time in the queue doesn't count
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.sha }} # the "Release x.y.z" commit when the button bumped the version
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -124,7 +124,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false # no certificate; the mac app is ad-hoc signed (build.mac.identity "-")
       - if: runner.os == 'macOS'
         run: for app in dist/mac*/*.app; do codesign --verify --deep --strict --verbose=2 "$app" && test -x "$app/Contents/Resources/pf-host" || exit 1; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-${{ matrix.os }}
           if-no-files-found: error
@@ -142,12 +142,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.sha }}
           sparse-checkout: CHANGELOG.md
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: installers
           merge-multiple: true
