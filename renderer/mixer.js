@@ -99,8 +99,9 @@ function choosePreset(mics, unusedMic) {
       set: (input) => Object.assign(input, { ns: 'standard', nsMusic: 'standard', gate: false }) },
     rtc.nativeOk && { key: 'instrument', title: 'Instrument / Low latency', about: 'Guitar, bass or keys on an audio interface: you hear yourself in a few ms, with plug-ins.', id: onInterface,
       set: (input) => (fits ? asGuitar(input) : Object.assign(input, off)) },
-    { key: 'vocal', title: 'Vocal', about: `A mic you sing into: no noise suppression or gate, so notes aren't cut.${rtc.nativeOk ? ' Low latency on an interface.' : ''}`, id: rtc.nativeOk ? onInterface : realMic,
-      set: (input) => (lowFirst(input.id) ? asGuitar(input) : Object.assign(input, off)) },
+    // vocal: Low latency with no amp, sent with your voice (not the guitar track: main.js), on the interface's next input
+    { key: 'vocal', title: 'Vocal', about: `A mic you sing into: no noise suppression or gate, so notes aren't cut.${rtc.nativeOk ? ' Low latency on an interface, sent with your voice.' : ''}`, id: rtc.nativeOk ? onInterface : realMic,
+      set: (input) => (Object.assign(input, { vocal: true }), lowFirst(input.id) ? asGuitar(input) : Object.assign(input, off)) },
     // a DAW's stereo out, no voice processing: music mode (input.music holds it on while the strip is there, rtc.getMic)
     (desktop || mics.some((d) => VIRTUAL.test(d.label))) && { key: 'daw', title: 'DAW / Music', about: `Your DAW or a music app through a virtual cable: stereo, no voice processing.${talkers && !rtc.stereo ? ' It turns on music mode, so your talking mic loses echo cancelling: wear headphones.' : ''}`, id: () => unusedMic((l) => VIRTUAL.test(l)),
       set: (input) => {

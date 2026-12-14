@@ -2,7 +2,8 @@
 # long with "The job was not acquired by Runner of type hosted even after multiple attempts" (macOS arm64 capacity;
 # timeout-minutes doesn't count queue time). Only that message counts, so runs you cancel and other failures are left
 # alone. At most twice (attempts 2 and 3). "Re-run failed jobs" also re-runs the jobs that were skipped after it
-# (release, deploy). Runs from the default branch's copy of this file.
+# (deploy, release), with the version job's outputs (the "Release x.y.z" commit) from the first attempt, so a button
+# release finishes unattended. Runs from the default branch's copy of this file.
 name: Re-run jobs that got no runner
 
 on:
