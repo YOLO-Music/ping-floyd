@@ -86,19 +86,32 @@ async function previewOf(file) {
   return {};
 }
 
-function fileButton(m, id) {
-  if (m.from === state.me) return el('span', { className: 'file-note', textContent: sharedFiles.has(id) ? 'Friends download it from you while you stay in the room.' : '' });
-  const b = el('button', { type: 'button', className: 'secondary file-get', textContent: 'Download' });
-  const name = m.text.match(/^📎 (.*) \([^)]*\)\n\[file:/)?.[1]; // the name the chat shows
-  b.onclick = () => downloadFile(m.from, id, b, name);
-  return b;
+// A file in chat as a card, like Discord's attachment: its icon, name and size, then Download (not on your own: friends
+// fetch it from you). Text only (names come from other people). null without the 📎 line: nothing to name the download
+// by, so no download either (downloadFile refuses it).
+const FILE_LINE = /^📎 (.*) \(([^)]*)\)\n\[file:/; // the name and size the chat shows
+function fileCard(m, id) {
+  const [, name, size] = m.text.match(FILE_LINE) ?? [];
+  if (!name) return null;
+  const mine = m.from === state.me;
+  const status = el('span', { className: 'file-status', textContent: mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
+  const card = el('div', { className: 'file-card', title: mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
+    iconOf(AUDIO_FILE.test(name) ? 'file-audio' : 'file'),
+    el('div', { className: 'file-meta' }, el('span', { className: 'file-name', title: name, textContent: name }), el('span', { className: 'file-size', textContent: size }), status));
+  if (!mine) {
+    const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-get' }), 'download', `Download ${name}`);
+    b.onclick = () => downloadFile(m.from, id, b, name, null, status);
+    card.append(b);
+  }
+  return card;
 }
 
-// done(blob, or null when it failed): the player's (riff.js) instead of saving it; b shows how it goes
-async function downloadFile(from, id, b, name, done) {
-  if (!state.members.some((x) => x.id === from)) { b.textContent = 'They left: ask them to send it again'; return done?.(null); }
+// done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes
+async function downloadFile(from, id, b, name, done, status = b) {
+  const say = (text) => { if (status.textContent !== text) status.textContent = text; };
+  if (!state.members.some((x) => x.id === from)) { say('They left: ask them to send it again'); return done?.(null); }
   b.disabled = true;
-  b.textContent = 'Connecting…';
+  say('Connecting…');
   const xfer = crypto.randomUUID();
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
   const dc = pc.createDataChannel('file');
@@ -109,18 +122,18 @@ async function downloadFile(from, id, b, name, done) {
     if (!downloads.delete(xfer)) return;
     pc.close();
     b.disabled = false;
-    b.textContent = `${why}. Try again`;
+    say(`${why}. Try again`);
     done?.(null);
   };
   const finish = () => {
     downloads.delete(xfer);
     pc.close();
     b.disabled = false;
-    if (done) { b.textContent = ''; return done(new Blob(parts, { type: meta.type })); }
+    if (done) { say(''); return done(new Blob(parts, { type: meta.type })); }
     const url = URL.createObjectURL(new Blob(parts, { type: meta.type }));
     el('a', { href: url, download: meta.name }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    b.textContent = 'Download again';
+    say('Downloaded');
   };
   downloads.set(xfer, { pc, fail });
   setTimeout(() => !meta && fail("Couldn't connect"), 20000); // the sender never answered (asleep, left, signal lost)
@@ -137,8 +150,7 @@ async function downloadFile(from, id, b, name, done) {
     parts.push(data);
     got += data.byteLength;
     if (got > meta.size) return fail('Download went wrong');
-    const pct = `Downloading ${Math.floor((got / meta.size) * 100)}%`;
-    if (b.textContent !== pct) b.textContent = pct;
+    say(`Downloading ${Math.floor((got / meta.size) * 100)}%`);
     if (got === meta.size) finish();
   };
   dc.onclose = () => fail('Connection lost');
