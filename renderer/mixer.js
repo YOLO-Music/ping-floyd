@@ -12,9 +12,7 @@ try {
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
-// the track bus's Send (rtc.trackSend): kept across launches and reconnects, so a private track never goes out after a blip
-const loadTrackSend = () => { rtc.trackSend = { true: true, false: false }[localStorage.trackSend]; };
-loadTrackSend();
+delete localStorage.trackSend; // the old track Send (2026-12): the Song's Plays for (rtc.playsFor) is never saved
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -167,7 +165,7 @@ function tap(stream) {
 }
 
 function lamp(kind, label, title, pressed, toggle, n) {
-  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind}` });
+  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind === 'listen' ? 'hear' : kind}` });
   b.setAttribute('aria-pressed', !!pressed);
   b.onclick = () => { toggle(); saveInputs(); renderMixer(); };
   return b;
@@ -231,8 +229,8 @@ function renderMixer() {
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (!mixing && set) { // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
-      const say = rtc.direct() ? 'Direct' : input.send === false ? 'Send off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
-        : input.send === false ? 'Send is off: only you hear it.' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).`;
+      const say = rtc.direct() ? 'Direct' : input.send === false ? 'To call off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
+        : input.send === false ? 'To call is off: only you hear it (Hear).' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).`;
       set.pop.append(el('p', { className: 'hint', textContent: why }));
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
@@ -261,7 +259,7 @@ function renderMixer() {
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', { type: 'button', className: 'lamp low', textContent: 'Low latency', ariaLabel: `Input ${n} low latency`, disabled: lowFull || taking,
-        title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear yourself in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
+        title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear this input in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
       ll.setAttribute('aria-pressed', low);
       ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input))) // it widens: keep it in view
         .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
@@ -271,23 +269,23 @@ function renderMixer() {
     } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
     // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip) takes
     // the height left, so the dB readout, fader and lamps line up across the console; then what needs doing, in red
-    const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs on the guitar strip: friends get it in sync with you
-      ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })] : []));
+    const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs in the Song strip: Into the call keeps it in sync for friends
+      ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.' })] : []));
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })); // a guitar's is set.alert
     strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
-    // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
-    // what you hear yourself; Mute changes what friends hear
-    const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
+    // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
+    // change only what you hear yourself; Mute changes what friends hear
+    const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false,
       () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer));
     send.replaceChildren(iconOf('send'));
-    send.setAttribute('aria-label', `Input ${n} send to voice`);
+    send.setAttribute('aria-label', `Input ${n} to call`);
     strip.append(el('div', { className: 'lamps' },
       send,
-      lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
+      lamp('listen', 'Hear', input.type ? 'Hear this input (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
         : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen), n),
       lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
       mixing
-        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
+        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Hear.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
         : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
     ), ...(set ? [set.pop] : []));
     return strip;
@@ -310,7 +308,7 @@ function renderMixer() {
     if (!unused) return (mixWin ?? window).alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
-  $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
+  $('strips').replaceChildren(...strips, ...(desktop ? [songStrip()] : []), add, ...(desktop ? [addApp] : []));
   fitFaders();
   // the settings that were open stay open (their controls were re-made): the focus below goes back into them
   const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.querySelector('.strip-pop');

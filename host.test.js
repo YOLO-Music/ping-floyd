@@ -571,6 +571,22 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
+test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
+  const timers = [];
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {
+    setTimeout: (f, ms) => timers.push({ f, ms }) - 1, clearTimeout: (id) => { if (timers[id]) timers[id].cleared = true; } });
+  let stops = 0;
+  rtc.stopMic = () => { stops++; };
+  rtc.mic = {}; rtc.mixParts = [{ native: {} }];
+  rtc.holds.add('jam'); rtc.release('jam');
+  assert.equal(stops, 0); assert.equal(timers[0].ms, 30000);
+  rtc.hold('mixer'); assert.ok(timers[0].cleared); // reopened in time: the same mix, the interface never closed
+  rtc.release('mixer'); timers[1].f(); assert.equal(stops, 1); // the grace ran out
+  rtc.mixParts = [{ native: {} }, { input: {} }]; rtc.holds.add('voice'); rtc.release('voice');
+  assert.equal(stops, 2); assert.equal(timers.length, 2); // a mic is open: no grace
+  rtc.mixParts = [{ native: {} }]; rtc.trackPlaying = true; rtc.holds.add('jam'); rtc.release('jam');
+  assert.equal(stops, 3); assert.equal(timers.length, 2); // a backing track playing: no grace (it would play on unseen, then stop mid-bar)
+});
 test('worklet modules carry the web deploy\'s build (?v=), none in dev or without the meta', () => {
   const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8');
   const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });
@@ -588,7 +604,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
   assert.ok(Math.abs((curve[2305] - curve[2304]) / (4 / 2048) - 1) < 0.01); // no kink at the knee (index 2304 is −6 dBFS)
 });
 
-test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the track\'s Send too', () => {
+test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the Song\'s Plays for sets the track\'s Send', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
   const { rtc, dbfs } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
@@ -616,14 +632,13 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   calls.length = 0; rtc.setGain(1, 1);
   assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
-  // the track bus's Send: follows the guitars' sends until set, then its own (rtc.trackSend)
+  // the track bus's Send: the Song's Plays for Into the call only (rtc.playsFor), never the guitars' sends
   calls.length = 0; rtc.setInputMuted(1, false);
-  assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }]);
-  rtc.setTrackSend(false); rtc.setInputMuted(1, true); rtc.setInputMuted(1, false);
-  assert.deepEqual([rtc.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], [false, [true, false, false, false]], 'off while the guitar sends');
-  rtc.inputs.unshift({ key: 'h', type: 'guitar', send: true }); assert.strictEqual(rtc.trackSends(), false, 'not tied to the first guitar'); rtc.inputs.shift();
-  rtc.setTrackSend(true); rtc.setInputMuted(1, true);
-  assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }], 'on while no guitar sends');
+  assert.ok(!calls.some(([, a]) => a.track), 'a guitar Send leaves the track alone');
+  rtc.setPlaysFor('call'); assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }]);
+  rtc.setPlaysFor('all'); assert.deepEqual(calls.at(-1), ['mix', { track: true, send: false }], 'Everyone: never through the call too');
+  rtc.setPlaysFor('me'); rtc.setInputMuted(1, true);
+  assert.deepEqual([rtc.playsFor, rtc.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], ['me', false, [true, false, false]]);
   assert.strictEqual(nat.send.gain.value, 1);
   assert.deepEqual(nat.level(), { peak: -3, rms: -9 });
   delete levels.g;

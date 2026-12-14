@@ -152,7 +152,7 @@
             <button id="sound-btn" class="call-btn" title="Soundboard" aria-label="Soundboard"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
             <button id="together-btn" class="call-btn desktop-only" popovertarget="together-pop" aria-pressed="false" title="Click for everyone: one metronome, in time for all of you" aria-label="Click for everyone"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></button>
             <button id="clipbuf-btn" class="call-btn desktop-only" popovertarget="clip-pop" aria-pressed="false" title="Clip that: keep the last minutes of the call, save a moment" aria-label="Clip that"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></button>
-            <button id="mixer-btn" class="call-btn" title="Mixer: inputs, guitar, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+            <button id="mixer-btn" class="call-btn" title="Mixer: inputs, instruments, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
             <button id="leave-btn" class="call-btn" title="Leave" aria-label="Leave"><svg class="icon" aria-hidden="true"><use href="#i-phone-off"/></svg></button>
           </div>
         </div>
@@ -186,7 +186,7 @@
             <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
             <span id="me-status" class="me-status"></span>
           </div>
-          <button id="mixer-open" type="button" class="btn-ghost btn-icon desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+          <button id="mixer-open" type="button" class="btn-ghost btn-icon desktop-only" title="Mixer: your inputs, instruments and what goes to the call" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
           <button id="me-settings" type="button" class="btn-ghost btn-icon" title="User settings" aria-label="User settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         </div>
         <!-- your own settings in one place (people.js, user settings): the profile and keyboard dialogs are a click away -->
@@ -216,7 +216,7 @@
           </section>
           <section class="set-section desktop-only" aria-labelledby="us-audio-title">
             <h3 id="us-audio-title">Voice and audio</h3>
-            <div class="us-row"><span>Mixer<small>Your inputs and guitar, what goes to voice, Play friends through, Mute friends' guitars</small></span>
+            <div class="us-row"><span>Mixer<small>Your inputs, what friends hear from you (To call), where you hear them (Output), and friends' instruments</small></span>
               <button id="us-mixer" type="button" class="btn-secondary" aria-label="Open the mixer">Open</button></div>
           </section>
           <section class="set-section desktop-only" aria-labelledby="us-look-title">
@@ -310,14 +310,14 @@
     <div class="console">
       <div id="strips" class="strips"></div>
       <!-- the master, laid out like a strip: title, its output (where you hear friends), its well (Stereo, notes), meter, lamps -->
-      <section class="strip master" aria-label="Mix sent to friends">
-        <div class="tape fixed">Friends hear</div>
-        <select id="output-device" class="tape" aria-label="Play friends through" title="Play friends through: where you hear friends, and Listen and Solo"></select>
+      <section class="strip master" aria-label="To call: what friends get from you">
+        <div class="tape fixed" title="What friends get from you">To call</div>
+        <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
         <div class="master-notes"> <!-- the mix's well: its mode, and what's no one input's (mixer.js renderMixer) -->
           <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
             <input id="stereo" type="checkbox"><span>Stereo</span>
           </label>
-          <p class="hint">Inputs with Send on go to friends. Turn Send off to practise privately.</p>
+          <p class="hint">Inputs with To call on go to friends. Turn it off to practise privately: Hear still plays it for you.</p>
           <p id="mixer-hint" class="mixer-hint" hidden></p>
         </div>
         <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
@@ -326,7 +326,7 @@
         </div>
         <div class="lamps">
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
-          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' guitars: their guitars, backing tracks and songs off for you; their voices stay">Guitars off</button>
+          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
         </div>
       </section>
     </div>
@@ -365,7 +365,7 @@
         <p>A virtual cable carries sound from one app to another. Your DAW plays into one end; Ping Floyd takes the other end as an input.</p>
         <p><b>Windows:</b> set your DAW's output to "CABLE Input" (VB-CABLE) or a Voicemeeter input. Here, pick "CABLE Output" (or "Voicemeeter Out B1").</p>
         <p><b>Mac:</b> set your DAW's output to BlackHole (or a Loopback device). Here, pick the same BlackHole or Loopback device.</p>
-        <p>To hear your DAW, turn Listen on for that input, unless you already hear it another way (Voicemeeter's A1, a Mac Multi-Output Device). Then keep Listen off, or you hear it twice.</p>
+        <p>To hear your DAW, turn Hear on for that input, unless you already hear it another way (Voicemeeter's A1, a Mac Multi-Output Device). Then keep Hear off, or you hear it twice.</p>
         <p id="daw-get">No virtual cable found on this computer. Free ones: <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">VB-CABLE</a> (Windows) or <a href="https://github.com/ExistentialAudio/BlackHole" target="_blank" rel="noopener noreferrer">BlackHole</a> (Mac). Install one, then Add input again.</p>
         <div class="dialog-buttons"><button value="close">Got it</button></div>
       </form>
@@ -468,8 +468,8 @@
           <figcaption id="person-graph-text" class="hint"></figcaption>
         </figure>
         <div id="person-guitar" class="person-guitar" hidden>
-          <label class="person-volume">Guitar <output id="person-guitar-out"></output>
-            <input id="person-guitar-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Guitar volume">
+          <label class="person-volume">Instrument <output id="person-guitar-out"></output>
+            <input id="person-guitar-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Instrument volume">
           </label>
           <button id="person-guitar-mute" type="button" class="secondary" aria-pressed="false"></button>
         </div>
@@ -714,7 +714,7 @@
       <div class="jam-tp jam-tp-left">
         <button id="jam-start" type="button" class="jam-key" title="Back to the start" aria-label="Back to the start"><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
         <button id="jam-play" type="button" class="jam-key jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
-        <button id="jam-together" type="button" class="jam-key jam-together desktop-only" aria-pressed="false" aria-label="Play for everyone" title="Play for everyone: the song for everyone in your voice channel, in time (each app plays its own copy; your track Send is off meanwhile, so nobody hears it twice)"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></button>
+        <select id="jam-plays-for" class="jam-plays-for desktop-only" aria-label="Song plays for"></select>
         <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-arms" class="jam-arms" role="group" aria-label="Inputs to record"></span><span id="jam-rec-why" class="jam-rec-why"></span></span>
       </div>
       <div class="jam-lcd" aria-live="off">
@@ -737,7 +737,6 @@
           <label class="jam-pop-row desktop-only" title="Bars of clicks before a take"><span>Count-in</span><select id="jam-countin" aria-label="Count-in"><option value="0">Off</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
           <label class="jam-pop-row desktop-only" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface (or, without Low latency, the browser) doesn't report. Saved for the first armed input's device."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
           <p class="hint desktop-only">+ moves your takes earlier. Saved for this interface.</p>
-          <div class="jam-pop-row"><span>Listening</span><button id="jam-guitars-off" type="button" class="jam-pill" aria-pressed="false" title="Friends' guitars, backing tracks and songs off for you; their voices stay">Mute friends' guitars</button></div>
           <p id="jam-how" class="jam-how desktop-only"></p>
         </div>
       </div>

@@ -21,6 +21,7 @@ function togglePlay() {
   if (jam.rec) return stopRecording();
   if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
+  if (rtc.playsFor === 'all') return playForEveryone();
   play();
 }
 // at: a room time (playing for everyone, together.js): every app starts there; one that starts late begins further in
@@ -221,8 +222,8 @@ function paintHow() {
   if (jview().document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // the first armed strip's
   const what = n > 1 ? `your ${n} armed inputs: ${armed.map((i) => `${stripName(i)} onto ${onto(i)}`).join(', ')}` : `your ${web.length ? 'input' : 'Low latency input (after its plug-ins)'} onto ${onto(armed[0])}`;
   $('jam-how').textContent = !recStrips().length ? 'To record: add an input in the Mixer.'
-    : `Record takes ${what}; in voice the room hears ${engineOn() ? 'the song and you' : 'you (the song plays only here: with a Low latency input it plays for them too)'} (unless the strip's Send is off).${web.length
-      ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Listen hears ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
+    : `Record takes ${what}. A take mutes you in voice, so friends don't hear it; otherwise they hear ${engineOn() ? 'you and the song (unless the track or a strip isn\'t sent to the call)' : 'you (the song plays only here: with a Low latency input it can go to the call too)'}.${web.length
+      ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Hear plays ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
       : rtc.inputs.find((i) => i.type === 'guitar')?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${state.drive?.linked ? '' : ` A take can be up to about ${web.length ? 3 : 4} minutes (the room's storage: 50 MB a file; a linked Google Drive allows far more).`}`;
 }
 

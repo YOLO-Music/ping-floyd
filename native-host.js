@@ -40,7 +40,7 @@ const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, restored, applied, missing, error, mix }]
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
-// rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
+// rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
 // aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
 // (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo }.
 // plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
@@ -110,11 +110,10 @@ async function scanPlugins() {
   throw new Error('The plug-in scan failed.');
 }
 
-// Monitoring (Hear yourself, per strip: the page's Listen): the strip, or nothing of it with Hear "track only" (default
-// with a hardware amp, which monitors the guitar itself). `monitor {on}` is the master switch for the strips, the track
-// and the click: the page turns it off when no strip is heard, and on Deafen.
-const hearOf = (r) => r.hear ?? (r.ampOn === false ? 'track' : 'both');
-const mixCmd = (st) => st.mix && nativeCmd('mix', { strip: st.id, ...st.mix, monitor: !!st.mix.monitor && hearOf(st.rack) === 'both' });
+// Monitoring: a strip's monitor is the page's Hear (off with a hardware amp, which monitors the guitar itself).
+// `monitor {on}` is the master switch for the strips, the track, the song and the click: the page keeps it on, so the
+// song plays with every Hear off; off on Deafen (and while only a browser strip is soloed).
+const mixCmd = (st) => st.mix && nativeCmd('mix', { strip: st.id, ...st.mix, monitor: !!st.mix.monitor });
 const TRACK_DIALOG = { title: 'Backing track', properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['wav', 'aiff', 'aif', 'flac', 'ogg', 'mp3'] }] };
 
 // The saved channels if the strip's device has them, else its first input and outputs 1 + 2. pf-host numbers the aux
@@ -135,7 +134,7 @@ async function rackView(st) {
   for (const s of SIDES) st.rack[s] = r[s].map((x) => all.find((e) => e.slot === x.slot)).filter(Boolean);
   rackSave(st);
   const { outputNames = [] } = native.opened?.reply ?? {};
-  return { pre: r.pre, post: r.post, amp: r.amp, ampOn: r.ampOn, hear: hearOf(st.rack), latencySamples: r.latencySamples, ...routeOf(st), inputNames: namesOf(st), outputNames, aux: st.aux ? native.aux?.device : undefined, voice: busOf(st) === 1 };
+  return { pre: r.pre, post: r.post, amp: r.amp, ampOn: r.ampOn, latencySamples: r.latencySamples, ...routeOf(st), inputNames: namesOf(st), outputNames, aux: st.aux ? native.aux?.device : undefined, voice: busOf(st) === 1 };
 }
 // An effect into pf-host, with its saved state and bypass (a restore)
 async function rackAdd(st, side, index, e) {
@@ -205,7 +204,7 @@ async function stripsSet(list) {
     st.id = native.ids++ ? `s${native.ids}` : 'main'; // main, then s2, s3…, never reused: a removed strip's rack may still be in pf-host
     let rack = null;
     try { rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8')); } catch {} // none yet
-    const r = rack && typeof rack === 'object' ? rack : { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false, hear: 'both' }) }; // a vocal: no amp, heard
+    const r = rack && typeof rack === 'object' ? rack : { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false }) }; // a vocal: no amp, heard
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
     Object.assign(st, { rack: r, restored: !!rack, applied: false });
   }
@@ -419,7 +418,7 @@ async function nativeRun(cmd, args = {}) {
     st.mix = { ...st.mix, ...m };
     return st.applied ? mixCmd(st) : {}; // not yet: rackApply sends it (a restart under way)
   }
-  const RACK_CMDS = ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'hear', 'route'];
+  const RACK_CMDS = ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'route'];
   const st = RACK_CMDS.includes(cmd) || (cmd === 'editor' && args.key !== undefined) ? stripFor(args.key) : null, strip = st?.id;
   if (cmd === 'rack') return rackView(st);
   if (cmd === 'add') {
@@ -441,13 +440,6 @@ async function nativeRun(cmd, args = {}) {
     st.rack.ampOn = !!args.on;
     await nativeCmd('amp', { strip, on: st.rack.ampOn });
     if (busOf(st) !== bus) await stripsQueued(native.strips); // a vocal with an amp goes on the guitar track, and back
-    await mixCmd(st); // the default monitor mode follows the amp
-    return rackView(st);
-  }
-  if (cmd === 'hear') {
-    if (!['both', 'track'].includes(args.mode)) throw new Error('Hear the guitar and track, or the track only.');
-    st.rack.hear = args.mode;
-    await mixCmd(st);
     return rackView(st);
   }
   if (cmd === 'route') { // the strip's input (one, or a stereo pair, of its device), and the monitor's output pair (the interface's: every strip's), on the open device

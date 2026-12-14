@@ -258,19 +258,19 @@ async function nativeChecks(X, Y, xPid, dir) {
   check('guitar track: Y gets one guitar stream from X (labelled guitar, an <audio>, never a tile), X\'s voice a separate stream',
     h1.guitars === 1 && h1.kind === 'guitar' && h1.el === 'AUDIO' && !h1.tile && h1.voices === 1, JSON.stringify(h1));
   check('guitar track: the guitar arrives on it, none in the voice stream', gotG > 0.005 && gotV < 0.005, `guitar +${gotG.toFixed(4)}, voice +${gotV.toFixed(4)}`);
-  const mute = await Y(`${STREAMS} const el = g[0], vel = v[0], vol = vel.el.volume, b = $('jam-guitars-off'), same = () => !vel.el.muted && vel.el.volume === vol, r = {};
+  const mute = await Y(`${STREAMS} const el = g[0], vel = v[0], vol = vel.el.volume, b = $('mixer-guitars-off'), same = () => !vel.el.muted && vel.el.volume === vol, r = {};
     b.click(); r.off = [state.guitarsOff, b.getAttribute('aria-pressed'), silent(el), same(), localStorage.guitarsOff].join();
-    $('mixer-guitars-off').click(); r.on = [state.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), !silent(el), same()].join();
+    b.click(); r.on = [state.guitarsOff, b.getAttribute('aria-pressed'), !silent(el), same()].join();
     openPerson(x); const t = $('person-guitar-mute'), s = $('person-guitar-volume'); r.row = !$('person-guitar').hidden;
     t.click(); r.pm = [person(nameOf(x)).guitarMuted, t.getAttribute('aria-label'), silent(el), same()].join();
     t.click(); s.value = 40; s.dispatchEvent(new Event('input')); r.pv = [el.el.volume, same()].join();
     s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(nameOf(x)).guitarMuted, !silent(el), el.el.volume].join(); $('person-dialog').close(); return r`);
-  check('guitar track: Y\'s Mute friends\' guitars (jam room or mixer) silences X\'s guitar at its output and leaves the voice; off again restores it',
+  check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Instr. off) silences X\'s guitar at its output and leaves the voice; off again restores it',
     mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
-  check('guitar track: the person dialog\'s Guitar volume and Mute guitar change only their guitar', mute.row && mute.pm === 'true,Unmute guitar,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
-  const gOff = await X(`${WAIT} const b = $('strips').querySelector('[aria-label="Input 1 send to voice"]'); b.click(); await rtc.rebuilding; await wait(500); return { send: rtc.inputs[0].send }`);
+  check('guitar track: the person dialog\'s Instrument volume and Mute instrument change only their guitar', mute.row && mute.pm === 'true,Unmute instrument,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
+  const gOff = await X(`${WAIT} const b = $('strips').querySelector('[aria-label="Input 1 to call"]'); b.click(); await rtc.rebuilding; await wait(500); return { send: rtc.inputs[0].send }`);
   const q0 = await heard(); await sleep(1500); const q1 = await heard();
-  await X(`${WAIT} $('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); await rtc.rebuilding; await wait(500);`);
+  await X(`${WAIT} $('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`);
   check('guitar track: the guitar strip\'s Send off puts nothing on it (pf-host sends nothing)', gOff.send === false && q1.guitar - q0.guitar < 0.0005, `guitar +${(q1.guitar - q0.guitar).toFixed(4)}`);
   await vocalChecks(X, heard);
   // pf-host's PCM goes main → MessagePort → worklet, not through the page's main thread: X's UI stalls leave no gap at Y
@@ -334,35 +334,34 @@ async function nativeChecks(X, Y, xPid, dir) {
   } else console.log('SKIP  native rack effects (no VST3 effect installed)');
   const track = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done); };
-    const r = { hear: q('Input 1 hear').value };
-    await set('Input 1 amp', 'off', () => part.native.rack.hear === 'track'); r.hearNone = q('Input 1 hear').value;
-    await set('Input 1 amp', 'on', () => part.native.rack.hear === 'both');
-    r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptySend = q('Track send to voice')?.getAttribute('aria-pressed');
+    const r = { hearSelect: !!q('Input 1 hear mix') }; // the HEAR select is gone: Hear off is the old "track only"
+    await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
+    await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
+    r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptyFor = q('Song plays for')?.value;
     q('Load a backing track').click(); await until(() => nativeState.track?.loaded && q('Backing track play'));
     r.row = ['Backing track play', 'Backing track position', 'Backing track loop', 'Backing track volume', 'Remove the backing track', 'Change the backing track'].filter((l) => q(l)).length;
-    r.name = $('strips').querySelector('.track-name')?.textContent; r.listenHint = /Turn on Listen to hear yourself and the track/.test($('strips').textContent);
+    r.name = $('strips').querySelector('.track-name')?.textContent; r.listenHint = /Turn on Hear to hear yourself too \(the track plays either way\)/.test($('strips').textContent);
     q('Backing track play').focus(); q('Backing track play').click(); await until(() => nativeState.track.playing && nativeState.track.pos > 0.5);
+    await until(() => nativeState.bus?.monitor.peak > -60); r.monitorHearOff = [!!rtc.inputs[0].listen, nativeState.bus?.monitor.peak > -60].join(); // pf-host's monitor plays the track with Hear off
     r.playing = [q('Backing track play').getAttribute('aria-pressed'), document.activeElement?.getAttribute('aria-label')].join();
-    r.sync = $('strips').querySelector('.track-sync')?.textContent; r.time = $('strips').querySelector('.track-time')?.textContent;
+    r.time = $('strips').querySelector('.track-time')?.textContent;
     q('Backing track loop').click(); await until(() => nativeState.track.loop); r.loop = q('Backing track loop').getAttribute('aria-pressed');
     const seek = q('Backing track position'); seek.value = 3; seek.dispatchEvent(new Event('change')); await until(() => nativeState.track.pos >= 3 || nativeState.track.pos < 1); r.seeked = nativeState.track.pos >= 3 || nativeState.track.pos < 1;
     const vol = q('Backing track volume'); vol.value = 0.5; vol.dispatchEvent(new Event('input')); await until(() => nativeState.track.volume === 0.5); r.volume = nativeState.track.volume;
     q('Backing track play').click(); await until(() => !nativeState.track.playing);
-    // the track's own Send: on while the guitar sends until pressed, then rtc.trackSend, saved (a reload or reconnect keeps
-    // it) and not tied to which strip is the first guitar
-    const ts = () => q('Track send to voice')?.getAttribute('aria-pressed');
-    r.tsend = [ts()]; q('Track send to voice').click(); await until(() => ts() === 'false');
-    rtc.trackSend = undefined; loadTrackSend(); // the launch's load path
-    r.tsend.push(localStorage.trackSend, rtc.trackSends());
-    rtc.inputs.unshift({ type: 'guitar', key: 'earlier', send: true, gain: 1 }); r.tsend.push(rtc.trackSends()); rtc.inputs.shift(); // an earlier input made Low latency
-    q('Track send to voice').click(); await until(() => ts() === 'true');
-    delete localStorage.trackSend; loadTrackSend(); rtc.sendTrack(); renderMixer(); r.tsend = r.tsend.join();
-    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.'); rtc.inputs.pop(); renderMixer();
+    // the Song's Plays for: Into the call turns pf-host's track Send on (the "In sync" readout shows), Just me off; never saved
+    const pick = q('Song plays for');
+    r.options = [...pick.options].map((o) => o.value + (o.disabled ? '-' : '')).join();
+    await set('Song plays for', 'call', () => rtc.trackSend === true && $('strips').querySelector('.track-sync')?.textContent);
+    r.sync = $('strips').querySelector('.track-sync').textContent;
+    await set('Song plays for', 'me', () => rtc.trackSend === false && !$('strips').querySelector('.track-sync'));
+    r.saved = 'trackSend' in localStorage || Object.keys(localStorage).some((k) => /plays/i.test(k));
+    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.'); rtc.inputs.pop(); renderMixer();
     return r`);
-  check('backing track: monitor mode Guitar + track, Track only by default with a hardware amp; the empty row', track.hear === 'both' && track.hearNone === 'track' && track.empty === '+ Backing track' && track.emptySend === 'true', JSON.stringify(track));
-  check('backing track: its own Send lamp (on while the guitar sends; pressed off it stays off after the load path and with an earlier Low latency input; on again)', track.tsend === 'true,false,false,false', JSON.stringify(track));
-  check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; "Track synced (+N ms)"; the Hear yourself hint; the App strip hint',
-    track.row === 6 && track.name === path.basename(process.env.PF_TEST_TRACK) && track.listenHint && track.playing === 'true,Backing track play' && /^Track synced \(\+2\.7 ms\)$/.test(track.sync)
+  check('backing track: no HEAR select; the track plays on your monitor with Hear off; the empty row', !track.hearSelect && track.monitorHearOff === 'false,true' && track.empty === '+ Backing track' && track.emptyFor === 'me', JSON.stringify(track));
+  check('Song strip: Plays for Just me by default; Into the call (a Low latency input is on) sends the track, Just me stops it; nothing saved', track.options === 'me,call,all' && !track.saved, JSON.stringify(track));
+  check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; Into the call shows "In sync (+N ms)"; the Hear yourself hint; the App strip hint',
+    track.row === 6 && track.name === path.basename(process.env.PF_TEST_TRACK) && track.listenHint && track.playing === 'true,Backing track play' && /^In sync \(\+2\.7 ms\)$/.test(track.sync)
       && /^0:0\d \/ 0:06$/.test(track.time) && track.loop === 'true' && track.seeked && track.volume === 0.5 && track.appHint, JSON.stringify(track));
   const key = await X('return rtc.inputs[0].key');
   if (on.open) {
@@ -410,19 +409,19 @@ async function vocalChecks(X, heard) {
   const h0 = await heard();
   const v = await X(`${PRE} q('Add input to the mix').click(); $('add-dialog').querySelector('[data-preset="vocal"]').click(); await rtc.rebuilding;
     const input = rtc.inputs[1], rack = () => rtc.part(input)?.native?.rack;
-    await until(() => rack()); const r = { type: input.type, vocal: input.vocal, amp: rack()?.ampOn, voice: rack()?.voice, hear: rack()?.hear, saved: JSON.parse(localStorage.inputs)[1]?.vocal };
+    await until(() => rack()); const r = { type: input.type, vocal: input.vocal, amp: rack()?.ampOn, voice: rack()?.voice, saved: JSON.parse(localStorage.inputs)[1]?.vocal };
     r.options = [...q('Input 2 device').options].map((o) => o.text).join('|');
     await set('Input 2 device', 'Null aux (test tones)', () => rack()?.aux === 'Null aux (test tones)'); await rtc.rebuilding;
     Object.assign(r, { aux: rack()?.aux, names: rack()?.inputNames.join('|'), ins: rack()?.inputs.join(), error: rtc.part(input)?.error ?? '' });
     rtc.setGain(1, fromDb(18)); renderMixer(); await wait(1500); // the null aux's tones are quiet (−26 dBFS)
     for (let k = 0; k < 30; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.ratio - 1.0005) < 3e-4) break; } // the steer settling
     return r`);
-  check('vocal strip: Add input\'s Vocal is Low latency with amp None (heard), saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface',
-    v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.hear === 'both' && v.options.includes('Other input: Null aux (test tones)'), JSON.stringify(v));
+  check('vocal strip: Add input\'s Vocal is Low latency with amp None, saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface',
+    v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.options.includes('Other input: Null aux (test tones)'), JSON.stringify(v));
   check('vocal strip: an Other input opens pf-host\'s aux device beside the interface (its own channels from 0), drift-corrected with (almost) no underruns',
     v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.ratio - 1.0005) < 3e-4, JSON.stringify(v));
   const h1 = await heard();
-  const SEND1 = `${WAIT} $('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); await rtc.rebuilding; await wait(500);`;
+  const SEND1 = `${WAIT} $('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`;
   await X(SEND1); const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);
   const got = { voice: h1.voice - h0.voice, offGuitar: h3.guitar - h2.guitar, offVoice: h3.voice - h2.voice, voices: h3.voices, guitars: h3.guitars };
   check('vocal strip: Y hears it on X\'s voice stream; with the guitar\'s Send off the guitar track is quiet and the voice still carries the vocal',
@@ -455,7 +454,7 @@ async function multiChecks(X, Y, xPid) {
     const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done); };`;
   // Send per strip, as the lamps set it: [strip 1, strip 2, ...]
-  const sends = (on) => X(`${PRE} for (const [k, v] of ${JSON.stringify(on)}.entries()) { const b = q(\`Input \${k + 1} send to voice\`);
+  const sends = (on) => X(`${PRE} for (const [k, v] of ${JSON.stringify(on)}.entries()) { const b = q(\`Input \${k + 1} to call\`);
     if ((b.getAttribute('aria-pressed') === 'true') !== v) { b.click(); await rtc.rebuilding; } } await wait(400);`);
   // no unused mic left but the interface: Add input is another Low latency input of it, on the next free input (In 2)
   const two = await X(`${PRE} const devices = state.devices; state.devices = devices.filter((d) => d.kind !== 'audioinput' || d.deviceId === 'default'); renderMixer();
@@ -493,7 +492,7 @@ async function multiChecks(X, Y, xPid) {
   // the loopback strip: what the monitor outputs play, sent to Y
   const loop = await X(`${PRE} q('Add input to the mix').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack); await rtc.rebuilding;
     const c = rtc.inputs[2]; await set('Input 3 input channels', '2', () => rtc.part(c).native.rack.inputs.join() === '2'); rtc.setGain(2, fromDb(18));
-    const b = q('Input 3 send to voice'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(400);
+    const b = q('Input 3 to call'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(400);
     return { sends: rtc.inputs.map((x) => x.send !== false).join() }`);
   const quiet = await gained();
   const listen = await X(`${PRE} $('strips').querySelector('section[aria-label="Input 2"] .lamp.listen').click(); await wait(500);
@@ -506,7 +505,7 @@ async function multiChecks(X, Y, xPid) {
     loop.sends === 'false,false,true' && listen.listen === 'false,true,false' && listen.monitor === 'false,true,false' && quiet < 0.0005 && heard > 0.002 && after < 0.0005,
     JSON.stringify({ loop, quiet, listen, heard, after }));
   const back = await X(`${PRE} for (const n of [3, 2]) { q(\`Remove input \${n}\`).click(); await rtc.rebuilding; }
-    const b = q('Input 1 send to voice'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(300);
+    const b = q('Input 1 to call'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(300);
     return { inputs: rtc.inputs.length, natives: rtc.mixParts.filter((p) => p.native).length }`);
   check('guitar strips: removing strips leaves one', back.inputs === 1 && back.natives === 1, JSON.stringify(back));
 }
@@ -1004,16 +1003,16 @@ async function jamChecks(A, B, hostDir) {
     punched.landed && punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
       && !punched.rec && punched.status === '' && punched.lock === '', JSON.stringify(punched));
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
-  const alone = await A(`${WAITJ} $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
+  const alone = await A(`${WAITJ} rtc.grace = 1500; $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
     const r = { closed: rtc.nativeUsers }; rtc.inputs.push({ id: '', gain: 1, muted: false }); // a voice mic too: the song mustn't open it
     document.querySelector('#jams .jam-song').click(); await until(() => jam.song && rtc.nativeUsers && !$('jam-rec').disabled);
     Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
     $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
     $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing; $('jam-play').click(); await until(() => !jam.eng.playing);
-    $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !rtc.nativeUsers && !jamWin); r.after = rtc.nativeUsers; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
+    $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !jamWin); await until(() => !rtc.holds.has('jam')); r.grace = rtc.nativeUsers; await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.grace = 30000; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
-  check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host; closing the song closes it',
-    alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold, JSON.stringify(alone));
+  check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host; closing the song closes it after the grace (only the guitar: no mic light)',
+    alone.grace === 1 && alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold, JSON.stringify(alone));
   check('jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
     alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1, JSON.stringify(alone));
   await shot(A, 'e2e-jam-alice.png');
@@ -1129,7 +1128,7 @@ async function anytimeChecks(A, B) {
   const out = await A(`${UNTIL} const real = window.realGetMic = rtc.getMic; window.builds = 0; rtc.getMic = function () { builds++; return real.call(this); };
     $('mixer-open').click(); await until(() => rtc.mic && rtc.mixParts.length);
     const r = { shown: getComputedStyle($('mixer-open')).display !== 'none', open: $('mixer').open, inVoice: state.inVoice, holds: [...rtc.holds].join(),
-      send: q('send to voice')?.getAttribute('aria-pressed') };
+      send: q('to call')?.getAttribute('aria-pressed') };
     const probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start();
     rtc.setListen(0, true); r.listen = await heard(); rtc.setListen(0, false); r.quiet = await heard(); probe.stop(); probe.disconnect();
     if (${native}) {
@@ -1147,10 +1146,10 @@ async function anytimeChecks(A, B) {
   const joined = { state: await connected(), ...(await A(`return { same: rtc.mic === mic0, builds: builds - builds0, users: rtc.nativeUsers, holds: [...rtc.holds].sort().join() }`)) };
   check('joining voice uses the running mix: no rebuild, the interface stays open', joined.state === 'connected' && joined.same && joined.builds === 0
     && joined.users === (native ? 1 : 0) && joined.holds === 'mixer,voice', JSON.stringify(joined));
-  const SEND = `$('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); await rtc.rebuilding; await wait(300);`;
+  const SEND = `$('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(300);`;
   if (native) {
     const on = await gained();
-    const hush = await A(`${UNTIL} ${SEND} return { send: rtc.inputs[0].send, pressed: q('send to voice').getAttribute('aria-pressed'), saved: JSON.parse(localStorage.inputs)[0].send, rms: await level(), listen: rtc.inputs[0].listen }`);
+    const hush = await A(`${UNTIL} ${SEND} return { send: rtc.inputs[0].send, pressed: q('to call').getAttribute('aria-pressed'), saved: JSON.parse(localStorage.inputs)[0].send, rms: await level(), listen: rtc.inputs[0].listen }`);
     const off = await gained();
     await A(`${UNTIL} ${SEND}`);
     check('guitar Send off: B stops hearing it (its PCM is muted in the voice bus); the strip still plays and hears itself',
@@ -1169,7 +1168,7 @@ async function anytimeChecks(A, B) {
     o.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]); ${REOPEN} await rtc.restartMic(); await wait(300);
     return { direct: rtc.direct(), sent: ${sentIsMic}, users: rtc.nativeUsers }`);
   const voiceOn = await gained();
-  const hushed = await A(`${UNTIL} const t = rtc.mic.getAudioTracks()[0]; $('strips').querySelector('[aria-label="Input 1 send to voice"]').click();
+  const hushed = await A(`${UNTIL} const t = rtc.mic.getAudioTracks()[0]; $('strips').querySelector('[aria-label="Input 1 to call"]').click();
     const now = { enabled: t.enabled, onAir: rtc.mic.getAudioTracks()[0] === t }; await rtc.rebuilding; await wait(300);
     rtc.setListen(0, true); return { now, direct: rtc.direct(), send: rtc.inputs[0].send, listen: await heard() }`);
   const voiceOff = await gained();
@@ -1178,7 +1177,7 @@ async function anytimeChecks(A, B) {
     JSON.stringify({ direct, voiceOn, hushed, voiceOff }));
   // (b) Send toggled while a mix is being built: the new mix gets it (two strips, the second muted: a Web Audio mix)
   const race = await A(`${UNTIL} ${SEND} rtc.inputs.push({ id: '', gain: 1, muted: true }); await rtc.restartMic();
-    const real = rtc.getMic; rtc.getMic = async function () { const r = await real.call(this); rtc.getMic = real; $('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); return r; };
+    const real = rtc.getMic; rtc.getMic = async function () { const r = await real.call(this); rtc.getMic = real; $('strips').querySelector('[aria-label="Input 1 to call"]').click(); return r; };
     await rtc.restartMic(); await rtc.rebuilding; await wait(300);
     return { send: rtc.inputs[0].send, gain: rtc.part(rtc.inputs[0])?.send?.gain.value, direct: rtc.direct() }`);
   const raceOff = await gained();

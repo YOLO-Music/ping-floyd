@@ -819,6 +819,23 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const unlocked = await A.run(`const r = { banner: $('jam-lock').textContent }; $('jam-close').click(); return r`);
     check('jam (phone): while someone records (a track lock), the song shows "<name> is recording: the tempo and the meter wait" and the list a REC mark; it goes when they stop',
       /is recording: the tempo and the meter wait for the take/.test(lockSeen.banner) && lockSeen.rec === 'REC' && lockSeen.lock[0]?.recTracks?.length === 0 && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
+    // the Song plays for Everyone (together.js): B picks it in the jam bar and presses Play; A (the web app, jam closed) follows
+    // the shared play, its Plays for Everyone meanwhile; B's Stop stops it for both, and A's pick goes back to Just me
+    const shared = await B.run(`const pick = $('jam-plays-for'), r = { voice: [state.inVoice], options: [...pick.options].map((o) => o.value + (o.disabled ? '-' : '')).join() };
+      pick.value = 'all'; pick.dispatchEvent(new Event('change')); r.picked = rtc.playsFor; $('jam-play').click(); return r`);
+    await waitFor(A, `return together.joined && jamPlaying()`, 15000);
+    shared.a = await A.run(`return { joined: together.joined, playing: jamPlaying(), play: !!together.play, inVoice: state.inVoice, open: jam.openId, list: jam.list.length, playsFor: rtc.playsFor, send: rtc.trackSend }`);
+    await B.run(`$('jam-play').click()`);
+    shared.after = await waitFor(A, `return !together.play && !jamPlaying() && rtc.playsFor`, 5000);
+    shared.b = await B.run(`return [rtc.playsFor, $('jam-plays-for').value, !!together.play].join()`);
+    await A.run(`$('jam-dialog').open && $('jam-close').click()`);
+    // a pick never outlives the channel: Into the call, Leave: Just me, no track send; picked again out of voice, joining resets it too
+    const leftPick = await B.run(`setPlaysFor('call'); $('leave-btn').click(); return [rtc.playsFor, rtc.trackSend].join()`);
+    const rejoinedPick = await B.run(`setPlaysFor('call'); $('voice-channel').click(); for (let i = 0; i < 100 && !state.inVoice; i++) await new Promise((r) => setTimeout(r, 100)); return [state.inVoice, rtc.playsFor, rtc.trackSend].join()`);
+    await waitFor(A, `return [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected')`, 15000);
+    check('jam: the Song\'s Plays for goes back to Just me (no track send) on Leave and on joining voice', leftPick === 'me,false' && rejoinedPick === 'true,me,false', JSON.stringify({ leftPick, rejoinedPick }));
+    check('jam: the Song plays for Everyone: picked in the jam bar (Into the call disabled without a Low latency input), Play starts it on a web listener (Everyone meanwhile, no track send); Stop stops it for all and the listener goes back to Just me',
+      shared.options === 'me,call-,all' && shared.picked === 'all' && shared.a.joined && shared.a.playing && shared.a.playsFor === 'all' && shared.a.send === false && shared.after === 'me' && shared.b === 'all,all,false', JSON.stringify(shared));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
@@ -1026,8 +1043,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), $('person-guitar-out').textContent].join();
       t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), person('bob').guitarMuted].join(); t.click();
       vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join(); $('person-dialog').close();
-      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('jam-guitars-off').getAttribute('aria-pressed')].join();
-      $('jam-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
+      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed')].join();
+      $('mixer-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
       const d = rtc.actx.createMediaStreamDestination(), o = window.oldOsc = new OscillatorNode(rtc.actx, { frequency: 330 }); o.connect(d); o.start();
       r.old = d.stream.id; rtc.peers.forEach((p) => { p.old = p.pc.addTrack(d.stream.getAudioTracks()[0], d.stream); });
       $('speaker-btn').click(); return r`); // the earpiece: <audio>, which desktop Chrome plays (and counts energy for); Web Audio alone it doesn't
@@ -1041,8 +1058,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
-    check('guitar track: its own volume and Mute guitar in the person dialog, and Mute friends\' guitars (mixer and jam room), leave B\'s voice alone',
-      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === '0,1,Unmute guitar,true' && gtr.back === '1,1' && gtr.off === '0,1,on,true' && gtr.on === '1,1,off', JSON.stringify(gtr));
+    check('guitar track: its own volume and Mute instrument in the person dialog, and Mute friends\' instruments (the mixer), leave B\'s voice alone',
+      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === '0,1,Unmute instrument,true' && gtr.back === '1,1' && gtr.off === '0,1,on,true' && gtr.on === '1,1,off', JSON.stringify(gtr));
     check('an unlabelled second audio track (an older app\'s view of a guitar track) plays as a voice', old.el === 'AUDIO' && !old.guitar && !old.tile && old.ring && old.volume === 1 && !old.muted, JSON.stringify(old));
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
@@ -1131,7 +1148,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await shot(B, 'web-5c-mixer-computer.png');
       await B.run(`const input = { id: '', type: 'guitar', key: 'shot', name: 'Guitar', color: 'purple', listen: true, gain: 1, native: { device: 'Focusrite USB ASIO' } };
         const fx = (slot, name, bypass) => ({ slot, name, bypass, hasEditor: true }), was = { part: rtc.part, ns: { ...nativeState } };
-        const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, hear: 'both', pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
+        const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
         Object.assign(nativeState, { devices: [{ name: 'Focusrite USB ASIO', type: 'ASIO' }], dropAt: -1e9, track: { loaded: true, name: 'Backing track.wav', loop: true, pos: 12, dur: 184, volume: 0.8, syncMs: 9.3 } });
         window.pingFloyd = { native: { call: async () => ({}) } }; rtc.nativeOk = true; const bad = { id: '', type: 'guitar', key: 'shot2', name: 'Bass', color: 'teal', gain: 1, native: { device: 'Focusrite USB ASIO' } }; rtc.inputs.push(input, bad); // and one whose device failed: its red line
         rtc.part = (x) => (x === input ? { native: { rack, path: 'ASIO', buffer: 64, roundTripMs: 5.3 } } : x === bad ? { error: "Couldn't open Focusrite USB ASIO: the device is in use by another app." } : was.part.call(rtc, x));

@@ -275,17 +275,26 @@ const rtc = {
   // An open song alone builds only the Guitar strip (pf-host): the voice mics stay closed (no OS mic light); voice or
   // the mixer then rebuild it whole, and back to the guitar when only the song holds it again.
   holds: new Set(),
+  // a mix of only Low latency strips (no mic open: no OS mic light) outlives its last hold this long, so closing the song
+  // and opening the mixer (or the other way round) doesn't close and reopen the interface (its plug-ins, a pop)
+  grace: 30000,
+  trackPlaying: false, // pf-host's backing track (native-strip.js keeps it from its track events)
   onlyJam() { return this.holds.size === 1 && this.holds.has('jam'); },
   hold(why) {
+    clearTimeout(this.graceTimer);
     this.holds.add(why);
     const whole = () => (this.mic && this.mixJam && !this.onlyJam() ? this.restartMic() : this.mic); // the guitar-only mix: now the whole mix
     if (this.mic) return Promise.resolve(whole());
     return (this.starting ??= this.restartMic().finally(() => { this.starting = null; })).then(whole);
   },
   release(why) {
+    clearTimeout(this.graceTimer);
     this.holds.delete(why);
-    if (!this.holds.size) this.stopMic();
-    else if (this.onlyJam() && this.mic && !this.mixJam) this.restartMic().catch(() => {}); // close the voice mics
+    if (!this.holds.size) {
+      // a playing backing track stops now, not cut mid-bar 30 s later, unseen with the mixer closed
+      if (this.mixParts.length && this.mixParts.every((p) => p.native) && !this.trackPlaying) this.graceTimer = setTimeout(() => { if (!this.holds.size) this.stopMic(); }, this.grace);
+      else this.stopMic();
+    } else if (this.onlyJam() && this.mic && !this.mixJam) this.restartMic().catch(() => {}); // close the voice mics
   },
   // What the mix's state says, applied to a mix's strips: a Send, Mute or fader change made while it was being built
   // reached only the old parts (rtc.part looks up the mix on air)
@@ -322,10 +331,10 @@ const rtc = {
     this.monitor.gain.value = this.deaf ? 0 : 1;
     this.monitor.connect(this.actx.destination);
     this.applyStrips(this.mixParts);
-    // pf-host's master switch (the strips, the backing track, the click): on while any strip there is heard
+    // pf-host's master switch (the strips, the backing track, the song, the click): on, so the song and the click play with
+    // every Hear off (each strip's own monitor is its Hear); off while deafened, or while only a browser strip is soloed
     const soloing = this.inputs.some((x) => x.solo), natives = this.mixParts.filter((p) => p.native);
-    const heard = natives.some(({ input }) => (soloing ? input.solo : input.listen));
-    if (natives.length) window.pingFloyd.native.call('monitor', { on: heard && !this.deaf }).catch(() => {});
+    if (natives.length) window.pingFloyd.native.call('monitor', { on: !this.deaf && (!soloing || natives.some(({ input }) => input.solo)) }).catch(() => {});
   },
 
   async setStereo(on) { this.stereo = on; return this.restartMic(); },
@@ -350,7 +359,6 @@ const rtc = {
   change(i, patch) {
     Object.assign(this.inputs[i], patch);
     this.part(this.inputs[i])?.set(patch);
-    if ('send' in patch || 'muted' in patch) this.sendTrack(); // the track's default follows the guitars' sends
   },
 
   // One rebuild at a time: an older rebuild finishing last would put a stale mix on air. One waiting is enough: it reads
@@ -841,12 +849,14 @@ Object.assign(rtc, {
     if (!nat.used) { nat.used = true; part.node = nat.node; }
     return part;
   },
-  // pf-host's track bus (the backing track, the jam song) has its own Send: trackSend once pressed (native-strip.js saves it in
-  // localStorage.trackSend), until then (undefined) on while any guitar strip sends, as before it had one
-  trackSend: undefined,
-  trackSends() { return this.trackSend ?? this.inputs.some((i) => i.type === 'guitar' && this.sends(i)); },
-  setTrackSend(on) { this.trackSend = on; this.sendTrack(); },
+  // The Song (pf-host's track bus: the backing track and the jam song) plays for 'me', 'call' (into the call, delayed by
+  // your interface's round trip (a few ms) so it lines up with your playing) or 'all' (every app in your voice channel plays its own copy, in
+  // sync: together.js; so never through the call too). The Song strip's and the jam bar's Plays for; not saved: back to
+  // 'me' on leaving or switching voice channel, so a private song never goes out by itself.
+  playsFor: 'me',
+  trackSend: false,
+  setPlaysFor(v) { this.playsFor = v; this.trackSend = v === 'call'; this.sendTrack(); },
   sendTrack(parts = this.mixParts) {
-    if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSends() }).catch(() => {});
+    if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
   },
 });
