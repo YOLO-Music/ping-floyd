@@ -1581,7 +1581,7 @@ if (require.main !== module) return;
     // (the fallback's check just closed the mixer: its close event docks it from the mixer's window a moment later)
     const deaf = await B(`for (let i = 0; i < 50 && mixWin; i++) await new Promise((r) => setTimeout(r, 100));
       $('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
-      for (let i = 0; i < 50 && !rtc.holds.has('mixer'); i++) await new Promise((r) => setTimeout(r, 100)); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return rtc.monitor.gain.value`);
+      for (let i = 0; i < 50 && !rtc.holds.has('mixer'); i++) await new Promise((r) => setTimeout(r, 100)); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return [rtc.monitor.gain.value, mixWin ? (mixWin.closed ? 'closed' : 'open') : null]`);
     await B(`state.ws.close()`);
     let back = null;
     for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
@@ -1591,12 +1591,12 @@ if (require.main !== module) return;
         listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
     }
     if (!back) back = { why: await B(`return { mark: window.pageMark, reconnecting: state.reconnecting, me: state.me, idWas: window.idWas, resume: !!state.resume, joined: state.joined,
-      raw: state.rawMembers?.map((m) => [m.id, m.voice]), ghosts: [...(state.ghosts ?? new Map()).keys()], holds: [...rtc.holds], mixer: $('mixer').open,
+      raw: state.rawMembers?.map((m) => [m.id, m.voice]), ghosts: [...(state.ghosts ?? new Map()).keys()], holds: [...rtc.holds], mixer: $('mixer').open, mixWin: mixWin ? (mixWin.closed ? 'closed' : 'open') : null,
       peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState]), error: $('connect-error').textContent }`).catch((e) => 'threw: ' + e.message) };
     if (back) back.pages = (await (await fetch('http://127.0.0.1:9402/json')).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
     if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
     check('a reconnect in the same page (no reload, same id, the call\'s peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer\'s own window open; Deafen silences Listen',
-      deaf === 0 && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
+      deaf.join() === '0,open' && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
       && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
 
     // right after that reconnect, a deliberate Leave hangs up at once for the others (never kept as reconnecting)
