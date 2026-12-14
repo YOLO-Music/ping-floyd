@@ -800,6 +800,7 @@ async function moveTake(song, t, c, f, m) { // f: one of c's files (filesOf)
 // Import a file onto a track (none, or an instrument track: a new track named after the file) at timeline sample `start`,
 // after checking that it decodes here; a .mid: importMid
 async function importFile(file, track, start = 0) {
+  const song = jam.song.id; // the song it was dropped on, whatever is open when the decode ends
   const ext = file.name.split('.').pop().toLowerCase();
   if (MID_EXTS.includes(ext)) return importMid(file, track, start);
   if (!JAM_EXTS.includes(ext)) throw new Error('WAV, AIFF, FLAC, Ogg, MP3 or MIDI only.');
@@ -812,10 +813,13 @@ async function importFile(file, track, start = 0) {
   jamStatus('Checking the file…');
   const bytes = new Uint8Array(await file.arrayBuffer());
   const buf = await ctxOf().decodeAudioData(bytes.slice().buffer).catch(() => { throw new Error(`${file.name} doesn't play here.`); });
+  const moved = () => jam.song?.id !== song && (jamStatus(`The song changed while ${file.name} was loading, so it wasn't imported.`), true);
+  if (moved()) return;
   jamStatus('Uploading…');
   const tmp = `import-${crypto.randomUUID()}`; // in the cache under a local name until the room names it
   await jamFile('put', { blob: tmp, ext, bytes });
-  const blob = await upload(jam.song.id, { track, name: file.name.replace(/\.[^.]+$/, ''), ext, size: bytes.byteLength, start, in: 0, length: buf.length }, { file: { blob: tmp, ext }, bytes })
+  if (moved()) return jamFile('forget', { clips: [{ blob: tmp, ext }] }).catch(() => {});
+  const blob = await upload(song, { track, name: file.name.replace(/\.[^.]+$/, ''), ext, size: bytes.byteLength, start, in: 0, length: buf.length }, { file: { blob: tmp, ext }, bytes })
     .catch((e) => { jamFile('forget', { clips: [{ blob: tmp, ext }] }).catch(() => {}); throw e; });
   await jamFile('move', { blob: tmp, ext, to: blob });
   jam.peaks.set(blob, peaksOf(buf));

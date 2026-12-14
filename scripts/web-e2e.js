@@ -263,6 +263,35 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       redraw({ id: 999999, deleted: true }); r.orphans = box.children.length; box.replaceChildren(...lis); return r`);
     check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
       lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
+    // a reaction or edit redraws a message under the one above it, not the newest: Carol, Alice a, Bob, Alice c, Alice d
+    const regroup = await B.run(`const box = $('messages'), was = [...box.children]; box.replaceChildren();
+      const t = Date.now(), msg = (id, from, name) => ({ id, from, name, text: 'm' + id, ts: t + id, channel: state.channel });
+      const ms = [msg(9001, 91, 'Carol'), msg(9002, 92, 'Alice'), msg(9003, 93, 'Bob'), msg(9004, 92, 'Alice'), msg(9005, 92, 'Alice')];
+      ms.forEach((m) => appendMessage(m));
+      const cont = () => [...box.children].map((li) => li.classList.contains('cont'));
+      const r = { before: cont() };
+      redraw({ ...ms[1], reactions: { '👍': [93] } }); r.afterA = cont();
+      redraw({ ...ms[4], reactions: { '👍': [93] } }); r.afterE = cont();
+      box.replaceChildren(...was); return r`);
+    check('chat: redrawing a message (a reaction) groups it under the message above it, not the newest; the one after it keeps its grouping',
+      JSON.stringify(regroup.before) === '[false,false,false,false,true]' && JSON.stringify(regroup.afterA) === '[false,false,false,false,true]' && JSON.stringify(regroup.afterE) === '[false,false,false,false,true]', JSON.stringify(regroup));
+    // serving a file: a client whose data channel never opens frees its slot at the timer (even with the connection up); an open one is never cut
+    const serve = await B.run(`const SP = window.RTCPeerConnection, ST = window.setTimeout, SS = rtc.sendSignal, timers = [], sent = [];
+      class PC { constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'connected'; } setRemoteDescription() {} async setLocalDescription() {} close() { this.closed = true; } addEventListener() {} }
+      window.RTCPeerConnection = PC; rtc.sendSignal = (to, m) => sent.push(m.file);
+      window.setTimeout = (f, ms, ...a) => (ms === 30000 ? (timers.push(f), 0) : ST(f, ms, ...a));
+      sharedFiles.set('fx', { name: 'x.bin', size: 0, type: '', slice: () => new Blob([]) });
+      try {
+        const base = serving.size; let pcs = [];
+        for (let i = 0; i < 7; i++) await serveFile(1, { want: 'fx', xfer: 'a' + i, description: {} });
+        const mine = [...serving].slice(base);
+        const open = mine[0]; open.ondatachannel({ channel: { readyState: 'open', send() {}, onclose: null } }); // one real transfer
+        await new Promise((r) => ST(r, 50));
+        timers.forEach((f) => f());
+        return { held: mine.length, left: [...serving].filter((p) => mine.includes(p)).length, openLeft: serving.has(open), closed: mine.slice(1).every((p) => p.closed) };
+      } finally { window.RTCPeerConnection = SP; window.setTimeout = ST; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fx'); }`);
+    check('files: a transfer whose data channel never opens frees its slot at the 30 s timer; one that opened is kept',
+      serve.held === 7 && serve.left === 1 && serve.openLeft && serve.closed, JSON.stringify(serve));
     // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
     // (a frame between: a box that shrinks while at the bottom stays at the bottom)
     await B.run(`$('messages').style.maxHeight = '120px'; await new Promise((r) => setTimeout(r, 100)); $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);

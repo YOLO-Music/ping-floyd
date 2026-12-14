@@ -386,6 +386,7 @@ function handle(msg) {
     case 'chat': {
       const h = state.history[msg.msg.channel];
       h.push(msg.msg);
+      if (h.length > 1000) h.shift(); // the server keeps 1000 too; older ones come from it (search, pins)
       const here = msg.msg.channel === state.channel && !state.dm;
       if (here) $('messages').append(...breaksBefore(msg.msg, h.at(-2), false)); // a new day
       const li = here && appendMessage(msg.msg);
