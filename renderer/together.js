@@ -60,7 +60,7 @@ function clickTick() {
 // follows its grid), and in a song's jam voice the click is the song's tempo and meter, sent again when they change
 const PLAYING = 'A song is playing for everyone: its own Click (the jam room\'s) is the metronome until it stops.';
 function sendClick() {
-  if (together.play) return paintTogether(PLAYING);
+  if (together.play && !together.click) return paintTogether(PLAYING); // a running one still follows the song's tempo (followSong)
   const s = jamVoiceSong(state.voice);
   const bpm = s?.bpm ?? Math.round(Number($('together-bpm').value)), beats = s?.beats ?? Math.round(Number($('together-beats').value));
   if (!(bpm >= 20 && bpm <= 300 && beats >= 1 && beats <= 12)) return paintTogether('Tempo 20 to 300, 1 to 12 beats a bar.');
