@@ -1,5 +1,6 @@
 // pf-host: Ping Floyd's native guitar engine, a helper process that Electron's main.js runs (desktop only).
-// It opens an audio interface (ASIO on Windows, CoreAudio on macOS) and runs the guitar input through a rack of
+// It opens an audio interface (ASIO on Windows, or any device through WASAPI, exclusive or shared mode; CoreAudio on
+// macOS) and runs the guitar input through a rack of
 // hosted VST3 plug-ins in the driver callback: PRE effects -> the amp (TONE3000's plug-in, which the user installs;
 // optional; on macOS its AU if there's no VST3) -> POST effects. It plays the result on an output pair of the
 // interface when monitoring is on (hearing yourself at the driver's latency), mixes a backing track in after the rack,
@@ -12,7 +13,8 @@
 //   stderr  replies   {"id": 1, "ok": true, ...} / {"id": 1, "ok": false, "error": "..."}
 //           events    {"event": "ready" | "stats" | "levels" | "editor" | "closed" | "error" | "track", ...}
 //   stdout  PCM only: the processed stereo, 16-bit 48 kHz interleaved, 10 ms chunks (renderer/app-audio.js's format)
-// Commands: list; open {type, device, output?, rate, buffer} (every channel); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
+// Commands: list; open {type, device, output?, rate, buffer} (every channel; type "Windows Audio..." (WASAPI): device is the
+//   input and output the output device, opened at exactly 48 kHz); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
 //   close; load {path?} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
@@ -1380,7 +1382,7 @@ private:
         if (cmd == "record")
         {
             if (! (bool) msg["on"]) { j.punchOut(); return {}; }
-            if (! nullOpen && devices.getCurrentAudioDevice() == nullptr) return "no device open";
+            if (! nullOpen && device() == nullptr) return "no device open";
             // each take lags the playhead by the round trip; a processed one also by its strip's plug-ins
             return j.record (engine->getDeviceLatency());
         }
@@ -1466,6 +1468,31 @@ private:
             engine->startClock (rate, buffer);
             nullOpen = true; nullBuffer = buffer;
         }
+        else if (type.startsWith ("Windows Audio"))
+        {
+            // WASAPI (a device with no ASIO driver): opened here, not by the device manager, which would pick the Windows
+            // mixer's rate; asked for exactly 48 kHz, shared mode gets it from Windows' resampler (JUCE asks for
+            // AUTOCONVERTPCM), exclusive and low-latency modes only if the device runs at 48 kHz (else this fails and
+            // main.js tries shared). One mode for both sides: JUCE has no exclusive input with a shared output.
+            AudioIODeviceType* t = nullptr;
+            for (auto* x : devices.getAvailableDeviceTypes()) if (x->getTypeName() == type) t = x;
+            if (t == nullptr) return "no device type " + type;
+            t->scanForDevices();
+            const auto in = msg["device"].toString(), out = msg.hasProperty ("output") ? msg["output"].toString() : in;
+            if (! t->getDeviceNames (true).contains (in)) return "No such device: " + in;
+            if (! t->getDeviceNames (false).contains (out)) return "No such device: " + out;
+            own.reset (t->createDevice (out, in));
+            if (own == nullptr) return "can't open " + in;
+            ownType = t; ownIn = in; ownOut = out; // to notice it unplugged (changeListenerCallback)
+            int size = -1; // the nearest the mode offers (shared: the mixer's period)
+            for (auto s : own->getAvailableBufferSizes()) if (size < 0 || std::abs (s - buffer) < std::abs (size - buffer)) size = s;
+            if (size < 0) size = buffer;
+            BigInteger all; all.setRange (0, 64, true);
+            if (auto err = own->open (all, all, 48000.0, size); err.isNotEmpty()) { own = nullptr; return err; }
+            if (own->getCurrentSampleRate() != 48000.0) { const auto r = own->getCurrentSampleRate(); own = nullptr; return "the device runs at " + String (r) + " Hz, not 48000"; }
+            engine->setDeviceLatency (own->getInputLatencyInSamples() + own->getOutputLatencyInSamples());
+            own->start (engine.get());
+        }
         else
         {
             devices.getAvailableDeviceTypes(); // creates them
@@ -1513,9 +1540,11 @@ private:
         engine->transport.stop();
         engine->jam.stop(); // a take under way is kept, up to here
         nullOpen = false;
+        if (own != nullptr) { own->stop(); own = nullptr; } // closes it
         devices.removeAudioCallback (engine.get());
         devices.closeAudioDevice();
     }
+    AudioIODevice* device() { return own != nullptr ? own.get() : devices.getCurrentAudioDevice(); }
 
     var deviceInfo()
     {
@@ -1527,7 +1556,7 @@ private:
                              { "bufferSizes", Array<var> { 64, 128, 256 } }, { "inputNames", ins }, { "outputNames", outs },
                              { "roundTripMs", latencyMs() } });
         }
-        auto* d = devices.getCurrentAudioDevice();
+        auto* d = device();
         if (d == nullptr) return object ({});
         for (auto s : d->getAvailableBufferSizes()) sizes.add (s);
         for (auto& n : d->getInputChannelNames()) ins.add (n);
@@ -1543,7 +1572,7 @@ private:
     {
         const int pl = strips[0]->latency(); // the first strip's
         if (nullOpen) return (2 * nullBuffer + pl) * 1000.0 / 48000.0;
-        auto* d = devices.getCurrentAudioDevice();
+        auto* d = device();
         return d ? (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples() + pl) * 1000.0 / d->getCurrentSampleRate() : 0.0;
     }
 
@@ -1551,7 +1580,7 @@ private:
     {
         auto v = engine->take();
         auto* o = v.getDynamicObject();
-        auto* d = devices.getCurrentAudioDevice();
+        auto* d = device();
         o->setProperty ("open", nullOpen || d != nullptr);
         o->setProperty ("roundTripMs", latencyMs());
         o->setProperty ("pluginLatencySamples", strips[0]->latency());
@@ -1561,7 +1590,7 @@ private:
         o->setProperty ("strips", st);
         o->setProperty ("trackDelaySamples", engine->trackDelay());
         o->setProperty ("buffer", nullOpen ? nullBuffer : d ? d->getCurrentBufferSizeSamples() : 0);
-        o->setProperty ("dropouts", nullOpen ? 0 : devices.getXRunCount()); // since the device opened
+        o->setProperty ("dropouts", nullOpen ? 0 : own != nullptr ? jmax (0, own->getXRunCount()) : devices.getXRunCount()); // since the device opened
         o->setProperty ("cpu", nullOpen ? 0.0 : devices.getCpuUsage());
         return v;
     }
@@ -1604,6 +1633,8 @@ private:
 
     void timerCallback() override
     {
+        // a WASAPI device that stopped (unplugged) or that Windows moved off 48 kHz (its mixer rate changed): gone
+        if (own != nullptr && (! own->isOpen() || own->getCurrentSampleRate() != 48000.0)) { own = nullptr; return lost(); }
         if (stripsSent) emit (levels()); // 20x a second, once the app speaks strips (today's page re-renders on any unknown event)
         if (++ticks % 5) return;
         if (trackSource) { auto v = trackInfo(); v.getDynamicObject()->setProperty ("event", "track"); emit (v); } // 4x a second
@@ -1617,17 +1648,23 @@ private:
     // The interface was unplugged or its driver stopped: say so (the app shows it and may reopen).
     void changeListenerCallback (ChangeBroadcaster*) override
     {
-        if (isTimerRunning() && ! nullOpen && devices.getCurrentAudioDevice() == nullptr)
-        {
-            stopTimer();
-            engine->jam.stop();
-            emit (object ({ { "event", "closed" } }));
-        }
+        // a WASAPI device whose input or output left its type's list (unplugged): the manager doesn't know it
+        if (own != nullptr && (! ownType->getDeviceNames (true).contains (ownIn) || ! ownType->getDeviceNames (false).contains (ownOut))) { own = nullptr; return lost(); }
+        if (isTimerRunning() && ! nullOpen && device() == nullptr) lost();
+    }
+    void lost()
+    {
+        stopTimer();
+        engine->jam.stop();
+        emit (object ({ { "event", "closed" } }));
     }
 
     AudioPluginFormatManager formats;
     AudioFormatManager trackFormats;
     AudioDeviceManager devices;
+    std::unique_ptr<AudioIODevice> own; // a WASAPI device (open): pf-host's own, not the manager's
+    AudioIODeviceType* ownType = nullptr; // its type (the manager's) and names
+    String ownIn, ownOut;
     std::unique_ptr<Engine> engine;
     std::vector<std::unique_ptr<Strip>> strips; // the console, in order (at least one)
     bool stripsSent = false; // false: the one-strip protocol (one strip, "main", routed by route)

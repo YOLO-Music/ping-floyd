@@ -83,7 +83,7 @@ Click **Mixer** in the voice panel. Each strip has a fader and a meter. Click th
 3. Plug in your interface (most need no driver on a Mac, a Quad Cortex included) and set it to **48 kHz** in *Audio MIDI Setup*.
 4. In voice, open **Mixer** and click **Add guitar**. Pick your interface on the strip's label and your input channels, then **Open TONE3000** to pick your tone. Add effects with **+** before or after the amp, and turn on **Listen**. Use headphones on the interface.
 
-On Windows it's the same, with your interface's ASIO driver.
+On Windows it's the same: your interface's ASIO driver is best. A device without one (a laptop, USB or headset mic) works too, through Windows audio: exclusive mode when it can (other apps can't use the device meanwhile), else shared mode (a little more delay).
 
 ## Troubleshooting
 

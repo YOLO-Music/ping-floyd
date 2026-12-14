@@ -88,6 +88,11 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
 
   const list = await h.send('list');
   assert.ok(list.ok && list.types.some((x) => x.type === 'null'), 'null device listed');
+  if (process.platform === 'win32') { // WASAPI, for devices with no ASIO driver (listed only: tests never open a real device)
+    for (const type of ['Windows Audio', 'Windows Audio (Exclusive Mode)']) assert.ok(list.types.some((x) => x.type === type), `${type} listed`);
+    const no = await h.send('open', { type: 'Windows Audio (Exclusive Mode)', device: 'No such mic', output: 'No such speakers' });
+    assert.ok(!no.ok && /No such device/.test(no.error), no.error);
+  }
 
   assert.strictEqual((await h.send('open', { type: 'null', rate: 44100 })).ok, false, 'only 48 kHz');
   const open = await h.send('open', { type: 'null', buffer: 64 });

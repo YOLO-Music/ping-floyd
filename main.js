@@ -11,6 +11,7 @@ const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 const fxInstall = require('./fx-install');
 const macUpdate = require('./mac-update');
+const { nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -229,7 +230,7 @@ app.on('will-quit', () => {
 });
 
 // ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
-// pf-host runs the interface (ASIO on Windows, CoreAudio on macOS) and a console of up to 16 strips, each an input (or
+// pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
 // stereo pair) of that one interface with its own rack of VST3 plug-ins in the driver's callback: PRE effects, the amp
 // (the TONE3000 plug-in, or none for a hardware amp), POST effects, then its fader. Commands go to its stdin as JSON
 // lines, replies and events come back on stderr, and its stdout is the call's stereo (the strips with Send on, plus the
@@ -487,28 +488,24 @@ function nativeCmd(cmd, args = {}) {
 async function nativeRun(cmd, args = {}) {
   await nativeStart();
   const slot = Number(args.slot);
-  if (cmd === 'list') {
+  // what the page may open: the null device in tests, else the platform's own (ASIO, CoreAudio) and, on Windows, any
+  // device through Windows audio ("WASAPI": main picks exclusive or shared mode, renderer/native-pick.js)
+  const listTypes = async () => {
     const { types } = await nativeCmd('list');
-    return types.filter((t) => t.type === (NATIVE_TEST ? 'null' : NATIVE_TYPE));
-  }
+    return NATIVE_TEST ? types.filter((t) => t.type === 'null') : nativeTypes(types, NATIVE_TYPE);
+  };
+  if (cmd === 'list') return listTypes();
   if (cmd === 'open') {
-    const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64 };
-    if (open.type !== (NATIVE_TEST ? 'null' : NATIVE_TYPE)) throw new Error('No such device.'); // only what list offers: never WASAPI/DirectSound speakers
-    // CoreAudio: a device with no outputs (a Mac's built-in mic, a USB mic) plays you back on another device (ASIO is one driver)
-    const output = args.output != null && open.type !== 'ASIO' ? String(args.output) : undefined;
-    const key = JSON.stringify({ output, ...open });
+    // only what list offers (renderer/native-pick.js); CoreAudio and Windows audio: a device with no outputs (a mic) plays
+    // you back on another device (output); WASAPI: shared when exclusive mode would take a device the browser uses
+    const open = openArgs(args, NATIVE_TYPE, NATIVE_TEST);
+    const key = JSON.stringify(open);
     if (native.opened?.key === key) return native.opened.reply; // a rebuild: no rescan of the devices
-    if (output !== undefined) {
-      const t = (await nativeCmd('list')).types.find((x) => x.type === open.type);
-      if (!t?.outputs.includes(output)) throw new Error(`No output device ${output}.`);
-      open.output = output;
-    }
-    native.open = open;
+    if (open.output !== undefined || open.type === 'WASAPI') checkNames(open, await listTypes());
+    native.open = open; // a crash restart opens it the same way (WASAPI: exclusive first again)
     native.opened = null;
-    const reply = await nativeCmd('open', { ...open, rate: 48000 }).catch((e) => {
-      const hz = /runs at ([\d.]+) Hz|sample ?rate/i.exec(e.message); // pf-host's check, or the driver refusing 48 kHz
-      throw hz ? new Error(`${open.device} ${hz[1] ? `runs at ${Number(hz[1]).toLocaleString('en-US')} Hz` : 'can\'t run at 48 kHz now'}. Set it to 48,000 Hz (${NATIVE_TYPE === 'CoreAudio' ? 'Audio MIDI Setup → the device → Format' : 'its control panel'}), then pick it again.`) : e;
-    });
+    // a close (or another open) during the exclusive check stops it: nothing reopens what the page closed
+    const reply = await openNative(open, guarded(nativeCmd, () => native.open === open));
     native.opened = { key, reply };
     for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...routeOf(st.rack) }); // another interface may have fewer channels
     return reply;
