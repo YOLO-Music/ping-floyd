@@ -443,7 +443,14 @@ async function roomAsk(msg, ms = 15000) {
 }
 // src: the file main has ({ take, ext } or { blob, ext }), and its bytes when read already
 async function upload(song, meta, { file, bytes }) {
-  const ticket = await roomAsk({ do: 'upload', song, ...meta });
+  let ticket;
+  for (let tries = 0; ; tries++) { // the room's upload ration (10 tickets a minute per address): wait it out, as moves do
+    try { ticket = await roomAsk({ do: 'upload', song, ...meta }); break; } catch (e) {
+      if (!/Slow down/.test(e.message) || tries >= 6) throw e;
+      jamStatus('Waiting for the room\'s upload limit…');
+      await new Promise((r) => setTimeout(r, 10000));
+    }
+  }
   if (ticket.drive) { // the room's Google Drive: main PUTs it there from disk (no CORS in main), then the room checks the file
     const id = await drivePut(ticket, file);
     return (await roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: id }, 30000)).blob;
