@@ -1,9 +1,11 @@
-# Deploys the room server and the web app (renderer/, served by it as static files). Called by release.yml after each
-# release, so phones and desktops run the same version; also runnable on its own (Actions > Deploy > Run workflow) to
-# deploy a release, e.g. with deploy_now when its deploy couldn't wait: pick its tag (Use workflow from: v0.2.41),
-# not main, which may hold unreleased changes. A deploy restarts every room, which drops calls, so it waits until
-# nobody is in voice (the server's /busy, polled over workers.dev), up to ~5.5 h, unless deploy_now. A manual run
-# cancels a release's waiting deploy; a newer release queues behind it (release.yml's concurrency).
+# Deploys the room server and the web app (renderer/, served by it as static files). Called by release.yml with
+# deploy_now after the build and before it publishes the GitHub release, so the server is live before installed apps
+# see the update; also runnable on its own (Actions > Deploy > Run workflow) to deploy a release again: pick its tag
+# (Use workflow from: v0.2.41), not main, which may hold unreleased changes. A deploy restarts every room; seamless
+# reconnect (#144) keeps calls up across it, and the owner doesn't wait for an empty voice channel, so deploy_now is on
+# by default. A manual run with deploy_now off still waits until nobody is in voice (the server's /busy, polled over
+# workers.dev), up to ~5.5 h. A release's deploy cancels a running manual one; a manual run never cancels a running
+# deploy, it queues (the deploy concurrency group).
 # Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets.
 name: Deploy
 
@@ -19,9 +21,9 @@ on:
   workflow_dispatch:
     inputs:
       deploy_now:
-        description: 'Deploy right away, even with people in voice (it drops their calls).'
+        description: 'Deploy right away, even with people in voice (seamless reconnect keeps calls up). Off: wait until nobody is in voice.'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -32,7 +34,7 @@ jobs:
     timeout-minutes: 350
     concurrency:
       group: deploy
-      cancel-in-progress: true
+      cancel-in-progress: ${{ inputs.ref != '' }} # only release.yml passes a ref
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,14 +90,16 @@ jobs:
           exit 1
       - working-directory: server
         run: |
-          # stamp the web app with this build, so phones load matching files and notice new versions (checkBuild in app.js)
+          # stamp the web app with this build, so phones load matching files and notice new versions (checkBuild in app.js);
+          # the release dashboard (status.html) gets the same ?v= on its links
           B=$(git rev-parse --short HEAD)
           V=$(node -p "require('../package.json').version")
           sed -i -e "s/<meta name=\"build\" content=\"dev\">/<meta name=\"build\" content=\"$B\">/" \
             -e "s/<meta name=\"version\" content=\"dev\">/<meta name=\"version\" content=\"$V\">/" \
-            -e "s/href=\"\([a-z0-9-]*\)\.css\"/href=\"\1.css?v=$B\"/" -e "s/src=\"\([a-z0-9-]*\)\.js\"/src=\"\1.js?v=$B\"/" ../renderer/index.html
+            -e "s/href=\"\([a-z0-9-]*\)\.css\"/href=\"\1.css?v=$B\"/" -e "s/src=\"\([a-z0-9-]*\)\.js\"/src=\"\1.js?v=$B\"/" ../renderer/index.html ../renderer/status.html
           grep -q "content=\"$B\"" ../renderer/index.html
           grep -q "app.js?v=$B" ../renderer/index.html
+          grep -q "status.js?v=$B" ../renderer/status.html
           grep -q "content=\"$V\"" ../renderer/index.html
           npx wrangler deploy
         env:

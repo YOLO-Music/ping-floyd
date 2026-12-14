@@ -117,6 +117,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .room-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-info { margin: 8px; padding: 8px; background: var(--bg-3); border-radius: var(--r-2); font-size: 13px; color: var(--muted); }
 .host-info code { color: var(--text); display: block; font-size: 15px; user-select: all; }
+.host-info .link { padding: 0; } /* Copy lines up with the text above it */
 .channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
 /* unread, like Discord: a small white pill on the sidebar's edge (and the name bright, below) */
 .channel.unread::before { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 4px 4px 0; background: var(--text); }
@@ -194,8 +195,10 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: var(--fs-md); font-weight: 600; }
 .person-volume input { grid-column: 1 / -1; height: 24px; }
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
-.person-guitar { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
-.person-guitar label { flex: 1; }
+.person-guitar { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 8px; margin-top: 12px; }
+.person-guitar label { display: contents; } /* its text, value and slider join the grid: the value ends where Volume's does, the slider beside Mute */
+.person-guitar input { grid-column: 1; }
+.person-guitar output { justify-self: end; }
 .person-guitar button { width: var(--btn-icon); height: var(--btn-icon); padding: 0; }
 .person-guitar button[aria-pressed="true"] { color: var(--danger-text); }
 .person-admin { margin-right: auto; }
@@ -444,7 +447,8 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 /* web app (app.js adds .web without the desktop app) and phones */
 .web .desktop-only, body:not(.web) .web-only { display: none; }
 .tabs, .menu-btn, .voice-hint, .scrim { display: none; }
-.drawer { display: contents; } /* computers: the sidebar as it is; phones: a side drawer */
+/* computers: the sidebar's lists scroll between the room header (sticky, below) and the me-panel; phones: a side drawer */
+.drawer { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 /* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
    The sidebar, main column and voice panel become "display: contents", so their parts line up in one column
    (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js and voice.js. */
@@ -517,6 +521,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   body[data-view="call"] :is(#channel-title, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
+  .server-name { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
 }
 
 /* a phone turned sideways: the people go in a column beside the screen share, and the voice channels make room */
@@ -605,7 +610,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 /* lamp colors, shared with the jam room's transport; --fh: the meter and fader height, --th: the fader cap's height */
 .mixer, .jam { --fh: 200px; --th: 14px; }
 .mixer { padding: 0; border: 0; background: var(--panel); color: var(--text); }
-.mixer:modal { width: min(820px, 94vw); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, .6); } /* its own window has none */
+.mixer:modal { width: max-content; min-width: min(820px, 94vw); max-width: 94vw; border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, .6); } /* its own window has none; wider for more strips, up to the screen (not a lane scrolling 3 px) */
 /* it fits its window or the screen: the console takes the height left and each strip's processing zone gives way (it scrolls inside) */
 .mixer[open] { display: flex; flex-direction: column; }
 .mixer > .console { flex: 1 1 auto; min-height: 0; }
@@ -877,10 +882,10 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   :where(body:not(.mixer-window)) .mixer:modal { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
   :where(body:not(.mixer-window)) .mixer-head { padding: calc(6px + env(safe-area-inset-top)) 6px 6px 12px; }
-  :where(body:not(.mixer-window)) .strips { padding: 12px 12px 16px; scroll-snap-type: x mandatory; scroll-padding-inline: 12px; } /* its scrollbar under the strips */
+  :where(body:not(.mixer-window)) .strips { padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); scroll-snap-type: x mandatory; scroll-padding-inline: 12px; } /* its scrollbar under the strips */
   :where(body:not(.mixer-window)) .strips > .strip { scroll-snap-align: start; }
   :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
-  :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(12px + env(safe-area-inset-bottom) + var(--sb, 0px)); }
+  :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(16px + env(safe-area-inset-bottom) + var(--sb, 0px)); } /* the lane's bottom: lamps line up */
   :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.strip-pop, .strip-top) select) { font-size: 16px; }
 }
 /* touch: 40 px targets */
@@ -888,6 +893,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   .mixer { --th: 22px; }
   .mixer-close, .strip-remove, .strip-head .swatch, .lamp-help { width: 40px; height: 40px; }
   .strip-head { min-height: 40px; }
+  .tape.fixed { line-height: 40px; } /* the master's title, level with the strips' names */
   .strip-name, .tape, .mixer .strip-top select, .mixer .strip-pop select, .slot, .slot-add, .set-slot, .file-btn, .track-btn, .pop-close { min-height: 40px; }
   .lamp { height: 40px; }
   .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
@@ -1014,6 +1020,7 @@ button.me-name:hover { background: var(--bg-3); }
 .settings-head { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-top: 20px; }
 .settings-head .dialog-head { margin-bottom: 4px; }
 #settings-status, #keys-status { min-height: 1.4em; margin: 0 0 4px; color: var(--text); }
+#keys-status:empty { min-height: 0; margin: 0; } /* Room settings keeps its line: its notices answer clicks there, so nothing jumps under the pointer */
 /* a settings section: a card with its heading; rows of .set-list get a hover band. Styled without the dialog's class (the
    profile's and the keybinds' sections may move into another dialog) */
 .set-section { margin-top: 12px; padding: 12px 16px 14px; border-radius: var(--r-md); background: var(--surface); }
@@ -1029,6 +1036,7 @@ button.me-name:hover { background: var(--bg-3); }
 .set-list button { padding: 4px 10px; font-size: var(--fs-md); }
 .set-list .set-del { width: 28px; height: 28px; padding: 0; background: none; color: var(--muted); }
 .set-list .set-del:hover { color: var(--danger-text); background: var(--line); filter: none; }
+.set-list .set-del:disabled { visibility: hidden; }
 .set-del .icon { width: 18px; height: 18px; }
 .set-add, .set-password { display: flex; gap: 6px; margin-top: 8px; }
 .set-password { flex-wrap: wrap; }
@@ -1095,8 +1103,8 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 @keyframes jam-blink { 50% { opacity: .2; } }
 
 /* the control bar, one row from a big screen down to the song window's 720 px: transport | LCD | modes and ⚙. The two sides
-   share what the LCD leaves, so it stays in the middle while both fit; the Record reason gives way first;
-   with several R arms at the narrowest the modes and ⚙ wrap under it rather than leave the screen */
+   share what the LCD leaves, so it stays in the middle while both fit; the Record reason gives way first; under 820 px
+   smaller keys, arms and LCD keep three R arms on one row; with more the modes and ⚙ wrap under it rather than leave the screen */
 .jam-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--well); box-shadow: 0 1px 0 var(--line); }
 .jam-tp { flex: 1 1 0; display: flex; align-items: center; gap: 6px; }
 .jam-tp-right { justify-content: flex-end; }
@@ -1149,6 +1157,18 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
   .jam-lcd-big .jam-barbeat { font-size: 22px; }
   .jam-rec-why { display: none; }
 }
+@media (min-width: 701px) and (max-width: 820px) and (not ((pointer: coarse) and (max-height: 500px))) { /* desktop only (phones keep their 40 px keys); down to the song window's 720 px with three R arms: an LCD in the phone's sizes keeps one row */
+  .jam-transport { padding-inline: 8px; }
+  .jam-tp, .jam-recbox { gap: 4px; }
+  .jam-key, .jam-rec { width: 34px; height: 34px; }
+  .jam-play { width: 40px; }
+  .jam-arms { gap: 2px; }
+  .jam-arms .jam-tog { min-width: 0; padding: 0 4px; }
+  .jam-mode { width: 30px; }
+  .jam-lcd-cell, .jam-lcd-big { min-width: 0; padding: 2px 6px; }
+  .jam-lcd :is(.jam-barbeat, .jam-time, input), .jam-sig { font-size: 15px; }
+  .jam-lcd-big .jam-barbeat { font-size: 18px; }
+}
 /* toggles and keys look like the mixer's lamps: an outline off, a tint of their color on (text 4.5:1 or more on the tint).
    .jam-pill and .jam-pop are also the voice bar's popovers' (#together-pop, #clip-pop) */
 .jam-pill, .jam-tog { --lc: var(--led-listen); --lt: #5cc8ff; border: 1px solid var(--line-2); background: none; color: var(--text-2); font-weight: 600; cursor: pointer;
@@ -1164,6 +1184,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-zoom { position: absolute; z-index: 6; right: 20px; bottom: 20px; display: flex; gap: 2px; padding: 2px; border-radius: var(--r-3); background: var(--panel-2); border: 1px solid var(--line-2); box-shadow: var(--e-2); }
 .jam-zoom .btn-icon { width: 28px; height: 28px; border-radius: var(--r-2); }
 .jam-zoom .icon { width: 16px; height: 16px; }
+.jam:has(.jam-empty-card) .jam-zoom { display: none; } /* nothing to zoom; it covered the drop zone's corner */
 .jam-pop { margin: 0; inset: auto; position-area: bottom span-left; margin-top: 6px; width: 300px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--r-4); background: var(--surface); color: var(--text); box-shadow: var(--e-3); }
 .jam-pop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: var(--fs-md); color: var(--muted); }
 .jam-pop-row > span:first-child { flex: 1; }
@@ -1235,7 +1256,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-chip { flex: none; width: 14px; height: 14px; padding: 0; border-radius: var(--r-1); background: var(--c); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
 button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--line-2); }
 /* the track's name reads as text until hovered or focused */
-.jam-label { flex: 1; min-width: 0; padding: 2px 6px; border: 1px solid transparent; border-radius: var(--r-2); background: none; color: var(--text); font-size: 14px; font-weight: 600; }
+.jam-label { flex: 1; min-width: 0; padding: 2px 6px; border: 1px solid transparent; border-radius: var(--r-2); background: none; color: var(--text); font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
 .jam-label:not([readonly]):is(:hover, :focus) { background: var(--well); border-color: var(--line-2); }
 .jam-ctl { grid-area: ctl; display: flex; align-items: center; gap: 4px; }
 .jam-vol { grid-area: vol; width: 100%; }
@@ -1387,7 +1408,7 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
 body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
 .mixer-window .mixer { position: static; width: auto; height: 100vh; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .mixer-window .mixer-head { display: none; } /* the window's own title bar has the title and × */
-/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (480×380) it all fits */
+/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 480×440 outer) three strips fit */
 .mixer-window .strips { padding-block: 8px; }
 .mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
 /* fitFaders measures each strip at its own height, with the dialog as tall as it may be */

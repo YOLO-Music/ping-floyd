@@ -27,7 +27,7 @@ let picked = null; // { id, name } chosen in our share picker
 // ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
 let win = null, tray = null, quitting = false;
 const POPS = { // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
-  'pf-mixer': { width: 900, height: 640, minWidth: 480, minHeight: 380, title: 'Mixer' },
+  'pf-mixer': { width: 900, height: 640, minWidth: 480, minHeight: 440, title: 'Mixer' }, // outer: three strips whole need a page ~386 px tall (macOS's title bar 32, Windows' ~40)
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
 };
 const pops = {}; // name: the open window (createWindow); hidden with win in the tray
@@ -127,6 +127,22 @@ function attention() {
   if (process.platform === 'darwin') app.dock?.bounce('informational');
   else win?.flashFrame(true); // stopped when the window gets focus (createWindow)
 }
+// ---------- right-click menu: spelling fixes in a text field, then Cut/Copy/Paste/Select all where they apply. Every
+// window: the page's and its pop-outs (they have no preload). A page's own contextmenu handler (preventDefault) wins.
+// Test copies (--mute-audio) don't open it (a native menu waits for a click): alert-test answers what it would show.
+function textMenu(wc, p) {
+  const f = p.editFlags, edit = p.isEditable;
+  const items = [
+    ...p.dictionarySuggestions.slice(0, 5).map((s) => ({ label: s, click: () => wc.replaceMisspelling(s) })),
+    ...(p.misspelledWord ? [{ label: 'Add to dictionary', click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, { type: 'separator' }] : []),
+    ...(edit ? [{ role: 'cut', enabled: f.canCut }] : []),
+    ...(edit || p.selectionText.trim() ? [{ role: 'copy', enabled: f.canCopy }] : []),
+    ...(edit ? [{ role: 'paste', enabled: f.canPaste }, { role: 'selectAll', enabled: f.canSelectAll }] : []),
+  ];
+  if (TEST_COPY) alerts.menu = items.map((i) => i.role ?? i.label ?? '-');
+  else if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(wc) });
+}
+app.on('web-contents-created', (_e, wc) => wc.on('context-menu', (_e2, p) => textMenu(wc, p)));
 app.on('before-quit', () => { quitting = true; }); // tray Quit, Cmd+Q, quitAndInstall, mac's Restart to update
 app.on('activate', showWindow); // mac: the Dock icon
 // A second launch shows this one. Packaged only: dev runs `npm start` twice (and the e2e two copies) on purpose.
