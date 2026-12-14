@@ -732,16 +732,11 @@ Object.assign(rtc, {
     if (!nat.used) { nat.used = true; Object.assign(part, { node: nat.node, stop: nat.stop }); }
     return part;
   },
-  // pf-host's track bus (the backing track, the jam song) has its own Send: the first guitar strip's trackSend once
-  // pressed, until then on while any guitar strip sends (as before it had one), so nobody's mix changed by itself
-  trackSends() {
-    const guitars = this.inputs.filter((i) => i.type === 'guitar');
-    return guitars[0]?.trackSend ?? guitars.some((i) => this.sends(i));
-  },
-  setTrackSend(on) {
-    const first = this.inputs.find((i) => i.type === 'guitar');
-    if (first) { first.trackSend = on; this.sendTrack(); }
-  },
+  // pf-host's track bus (the backing track, the jam song) has its own Send: trackSend once pressed (app.js saves it in
+  // localStorage.trackSend), until then (undefined) on while any guitar strip sends, as before it had one
+  trackSend: undefined,
+  trackSends() { return this.trackSend ?? this.inputs.some((i) => i.type === 'guitar' && this.sends(i)); },
+  setTrackSend(on) { this.trackSend = on; this.sendTrack(); },
   sendTrack(parts = this.mixParts) {
     if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSends() }).catch(() => {});
   },

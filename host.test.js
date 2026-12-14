@@ -535,11 +535,12 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   calls.length = 0; rtc.setGain(1, 1);
   assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
-  // the track bus's Send: follows the guitars' sends until set, then its own (the first guitar's trackSend)
+  // the track bus's Send: follows the guitars' sends until set, then its own (rtc.trackSend)
   calls.length = 0; rtc.setInputMuted(1, false);
   assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }]);
   rtc.setTrackSend(false); rtc.setInputMuted(1, true); rtc.setInputMuted(1, false);
-  assert.deepEqual([guitar.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], [false, [true, false, false, false]], 'off while the guitar sends');
+  assert.deepEqual([rtc.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], [false, [true, false, false, false]], 'off while the guitar sends');
+  rtc.inputs.unshift({ key: 'h', type: 'guitar', send: true }); assert.strictEqual(rtc.trackSends(), false, 'not tied to the first guitar'); rtc.inputs.shift();
   rtc.setTrackSend(true); rtc.setInputMuted(1, true);
   assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }], 'on while no guitar sends');
   assert.strictEqual(nat.send.gain.value, 1);
