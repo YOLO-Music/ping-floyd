@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, ownerKey, applyMicState */
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -410,7 +410,7 @@ function editDone(refused) {
 }
 const splitAt = (t, c, at) => doEdit({ kind: 'split', track: t.id, clip: c.id, at, whole: { start: c.start, length: c.length } });
 // a part split off this take, right after it (the same file, on the timeline and in the file) and at its gain: Join
-const partAfter = (t, c) => t.clips.find((b) => b !== c && b.blob === c.blob && b.start === c.start + c.length && b.in === c.in + c.length && (b.gain ?? 1) === (c.gain ?? 1));
+const partAfter = (t, c) => t.clips.find((b) => b !== c && b.blob === c.blob && b.start === c.start + c.length && b.in === c.in + c.length && (b.gain ?? 1) === (c.gain ?? 1) && sameLanes(b, c));
 const joinWith = (t, c, b) => doEdit({ kind: 'join', track: t.id, clip: c.id, at: b.start, whole: { start: c.start, length: c.length + b.length } });
 // The handles on a region (shown on hover or selection; the keyboard has the ⋯ menu): its outer edges trim (snapping
 // like a move: whole beats with Snap, Alt or Shift free), its top corners set the fades (drawn as a ramp over it)

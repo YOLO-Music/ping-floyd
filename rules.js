@@ -294,8 +294,9 @@ function pickLane(c, k) {
 // take's file (blob, ext, size, by, byKey?, drive?) and cut to c's window (the folder keeps its range, as a punch cuts
 // its passes); c's own lanes get their file too (a plain clip becomes a folder whose one lane is its window). The newest
 // (the longest new pass, the last of equals) plays: picked when it covers the window, else comped in over what it covers
-// (the rest plays as before). undefined: no pass in the window, or past JAM.LANES (the take lands as a clip of its own).
-function intoFolder(c, passes, file) {
+// (the rest plays as before). A comp-in past JAM.COMP or the `pieces` c may play (the song's JAM.SEGMENTS): the new take
+// joins unplayed (comp and window kept). undefined: no pass in the window, or past JAM.LANES (a clip of its own).
+function intoFolder(c, passes, file, pieces = JAM.COMP) {
   const a = c.start, b = c.start + c.length;
   const cut = passes.map((p) => { const s = Math.max(p.start, a), e = Math.min(p.start + p.length, b); return { start: s, in: p.in + s - p.start, length: e - s, ...file }; })
     .filter((p) => p.length > 0);
@@ -309,7 +310,7 @@ function intoFolder(c, passes, file) {
   const at = (x) => base.findLast((s) => s.from <= x).lane;
   const all = [...base.filter((s) => s.from < from), { lane: k, from }, ...(to < c.length ? [{ lane: at(to), from: to }] : []), ...base.filter((s) => s.from > to)];
   const comp = all.reduce((o, s) => (o.at(-1)?.lane === s.lane ? o : [...o, s]), []);
-  return comp.length <= JAM.COMP ? { ...n, comp } : fitFades(pickLane(n, k) ?? n);
+  return comp.length <= Math.min(JAM.COMP, pieces) ? { ...n, comp } : n;
 }
 // a comp cut to the window [from, from + length) of its clip (relative to the clip's start), rebased to that window
 function cutComp(comp, from, length) {
@@ -461,6 +462,8 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
       if (!clip || !other || other === clip) return { error: 'That take is gone.' };
       const [a, b] = clip.start < other.start ? [clip, other] : [other, clip];
       if (a.blob !== b.blob || a.start + a.length !== b.start || a.in + a.length !== b.in) return { error: 'Only takes split from one recording, side by side, can be joined.' };
+      // one take folder: a retake recorded into one half only would lose its file (freed by nothing, then orphaned)
+      if (JSON.stringify(a.lanes ?? null) !== JSON.stringify(b.lanes ?? null)) return { error: 'These parts have different takes in their folders: they can\'t be joined.' };
       if ((a.gain ?? 1) !== (b.gain ?? 1)) return { error: 'Give both parts the same gain first.' };
       const { fadeOut, comp, ...j } = { ...a, length: a.length + b.length, end: Math.max(endOf(a), endOf(b)) };
       if (b.fadeOut !== undefined) j.fadeOut = b.fadeOut;
@@ -542,7 +545,10 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   let track = song.tracks.find((t) => t.id === up.track), next = song.next;
   const { start, in: at, length, lanes, lane, ext, size } = up;
   const folder = up.into !== undefined && track?.clips.find((c) => c.id === up.into);
-  const retake = folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }) });
+  const pieces = folder && JAM.SEGMENTS - segmentsOf(song) + (folder.comp?.length || 1); // what the folder may play
+  const retake = folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }) }, pieces);
+  // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
+  if (!retake && up.into !== undefined && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
   if (retake) return { song: { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) } };
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);

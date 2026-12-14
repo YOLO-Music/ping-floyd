@@ -104,6 +104,8 @@ function clipEdit(t, c, change, was = c) {
   if (was.comp && ('in' in change || 'length' in change || 'lane' in change)) before.comp = was.comp; // the room cuts or clears it
   return { kind: 'clip', track: t.id, clip: c.id, before, after: fieldsOf(change, keys) };
 }
+// one take folder (rules.js join refuses parts whose lanes differ: a retake in one half only would lose its file)
+const sameLanes = (a, b) => JSON.stringify(a.lanes ?? null) === JSON.stringify(b.lanes ?? null);
 function editStep(song, e, dir) {
   const t = song?.tracks.find((x) => x.id === e.track), c = t?.clips.find((x) => x.id === e.clip);
   if (!c) return null;
@@ -117,7 +119,7 @@ function editStep(song, e, dir) {
   // the second part: the same file, right after it on the timeline and in the file (its id is the room's to give), with
   // no fade at the seam and the same gain (a join would drop someone else's fades there)
   const b = c.start === e.whole.start && c.start + c.length === e.at && !c.fadeOut
-    && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length && !x.fadeIn && (x.gain ?? 1) === (c.gain ?? 1));
+    && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length && !x.fadeIn && (x.gain ?? 1) === (c.gain ?? 1) && sameLanes(x, c));
   return b ? { ...head, do: 'join', with: b.id } : null;
 }
 // Sending a step: a join remembers the part it removes; a split that brings one back gets a new id for it from the room,
@@ -162,4 +164,4 @@ function sourceAt(c, u) {
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf };
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

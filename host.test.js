@@ -1160,6 +1160,37 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   r = ch({ do: 'delclip', clip: parts[1].id }, admin);
   assert.deepEqual([r.freed, r.trash], [['blob-P'], ['drive-Q']]);
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: s.id }, alice).freed.sort(), ['blob-31', 'blob-A', 'blob-P', 'blob-far']);
+
+  // a split, a retake into its second half: the halves can't be joined (the retake's file would be lost), nor undone into one
+  const { editStep } = require('./renderer/jam-pass');
+  songs = [{ ...songs[0], next: 300, tracks: [{ ...songs[0].tracks[0], clips: [] }] }];
+  up({ ext: 'wav', size: 10, start: 0, in: 0, length: 96000 }, alice, 'blob-S');
+  const sid = clips()[0].id;
+  apply(ch({ do: 'split', clip: sid, at: 48000 }));
+  const half = clips()[1].id;
+  up({ into: half, ext: 'wav', size: 10, start: 48000, in: 0, length: 48000 }, alice, 'blob-R');
+  assert.deepEqual([clips().length, clips()[1].blob, clips()[1].lanes.length], [2, 'blob-R', 2]);
+  apply(ch({ do: 'clip', clip: half, lane: 0 })); // both halves on blob-S again, but only one has the retake
+  assert.match(ch({ do: 'join', clip: sid, with: half }).error, /different takes/);
+  assert.equal(editStep(songs[0], { kind: 'split', track: t, clip: sid, at: 48000, whole: { start: 0, length: 96000 } }, 'undo'), null, 'undo offers no join');
+  assert.deepEqual(clips().flatMap((k) => (k.lanes ?? [k]).map((l) => l.blob ?? k.blob)), ['blob-S', 'blob-S', 'blob-R'], 'nothing freed');
+
+  // into: a fallback to a clip of its own still counts JAM.CLIPS; a full comp or the song's piece cap: the take joins unplayed
+  const fill = Array.from({ length: JAM.CLIPS - 2 }, (_, i) => ({ ...clips()[0], id: 400 + i, start: 200000 + i * 1000, length: 500 }));
+  songs[0].tracks[0].clips.push(...fill);
+  const miss = jamChange(songs, { do: 'upload', song: s.id, track: t, into: sid, ext: 'wav', size: 5, start: 0, length: 1000 }, alice).upload;
+  assert.match(jamAdd(songs, { ...miss, start: 900000 }, 'blob-x', alice).error, /128 takes/, 'missed the folder: no 129th clip');
+  songs[0].tracks[0].clips = songs[0].tracks[0].clips.slice(0, 2);
+  const full = Array.from({ length: JAM.COMP }, (_, i) => ({ lane: i % 2, from: i * 100 }));
+  songs[0].tracks[0].clips[1] = { ...clips()[1], comp: full };
+  up({ into: half, ext: 'wav', size: 5, start: 60000, in: 0, length: 1000 }, alice, 'blob-full');
+  c = clips()[1];
+  assert.deepEqual([c.lanes.length, c.lane, c.blob, c.comp, c.start, c.length], [3, 0, 'blob-S', full, 48000, 48000], 'a full comp: the new take joins unplayed');
+  const capped = { ...clips()[0], comp: undefined };
+  songs[0].tracks[0].clips = [capped, ...Array.from({ length: JAM.SEGMENTS - 2 }, (_, i) => ({ ...capped, id: 500 + i, start: 300000 + i * 1000, length: 500 }))];
+  up({ into: sid, ext: 'wav', size: 5, start: 10000, in: 0, length: 1000 }, alice, 'blob-seg');
+  c = clips()[0];
+  assert.deepEqual([c.lanes.length, c.comp, c.blob], [2, undefined, 'blob-S'], 'one piece under the cap: a comp-in (3 pieces) would pass it, so added unplayed');
 });
 
 test('jam room on the host: songs, ticketed HTTP upload, download with the member key, files on disk, the record lock', async () => {
