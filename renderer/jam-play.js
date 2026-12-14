@@ -132,7 +132,8 @@ function paintHead() {
   $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
 }
 // A take mutes you in a voice channel (owner: friends shouldn't hear it; in the song's jam voice they do, live) the way the
-// master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear yourself are untouched. Every jam.rec change repaints here.
+// master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear
+// yourself are untouched. Every jam.rec change repaints here.
 // Rule: the end unmutes only if the take muted you (already muted stays muted; an Unmute meanwhile stands); saveRetry skips it.
 function recMute() {
   if (jam.rec && jam.muteFor !== jam.rec && state.voice !== `jam:${jam.openId}`) { // the song's jam voice hears takes live (owner)
