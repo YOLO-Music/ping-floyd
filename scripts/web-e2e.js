@@ -1161,7 +1161,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const W = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
     const IN = `const e = {}; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e[r.trackIdentifier] = r.totalAudioEnergy; });`;
     const sent = await B.run(`await rtc.audio().resume(); const g = rtc.makeBus(), o = window.fakeOsc = new OscillatorNode(rtc.actx, { frequency: 220 }); o.connect(g.gain); o.start();
-      rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p));
+      rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.nat = { stop() {} }; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p)); // rtc.nat: pf-host's PCM, faked (the track sends only while it feeds it)
       return { id: rtc.guitar.id, senders: [...rtc.peers.values()].filter((p) => p.guitarSender?.track === rtc.guitar.getAudioTracks()[0]).length }`);
     // Audio quality: each choice's encoder ceiling on B's voice (speech: a lone mic) and guitar senders, picked in the
     // mixer's select (User settings' follows, saved per device); music on the voice track (a DAW strip with a guitar's
@@ -1192,12 +1192,18 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       toggleMute(); await wait(1000); const e = await sent(); await wait(2000); const f = await sent();
       for (const [k, s] of Object.entries(senders)) r[k].back = kbps(e[mid(s)], f[mid(s)]);
       r.same = p.pc === pc && pc.connectionState === 'connected' && pc.localDescription.sdp === sdp;
+      // the last Low latency strip removed (a rebuild without pf-host's PCM): its track stays, silent, and sends nothing
+      await rtc.restartMic(); await wait(1000); const g = await sent(); await wait(2000); const h = await sent();
+      r.removed = { kbps: kbps(g[mid(p.guitarSender)], h[mid(p.guitarSender)]), on: rtc.guitar.getAudioTracks()[0].enabled, voice: kbps(g[mid(p.micSender)], h[mid(p.micSender)]), same: pc.localDescription.sdp === sdp };
+      rtc.nat = { stop() {} }; rtc.applyMicOn(); // the fake back, for the checks below
       return r`);
     const nearRate = (x, want) => want > 0 && x != null && Math.abs(x - want) <= want * 0.1;
     check('fixed bitrate: the voice and guitar senders each send their chosen rate (±10%) over 10 s',
       nearRate(fixed.voice.kbps, fixed.voice.want) && nearRate(fixed.guitar.kbps, fixed.guitar.want), JSON.stringify(fixed));
     check('fixed bitrate: muted sends nothing (no padded silence), unmuted sends the chosen rate again, no renegotiation',
       fixed.same && [fixed.voice, fixed.guitar].every((x) => x.muted != null && x.muted < 2 && nearRate(x.back, x.want)), JSON.stringify(fixed));
+    check('guitar track: with no Low latency strip left its sender sends nothing (the voice goes on, no renegotiation)',
+      fixed.removed.kbps != null && fixed.removed.kbps < 2 && !fixed.removed.on && nearRate(fixed.removed.voice, fixed.voice.want) && fixed.removed.same, JSON.stringify(fixed.removed));
     const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
       const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
       const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;
@@ -1246,7 +1252,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const old = await B.run(`${W} const id = ${JSON.stringify(gtr.old)}; for (let k = 0; k < 80 && !state.media.has(id); k++) await wait(100); const m = state.media.get(id);
       return { el: m?.el?.tagName, guitar: !!m?.guitar, tile: !!m?.tile, ring: !!m?.stopLevel, volume: m?.el.volume, muted: m?.el.muted }`);
     await A.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.old]); delete p.old; }); oldOsc.stop()`);
-    await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = null`);
+    await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = rtc.nat = null`);
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
