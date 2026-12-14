@@ -11,7 +11,7 @@ let worker;
 test.before(async () => {
   worker = await unstable_dev('worker.js', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
-    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20) }, // a small jam cap, to reach it
+    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20), CHAT_KEEP: '5' }, // a small jam cap, to reach it; the chat trim keeps 5 (each 50th message)
     experimental: { disableExperimentalWarning: true },
   });
 });
@@ -816,6 +816,64 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   assert.deepEqual(answers.slice(4, 10).map((m) => m.error), Array(6).fill('You have 4 uploads going: wait for one to finish.'));
   assert.match(answers[10].error, /too many uploads/);
   a.ws.close(); d.ws.close();
+});
+
+test('riffs: a ticket, the bytes post the chat message, download with the key; kept by a join\'s orphan cleanup; counted in the caps; a delete and the trim free the audio', { timeout: 60000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/riffs${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('riffs', { ip: '198.51.100.40' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const bytes = new Uint8Array(1.5 * 2 ** 20).map((_, i) => (i * 11) & 255); // two 1 MB rows, half the room's 3 MB
+  const ask = (size, req, more = {}) => { a.send({ t: 'jam', do: 'riff', req, channel: 'general', size, length: 42.04, peaks: [0.5, 9, -1], ...more }); return until(a, 'jamTicket', (m) => m.req === req); };
+  assert.equal((await ask(3 * 2 ** 20, 1)).error, 'A riff can be up to 2 MB.');
+  assert.equal((await ask(10, 2, { channel: 'nope' })).error, 'That channel is gone.');
+  const { ticket } = await ask(bytes.length, 3);
+  const up = await http(`/jam/${ticket}`, { method: 'POST', body: bytes });
+  assert.equal(up.status, 200);
+  const { blob } = await up.json();
+  const { msg } = await a.next('chat');
+  assert.deepEqual([msg.text, msg.name, msg.riff], ['🎸 Riff (0:42)', 'alice', { blob, ext: 'mp3', size: bytes.length, length: 42, peaks: [0.5, 1, 0] }]);
+  const get = (key = wa.jamKey) => http(`/jam/blob/${blob}?key=${key}`);
+  assert.deepEqual(new Uint8Array(await (await get()).arrayBuffer()), bytes);
+
+  // a join deletes audio rows no song lists: a riff's are listed by its message, so they stay
+  const b = client('riffs', { ip: '198.51.100.41' });
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.deepEqual(wb.history.general.map((m) => m.riff?.blob), [blob]);
+  assert.equal((await get(wb.jamKey)).status, 200, "the join's orphan cleanup kept the riff's audio");
+
+  // the riff counts in the room's 3 MB: for a take and for another riff
+  a.send({ t: 'jam', do: 'new', name: 'Full' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Full')).song.id;
+  a.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: 2 * 2 ** 20, start: 0, length: 10, req: 4 });
+  assert.match((await until(a, 'jamTicket', (m) => m.req === 4)).error, /room is full/);
+  const full = (await ask(2 * 2 ** 20, 5)).error;
+  assert.match(full, /room is full/);
+  assert.doesNotMatch(full, /Google Drive/, 'riffs never go to the Drive');
+
+  // only its sender (or an admin) deletes it; that frees the audio and the room
+  b.send({ t: 'delete', channel: 'general', id: msg.id });
+  assert.match(await noticeLike(b, /own messages/), /only delete your own/);
+  a.send({ t: 'delete', channel: 'general', id: msg.id });
+  assert.equal((await until(b, 'update', (m) => m.msg.id === msg.id)).msg.deleted, true);
+  assert.equal((await get()).status, 404);
+  a.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: 2 * 2 ** 20, start: 0, length: 10, req: 6 });
+  assert.ok((await until(a, 'jamTicket', (m) => m.req === 6)).ticket, 'the freed space is free again');
+
+  // the history trim (each 50th message; CHAT_KEEP 5 here) frees a trimmed riff's audio
+  const { ticket: t2 } = await ask(1000, 7);
+  assert.equal((await http(`/jam/${t2}`, { method: 'POST', body: new Uint8Array(1000) })).status, 200);
+  const m2 = (await until(a, 'chat', (m) => m.msg.riff)).msg;
+  const blob2 = m2.riff.blob;
+  assert.equal((await http(`/jam/blob/${blob2}?key=${wa.jamKey}`)).status, 200);
+  const senders = [b, ...[42, 43, 44, 45, 46].map((k) => client('riffs', { ip: `198.51.100.${k}` }))]; // 10 messages per 2 s per address
+  for (const [i, c] of senders.slice(1).entries()) { await c.join(`p${i}`, 'pw'); await c.next('welcome'); }
+  for (let n = m2.id + 1, i = 0; n % 50 !== 1; n++, i++) senders[Math.floor(i / 10)].send({ t: 'chat', channel: 'general', text: `m${n}` });
+  await until(a, 'chat', (m) => m.msg.id % 50 === 0);
+  assert.equal((await http(`/jam/blob/${blob2}?key=${wa.jamKey}`)).status, 404, 'trimmed with its message');
+  for (const c of [a, ...senders]) c.ws.close();
 });
 
 test('jam: split takes share their audio (counted once, kept until the last part goes), join, trim, lane pick, comp', { timeout: 30000 }, async () => {

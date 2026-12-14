@@ -93,8 +93,9 @@ function fileButton(m, id) {
   return b;
 }
 
-async function downloadFile(from, id, b, name) {
-  if (!state.members.some((x) => x.id === from)) { b.textContent = 'They left: ask them to send it again'; return; }
+// done(blob, or null when it failed): the player's (riff.js) instead of saving it; b shows how it goes
+async function downloadFile(from, id, b, name, done) {
+  if (!state.members.some((x) => x.id === from)) { b.textContent = 'They left: ask them to send it again'; return done?.(null); }
   b.disabled = true;
   b.textContent = 'Connecting…';
   const xfer = crypto.randomUUID();
@@ -108,14 +109,16 @@ async function downloadFile(from, id, b, name) {
     pc.close();
     b.disabled = false;
     b.textContent = `${why}. Try again`;
+    done?.(null);
   };
   const finish = () => {
     downloads.delete(xfer);
     pc.close();
+    b.disabled = false;
+    if (done) { b.textContent = ''; return done(new Blob(parts, { type: meta.type })); }
     const url = URL.createObjectURL(new Blob(parts, { type: meta.type }));
     el('a', { href: url, download: meta.name }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    b.disabled = false;
     b.textContent = 'Download again';
   };
   downloads.set(xfer, { pc, fail });

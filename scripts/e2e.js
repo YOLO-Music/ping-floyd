@@ -416,6 +416,35 @@ async function exportChecks(A) {
   check('jam export: main refuses channels of two lengths', /channels differ/.test(bad), bad);
 }
 
+// A riff (riff.js): A (in voice) records 2 s of its mix from the fake mic, Stop makes the MP3 in main (the preview),
+// Send posts it through the host; B sees the player (not the text), plays it, and its audio decodes to the riff's length.
+async function riffChecks(A, B) {
+  const rec = await A(`${WAIT} const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
+    const was = [state.muted, state.deafened]; [state.muted, state.deafened] = [false, false]; applyMicState(); // a riff records what friends hear
+    $('riff-btn').click(); const started = await until(() => riff.rec?.node, 5000); await wait(2000);
+    const r = { started: !!started, pressed: $('riff-btn').getAttribute('aria-pressed'), state: $('riff-state').textContent };
+    $('riff-stop').click(); await until(() => riff.take?.bytes);
+    Object.assign(r, { bytes: riff.take?.bytes?.length, length: riff.take?.length, peaks: riff.take?.peaks?.length, preview: !!$('riff-preview').querySelector('.riff-play'), held: rtc.holds.has('riff') });
+    $('riff-send').click(); r.sent = await until(() => !riff.take); r.hidden = $('riff-bar').hidden;
+    [state.muted, state.deafened] = was; applyMicState(); return r`);
+  const seen = await B(`${WAIT} const until = async (f, ms = 10000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
+    const m = await until(() => Object.values(state.history).flat().findLast((x) => x.riff && x.name === 'alice'));
+    if (!m) return null;
+    state.channel = m.channel; renderMessages();
+    const li = [...document.querySelectorAll('#messages li')].findLast((x) => x.querySelector('.riff-play'));
+    const play = li.querySelector('.riff-play'); play.click();
+    const playing = await until(() => play.getAttribute('aria-label').startsWith('Pause') && riffNow.currentTime > 0);
+    riffNow.pause();
+    const buf = await new OfflineAudioContext(1, 1, 48000).decodeAudioData((await fetchBlob(m.riff)).buffer);
+    return { text: m.text, shown: li.querySelector('p')?.textContent ?? null, playing, duration: riffNow.duration, decoded: buf.length / 48000, channels: buf.numberOfChannels, riff: { ...m.riff, peaks: m.riff.peaks.length } }`);
+  check('riff: 2 s recorded from the mix (the bar says so), Stop makes an MP3 preview in main, the mix hold is released, Send posts it',
+    rec.started && rec.pressed === 'true' && /^Recording for #/.test(rec.state) && rec.bytes > 1000 && rec.length > 1.8 && rec.length < 2.6 && rec.peaks === 100 && rec.preview && !rec.held && rec.sent && rec.hidden,
+    JSON.stringify(rec));
+  check('riff: B sees its player (the text "🎸 Riff (0:02)" is for older apps), plays it, and its audio decodes to the riff\'s length',
+    seen && /^🎸 Riff \(0:0[23]\)$/.test(seen.text) && seen.shown === null && seen.playing && seen.riff.ext === 'mp3' && seen.riff.peaks === 100
+      && Math.abs(seen.decoded - rec.length) < 0.1 && Math.abs(seen.duration - rec.length) < 0.1, JSON.stringify(seen));
+}
+
 // Drag and drop (synthetic events: a real drag from Explorer/Finder or out to them is by hand). A WAV dropped on the
 // track's lane at beat 2.3 lands on that track at beat 2 (Snap); one dropped below the tracks makes a new track; a text
 // file and a picture only say so in the status line (nothing goes to chat). Dragging a region out: main's dragFile makes
@@ -1259,6 +1288,7 @@ if (require.main !== module) return;
     await A(`admin('deletevoice', { name: 'jam' })`);
     await sleep(800);
     check('deleting a voice channel takes its people out of voice', !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)));
+    await riffChecks(A, B);
     await anytimeChecks(A, B);
     await jamPopChecks(A, 9401);
     await jamChecks(A, B, procs[0].dir);

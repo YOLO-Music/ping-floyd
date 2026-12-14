@@ -160,6 +160,14 @@
         <ul id="suggest" class="suggest" role="listbox" aria-label="Commands" hidden></ul>
         <p id="typing" class="typing" aria-live="polite"></p>
         <button id="jump-btn" type="button" class="jump-pill" hidden><svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg><span id="jump-text">Jump to present</span></button>
+        <div id="riff-bar" class="riff-bar" hidden><!-- riff.js: recording, then the take to play, send or discard -->
+          <span id="riff-state"></span>
+          <meter id="riff-level" min="0" max="1" value="0" aria-label="Riff level"></meter>
+          <span id="riff-preview"></span>
+          <button id="riff-stop" type="button">Stop</button>
+          <button id="riff-send" type="button">Send</button>
+          <button id="riff-discard" type="button" class="secondary">Discard</button>
+        </div>
         <div id="reply-bar" class="reply-bar" hidden>Replying to <strong id="reply-name"></strong>
           <button id="reply-cancel" type="button" class="link" title="Cancel reply" aria-label="Cancel reply">×</button></div>
         <div class="composer"><!-- the message box and its buttons, one field -->
@@ -167,6 +175,7 @@
           <button id="cmd-btn" type="button" class="composer-btn" title="Commands" aria-label="Commands" hidden>/</button>
           <button id="gif-btn" type="button" class="composer-btn gif-btn" title="Send a GIF" aria-label="Send a GIF">GIF</button>
           <button id="file-btn" type="button" class="composer-btn"></button>
+          <button id="riff-btn" type="button" class="composer-btn desktop-only" aria-pressed="false"></button>
         </div>
         <input id="file-input" type="file" hidden>
       </form>
@@ -600,6 +609,7 @@
   <script src="admin.js"></script>
   <script src="chat.js"></script>
   <script src="files.js"></script>
+  <script src="riff.js"></script>
   <script src="people.js"></script>
   <script src="voice.js"></script>
   <script src="soundboard.js"></script>

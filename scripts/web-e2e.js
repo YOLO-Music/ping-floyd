@@ -53,7 +53,7 @@ async function tab(port) {
           const m = JSON.parse(raw);
           // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
           if (m.method === 'Fetch.requestPaused') {
-            const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/');
+            const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/') || m.params.request.url.includes('/jam/blob/riff-fake'); // a made-up riff's audio
             ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: 200,
               responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: mp3 ? SILENT_MP3 : TINY_GIF } }));
           }
@@ -70,7 +70,7 @@ async function tab(port) {
         };
         await cdp('Runtime.enable');
         await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
-        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }] });
+        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }] });
         return { cdp, run, errors };
       }
     } catch {}
@@ -321,6 +321,47 @@ const shot = async (t, name) => {
     const droppedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('p')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
     check('a picture dragged onto the window shows the drop outline and sends with a preview', dropIn.outline && dropIn.cancelled && !dropIn.after && droppedSeen.text.startsWith('📎 dragged.png') && droppedSeen.pic,
       JSON.stringify({ dropIn, droppedSeen }));
+
+    // riffs (riff.js): made-up riff messages show the player, not their text; play loads the audio from the room (a
+    // fake route here: a 1 s silent MP3), one plays at a time, Deafen pauses it, a click on the waveform seeks
+    const riffSeen = await B.run(`const peaks = Array.from({ length: 100 }, (_, i) => Math.round(Math.abs(Math.sin(i / 8)) * 100) / 100);
+      const msg = (id, blob) => ({ id, channel: state.channel, from: 999, name: 'zed', text: '🎸 Riff (0:01)', ts: Date.now(), riff: { blob, ext: 'mp3', size: 16680, length: 1, peaks } });
+      handle({ t: 'chat', msg: msg(90001, 'riff-fake-1') }); handle({ t: 'chat', msg: msg(90002, 'riff-fake-2') });
+      const [r1, r2] = [...document.querySelectorAll('#messages .riff')].slice(-2);
+      const drawn = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v);
+      const playing = () => [r1, r2].map((r) => r.querySelector('.riff-play').getAttribute('aria-label').startsWith('Pause'));
+      const wait = async (ok) => { for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); return ok(); };
+      const out = { text: r1.closest('li').querySelector('p')?.textContent ?? null, label: r1.querySelector('.riff-play').getAttribute('aria-label'),
+        time: r1.querySelector('.riff-time').textContent, drawn: drawn(r1.querySelector('canvas')), slider: r1.querySelector('canvas').getAttribute('aria-valuetext') };
+      r1.querySelector('.riff-play').click();
+      out.played = await wait(() => playing()[0] && riffNow.currentTime > 0);
+      r2.querySelector('.riff-play').click();
+      out.one = await wait(() => playing()[1] && !playing()[0]);
+      $('deafen-btn').click(); out.deafPaused = await wait(() => !playing()[1]); $('deafen-btn').click();
+      const c = r2.querySelector('canvas'), box = c.getBoundingClientRect();
+      c.dispatchEvent(new MouseEvent('click', { clientX: box.left + box.width * 0.75, clientY: box.top + 5, bubbles: true }));
+      await wait(() => riffNow.currentTime > 0.5); out.seek = Math.round(riffNow.currentTime / riffNow.duration * 100) / 100;
+      out.after = r2.querySelector('.riff-time').textContent;
+      return out`);
+    await shot(B, 'web-0c-riffs.png');
+    const filePlayer = await A.run(`return !![...document.querySelectorAll('#messages li')].find((li) => li.textContent.includes('demo take.wav'))?.querySelector('.riff .riff-play')`);
+    check('a riff message shows its player (not its text); plays from the room, one at a time; Deafen pauses it; a click seeks; an audio file shared in chat gets the player too',
+      riffSeen.text === null && riffSeen.label === 'Play riff by zed' && riffSeen.time === '0:00 / 0:01' && riffSeen.drawn && riffSeen.slider === '0:00 of 0:01'
+      && riffSeen.played && riffSeen.one && riffSeen.deafPaused && riffSeen.seek > 0.6 && riffSeen.seek < 0.9 && filePlayer, JSON.stringify({ riffSeen, filePlayer }));
+    // the recorder (desktop only: here with main's MP3 encoder stubbed) on the page's engine: 2 s of the fake mic (one
+    // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
+    const recd = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
+      window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; return new Uint8Array(5000).fill(0xff); } };
+      startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
+      await until(() => riff.take?.bytes); const t = riff.take;
+      return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff') }`);
+    await shot(B, 'web-0d-riff-preview.png');
+    recd.sent = await B.run(`const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await new Promise((r) => setTimeout(r, 50)); return f(); };
+      sendRiff(); const sent = await until(() => !riff.take); delete window.pingFloyd; return sent`);
+    const posted = await waitFor(A, `const m = Object.values(state.history).flat().findLast((x) => x.riff && x.riff.size === 5000); return m && { text: m.text, length: m.riff.length, peaks: m.riff.peaks.length }`);
+    check('the riff recorder: 2 s of the mix (mono from a mono mic) into the preview, the hold released; Send posts it through the room',
+      recd.started && recd.got?.[0] === 'riff' && recd.got[1] === 1 && Math.abs(recd.got[2] / 48000 - recd.length) < 0.01 && recd.length > 1.8 && recd.length < 2.6 && recd.peaks === 100 && !recd.held && recd.preview && recd.sent
+      && posted?.text === '🎸 Riff (0:02)' && Math.abs(posted.length - recd.length) < 0.06 && posted.peaks === 100, JSON.stringify({ recd, posted }));
 
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
     const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 30 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));

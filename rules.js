@@ -63,7 +63,7 @@ function messageChange(m, msg, me, pins) {
   }
   if (msg.t === 'delete') {
     if (m.from !== me.id && !me.admin) return { error: 'You can only delete your own messages (from this visit).' };
-    return { entry: { id: m.id, channel: m.channel, deleted: true } };
+    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [] }; // a riff's audio goes with it
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
   if (!m.pinned && pins() >= MAX_PINS) return { error: `A channel can have ${MAX_PINS} pinned messages. Unpin one first.` };
@@ -281,17 +281,19 @@ const placeOf = (p) => {
   const start = jamInt(p?.start, 0, HOUR), at = jamInt(p?.in ?? 0, 0, HOUR), length = jamInt(p?.length, 1, HOUR);
   return start === undefined || at === undefined || length === undefined ? undefined : { start, in: at, length };
 };
-// bytes stored in the room (or by one name): what the caps count; a blob several clips play (a split) once
-function jamUsed(songs, by) {
+// bytes stored in the room (or by one name): what the caps count; a blob several clips play (a split) once; riffs in
+// chat too ([{blob, size, by}]: riffsIn)
+function jamUsed(songs, by, riffs = []) {
   const sizes = new Map();
   for (const c of songs.flatMap(clipsOf)) if (!c.drive && (by === undefined || c.by === by)) sizes.set(c.blob, c.size ?? 0);
+  for (const r of riffs) if (by === undefined || r.by === by) sizes.set(r.blob, r.size ?? 0);
   return [...sizes.values()].reduce((n, size) => n + size, 0);
 }
 // The room's and the member's budgets for size more bytes: an error, or null
-function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive } = {}) {
+function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive, riffs } = {}) {
   if (drive) return null; // the admin's own Drive: Google says when it's full
-  if (jamUsed(songs) + size > roomMax) return `The room is full (${MB(roomMax)} of recordings): delete a song or some takes first.`;
-  if (jamUsed(songs, me.name) + size > memberMax) return `You have ${MB(memberMax)} of recordings in this room: delete some of yours first.`;
+  if (jamUsed(songs, undefined, riffs) + size > roomMax) return `The room is full (${MB(roomMax)} of recordings): delete a song or some takes first.`;
+  if (jamUsed(songs, me.name, riffs) + size > memberMax) return `You have ${MB(memberMax)} of recordings in this room: delete some of yours first.`;
   return null;
 }
 // welcome.jams and { t: 'jams' }: the list, without the tracks
@@ -496,3 +498,40 @@ function jamMove(songs, up, file, { lock = null } = {}) {
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
 Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf });
+
+// ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
+// POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
+// chat entry with riff: { blob, ext: 'mp3', size, length (seconds), peaks (0-1, the waveform) } and the text riffText,
+// which older apps show. Its audio is freed when the message goes: a delete (messageChange's freed), the history trim,
+// its channel deleted; the join's orphan cleanup keeps every riff's blob.
+const RIFF = { SECONDS: 60, FILE_MAX: 2 * 2 ** 20, PEAKS: 100 }; // 60 s of MP3 at 192 kbps is ~1.4 MB
+// what the app sends: { length, peaks }, kept to 0.1 s and 0.01, peaks clamped to 0-1 (not a number: 0), at most
+// PEAKS of them; undefined when length isn't over 0 or peaks isn't a list (a length over 60 s is cut to 60)
+function riffOf(r) {
+  const length = jamNum(r?.length, 0, RIFF.SECONDS);
+  if (!(length > 0) || !Array.isArray(r.peaks)) return undefined;
+  return { length: Math.round(length * 10) / 10, peaks: r.peaks.slice(0, RIFF.PEAKS).map((p) => Math.round((jamNum(p, 0, 1) ?? 0) * 100) / 100) };
+}
+const riffText = (length) => { const t = Math.round(length); return `🎸 Riff (${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')})`; };
+// the riffs among chat messages, as jamUsed counts them (by the sender's name, like takes)
+const riffsIn = (msgs) => msgs.filter((m) => m.riff).map((m) => ({ blob: m.riff.blob, size: m.riff.size, by: m.name }));
+// { t: 'jam', do: 'riff', channel, size, length, peaks } by member me: { upload } (the server hands out a ticket) or
+// { error }. Always the room's own storage (never its Drive), never held up by the record lock. caps: jamRoom's.
+function riffChange(songs, msg, me, channels, caps = {}) {
+  if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
+  const riff = riffOf(msg);
+  if (!riff) return { error: `A riff is up to ${RIFF.SECONDS} seconds.` };
+  if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > RIFF.FILE_MAX) return { error: `A riff can be up to ${MB(RIFF.FILE_MAX)}.` };
+  const full = jamRoom(songs, msg.size, me, { ...caps, drive: false });
+  return full ? { error: full } : { upload: { riff: true, channel: msg.channel, ext: 'mp3', size: msg.size, ...riff } };
+}
+// A riff's bytes arrived and were stored as blob: { entry } (its chat message; the server gives it an id) or { error }
+// (its channel went, or the room filled up meanwhile: the server deletes the blob)
+function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = {}) {
+  if (!channels.includes(up.channel)) return { error: 'That channel is gone.' };
+  const full = jamRoom(songs, up.size, me, { ...caps, drive: false });
+  if (full) return { error: full };
+  return { entry: { channel: up.channel, from: me.id, name: me.name, text: riffText(up.length), ts: now,
+    riff: { blob, ext: up.ext, size: up.size, length: up.length, peaks: up.peaks } } };
+}
+Object.assign(module.exports, { RIFF, riffOf, riffText, riffsIn, riffChange, riffAdd });
