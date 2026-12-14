@@ -1032,6 +1032,10 @@ body.web .jam-take, #jam-dialog.locked .jam-take { cursor: default; }
 .jam-take-head { position: absolute; top: 4px; left: 3px; height: 16px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
 body:not(.web) #jam-dialog:not(.locked) .jam-take-head { cursor: pointer; }
 body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000; }
+.jam-take-del { position: absolute; top: 4px; right: 3px; width: 16px; height: 16px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 12px; line-height: 16px; text-align: center; cursor: pointer; opacity: 0; }
+.jam-take:hover .jam-take-del, .jam-take:focus-visible .jam-take-del { opacity: 1; }
+.jam-take-del:hover { background: #000; }
+#jam-dialog.locked .jam-take-del { display: none; }
 .jam-take[aria-pressed="true"] .jam-take-head { background: var(--c); color: var(--ink); }
 .jam-grip { cursor: grab; }
 /* a file dragged over the song (jam.js dropGhost): where it lands, its solid left edge the start; below the tracks a new one */

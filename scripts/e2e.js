@@ -627,7 +627,7 @@ async function jamChecks(A, B, hostDir) {
     started.state === 'recording' && started.mine && started.counting === 'count-in' && /You are recording/.test(started.banner) && started.label === 'Stop'
       && /^alice is recording/.test(locked.banner) && locked.rec === 'REC' && locked.ro && locked.recBtn && /alice is recording/.test(locked.refused), JSON.stringify({ started, locked }));
   const during = await gained(2400 + 2400 * 2.5 - 500); // the rest of the take: the song and her guitar both play
-  const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
+  const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2 && !jam.uploading.size, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
     r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; r.muted = state.muted; r.button = $('mute-btn').getAttribute('aria-label'); return r`);
   check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
@@ -686,6 +686,42 @@ async function jamChecks(A, B, hostDir) {
   check('jam: on a take lane Shift + → twice marks two beats from the playhead (said in the status line) and Enter plays that take there; Escape drops a mark, the song stays open and the comp as it was',
     /^Bars \d+\.2 to \d+\.4: Enter plays Take 2 there\.$/.test(keys.said) && keys.comp === keys.want && /Enter plays Take 2/.test(keys.marked)
       && keys.open && keys.mark === null && keys.after === keys.want && keys.lit === 1, JSON.stringify(keys));
+  // Logic's take folder: alice arms the loop take's track and records over it: the new passes go into its folder as new
+  // takes with a file of their own (the newest playing, no clip or track of their own), a comp across both files loads
+  // both into pf-host, bob sees them; deleting those takes frees the file on the host
+  const retake = await A(`${WAITJ} const clip = () => jam.song.tracks[1].clips[0], n = clip().lanes.length, first = clip().blob, tracks = jam.song.tracks.length;
+    jam.armed = jam.song.tracks[1].id; renderSong();
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400 * 3.3);
+    $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); jam.armed = null; renderSong();
+    const c = clip(), blobs = [...new Set(c.lanes.map((l) => l.blob))];
+    const r = { tracks: jam.song.tracks.length - tracks, clips: jam.song.tracks[1].clips.length, n, lanes: c.lanes.length, blobs: blobs.length, first: blobs[0] === first,
+      newest: c.lane >= n && c.blob === c.lanes[c.lane].blob && c.blob !== first && c.ext === 'flac', comp: c.comp ?? null, status: $('jam-status').textContent, blob: c.blob };
+    r.cached = (await window.pingFloyd.jamFile('has', { clips: filesOf(c).map(({ blob, ext }) => ({ blob, ext })) })).length;
+    send({ t: 'jam', do: 'clip', song: jam.song.id, track: jam.song.tracks[1].id, clip: c.id, comp: [{ lane: 0, from: 0 }, { lane: c.lane, from: Math.round(beat()) }] });
+    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.[1] ?? []).map((p) => p.blob))].sort().join();
+    await until(() => clip().comp && loaded() === blobs.slice().sort().join(), 10000); r.engine = loaded() === blobs.slice().sort().join(); return r`);
+  retake.onHost = fs.existsSync(path.join(hostDir, 'jam', retake.blob));
+  const bobSees = await B(`${WAITJ} await until(() => jam.song.tracks[1]?.clips[0]?.lanes?.length === ${retake.lanes} && jam.song.tracks[1].clips[0].comp, 10000);
+    const c = jam.song.tracks[1].clips[0], row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
+    if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') row().querySelector('.jam-fold').click();
+    await until(() => row().querySelectorAll('.jam-take').length === c.lanes.length && filesOf(c).every((f) => jam.peaks.has(f.blob)), 10000);
+    return { clips: jam.song.tracks[1].clips.length, files: filesOf(c).length, takes: row().querySelectorAll('.jam-take').length, del: row().querySelectorAll('.jam-take-del').length, admin: amAdmin() }`);
+  check('jam take folder: a loop recorded over the take goes into its folder (new takes from their own file, the newest playing, no new clip or track); a comp across both files loads both into pf-host; bob sees the folder',
+    retake.tracks === 0 && retake.clips === 1 && retake.lanes > retake.n && retake.blobs === 2 && retake.first && retake.newest && retake.comp === null && retake.status === ''
+      && retake.cached === 2 && retake.engine && retake.onHost && bobSees.clips === 1 && bobSees.files === 2 && bobSees.takes === retake.lanes && bobSees.del === (bobSees.admin ? bobSees.takes : 0) /* host.js: every loopback socket is an admin */, JSON.stringify({ retake, bobSees }));
+  const dropped = await A(`${WAITJ} const clip = () => jam.song.tracks[1].clips[0], blob = ${JSON.stringify(retake.blob)}, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
+    if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await until(() => row().querySelector('.jam-take')); }
+    const r = { own: row().querySelectorAll('.jam-take-del').length };
+    while (clip().lanes.some((l) => l.blob === blob)) {
+      const k = clip().lanes.findLastIndex((l) => l.blob === blob), n = clip().lanes.length;
+      row().querySelector('.jam-take[data-lane="' + k + '"] .jam-take-del').click(); $('confirm-yes').click();
+      await until(() => clip().lanes.length === n - 1, 5000);
+    }
+    return Object.assign(r, { lanes: clip().lanes.length, playing: clip().blob, files: filesOf(clip()).length })`);
+  await sleep(500);
+  dropped.onHost = fs.existsSync(path.join(hostDir, 'jam', retake.blob));
+  check('jam take folder: alice deletes the takes she recorded over it (× on each lane, asked first): the folder is as before and the host deletes their file',
+    dropped.own === retake.lanes && dropped.lanes === retake.n && dropped.files === 1 && dropped.playing !== retake.blob && !dropped.onHost, JSON.stringify(dropped));
   // a tempo change moves the loop's bars in pf-host (and the click with them)
   const tempo = await A(`${WAITJ} $('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
     await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));
@@ -717,12 +753,12 @@ async function jamChecks(A, B, hostDir) {
     $('jam-punch-from').value = 2; $('jam-punch-to').value = 3; $('jam-punch-to').dispatchEvent(new Event('change')); $('jam-punch').click();
     const r = { band: !$('jam-punch-band').hidden, range: punchRange() };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.counting = jam.eng.counting;
-    await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
-    const c = jam.song.tracks[n].clips[0];
+    r.landed = await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 80000); // the upload ration may make it wait (10 tickets a minute)
+    const c = jam.song.tracks[n]?.clips[0];
     Object.assign(r, { start: c?.start, length: c?.length, lanes: c?.lanes, bar: bar(), status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec });
     $('jam-punch').click(); if (jamPlaying()) stopPlayback(); await until(() => !jamPlaying()); return r`);
   check('jam punch: Punch 2–3 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 2',
-    punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
+    punched.landed && punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
       && !punched.rec && punched.status === '' && punched.lock === '', JSON.stringify(punched));
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
   const alone = await A(`${WAITJ} $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);

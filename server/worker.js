@@ -6,7 +6,7 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, togetherOf } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles, togetherOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -375,7 +375,7 @@ export class Room extends DurableObject {
     this.sql('DELETE FROM profiles WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     // jam audio rows no song lists (an upload cut off by a restart); not while one is coming in (its rows aren't listed yet)
     if (!this.jamUploading) this.sql('DELETE FROM jam_chunks WHERE blob NOT IN (SELECT value FROM json_each(?))',
-      JSON.stringify(this.jamSongs().flatMap((s) => s.tracks.flatMap((t) => t.clips.filter((c) => !c.drive).map((c) => c.blob)))));
+      JSON.stringify(jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob))); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, { t: 'welcome', id, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
@@ -442,7 +442,7 @@ export class Room extends DurableObject {
     if (!up?.drive) return fail('That upload ticket was used, or is unknown.');
     await this.ctx.storage.delete(key); // one use
     const file = String(msg.file ?? '');
-    const has = (songs) => songs.some((s) => s.tracks.some((t) => t.clips.some((c) => c.blob === file)));
+    const has = (songs) => jamFiles(songs).some((f) => f.blob === file);
     const refuse = async (error) => { if (!has(this.jamSongs())) await deleteFile(this, file); return fail(error); };
     if (Date.now() > up.until) return refuse('That upload ticket expired.');
     const ok = await verifyUpload(this, file, up.size);
@@ -506,7 +506,7 @@ export class Room extends DurableObject {
       const row = (n) => this.sql('SELECT data FROM jam_chunks WHERE blob = ? AND n = ?', blob, n)[0];
       let next = row(0), n = 1;
       if (!next) { // in the room's Google Drive? streamed through from there
-        if (!this.jamSongs().some((s) => s.tracks.some((t) => t.clips.some((c) => c.drive && c.blob === blob)))) return no(404, 'That recording is gone.');
+        if (!jamFiles(this.jamSongs()).some((f) => f.drive && f.blob === blob)) return no(404, 'That recording is gone.');
         const auth = await accessToken(this);
         return auth.error ? no(502, auth.error) : streamFile(this.env, auth, blob, req.headers.get('Range'));
       }
