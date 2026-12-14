@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, MessageChannelMain, dialog, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -16,7 +16,7 @@ const { nativeTypes, openArgs, checkNames, guarded, openNative } = require('./re
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
 try { ({ LoopbackCapture } = require('loopback-capture')); } catch {}
-const captures = new Map(); // key from the renderer -> LoopbackCapture
+const captures = new Map(); // key from the renderer -> { cap: LoopbackCapture, port: its chunks' MessagePortMain }
 
 const PORT = 7777;
 let host = null;
@@ -31,6 +31,7 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   win.webContents.on('did-start-loading', () => { // page reloads on disconnect
     [...captures.keys()].forEach(stopCapture);
+    native.pcm.forEach((p) => p.close()); // the old page's worklets are gone
     if (native.open) nativeRun('editor', { show: false }).then(() => nativeRun('close')).catch(() => {}); // the page reopens it if it rejoins voice
   });
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
@@ -99,18 +100,30 @@ app.whenReady().then(() => {
     if (name && !(app && alive(app.pid))) app = (await listApps()).find((a) => a.name === name);
     if (name && !app) throw new Error(`${name} isn't open.`);
     const cap = new LoopbackCapture();
-    const send = (chunk) => !e.sender.isDestroyed() && e.sender.send('app-audio', key, chunk);
+    const { port1, port2 } = new MessageChannelMain();
+    const send = (chunk) => port1.postMessage(new Uint8Array(chunk)); // a copy: a view would clone its whole backing buffer
     // both include child processes: Chrome plays sound from a child, and so does Ping Floyd itself
     try { name ? cap.start(app.pid, send) : cap.startSystemAudio(send, process.pid); } catch (err) {
+      port1.close();
       const build = Number(os.release().split('.')[2]);
       throw new Error(build < 20348 ? 'Capturing one app\'s sound needs Windows 11.' : `Could not capture ${app?.label ?? 'sound'}: ${err.message}`);
     }
-    captures.set(key, cap);
+    captures.set(key, { cap, port: port1 });
+    // the chunks go straight into the page's worklet (preload, rtc.pcmInto): a UI stall can't starve it
+    e.sender.postMessage('pcm-port', key, [port2]);
   });
 
   ipcMain.handle('stop-app-audio', (_e, key) => stopCapture(key));
 
   ipcMain.handle('native-available', () => !!NATIVE_EXE);
+  // a port for pf-host's call bus, straight into the page's worklet like Add app's; outlives pf-host restarts
+  ipcMain.handle('native-pcm', (e, key) => {
+    const { port1, port2 } = new MessageChannelMain();
+    native.pcm.add(port1);
+    port1.on('close', () => native.pcm.delete(port1)); // the worklet closed it (its mix stopped) or its page went
+    port1.start();
+    e.sender.postMessage('pcm-port', String(key), [port2]);
+  });
   ipcMain.handle('native-call', (e, cmd, args) => {
     if (!NATIVE_EXE) throw new Error('The native guitar engine isn\'t in this build.');
     native.owner = e.sender; // events and PCM go to this window
@@ -190,7 +203,9 @@ autoUpdater.on('update-downloaded', (info) => setUpdate({ state: 'ready', next: 
 autoUpdater.on('error', () => update.state === 'downloading' && setUpdate({ state: undefined })); // retried at the next check
 
 function stopCapture(key) {
-  try { captures.get(key)?.stop(); } catch (e) { console.warn('stop capture', e); }
+  const c = captures.get(key);
+  try { c?.cap.stop(); } catch (e) { console.warn('stop capture', e); }
+  c?.port.close();
   captures.delete(key);
 }
 
@@ -234,7 +249,7 @@ app.on('will-quit', () => {
 // stereo pair) of that one interface with its own rack of VST3 plug-ins in the driver's callback: PRE effects, the amp
 // (the TONE3000 plug-in, or none for a hardware amp), POST effects, then its fader. Commands go to its stdin as JSON
 // lines, replies and events come back on stderr, and its stdout is the call's stereo (the strips with Send on, plus the
-// track) as float32 48 kHz PCM (unclamped), sent to the page like Add app's chunks (app-audio.js). Started on demand. After a crash
+// track) as float32 48 kHz PCM (unclamped), posted on MessagePorts into the page's worklets like Add app's chunks (app-audio.js). Started on demand. After a crash
 // it is restarted with the last device, strips, racks, mixes and monitoring (the call goes on: the page's worklet plays
 // silence meanwhile). The page names strips by its input.key; pf-host knows them by short ids ("main" first) that never
 // reach the page. Each rack is saved per key in userData/racks/<key>.json and restored when the strip opens. The page never names a file: effects are
@@ -249,7 +264,7 @@ const NATIVE_TYPE = { win32: 'ASIO', darwin: 'CoreAudio' }[process.platform];
 const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
 const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
-const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, master: null, crashes: [],
+const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, master: null, crashes: [],
   strips: [], ids: 0, adding: null, plugins: null, scanning: null, track: null,
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), rack, restored, applied, missing, error, mix }]
@@ -427,7 +442,9 @@ function nativeStart() {
     const all = rest.length ? Buffer.concat([rest, d]) : d;
     const n = all.length - (all.length % 8); // whole stereo float32 frames only
     rest = all.subarray(n);
-    if (n && native.owner && !native.owner.isDestroyed()) native.owner.send('native-pcm', all.subarray(0, n));
+    if (!n || !native.pcm.size) return;
+    const chunk = new Uint8Array(all.subarray(0, n)); // a copy: a view would clone its whole backing buffer
+    for (const port of native.pcm) port.postMessage(chunk);
   });
   proc.stderr.setEncoding('utf8'); // a UTF-8 character split across two chunks stays whole
   proc.stderr.on('data', (d) => {
