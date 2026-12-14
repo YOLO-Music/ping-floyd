@@ -1726,7 +1726,7 @@ if (require.main !== module) return;
     const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');
       const own = [...$('voice-members').children].find((li) => li.children[1].textContent === 'bob');
       const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
-      const slider = () => $('ears-chans').querySelector('[aria-label="alice\'s voice volume"]');
+      const slider = () => $('ears-chans').querySelector('[aria-label="alice\\'s voice volume"]');
       const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
       row.click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
       slider().value = 50; slider().dispatchEvent(new Event('input'));
