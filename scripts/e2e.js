@@ -56,6 +56,7 @@ async function page(port, tries = 60) {
           const m = await new Promise((r) => pending.set(id, r));
           fs.writeFileSync(path.join(process.env.SHOTS, file), Buffer.from(m.result.data, 'base64'));
         };
+        run.cdp = async (method, params = {}) => { const id = ++n; ws.send(JSON.stringify({ id, method, params })); return (await new Promise((r) => pending.set(id, r))).result; };
         run.key = async (key, code = key, keyCode = 0, modifiers = 0) => { // a real key press (Enter, Escape: untrusted events don't close dialogs); modifiers: CDP's (Shift 8)
           for (const [method, params] of [['Page.bringToFront', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]]) { // keys and focus without the OS focus
             const id = ++n; ws.send(JSON.stringify({ id, method, params })); await new Promise((r) => pending.set(id, r));
@@ -1317,6 +1318,15 @@ if (require.main !== module) return;
       $('chat-input').value = ''; $('suggest').hidden = true; return { items, filled }`);
     check('the / button lists your commands with their help; picking one fills the message box',
       cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
+
+    // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
+    const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
+    await A.cdp('Input.insertText', { text: 'helo wrld ' }); await sleep(1500); // spellcheck runs on typed text
+    for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
+    await sleep(300);
+    const menu = (await A(`$('chat-input').value = ''; return window.pingFloyd.alertTest()`)).menu ?? [];
+    check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
+      ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
 
     // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
     await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
