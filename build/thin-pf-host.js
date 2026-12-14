@@ -10,8 +10,10 @@ exports.default = ({ electronPlatformName, appOutDir, arch, packager }) => {
   const f = path.join(appOutDir, `${packager.appInfo.productFilename}.app`, 'Contents', 'Resources', 'pf-host');
   if (electronPlatformName !== 'darwin' || !want || !fs.existsSync(f)) return; // a missing pf-host: release.yml fails first
   const before = fs.statSync(f).size;
-  if (execFileSync('lipo', ['-archs', f]).toString().trim().includes(' ')) {
-    execFileSync('lipo', [f, '-thin', want, '-output', `${f}.thin`]); // fails the build if that arch is missing
+  const archs = execFileSync('lipo', ['-archs', f]).toString().trim().split(/\s+/);
+  if (!archs.includes(want)) throw new Error(`pf-host has ${archs.join(' ')}, not ${want}`);
+  if (archs.length > 1) {
+    execFileSync('lipo', [f, '-thin', want, '-output', `${f}.thin`]);
     fs.renameSync(`${f}.thin`, f);
   }
   execFileSync('strip', ['-x', f]);
