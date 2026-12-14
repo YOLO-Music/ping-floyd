@@ -1,0 +1,5 @@
+# Headers for the web app's static files (Cloudflare parses this file and does not serve it). A <meta> CSP cannot set
+# frame-ancestors, so they must be headers: no other site may frame the app (it rejoins your last room by itself).
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY

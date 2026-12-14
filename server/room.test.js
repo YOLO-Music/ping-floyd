@@ -173,6 +173,64 @@ test('admins: the maker of a room; kick, admin, channels, password, claim; other
   a2.ws.close();
 });
 
+test('/claim (no id, as admin.js sends it) in a room with no admin, e.g. after its sole admin stepped down; names are cleaned like text', async () => {
+  const a = client('claim');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client('claim');
+  await b.join(' bob\n\u202eevil ', 'pw'); // a newline and a right-to-left override
+  await b.next('welcome');
+  let roster;
+  do roster = (await a.next('members')).members; while (roster.length < 2);
+  assert.deepEqual(roster.map((m) => m.name), ['alice', 'bob evil']);
+  a.send({ t: 'admin', do: 'unadmin', id: wa.id }); // allowed on yourself: now the room has no admin, like one made before admins
+  await noticeLike(a, /alice is no longer an admin/);
+  b.send({ t: 'admin', do: 'claim', name: '' });
+  const { key } = await b.next('key');
+  assert.match(key, /^[0-9a-f-]{36}$/);
+  await noticeLike(a, /bob evil is now an admin/);
+  a.send({ t: 'admin', do: 'claim', name: '' });
+  assert.equal(await noticeLike(a, /admin\.$/), 'This room already has an admin.');
+  a.ws.close(); b.ws.close();
+  // bob's key makes him admin again on a rejoin; alice's old one no longer does
+  for (const [name, k, admin] of [['bob', key, true], ['alice', wa.key, false]]) {
+    const c = client('claim');
+    await c.join(name, 'pw', k);
+    const w = await c.next('welcome');
+    do roster = (await c.next('members')).members; while (!roster.some((m) => m.id === w.id));
+    assert.equal(roster.find((m) => m.id === w.id).admin, admin, name);
+    c.ws.close();
+  }
+});
+
+test('the welcome: a default room full to the brim (200 long messages and 20 full-size previews a channel) arrives whole', { timeout: 60000 }, async () => {
+  const { SEND, PIC_KEEP, WELCOME_MAX } = require('../rules.js');
+  const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`; // PIC_MAX
+  // its own room server: the shared one trims the chat to 5 (CHAT_KEEP)
+  const full = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  const { port } = full;
+  const senders = [];
+  for (let i = 0; i < 20; i++) { const c = client('full', { ip: `198.51.100.${100 + i}`, port }); await c.join(`s${i}`, 'pw'); await c.next('welcome'); senders.push(c); }
+  for (let r = 0; r < 20; r++) { // 20 senders × 20: each its own chat ration (10 per 2 s)
+    if (r === 10) { for (let i = 0; i < SEND; i++) await senders[0].next('chat'); await sleep(2100); } // the first half landed
+    senders.forEach((c, i) => { const k = r * 20 + i, n = k % SEND; c.send({ t: 'chat', channel: k < SEND ? 'general' : 'random', text: `${k} ${'x'.repeat(3990)}`, ...(n >= SEND - PIC_KEEP && { image }) }); });
+  }
+  for (let i = 0; i < SEND; i++) await senders[0].next('chat');
+  assert.ok(!senders.some((c) => c.inbox.some((m) => m.t === 'notice')), 'none refused');
+  const raw = await new Promise((res, rej) => {
+    const ws = new WS(`ws://127.0.0.1:${port}/room/full`);
+    ws.on('open', () => ws.send(JSON.stringify({ t: 'join', name: 'reader', password: 'pw' })));
+    ws.on('message', (d) => { if (String(d).startsWith('{"t":"welcome"')) { res(d); ws.close(); } });
+    ws.on('error', rej);
+  });
+  const w = JSON.parse(raw);
+  assert.deepEqual(['general', 'random'].map((c) => [w.history[c].length, w.history[c].filter((m) => m.image).length]), [[SEND, PIC_KEEP], [SEND, PIC_KEEP]]);
+  assert.ok(raw.length > 5e6 && raw.length < WELCOME_MAX, `${raw.length} bytes`);
+  console.log(`a full default room's welcome: ${(raw.length / 2 ** 20).toFixed(2)} MiB`);
+  senders.forEach((c) => c.ws.close());
+  await full.stop();
+});
+
 test('ban keeps that address out until unban; not yourself or your own connection', async () => {
   const a = client('bans', { ip: '203.0.113.1' });
   await a.join('alice', 'pw');
@@ -333,6 +391,9 @@ test('the web app is served at /, beside /room/<name>; other paths are 404', asy
   const page = await fetch(url('/'));
   assert.equal(page.status, 200);
   assert.match(await page.text(), /<title>Ping Floyd<\/title>/);
+  // no other site may frame it (renderer/_headers: a <meta> CSP can't say this)
+  assert.deepEqual([page.headers.get('Content-Security-Policy'), page.headers.get('X-Frame-Options')], ["frame-ancestors 'none'", 'DENY']);
+  assert.equal((await fetch(url('/_headers'))).status, 404, 'not served');
   assert.equal((await fetch(url('/manifest.webmanifest'))).status, 200);
   assert.equal((await fetch(url('/nope'))).status, 404);
   assert.equal((await fetch(url('/room/Bad_Name'))).status, 404);
@@ -1025,7 +1086,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
   // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
   // a profile, the record lock and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
-  const name = '𝄞'.repeat(16), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
+  const name = '𝄞'.repeat(32), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
   const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
     profiled: true, jamLock: { song: crypto.randomUUID(), since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true };
   assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
