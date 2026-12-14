@@ -4,7 +4,15 @@
   /* layers, darkest to lightest, and hairlines (the mixer and jam room use them; the rest of the app can too) */
   --well: #111214; --panel: var(--bg-3); --surface: var(--bg-2); --raised: #35373c; --line: rgba(255, 255, 255, .06); --line-2: rgba(255, 255, 255, .12);
   --hover: #404249; --input: #383a40; --msg-hover: #2e3035; --link: #00a8fc; --focus: #00a8fc; --danger-text: #fa777c;
+  --text-2: #b5bac1; --secondary: #4e5058; --raised-hover: #3f4147; --panel-2: #232428; /* secondary text (7:1 or more on --surface), the secondary button, a raised thing hovered, the me-panel */
   --r-1: 4px; --r-2: 6px; --r-3: 8px; --r-4: 12px; --r-pill: 999px;
+  --r-sm: var(--r-1); --r-md: var(--r-3); --r-lg: var(--r-4); /* small controls, cards and popovers, dialogs */
+  /* type: 11 px is the floor for any label */
+  --fs-xs: 11px; --fs-sm: 12px; --fs-md: 13px; --fs-base: 15px; --fs-lg: 18px;
+  /* buttons: the variants are below (.btn-*); an icon button is --btn-icon square */
+  --btn-pad: 8px 12px; --btn-r: var(--r-sm); --btn-icon: 32px;
+  /* lamp colors (lamps, meters, the record light): anything that shows on/off or a level */
+  --led-green: #3ecf6e; --led-amber: #f2b33d; --led-red: #ef4d4d; --led-listen: #00a8fc; --led-low: #a970ff;
   --e-1: 0 1px 3px rgba(0, 0, 0, .3); --e-2: 0 4px 16px rgba(0, 0, 0, .4); --e-3: 0 12px 32px rgba(0, 0, 0, .5);
   /* motion: opacity and transform only, once as something appears (never on a timer); none with reduced motion (below) */
   --t-1: 80ms; --t-2: 120ms; --t-3: 200ms; --ease: cubic-bezier(.2, 0, 0, 1);
@@ -23,20 +31,43 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; overflow: hidden; }
 [hidden] { display: none !important; }
-h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 8px 4px; }
+h2 { font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 8px 4px; }
 ul, ol { list-style: none; margin: 0; padding: 0; }
 button, input, select { font: inherit; color: inherit; }
-button { cursor: pointer; border: 0; border-radius: var(--r-1); padding: 8px 12px; background: var(--accent); color: #fff; transition: background-color var(--t-2) var(--ease), color var(--t-2) var(--ease); }
+button { cursor: pointer; border: 0; border-radius: var(--btn-r); padding: var(--btn-pad); background: var(--accent); color: #fff; transition: background-color var(--t-2) var(--ease), color var(--t-2) var(--ease); }
 button:hover { filter: brightness(1.1); }
 button:disabled { opacity: .5; cursor: default; }
-button.secondary { background: #4e5058; }
-button.danger { background: var(--red); }
+/* button variants: a plain button is primary (accent); .secondary and .danger are the older names of .btn-secondary and .btn-danger */
+button.secondary, .btn-secondary { background: var(--secondary); }
+button.danger, .btn-danger { background: var(--red); }
+/* ghost: no fill, muted until hovered (header icons, a dialog's x); .btn-icon makes any variant a square icon button */
+.btn-ghost, .dialog-x { background: none; color: var(--muted); }
+.btn-ghost:hover:not(:disabled), .dialog-x:hover { background: var(--line-2); color: var(--text); filter: none; }
+.btn-icon, .dialog-x { flex: none; width: var(--btn-icon); height: var(--btn-icon); padding: 0; display: inline-grid; place-items: center; }
+/* a dialog's close (an i-x icon), at the right end of its header row */
+.dialog-x { margin-left: auto; border-radius: var(--r-md); }
 button.link { background: none; padding: 0 4px; color: var(--link); }
 .icons { display: none; }
 .icon { width: 20px; height: 20px; display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding: 10px; width: 100%; }
+input, select { background: var(--bg-3); border: 0; border-radius: var(--r-sm); padding: 10px; width: 100%; }
 .error { color: var(--danger-text); min-height: 1.4em; margin: 0; }
+/* a range slider: a 4 px well, the part up to the value in accent (--fill, a %: set it where the value changes), a 14 px white thumb */
+input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; background: none; cursor: pointer; }
+.slider::-webkit-slider-runnable-track { height: 4px; border-radius: var(--r-pill); background: linear-gradient(var(--accent), var(--accent)) 0 / var(--fill) 100% no-repeat, var(--well); }
+.slider::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: #fff; box-shadow: var(--e-1); }
+.slider::-moz-range-track { height: 4px; border-radius: var(--r-pill); background: var(--well); }
+.slider::-moz-range-progress { height: 4px; border-radius: var(--r-pill); background: var(--accent); }
+.slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; box-shadow: var(--e-1); }
+.slider:disabled { cursor: default; opacity: .5; }
+/* scrollbars: slim and dark, no arrow buttons; not on a Mac (.mac, sdp.js), whose own auto-hide (styling them turns that off).
+   Chromium skips these ::-webkit rules on a box that sets a scrollbar-* property: don't set one. The standard properties are for Firefox */
+:root:not(.mac) ::-webkit-scrollbar { width: 10px; height: 10px; }
+:root:not(.mac) ::-webkit-scrollbar-track, :root:not(.mac) ::-webkit-scrollbar-corner { background: transparent; }
+:root:not(.mac) ::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid transparent; border-radius: var(--r-pill); background: rgba(255, 255, 255, .16) padding-box; }
+:root:not(.mac) ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .28); }
+:root:not(.mac) ::-webkit-scrollbar-button { display: none; }
+@supports not selector(::-webkit-scrollbar) { :root:not(.mac) * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
@@ -470,7 +501,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 /* ---------- mixer: channel strips in a lane, the master pinned right, a card per input under it ---------- */
 .voice-bar .mixer-btn { background: #3a3c42; }
 /* lamp colors, shared with the jam room's transport; --fh: the meter and fader height, --th: the fader cap's height */
-.mixer, .jam { --led-green: #3ecf6e; --led-amber: #f2b33d; --led-red: #ef4d4d; --led-listen: #00a8fc; --led-low: #a970ff; --fh: 200px; --th: 14px; }
+.mixer, .jam { --fh: 200px; --th: 14px; }
 .mixer { padding: 0; border: 0; background: var(--panel); color: var(--text); }
 .mixer:modal { width: min(820px, 94vw); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, .6); } /* its own window has none */
 /* it fits its window or the screen: the console takes the height left and each strip's processing zone gives way (it scrolls inside) */
@@ -483,7 +514,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-close:hover { background: var(--line-2); color: var(--text); filter: none; }
 
 .console { display: flex; align-items: stretch; }
-.strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto; padding: 16px; border-right: 1px solid var(--line-2); scrollbar-width: thin; }
+.strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto; padding: 16px; border-right: 1px solid var(--line-2); }
 
 /* a strip: a card, its color a bar on top; top to bottom: name, source, Low latency, (the rack), dB, meter + fader, lamps */
 .strip {
@@ -617,7 +648,7 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .set-slot span { flex: none; white-space: nowrap; } /* the name stays whole; the value gives way */
 .set-slot small { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: #b5bac1; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 /* the processing zone: every strip has one, taking the height left (so the faders line up), scrolling inside when short */
-.strips .strip-top { flex: 1 1 auto; min-height: 64px; overflow: hidden auto; scrollbar-width: thin; grid-auto-rows: max-content; } /* its parts never squeeze: it scrolls */
+.strips .strip-top { flex: 1 1 auto; min-height: 64px; overflow: hidden auto; grid-auto-rows: max-content; } /* its parts never squeeze: it scrolls */
 .strip-top:not(:has(.inserts)) { gap: 4px; padding: 4px; } /* a mic's Noise and Gate */
 /* a mic's or app's well is mostly room for the zones to line up: an outline, not a dark block */
 .strips .strip-top:not(:has(.inserts)) { background: none; box-shadow: inset 0 0 0 1px var(--line); }
@@ -994,7 +1025,7 @@ kbd { background: var(--bg-3); border-radius: 4px; padding: 1px 6px; font: inher
 
 /* the tracks: one scroll box; heads stick to the left, the ruler to the top; lanes show bar and beat lines (--bar, --beat),
    regions sit at --x × --pps (jam-timeline.js), the playhead at --ph (jam-play.js) */
-.jam-tracks { flex: 1; min-height: 0; overflow: auto; background: var(--panel); scrollbar-color: var(--raised) transparent; }
+.jam-tracks { flex: 1; min-height: 0; overflow: auto; background: var(--panel); }
 .jam-row { display: flex; width: max-content; min-width: 100%; border-bottom: 1px solid var(--well); }
 .jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; grid-template-columns: auto 1fr; grid-template-areas: "title title" "ctl vol" "sub sub";
   align-content: center; align-items: center; gap: 5px 8px; padding: 6px 10px 6px 12px; background: var(--surface); border-right: 1px solid var(--well); box-shadow: 1px 0 0 var(--line); }

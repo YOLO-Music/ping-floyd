@@ -187,7 +187,8 @@ function createWindow() {
   win.webContents.on('will-redirect', (e, url) => { if (!ours(url)) e.preventDefault(); });
   // A link in chat (target=_blank) opens in the user's browser: http(s) only, so no file:, smb: or app protocols
   const external = ({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {}); // e.g. no default browser
+    // never from a test copy (--mute-audio): the e2e's popup checks left dozens of tabs in the owner's browser
+    if (/^https?:\/\//i.test(url) && !TEST_COPY) shell.openExternal(url).catch(() => {}); // e.g. no default browser
     return { action: 'deny' };
   };
   // The only windows the page may open (desktop, POPS): empty about:blanks the page fills with its own #mixer or #jam-dialog
@@ -296,7 +297,7 @@ app.whenReady().then(() => {
   // Restart now (silent install, then relaunch), or open the new dmg (a mac copy that can't update itself). The URL is
   // ours, never the page's.
   ipcMain.handle('install-update', () => {
-    if (update.url) return shell.openExternal(update.url);
+    if (update.url) return TEST_COPY ? undefined : shell.openExternal(update.url);
     if (update.state === 'ready') restartToUpdate();
   });
 
