@@ -6,7 +6,7 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -409,7 +409,8 @@ export class Room extends DurableObject {
   }
   // The member who held a ticket (it may have reconnected since: another id), for jamAdd and jamDone
   ticketOwner(up) { return { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; }
-  // A Drive upload finished: the file must be the one announced, in the room's folder, and not already in the room.
+  // A Drive upload finished: the file must be the one announced (a move: the stored take's size), in the room's
+  // folder, and not already in the room (a move: jamMove swaps the clip's blob to it, keeping its place).
   // A refused one goes to the Drive's trash, unless a take uses that file.
   async jamUploaded(ws, me, msg) {
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
@@ -426,7 +427,8 @@ export class Room extends DurableObject {
     if (ok.error) return refuse(ok.error);
     const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
     if (has(songs)) return fail('That file is already in the room.');
-    const change = jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
+    // a move (a stored take to the Drive): its clip now plays the file and its rows go (jamDone's freed)
+    const change = up.move ? jamMove(songs, up, file, { lock: jamLockOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
     if (change.error) return refuse(change.error);
     await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });

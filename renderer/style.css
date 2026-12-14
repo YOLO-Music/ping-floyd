@@ -805,6 +805,8 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-clip canvas { display: block; flex: 1; min-height: 0; height: 100%; }
 .jam-lanes { display: flex; gap: 2px; padding: 2px; background: rgba(0, 0, 0, .35); }
 .jam-row.muted .jam-clip { opacity: .35; }
+.jam-clip-err { position: absolute; inset: 4px 6px auto; overflow: hidden; font-size: 11px; color: #f0b232; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
+.jam-retry { position: absolute; top: 22px; left: 4px; z-index: 1; padding: 1px 8px; border-radius: 3px; background: rgba(0, 0, 0, .65); color: #fff; font-size: 12px; }
 .jam-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .jam-label { flex: 1; min-width: 0; padding: 3px 6px; border-radius: 1px; background: var(--tape); color: var(--ink); font: 14px/1.1 "Marker Felt", "Segoe Print", "Comic Neue", cursive;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .5); transform: rotate(-.6deg); }

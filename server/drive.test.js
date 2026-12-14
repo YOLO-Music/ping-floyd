@@ -415,3 +415,101 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     g.redirect = REDIRECT;
   }
 });
+
+test('moving stored takes to the Drive: the clip swaps to the file (place kept), its rows go, the size must match; refused unlinked, while someone records, and twice', async () => {
+  const worker = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true },
+    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '5000' },
+  });
+  g.redirect = 'http://127.0.0.1:1/oauth/google';
+  const base = `http://127.0.0.1:${worker.port}`;
+  try {
+    const client = async (name) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${worker.port}/room/mv`);
+      const inbox = [];
+      let wake;
+      ws.onmessage = ({ data }) => { inbox.push(JSON.parse(data)); wake?.(); };
+      // the next message of type t that passes ok; earlier ones of that type are dropped (a stale roster can't pass)
+      const next = async (t, ok = () => true) => { for (;;) { const i = inbox.findIndex((m) => m.t === t); if (i >= 0) { const m = inbox.splice(i, 1)[0]; if (ok(m)) return m; continue; } await new Promise((r) => { wake = r; }); } };
+      await new Promise((r) => { ws.onopen = r; });
+      ws.send(JSON.stringify({ t: 'join', name, password: 'pw' }));
+      const w = await next('welcome');
+      return { ws, next, w, send: (m) => ws.send(JSON.stringify(m)) };
+    };
+    const a = await client('alice'); // admin
+    const b = await client('bob');
+    // a take recorded before the Drive was linked: in the room's own storage
+    a.send({ t: 'jam', do: 'new', name: 'Old song' });
+    const song = (await a.next('jamSong')).song.id;
+    const bytes = new Uint8Array(3000).map((_, i) => (i * 7) & 255);
+    const place = { start: 96000, in: 480, length: 48000, lanes: [{ start: 96000, in: 0, length: 48000 }, { start: 96000, in: 480, length: 48000 }], lane: 1 };
+    a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, ...place, req: 1 });
+    const up = await a.next('jamTicket');
+    assert.ok(!up.drive);
+    const blob = (await (await fetch(`${base}/room/mv/jam/${up.ticket}`, { method: 'POST', body: bytes })).json()).blob;
+    const stored = (await a.next('jamSong', (m) => m.song.tracks[0]?.clips.length)).song;
+    const track = stored.tracks[0], clip = track.clips[0];
+    const move = (who, req, more = {}) => { who.send({ t: 'jam', do: 'upload', song, track: track.id, clip: clip.id, name: 'Old take', req, ...more }); return who.next('jamTicket', (m) => m.req === req); };
+    const report = (who, ticket, file, req) => { who.send({ t: 'jam', do: 'uploaded', ticket, file, req }); return who.next('jamTicket', (m) => m.req === req); };
+
+    assert.match((await move(b, 2)).error, /Link a Google Drive first/, 'no Drive: refused');
+    // link the Drive
+    a.send({ t: 'drive', do: 'link' });
+    const url = new URL((await a.next('drive')).url);
+    g.challenge = url.searchParams.get('code_challenge');
+    assert.equal((await fetch(`${base}/oauth/google?${new URLSearchParams({ state: url.searchParams.get('state'), code: 'good' })}`)).status, 200);
+    await b.next('drive', (m) => m.linked);
+
+    // someone recording: no move ticket
+    a.send({ t: 'jam', do: 'lock', song });
+    await b.next('members', (m) => m.members?.some((x) => x.rec));
+    assert.match((await move(b, 3)).error, /alice is recording/);
+    a.send({ t: 'jam', do: 'unlock' });
+    await b.next('members', (m) => !m.members?.some((x) => x.rec));
+
+    // bob (not its maker) asks; the ticket is for a Drive upload of the stored size
+    const t1 = await move(b, 4);
+    assert.match(t1.drive, /^https:\/\/www\.googleapis\.com\/upload\//, JSON.stringify(t1));
+    assert.deepEqual([g.started.meta.name, g.started.size], ['Old take.flac', 3000]);
+    const folder = g.started.meta.parents[0], props = g.started.meta.appProperties;
+    g.files.set('moved-short-01', { data: bytes.slice(0, 2999), parents: [folder], appProperties: props });
+    assert.match((await report(b, t1.ticket, 'moved-short-01', 5)).error, /not the file announced/, 'a size mismatch is refused');
+    assert.equal(g.files.get('moved-short-01').trashed, true);
+
+    // the lock taken after the ticket: the report is refused too, and its file trashed
+    const t2 = await move(b, 6);
+    a.send({ t: 'jam', do: 'lock', song });
+    await b.next('members', (m) => m.members?.some((x) => x.rec));
+    g.files.set('moved-locked-1', { data: bytes, parents: [folder], appProperties: props });
+    assert.match((await report(b, t2.ticket, 'moved-locked-1', 7)).error, /alice is recording/);
+    assert.equal(g.files.get('moved-locked-1').trashed, true);
+    a.send({ t: 'jam', do: 'unlock' });
+    await b.next('members', (m) => !m.members?.some((x) => x.rec));
+
+    const t3 = await move(b, 8);
+    g.files.set('moved-file-01', { data: bytes, parents: [folder], appProperties: props });
+    assert.deepEqual(await report(b, t3.ticket, 'moved-file-01', 9), { t: 'jamTicket', req: 9, blob: 'moved-file-01' });
+    const after = (await a.next('jamSong', (m) => m.song.tracks[0]?.clips[0]?.drive)).song;
+    const { blob: nb, drive, ...rest } = after.tracks[0].clips[0];
+    const { blob: ob, ...was } = clip;
+    assert.deepEqual([nb, drive, rest], ['moved-file-01', true, was], 'the same take, its place and lanes, on the Drive');
+    assert.equal(after.changed, stored.changed, 'no musical change');
+    // the stored rows are gone (the old blob is no longer served), the Drive file streams through the room
+    assert.equal((await fetch(`${base}/room/mv/jam/blob/${blob}?key=${b.w.jamKey}`)).status, 404);
+    g.release = null;
+    const down = fetch(`${base}/room/mv/jam/blob/moved-file-01?key=${b.w.jamKey}`);
+    for (let i = 0; i < 50 && !g.release; i++) await new Promise((r) => setTimeout(r, 20));
+    g.release?.(); g.release = null;
+    assert.deepEqual(new Uint8Array(await (await down).arrayBuffer()), bytes);
+    assert.match((await move(b, 10)).error, /on the Drive already/);
+    // its bytes no longer count against the room's cap (5000 bytes here): unlinked, 4000 more fit
+    a.send({ t: 'drive', do: 'unlink' });
+    await b.next('drive', (m) => m.linked === false);
+    a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: 4000, start: 0, length: 48000, req: 11 });
+    assert.ok((await a.next('jamTicket', (m) => m.req === 11)).ticket);
+    a.ws.close(); b.ws.close();
+  } finally {
+    await worker.stop();
+    g.redirect = REDIRECT;
+  }
+});
