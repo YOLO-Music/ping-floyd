@@ -170,13 +170,15 @@ const rtc = {
     nat?.node?.connect(gbus.gain); // only now: a changed device's old PCM goes in rebuildMic's same task, never both on the bus
     return { stream: bus.dest.stream, parts, jam, bus, gbus, pcm: nat?.pcm };
   },
-  // gain 0.25 -> soft clip (`out`) -> a stereo destination (mono inputs land in the center, stereo inputs stay stereo)
+  // gain 0.25 -> soft clip (`out`) -> a stereo destination (mono inputs land in the center, stereo inputs stay stereo);
+  // `meter` reads what's sent (the master meter: no second source on a sent track)
   makeBus() {
     const dest = this.actx.createMediaStreamDestination();
     dest.channelCount = 2;
-    const gain = new GainNode(this.actx, { gain: 0.25 }), out = new WaveShaperNode(this.actx, { curve: SOFT_CLIP });
+    const gain = new GainNode(this.actx, { gain: 0.25 }), out = new WaveShaperNode(this.actx, { curve: SOFT_CLIP }), meter = new AnalyserNode(this.actx, { fftSize: 512 });
     gain.connect(out).connect(dest);
-    return { dest, gain, out };
+    out.connect(meter);
+    return { dest, gain, out, meter };
   },
 
   // Another app's sound (by process name) as a Web Audio node, fed by the main process. Windows 11 only.
@@ -497,7 +499,8 @@ const rtc = {
       const params = sender.getParameters();
       if (!params.encodings?.length) continue;
       const enc = params.encodings[0];
-      if (sender === peer.micSender) enc.maxBitrate = this.stereo ? 510000 : 128000;
+      // the voice at music mode's rate only when something on it wants it: a guitar that turned music mode on has its own track
+      if (sender === peer.micSender) enc.maxBitrate = this.stereo && (!this.guitarStereo || this.inputs.some((i) => i.music || i.app)) ? 510000 : 128000;
       else if (sender === peer.guitarSender) enc.maxBitrate = 510000; // music mode's: a guitar strip forces it
       else if (sender.track.kind === 'audio') enc.maxBitrate = 256000; // shared app/system audio
       else if (peer.cameraSenders.includes(sender)) {
