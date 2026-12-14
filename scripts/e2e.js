@@ -344,7 +344,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     rtc.inputs.unshift({ type: 'guitar', key: 'earlier', send: true, gain: 1 }); r.tsend.push(rtc.trackSends()); rtc.inputs.shift(); // an earlier input made Low latency
     q('Track send to voice').click(); await until(() => ts() === 'true');
     delete localStorage.trackSend; loadTrackSend(); rtc.sendTrack(); renderMixer(); r.tsend = r.tsend.join();
-    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('mixer-hint').textContent.includes('Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.'); rtc.inputs.pop(); renderMixer();
+    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.'); rtc.inputs.pop(); renderMixer();
     return r`);
   check('backing track: monitor mode Guitar + track, Track only by default with a hardware amp; the empty row', track.hear === 'both' && track.hearNone === 'track' && track.empty === '+ Backing track' && track.emptySend === 'true', JSON.stringify(track));
   check('backing track: its own Send lamp (on while the guitar sends; pressed off it stays off after the load path and with an earlier Low latency input; on again)', track.tsend === 'true,false,false,false', JSON.stringify(track));

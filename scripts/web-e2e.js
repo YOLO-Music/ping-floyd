@@ -912,8 +912,8 @@ const shot = async (t, name) => {
     check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, Escape closes it back on the slot; no row under the console',
       !sets.was && sets.open && sets.expanded === 'true' && sets.focus === 'Input 1 noise suppression' && sets.onScreen && sets.seen && sets.remade && sets.kept && sets.keptFocus === 'Input 1 noise gate' && sets.threshold
         && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise, JSON.stringify(sets));
-    if (SHOTS) { // the mixer at a computer's size, then with a made-up Low latency strip (no pf-host here) to see the rack's look
-      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1150, deviceScaleFactor: 1, mobile: false });
+    if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await B.run(`$('mixer-btn').click()`); await sleep(800);
       await shot(B, 'web-5c-mixer-computer.png');
       await B.run(`const input = { id: '', type: 'guitar', key: 'shot', name: 'Guitar', color: 'purple', listen: true, gain: 1, native: { device: 'Focusrite USB ASIO' } };
@@ -927,6 +927,17 @@ const shot = async (t, name) => {
       await sleep(300); await shot(B, 'web-5d-mixer-low-latency-computer.png');
       await B.run(`$('strips').querySelector('[aria-label="Input 2 low latency settings"]').click()`);
       await sleep(300); await shot(B, 'web-5f-mixer-low-latency-settings-computer.png');
+      // the mixer as its own window (desktop's pop-out, emulated: body.mixer-window with the node alone on the page), resizable:
+      // at the window's minimum size (main.js POPS) and maximized, the faders follow the height and the lane scrolls
+      await B.run(`window.dockAt = [$('mixer').parentNode, $('mixer').nextSibling]; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); $('mixer').close();
+        document.body.append($('mixer')); for (const c of document.body.children) if (c !== $('mixer')) { c.dataset.was = c.style.display; c.style.display = 'none'; }
+        document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
+      for (const [w, h, size] of [[480, 380, 'min'], [1920, 1040, 'max']]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
+        await shot(B, `web-5g-mixer-window-${size}.png`);
+      }
+      await B.run(`$('mixer').close(); document.body.classList.remove('mixer-window'); for (const c of document.body.children) if ('was' in c.dataset) { c.style.display = c.dataset.was; delete c.dataset.was; }
+        dockAt[0].insertBefore($('mixer'), dockAt[1]);`);
       await B.run(`unfake(); $('mixer').close()`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }

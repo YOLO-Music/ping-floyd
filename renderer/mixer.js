@@ -203,7 +203,6 @@ function renderMixer() {
 
     const body = el('div', { className: 'strip-body' }, meter);
     const error = rtc.part(input)?.error;
-    if (error && !input.type) body.append(el('p', { className: 'strip-error', textContent: error })); // a guitar's shows in its row below
     let readout = null;
     if (mixing) {
       const db = toDb(input.gain);
@@ -218,9 +217,10 @@ function renderMixer() {
       };
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
       body.append(el('div', { className: 'fader-slot' }, fader));
-    } else {
-      body.append(el('p', { className: 'direct', textContent: rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.' : input.send === false ? 'Send is off: only you hear it.'
-        : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).` }));
+    } else { // a lone input has no fader: a chip in the readout's place says how it goes out
+      const why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.' : input.send === false ? 'Send is off: only you hear it.'
+        : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).`;
+      readout = el('p', { className: 'db direct', title: why }, rtc.direct() ? 'Direct' : input.send === false ? 'Send off' : 'Web Audio', el('span', { className: 'sr-only', textContent: `: ${why}` }));
     }
 
     // its name (a scribble strip: its own, else the source's) and color: a numbered dot with an invisible select over it
@@ -255,10 +255,6 @@ function renderMixer() {
       tape.onchange = () => changeInputs(() => { input.id = tape.value; });
     }
     strip.append(tape);
-    // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
-    // (a laptop mic) has no inputs to pick.
-    const mono = rtc.part(input)?.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 && input.channel !== 1;
-    if (!low && !input.app && rtc.stereo && !mono) strip.append(channelPick(input, n, 'In 1 + 2 (stereo)'));
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', { type: 'button', className: 'lamp low', textContent: 'Low latency', ariaLabel: `Input ${n} low latency`, disabled: lowFull || taking,
@@ -269,9 +265,13 @@ function renderMixer() {
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
       strip.append(el('div', { className: 'low-row' }, ll, why));
-    }
-    // the dB readout above the fader: everything under the fader is the same on every strip, so faders line up
-    strip.append(...(top ? [top] : set ? [el('div', { className: 'strip-top' }, ...set.slots)] : []), ...(set?.alert ? [set.alert] : []), ...(readout ? [readout] : []), body);
+    } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
+    // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip) takes
+    // the height left, so the dB readout, fader and lamps line up across the console; then what needs doing, in red
+    const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs on the guitar strip: friends get it in sync with you
+      ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })] : []));
+    const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })); // a guitar's is set.alert
+    strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
     // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
     // what you hear yourself; Mute changes what friends hear
     const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
@@ -323,14 +323,10 @@ function renderMixer() {
   const stereoLamp = $('stereo').parentElement;
   stereoLamp.dataset.title ??= stereoLamp.title;
   stereoLamp.title = (rtc.guitarStereo ? 'On because a Low latency or DAW input is in the mix. ' : '') + stereoLamp.dataset.title;
-  // the hints that aren't one input's: a line in the footer
-  const hints = [rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music) // a guitar turns music mode on for every input: say what that does to a voice mic
-    && el('span', { textContent: 'A Low latency or DAW input turns off echo cancellation on the other inputs: use headphones.',
-      title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' }),
-  rtc.nativeOk && rtc.inputs.some((x) => x.app) // the track you jam to belongs on the guitar strip: friends get it there in sync with you
-    && el('span', { textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })].filter(Boolean);
-  $('mixer-hint').replaceChildren(...hints);
-  $('mixer-hint').hidden = !hints.length;
+  // a guitar turns music mode on for every input: the master says what that does to a voice mic
+  const echo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music);
+  Object.assign($('mixer-hint'), { hidden: !echo, textContent: 'A Low latency or DAW input turns off echo cancellation on the other inputs: use headphones.',
+    title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
   announce([...new Set([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
@@ -418,7 +414,8 @@ function noiseSaved(i) {
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
-// On the strip a Noise and a Gate slot (lit when on); both open the popover with the controls and the note
+// On the strip (in its well) the In 1 / In 2 pick in music mode, a Noise and a Gate slot (lit when on); the slots open the
+// popover with the controls and the note
 function micSettings(input, i, n) {
   const key = rtc.stereo ? 'nsMusic' : 'ns';
   const pick = el('select', { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
@@ -429,7 +426,10 @@ function micSettings(input, i, n) {
     : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
   const ns = pick.selectedOptions[0].textContent.replace(' (RNNoise)', ''), gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' });
   const pop = stripPop(input, n, el('div', { className: 'pop-body' }, el('label', {}, 'Noise suppression', pick), ...gateControls(input, i, n, gate), el('p', { className: 'hint', textContent: note })));
-  return { pop, slots: [
+  // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
+  // (a laptop mic) has no inputs to pick.
+  const mono = rtc.part(input)?.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 && input.channel !== 1;
+  return { pop, slots: [...(rtc.stereo && !mono ? [channelPick(input, n, 'In 1 + 2 (stereo)')] : []),
     setSlot(pop, `Input ${n} noise suppression`, { ariaLabel: `Input ${n} noise: ${ns}`, title: 'Noise suppression: click for its settings' }, pick.value !== 'off', 'Noise', el('small', { textContent: ns })),
     setSlot(pop, `Input ${n} noise gate`, { ariaLabel: `Input ${n} gate: ${input.gate ? 'on' : 'off'}`, title: 'Noise gate: click for its settings' }, input.gate, 'Gate', gate)] };
 }

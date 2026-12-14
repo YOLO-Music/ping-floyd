@@ -241,32 +241,30 @@
   </dialog>
 
   <dialog id="mixer" class="mixer" aria-labelledby="mixer-title">
-    <header class="mixer-head">
-      <div>
-        <h2 id="mixer-title">Mixer</h2>
-        <p>Inputs with Send on go to what friends hear in voice. Turn Send off to practise privately.</p>
-      </div>
+    <header class="mixer-head"> <!-- the web app's dialog; the mixer's own window has a native title bar instead -->
+      <h2 id="mixer-title">Mixer</h2>
       <button id="mixer-close" class="mixer-close" aria-label="Close mixer">×</button>
     </header>
     <div class="console">
       <div id="strips" class="strips"></div>
+      <!-- the master, laid out like a strip: title, its output (where you hear friends), notes, meter, lamps -->
       <section class="strip master" aria-label="Mix sent to friends">
+        <div class="tape fixed">Friends hear</div>
+        <select id="output-device" class="tape" aria-label="Play friends through" title="Play friends through: where you hear friends, and Listen and Solo"></select>
+        <div class="master-notes"><p id="mixer-hint" class="mixer-hint" hidden></p></div> <!-- what's no one input's (mixer.js renderMixer) -->
         <div class="strip-body">
           <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
         </div>
-        <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
-          <input id="stereo" type="checkbox"><span>Stereo</span>
-        </label>
-        <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
-        <div class="tape fixed">Friends hear</div>
+        <div class="lamps">
+          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
+            <input id="stereo" type="checkbox"><span>Stereo</span>
+          </label>
+          <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
+          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' guitars: their guitars, backing tracks and songs off for you; their voices stay">Guitars off</button>
+        </div>
       </section>
     </div>
     <p id="mixer-status" class="sr-only" role="status"></p> <!-- errors and warnings, said once (mixer.js announce) -->
-    <footer class="mixer-foot">
-      <label>Play friends through <select id="output-device"></select></label>
-      <p id="mixer-hint" class="hint mixer-hint" hidden></p> <!-- the hints that are no one input's (mixer.js renderMixer) -->
-      <button id="mixer-guitars-off" type="button" class="secondary" aria-pressed="false" title="Friends' guitars, backing tracks and songs off for you; their voices stay">Mute friends' guitars</button>
-    </footer>
     <!-- its own dialogs inside it, so they open in its window on desktop (mixer.js popMixer) -->
     <dialog id="fx-dialog" class="card fx-dialog" aria-labelledby="fx-title">
       <form method="dialog">
