@@ -818,6 +818,57 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   a.ws.close(); d.ws.close();
 });
 
+test('jam: split takes share their audio (counted once, kept until the last part goes), join, trim, lane pick, comp', { timeout: 30000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamsplit${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('jamsplit', { ip: '198.51.100.30' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Cut' });
+  const s = (await a.next('jamSong')).song.id;
+  const lanes = [0, 1].map((k) => ({ start: 48000, in: k * 96000, length: 96000 }));
+  const bytes = new Uint8Array(2 * 2 ** 20).map((_, i) => (i * 5) & 255); // 2 of the room's 3 MB
+  a.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: bytes.length, start: 48000, in: 96000, length: 96000, lanes, req: 1 });
+  const { ticket } = await a.next('jamTicket');
+  const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: bytes })).json();
+  const song = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length)).song;
+  const track = song.tracks[0].id, id = song.tracks[0].clips[0].id;
+  const change = async (more, ok) => { a.send({ t: 'jam', song: s, track, ...more }); return (await until(a, 'jamSong', (m) => m.song.id === s && ok(m.song.tracks[0].clips))).song.tracks[0].clips; };
+
+  // a trimmed window, then the other pass: the window stays, over that pass
+  let clips = await change({ do: 'clip', clip: id, start: 60000, in: 108000, length: 60000, gain: 0.5, fadeOut: 4800 }, (c) => c[0].length === 60000);
+  assert.deepEqual([clips[0].start, clips[0].in, clips[0].gain, clips[0].fadeOut, clips[0].end], [60000, 108000, 0.5, 4800, 192000]);
+  clips = await change({ do: 'clip', clip: id, lane: 0 }, (c) => c[0].lane === 0);
+  assert.deepEqual([clips[0].start, clips[0].in, clips[0].length], [60000, 12000, 60000]);
+  clips = await change({ do: 'clip', clip: id, comp: [{ lane: 0, from: 0 }, { lane: 1, from: 30000 }] }, (c) => c[0].comp);
+  a.send({ t: 'jam', do: 'clip', song: s, track, clip: id, comp: [{ lane: 2, from: 0 }] });
+  assert.match(await noticeLike(a, /comp/), /comp needs passes/);
+
+  // split: two clips on one blob, which counts once against the room's 3 MB
+  clips = await change({ do: 'split', clip: id, at: 90000 }, (c) => c.length === 2);
+  assert.deepEqual(clips.map((c) => [c.blob, c.start, c.in, c.length, c.comp]), [[blob, 60000, 12000, 30000, [{ lane: 0, from: 0 }]], [blob, 90000, 42000, 30000, [{ lane: 1, from: 0 }]]]);
+  a.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 2 ** 20 / 2, start: 0, length: 10, req: 2 });
+  assert.ok((await a.next('jamTicket')).ticket, 'a split blob counts once against the room');
+  // join undoes it
+  clips = await change({ do: 'join', clip: clips[1].id, with: id }, (c) => c.length === 1);
+  assert.deepEqual([clips[0].start, clips[0].in, clips[0].length, clips[0].comp], [60000, 12000, 60000, [{ lane: 0, from: 0 }, { lane: 1, from: 30000 }]]);
+  clips = await change({ do: 'split', clip: id, at: 90000 }, (c) => c.length === 2);
+
+  // deleting one part keeps the audio for the other; deleting the last frees it
+  const get = () => http(`/jam/blob/${blob}?key=${wa.jamKey}`);
+  await change({ do: 'delclip', clip: id }, (c) => c.length === 1);
+  const kept = await get();
+  assert.equal(kept.status, 200);
+  assert.deepEqual(new Uint8Array(await kept.arrayBuffer()), bytes);
+  await change({ do: 'delclip', clip: clips[1].id }, (c) => !c.length);
+  assert.equal((await get()).status, 404);
+
+  // a track's color
+  a.send({ t: 'jam', do: 'track', song: s, track, color: 7 });
+  assert.equal((await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.color !== undefined)).song.tracks[0].color, 7);
+  a.ws.close();
+});
+
 test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, not the name; admins still can', { timeout: 30000 }, async () => {
   const { createHash } = require('node:crypto');
   const hex = (s) => createHash('sha256').update(s).digest('hex');

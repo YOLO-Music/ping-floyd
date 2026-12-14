@@ -452,8 +452,9 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     };
     const blob = await store(bytes, place, 1);
     const blob2 = await store(small, { start: 0, length: 48000 }, 2);
-    const stored = (await a.next('jamSong', (m) => m.song.tracks.length === 2)).song;
-    const [track, track2] = stored.tracks, clip = track.clips[0], clip2 = track2.clips[0];
+    const part = bytes.slice(0, 700), blob3 = await store(part, { start: 0, length: 48000 }, 30); // split below
+    const stored = (await a.next('jamSong', (m) => m.song.tracks.length === 3)).song;
+    const [track, track2, split3] = stored.tracks, clip = track.clips[0], clip2 = track2.clips[0];
     const move = (who, req, t = track, k = clip) => { who.send({ t: 'jam', do: 'upload', song, track: t.id, clip: k.id, name: 'Old take', req }); return who.next('jamTicket', (m) => m.req === req); };
     const report = (who, ticket, file, req) => { who.send({ t: 'jam', do: 'uploaded', ticket, file, req }); return who.next('jamTicket', (m) => m.req === req); };
     const get = async (id) => { const r = await fetch(`${base}/room/mv/jam/blob/${id}?key=${b.w.jamKey}`); return r.ok ? new Uint8Array(await r.arrayBuffer()) : r.status; };
@@ -529,6 +530,23 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     g.release?.(); g.release = null;
     assert.deepEqual(await down, bytes);
     assert.match((await move(b, 18)).error, /on the Drive already/);
+
+    // a split take: moving one part moves the file under both; its Drive file is trashed only with the last part
+    a.send({ t: 'jam', do: 'split', song, track: split3.id, clip: split3.clips[0].id, at: 24000 });
+    const [p1, p2] = (await a.next('jamSong', (m) => m.song.tracks[2]?.clips.length === 2)).song.tracks[2].clips;
+    const t8 = await move(c, 31, split3, p2);
+    ours('moved-split-1', part);
+    assert.deepEqual(await report(c, t8.ticket, 'moved-split-1', 32), { t: 'jamTicket', req: 32, blob: 'moved-split-1' });
+    const both = (await a.next('jamSong', (m) => m.song.tracks[2]?.clips.every((x) => x.drive))).song.tracks[2].clips;
+    assert.deepEqual(both.map((x) => [x.id, x.blob, x.start]), [[p1.id, 'moved-split-1', 0], [p2.id, 'moved-split-1', 24000]]);
+    assert.equal(await get(blob3), 404, 'the stored rows went once both parts play the Drive file');
+    a.send({ t: 'jam', do: 'delclip', song, track: split3.id, clip: p1.id });
+    await a.next('jamSong', (m) => m.song.tracks[2]?.clips.length === 1);
+    assert.ok(!g.files.get('moved-split-1').trashed, 'the other part still plays it');
+    a.send({ t: 'jam', do: 'delclip', song, track: split3.id, clip: p2.id });
+    await a.next('jamSong', (m) => m.song.tracks[2]?.clips.length === 0);
+    for (let i = 0; i < 50 && !g.files.get('moved-split-1').trashed; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(g.files.get('moved-split-1').trashed, true);
 
     // a ticket, then the take is deleted, then the report: refused and trashed
     const t7 = await move(c, 19, track2, clip2);
