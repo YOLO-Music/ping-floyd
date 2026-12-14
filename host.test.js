@@ -537,6 +537,11 @@ test('noise settings pick the chain: lone input direct unless Strong or the gate
   rtc.noiseError = 'no AudioWorklet'; // failed to load: Strong becomes Standard, the gate is skipped, the mic still works
   Object.assign(mic, { ns: 'strong' });
   assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]);
+  const agc = (input) => rtc.micConstraints(input).audio.autoGainControl; // Auto level: the browser's, voice mode only
+  rtc.stereo = false;
+  assert.deepEqual([agc({}), agc({ agc: false }), agc({ agc: true })], [true, false, true]);
+  rtc.stereo = true;
+  assert.deepEqual([agc({}), agc({ agc: true })], [false, false], 'never on music');
 });
 
 test('vendored noise suppressor files are the installed package\'s', () => {
@@ -571,7 +576,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 
 test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the track\'s Send too', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs })`,
+  const { rtc, dbfs, trimOf } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -595,7 +600,7 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.deepEqual([web.gain.to.length, web.pre.to.length], [0, 0]);
   assert.ok(near(web.level().peak, -12.04) && near(web.level().rms, -12.04));
   calls.length = 0; rtc.setGain(1, 1);
-  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true }]]); // the app's Mute is pf-host's send
+  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: 0 }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
   // the track bus's Send: follows the guitars' sends until set, then its own (rtc.trackSend)
   calls.length = 0; rtc.setInputMuted(1, false);
@@ -609,6 +614,24 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.deepEqual(nat.level(), { peak: -3, rms: -9 });
   delete levels.g;
   assert.deepEqual(nat.level(), { peak: -100, rms: -100 });
+  // the input trim: half-dB steps within ±24 (junk 0), live on a web strip's trim node and pf-host's mix; a lone mic
+  // with one leaves the direct path; the input level is the raw peak plus the trim
+  assert.deepEqual([trimOf(6.26), trimOf(-30), trimOf(99), trimOf('3'), trimOf('x'), trimOf(null), trimOf(undefined), trimOf(Infinity)], [6.5, -24, 24, 3, 0, 0, 0, 0]);
+  web.trim = node(); web.raw = { getFloatTimeDomainData: (b) => b.fill(0.5) };
+  rtc.setTrim(0, 6);
+  assert.ok(near(web.trim.gain.value, 1.995) && web.trim.gain.glided, 'live, glides');
+  assert.ok(near(web.inLevel().raw, -6.02) && near(web.inLevel().peak, -0.02), JSON.stringify(web.inLevel()));
+  calls.length = 0; rtc.setTrim(1, -3.2);
+  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3 }]);
+  levels.g = { peak: -3, rms: -9, in: -1 };
+  assert.deepEqual(nat.inLevel(), { raw: -1, peak: -4 });
+  rtc.setTrim(0, 0);
+  assert.strictEqual(voice.trim, undefined, 'unset at 0: saved as nothing');
+  rtc.inputs = [{ id: '', gain: 1 }];
+  assert.strictEqual(rtc.direct(), true);
+  rtc.inputs[0].trim = 2;
+  assert.strictEqual(rtc.direct(), false, 'a trim needs Web Audio');
+  assert.deepEqual(rtc.strip({ input: {} }).inLevel(), null, 'no raw tap: no input level');
 });
 
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {

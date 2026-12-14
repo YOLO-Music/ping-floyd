@@ -35,7 +35,7 @@ const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), rack, restored, applied, missing, error, mix }]
 // rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1], outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
-// (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo }.
+// (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo, trim (dB) }.
 // plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
 const RACK_KEY = /^[\w-]{1,64}$/;
 const SIDES = ['pre', 'post'];
@@ -363,6 +363,10 @@ async function nativeRun(cmd, args = {}) {
     if (args.gain !== undefined) {
       if (!Number.isFinite(args.gain)) throw new Error('A fader level is a number of dB.');
       m.gain = Math.min(18, Math.max(-100, args.gain));
+    }
+    if (args.trim !== undefined) { // the input trim, before the rack
+      if (!Number.isFinite(args.trim)) throw new Error('A trim is a number of dB.');
+      m.trim = Math.min(24, Math.max(-24, args.trim));
     }
     for (const k of ['send', 'monitor', 'solo']) if (typeof args[k] === 'boolean') m[k] = args[k];
     st.mix = { ...st.mix, ...m };

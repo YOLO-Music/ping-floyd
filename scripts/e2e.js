@@ -420,6 +420,12 @@ async function multiChecks(X, Y, xPid) {
     two.added.type === 'guitar' && two.added.channel === 1 && two.types === 'guitar,guitar' && two.same && two.pcm === 1 && two.natives === 2 && two.tracks === 1 && /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts), JSON.stringify(two));
   check('guitar strips: each strip\'s meter is pf-host\'s levels (post-fader peak)', two.levels.every((p) => p > -60) && two.meters.length === 2 && two.meters.every((p) => p > -60), JSON.stringify(two));
   check('guitar strips: a new strip takes the running monitor outputs (adding one never moves Hear on)', two.outs[0] === two.outs[1], JSON.stringify(two.outs));
+  // the trim on a Low latency strip: pf-host's input gain before the rack (its post-fader peak up 6 dB, its raw input peak
+  // as it was); its slot in the strip's rack
+  const trimmed = await X(`${PRE} const [a] = rtc.inputs, peak = async () => { await wait(400); return { ...nativeState.levels?.[a.key] }; }; const before = await peak();
+    rtc.setTrim(0, 6); const after = await peak(); rtc.setTrim(0, 0); renderMixer(); return { before, after, slot: !!q('Input 1 trim: 0 dB') }`);
+  check('guitar strips: Trim is pf-host\'s input gain (post-fader +6 dB, the input\'s own peak unchanged), its slot on the strip',
+    Math.abs(trimmed.after.peak - trimmed.before.peak - 6) < 1 && Math.abs(trimmed.after.in - trimmed.before.in) < 1 && trimmed.slot, JSON.stringify(trimmed));
   // privacy through a crash: strip 1 sent but at -100 dB (the PCM part stays open), strip 2 at +18 with Send off; pf-host
   // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
   await X(`${PRE} rtc.setGain(0, 0); renderMixer(); await wait(300);`);

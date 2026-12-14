@@ -1394,3 +1394,4 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .together-title { margin: 0 0 10px; font-weight: 600; }
 #clip-pop .jam-pill { margin: 0 6px 10px 0; }
 #together-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green, #23a55a) 18%, transparent); color: var(--text); }
+.gate-level.clip i { background: var(--led-red); opacity: .8; } /* the trim's input meter: the converter clipped */

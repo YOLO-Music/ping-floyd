@@ -1009,21 +1009,37 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('an app joining a lone mic: the mic goes into the mix with a send on its kept device, B hears it; the app gone, direct and heard; a Low latency strip in error beside it: the mix builds, the mic heard',
       bus.app.opens === 0 && bus.app.send && bus.app.live === 'live' && bus.app.app && bus.noApp.direct && bus.noApp.live === 'live' && bus.broken.built === true && bus.broken.error
         && bus.broken.level === -100 && bus.broken.send && [bus.appOn, bus.appOff, bus.brokenOn].every((s) => s.energy > bus.base.energy * 0.8), JSON.stringify(bus));
+    // the Trim slot (first in a mic's well): its popover's slider over the input meter; a trim takes the lone mic off the
+    // direct path (its trim node at the gain, the input level the raw peak + the trim), 0 puts it back; a converter clip
+    // (stubbed: the fake mic never clips) turns the slot red and shows the strip's red line
+    const trim = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`);
+      const set = async (db) => { const s = q('Input 1 trim'); s.value = db; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await wait(50); await rtc.rebuilding; await wait(200); };
+      const slot = $('strips').querySelector('.set-slot'), r = { label: slot.getAttribute('aria-label'), direct: rtc.micDirect }; slot.click(); await wait(150);
+      r.focus = document.activeElement?.getAttribute('aria-label'); r.meter = !!q('Input 1 trim')?.closest('.trim-level'); r.agc = q('Input 1 auto level')?.checked;
+      await set(6);
+      const p = rtc.part(rtc.inputs[0]); Object.assign(r, { saved: rtc.inputs[0].trim, mixed: !rtc.micDirect, gain: p.trim?.gain.value, says: $('strips').querySelector('.set-slot').textContent, level: p.inLevel() });
+      const real = p.inLevel; p.inLevel = () => ({ raw: 0, peak: 6 }); await wait(200);
+      r.clipLine = [...$('strips').querySelectorAll('.strip-alert')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)); r.red = $('strips').querySelector('.set-slot').classList.contains('err');
+      $('strips').querySelector('.strip-pop.open')?.hidePopover(); p.inLevel = real;
+      await set(0); Object.assign(r, { back: rtc.micDirect, unset: rtc.inputs[0].trim }); return r`);
+    check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red with the strip\'s line; 0 dB is direct again',
+      trim.label === 'Input 1 trim: 0 dB' && trim.direct && trim.focus === 'Input 1 trim' && trim.meter && trim.agc && trim.saved === 6 && trim.mixed && Math.abs(trim.gain - 1.995) < 0.01 && trim.says === 'Trim+6 dB'
+        && (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) && trim.clipLine && trim.red && trim.back && trim.unset === undefined, JSON.stringify(trim));
     // a strip's settings: its Noise slot opens a popover on screen (390 px) with focus on the suppression pick; a render (a
     // gate turned on: the mix rebuilt) keeps it open with focus on the gate; a real Escape closes it back on the slot
     const sets = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), pop = () => $('strips').querySelector('.strip-pop');
-      const slot = $('strips').querySelector('.set-slot'), r = { label: slot.getAttribute('aria-label'), was: pop().matches(':popover-open') }; slot.click(); await wait(150);
+      const slot = $('strips').querySelectorAll('.set-slot')[1], r = { label: slot.getAttribute('aria-label'), was: pop().matches(':popover-open') }; slot.click(); await wait(150); // [0] is Trim
       const b = pop().getBoundingClientRect(); Object.assign(r, { open: pop().matches(':popover-open'), expanded: slot.getAttribute('aria-expanded'), focus: document.activeElement?.getAttribute('aria-label'),
         onScreen: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight, seen: q('Input 1 noise suppression').checkVisibility() });
       const first = pop(); q('Input 1 noise gate').focus(); q('Input 1 noise gate').click(); await rtc.rebuilding; await wait(150);
       Object.assign(r, { remade: pop() !== first, kept: pop().matches(':popover-open'), keptFocus: document.activeElement?.getAttribute('aria-label'), threshold: !!q('Input 1 gate threshold')?.checkVisibility(),
-        slotSays: $('strips').querySelectorAll('.set-slot')[1].textContent }); return r`);
+        slotSays: $('strips').querySelectorAll('.set-slot')[2].textContent }); return r`);
     if (SHOTS) await shot(A, 'web-5e-mixer-settings-phone.png');
     await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await sleep(200);
     Object.assign(sets, await A.run(`const pop = $('strips').querySelector('.strip-pop'), r = { closed: !pop.matches(':popover-open'), mixer: $('mixer').open, back: document.activeElement?.getAttribute('aria-label'),
-      collapsed: $('strips').querySelector('.set-slot').getAttribute('aria-expanded'), noise: !$('noise') };
+      collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`));
     check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',

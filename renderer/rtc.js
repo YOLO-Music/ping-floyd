@@ -24,6 +24,10 @@ const dbfs = (samples) => {
   for (const v of samples) { peak = Math.max(peak, Math.abs(v)); sum += v * v; }
   return { peak: Math.max(-100, 20 * Math.log10(peak)) || -100, rms: Math.max(-100, 10 * Math.log10(sum / samples.length)) || -100 }; // a NaN sample would freeze the meter
 };
+// A strip's input trim in dB (saved and sent): half-dB steps, −24 to +24; unset or junk is 0
+const trimOf = (v) => (v != null && Number.isFinite(+v) ? Math.min(24, Math.max(-24, Math.round(+v * 2) / 2)) : 0);
+// The input before its trim (raw: the converter, ≥ −0.1 dBFS is a clip there) and after it (peak), from the raw peak
+const inLevelOf = (raw, trim) => ({ raw, peak: raw > -100 ? raw + trimOf(trim) : -100 });
 
 const rtc = {
   myId: null,
@@ -63,7 +67,7 @@ const rtc = {
         sampleRate: 48000,
         echoCancellation: processing,
         noiseSuppression: this.noise(input).ns === 'standard', // the browser's own: on in voice mode unless changed
-        autoGainControl: processing,
+        autoGainControl: processing && input.agc !== false, // Auto level: the browser's own (gain only, slow), never in music mode (it would ride your playing)
       },
     };
   },
@@ -105,7 +109,7 @@ const rtc = {
   // one plain mic is sent as is: no Web Audio, so no bus soft clip and no added delay
   direct() {
     const [lone] = this.inputs;
-    return this.inputs.length === 1 && !lone.app && !lone.type && lone.send !== false && !this.processed(lone) && !(this.stereo && [0, 1].includes(lone.channel));
+    return this.inputs.length === 1 && !lone.app && !lone.type && lone.send !== false && !this.processed(lone) && !trimOf(lone.trim) && !(this.stereo && [0, 1].includes(lone.channel));
   },
 
   // Builds the mix from rtc.inputs, keeping what the mix on air already has (the persistent bus): a web strip whose `sig`
@@ -133,7 +137,8 @@ const rtc = {
       if (keep?.sig === sig(input)) return { stream: keep.stream, parts: [keep], direct: true };
       const stream = await open(input), gain = new GainNode(this.audio()), source = this.actx.createMediaStreamSource(stream);
       source.connect(gain);
-      return { stream, parts: [this.strip({ input, stream, source, gain, pre: gain, sig: sig(input), streamSig: streamSig(input) })], direct: true };
+      const raw = source.connect(new AnalyserNode(this.actx, { fftSize: 2048 })); // the converter clip warning (no trim: it isn't direct with one)
+      return { stream, parts: [this.strip({ input, stream, source, gain, pre: gain, raw, sig: sig(input), streamSig: streamSig(input) })], direct: true };
     }
     this.audio().resume(); // not awaited: outside a tap (a reconnect) a browser holds it until one; voice must not wait
     const bus = this.bus ?? this.makeBus();
@@ -154,6 +159,10 @@ const rtc = {
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
         if (part.stream) src = this.pick(part.source = src, input);
+        if (part.stream) { // the trim, before everything else (meters, Solo, a take, the gate, the fader); raw: what the converter gave
+          src.connect(part.raw = new AnalyserNode(this.actx, { fftSize: 2048 })); // 43 ms: the 30 fps meters miss no peak
+          src = src.connect(part.trim = new GainNode(this.actx, { gain: 10 ** (trimOf(input.trim) / 20), channelCount: src.channelCount, channelCountMode: src.channelCountMode })); // a picked In 1/2 stays mono (jam.js reads it)
+        }
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
         if (hasApp && part.stream) src = src.connect(part.delay = new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) })); // a jam take counts it (jam.js selfOf)
         // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising
@@ -241,10 +250,11 @@ const rtc = {
     const { input, gain, send } = part; // a native strip has none: pf-host mixes it
     let tap; // a direct mic's meter, made when first read (it has no `meter`: that marks a Web Audio mix)
     const native = () => window.pingFloyd.native.call('mix', { key: input.key, gain: input.gain > 0 ? 20 * Math.log10(input.gain) : -100,
-      send: this.sends(input), monitor: !!input.listen, solo: !!input.solo }).catch(() => {});
+      send: this.sends(input), monitor: !!input.listen, solo: !!input.solo, trim: trimOf(input.trim) }).catch(() => {});
     const web = (patch) => {
       const to = (param, v) => (patch ? param.setTargetAtTime(v, this.actx.currentTime, 0.01) : (param.value = v)); // no zipper clicks
       to(gain.gain, input.gain); // a direct mic's gain is only its Listen tap
+      if (part.trim) to(part.trim.gain, 10 ** (trimOf(input.trim) / 20));
       if (send) to(send.gain, this.sends(input) ? 1 : 0);
       if (patch || !this.monitor || !this.mixParts.includes(part)) return;
       for (const node of [part.pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
@@ -256,12 +266,19 @@ const rtc = {
       set: (patch) => { if (part.native) native(); else if (gain) web(patch); }, // neither: a guitar strip in error, silent
       level: () => (part.native || !gain ? nativeState.levels?.[input.key] ?? { peak: -100, rms: -100 } // pf-host's: the PCM part carries every sent strip and the track
         : this.levelOf(part.meter ?? (tap ??= gain.connect(new AnalyserNode(this.actx, { fftSize: 512 }))))),
+      // its input's peak before the trim (raw) and after it, dBFS; null: none (an app, a strip in error)
+      inLevel: () => {
+        if (part.native) return inLevelOf(nativeState.levels?.[input.key]?.in ?? -100, input.trim); // pf-host's raw input peak
+        if (!part.raw) return null;
+        part.raw.getFloatTimeDomainData(part.rawBuf ??= new Float32Array(2048));
+        return inLevelOf(dbfs(part.rawBuf).peak, input.trim);
+      },
       close: () => {
         if (part.closed) return;
         part.closed = true;
         const { stream, stop, pre, source, rnnoise, gate } = part;
         stream?.getTracks().forEach((t) => t.stop());
-        stop?.(); pre?.disconnect(); gain?.disconnect(); send?.disconnect();
+        stop?.(); pre?.disconnect(); gain?.disconnect(); send?.disconnect(); part.trim?.disconnect();
         [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
         [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
       },
@@ -344,6 +361,9 @@ const rtc = {
   // input has no strip Mute (mixer.js unmutes it; its Mute lamp is the master mute)
   sends(input) { return input.send !== false && !input.muted; },
   setGain(i, gain) { this.change(i, { gain }); },
+  // Live; a lone mic's trim moving off or back to 0 also moves it off or onto the direct path: the caller rebuilds then
+  // (rtc.direct() !== rtc.micDirect), once the slider is let go
+  setTrim(i, db) { this.change(i, { trim: trimOf(db) || undefined }); },
   setInputMuted(i, muted) { this.change(i, { muted }); },
   // A live change to strip i (no part yet: the mix being built takes it from the input, applyStrips)
   change(i, patch) {
