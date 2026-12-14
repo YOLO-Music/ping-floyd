@@ -247,18 +247,22 @@
     </header>
     <div class="console">
       <div id="strips" class="strips"></div>
-      <!-- the master, laid out like a strip: title, its output (where you hear friends), notes, meter, lamps -->
+      <!-- the master, laid out like a strip: title, its output (where you hear friends), its well (Stereo, notes), meter, lamps -->
       <section class="strip master" aria-label="Mix sent to friends">
         <div class="tape fixed">Friends hear</div>
         <select id="output-device" class="tape" aria-label="Play friends through" title="Play friends through: where you hear friends, and Listen and Solo"></select>
-        <div class="master-notes"><p id="mixer-hint" class="mixer-hint" hidden></p></div> <!-- what's no one input's (mixer.js renderMixer) -->
+        <div class="master-notes"> <!-- the mix's well: its mode, and what's no one input's (mixer.js renderMixer) -->
+          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
+            <input id="stereo" type="checkbox"><span>Stereo</span>
+          </label>
+          <p class="hint">Inputs with Send on go to friends. Turn Send off to practise privately.</p>
+          <p id="mixer-hint" class="mixer-hint" hidden></p>
+        </div>
+        <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
         <div class="strip-body">
           <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
         </div>
         <div class="lamps">
-          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
-            <input id="stereo" type="checkbox"><span>Stereo</span>
-          </label>
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
           <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' guitars: their guitars, backing tracks and songs off for you; their voices stay">Guitars off</button>
         </div>

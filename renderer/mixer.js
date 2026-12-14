@@ -165,8 +165,8 @@ function tap(stream) {
   return () => rtc.levelOf(analyser);
 }
 
-function lamp(kind, label, title, pressed, toggle) {
-  const b = el('button', { className: `lamp ${kind}`, textContent: label, title });
+function lamp(kind, label, title, pressed, toggle, n) {
+  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind}` });
   b.setAttribute('aria-pressed', !!pressed);
   b.onclick = () => { toggle(); saveInputs(); renderMixer(); };
   return b;
@@ -217,10 +217,6 @@ function renderMixer() {
       };
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
       body.append(el('div', { className: 'fader-slot' }, fader));
-    } else { // a lone input has no fader: a chip in the readout's place says how it goes out
-      const why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.' : input.send === false ? 'Send is off: only you hear it.'
-        : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).`;
-      readout = el('p', { className: 'db direct', title: why }, rtc.direct() ? 'Direct' : input.send === false ? 'Send off' : 'Web Audio', el('span', { className: 'sr-only', textContent: `: ${why}` }));
     }
 
     // its name (a scribble strip: its own, else the source's) and color: a numbered dot with an invisible select over it
@@ -233,6 +229,12 @@ function renderMixer() {
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
+    if (!mixing && set) { // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
+      const say = rtc.direct() ? 'Direct' : input.send === false ? 'Send off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
+        : input.send === false ? 'Send is off: only you hear it.' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).`;
+      set.pop.append(el('p', { className: 'hint', textContent: why }));
+      readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
+    }
     const top = low && nativeTop(input, n, set.slots); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip
     if (top) strip.classList.add('native');
     const taking = typeof jam === 'object' && !!jam?.rec, held = taking && (low || !!jam.rec.strips?.includes(input)); // a take records the Low latency strips and the armed ones: they stay until it stops
@@ -281,11 +283,11 @@ function renderMixer() {
     strip.append(el('div', { className: 'lamps' },
       send,
       lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
-        : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen)),
-      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo)),
+        : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen), n),
+      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
       mixing
-        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted))
-        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute),
+        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
+        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
     ), ...(set ? [set.pop] : []));
     return strip;
   });
@@ -308,9 +310,10 @@ function renderMixer() {
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
+  fitFaders();
   // the settings that were open stay open (their controls were re-made): the focus below goes back into them
   const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.querySelector('.strip-pop');
-  if (pop) { pop.showPopover(); placePop(pop); } else popOpen = null; // its input was removed
+  if (pop) { pop.from = pop.openers.find((b) => openerKey(b) === popFrom); pop.showPopover(); placePop(pop); } else popOpen = null; // its input was removed
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
   // the louder of the voice track and the guitar track (read off its bus: no second source on a sent track)
@@ -388,12 +391,32 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
 };
 function popMixer() {
   mixWin = popOut($('mixer'), 'mixer', 'Mixer', () => { dockMixer(); $('mixer').close(); });
-  if (mixWin) $('mixer').show();
+  if (mixWin) { $('mixer').show(); mixWin.addEventListener('resize', fitMixer); }
   return !!mixWin;
 }
+// The rack comes first: the faders (--fh, the 6 dB ticks follow it) get what's left once the tallest strip shows its well
+// whole, down to 120 px; past that the wells scroll, and only when even they are at their least do the faders go to 80 px.
+// Up to 200 px in the web dialog (as before), 440 px in the mixer's own window, which the user sizes.
+function fitFaders() {
+  const m = $('mixer'), lane = $('strips');
+  if (!m.open) return;
+  m.classList.add('measuring'); m.style.setProperty('--fh', '120px');
+  const pad = parseFloat(getComputedStyle(lane).paddingTop), room = lane.clientHeight - 2 * pad;
+  const strips = [...lane.querySelectorAll(':scope > .strip:not(.add)')];
+  const need = Math.max(0, ...strips.map((x) => x.offsetHeight)); // each whole, its fader at 120
+  const least = Math.max(0, ...strips.map((x) => x.offsetHeight - (x.querySelector('.strip-top')?.offsetHeight ?? 0) + 48)); // its well at 48
+  m.classList.remove('measuring');
+  const fh = need <= room ? Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 440 : 200) : Math.max(80, Math.min(120, 120 + room - least));
+  m.style.setProperty('--fh', `${Math.floor(fh)}px`);
+  m.style.setProperty('--sb', `${lane.offsetHeight - lane.clientHeight}px`); // its sideways scrollbar, if any
+}
+const placeOpen = () => { const pop = $('mixer').querySelector('.strip-pop.open'); if (pop) placePop(pop); };
+const fitMixer = () => { fitFaders(); placeOpen(); };
+addEventListener('resize', fitMixer);
+$('strips').addEventListener('scroll', placeOpen); // the node moves between windows with its listener
 function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {
@@ -465,28 +488,42 @@ function channelPick(input, n, both) {
 // Everything for an input is on its strip, like a DAW channel strip: summary slots (an LED and a value) and, in a popover
 // anchored to the strip, the detailed controls, hints and errors. renderMixer re-makes it with the strip, shows the open
 // one again (popOpen) and puts the focus back in it (by aria-label). Its own document: the mixer may be in its window.
-let popOpen = null; // the input whose settings are open
-const focusables = (root) => [...root.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled), a[href], summary')].filter((x) => x.checkVisibility());
+let popOpen = null, popFrom = ''; // the input whose settings are open, and which of its openers (openerKey) opened them
+const openerKey = (b) => b.ariaLabel || b.className;
+const POPOVER = 'showPopover' in HTMLElement.prototype; // iOS Safari before 17 has none: stripPop opens and closes them itself
+const shown = (x) => x.checkVisibility?.() ?? x.getClientRects().length > 0; // checkVisibility: Safari 17.4+
+const focusables = (root) => [...root.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled), a[href], summary')].filter(shown);
 function stripPop(input, n, ...body) {
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: `Close input ${n} settings` });
   const pop = el('div', { className: 'strip-pop', popover: 'auto', role: 'dialog', ariaLabel: `Input ${n} settings` },
     el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `Input ${n}${input.name ? `: ${input.name}` : ''}` }), close), ...body);
   pop.openers = [];
+  if (!POPOVER) { // the same calls and toggle events as the Popover API, without the top layer or light dismiss
+    pop.hidden = true; pop.classList.add('no-popover');
+    const show = (open) => {
+      if (pop.hidden !== open) return;
+      if (open) pop.ownerDocument.querySelectorAll('.strip-pop.open').forEach((x) => x.hidePopover()); // one at a time, as popover=auto
+      pop.hidden = !open; pop.ontoggle({ newState: open ? 'open' : 'closed' });
+    };
+    pop.showPopover = () => show(true); pop.hidePopover = () => show(false);
+  }
   close.onclick = () => pop.hidePopover();
   pop.ontoggle = (e) => {
     if (!pop.isConnected) return; // re-made by a render, which showed the new one
     const open = e.newState === 'open', doc = pop.ownerDocument, at = doc.activeElement;
     pop.openers.forEach((b) => { b.ariaExpanded = open; });
+    pop.classList.toggle('open', open);
     if (open) {
       popOpen = input;
       placePop(pop);
       if (!pop.contains(at)) (pop.querySelector(`[aria-label="${CSS.escape(pop.want ?? '')}"]`) ?? focusables(pop).find((x) => x !== close) ?? close).focus();
     } else {
       if (popOpen === input) popOpen = null;
-      if (!at || at === doc.body || pop.contains(at)) pop.openers.find((b) => b.checkVisibility())?.focus(); // back where it opened from
+      if (!at || at === doc.body || pop.contains(at)) pop.openers.find((b) => shown(b))?.focus(); // back where it opened from
     }
   };
   pop.onkeydown = (e) => { // Tab stays inside (Escape closes: the popover's own)
+    if (e.key === 'Escape' && !POPOVER) { e.preventDefault(); e.stopPropagation(); pop.hidePopover(); } // not the dialog's cancel
     if (e.key !== 'Tab') return;
     const f = focusables(pop), at = pop.ownerDocument.activeElement;
     if (e.shiftKey ? at === f[0] : at === f.at(-1)) { e.preventDefault(); (e.shiftKey ? f.at(-1) : f[0]).focus(); }
@@ -496,7 +533,7 @@ function stripPop(input, n, ...body) {
 // under its opener, from the strip's left edge, inside the window (above the opener when there's no room below)
 function placePop(pop) {
   const w = pop.ownerDocument.defaultView, strip = pop.closest('.strip');
-  const r = ([pop.from, ...pop.openers].find((b) => b?.isConnected && b.checkVisibility()) ?? strip).getBoundingClientRect();
+  const r = ([pop.from, ...pop.openers].find((b) => b?.isConnected && shown(b)) ?? strip).getBoundingClientRect();
   const h = pop.offsetHeight, below = r.bottom + 4, above = r.top - 4 - h, room = w.innerHeight - 8;
   Object.assign(pop.style, { left: `${Math.max(8, Math.min(strip.getBoundingClientRect().left, w.innerWidth - pop.offsetWidth - 8))}px`,
     top: `${Math.max(8, below + h <= room || above < 8 ? Math.min(below, room - h) : above)}px` });
@@ -506,7 +543,8 @@ function popOpener(pop, focus, b) {
   b.popoverTargetElement = pop;
   b.ariaHasPopup = 'dialog';
   b.ariaExpanded = 'false';
-  b.addEventListener('click', () => { Object.assign(pop, { want: focus, from: b }); });
+  b.addEventListener('click', () => { Object.assign(pop, { want: focus, from: b }); popFrom = openerKey(b); });
+  if (!POPOVER) b.addEventListener('click', () => (pop.hidden ? pop.showPopover() : pop.hidePopover()));
   pop.openers.push(b);
   return b;
 }

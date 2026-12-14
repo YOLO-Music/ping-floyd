@@ -1175,12 +1175,12 @@ async function popoutChecks(X, port) {
     return { open: $('mixer').open, back: $('mixer').ownerDocument === document && document.body.contains($('mixer')), win: mixWin, hold: rtc.holds.has('mixer'), fx: $('fx-dialog').open, size }`);
   check('closing the mixer\'s window closes the mixer: the node back in the page, no mixer hold, its effects dialog closed',
     !shut.open && shut.back && shut.win === null && !shut.hold && !shut.fx && (await pages()) === 1, JSON.stringify(shut));
-  // reopened there (its effects dialog opens again); the mixer's own Close does the same
+  // reopened there (its effects dialog opens again) and closed by its window again (its header and Close are hidden there)
   const again = await X(`${OPEN} const r = { own: $('mixer').ownerDocument !== document, size: [mixWin.outerWidth, mixWin.outerHeight, mixWin.screenX, mixWin.screenY].join() };
-    $('fx-dialog').showModal(); r.fx = $('fx-dialog').matches(':modal'); $('fx-dialog').close(); $('mixer-close').click();
+    $('fx-dialog').showModal(); r.fx = $('fx-dialog').matches(':modal'); $('fx-dialog').close(); mixWin.close();
     for (let i = 0; i < 30 && ($('mixer').open || mixWin); i++) await wait(100); return { ...r, open: $('mixer').open, back: $('mixer').ownerDocument === document, win: mixWin, hold: rtc.holds.has('mixer') }`);
   const near = (a, b) => a.split(',').every((v, i) => Math.abs(v - b.split(',')[i]) <= 2); // ±2 px: rounding at a scaled display
-  check('reopened at its size and place, its dialogs work; the mixer\'s Close closes its window too', again.own && again.fx && near(again.size, shut.size) && !again.open && again.back && again.win === null && !again.hold && (await pages()) === 1,
+  check('reopened at its size and place, its dialogs work; closed by its window again', again.own && again.fx && near(again.size, shut.size) && !again.open && again.back && again.win === null && !again.hold && (await pages()) === 1,
     JSON.stringify(again));
 }
 
@@ -1214,10 +1214,10 @@ async function jamPopChecks(X, port) {
     out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
   check('jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
     out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2, JSON.stringify(out));
-  // the mixer out at the same time: both windows, each node in its own; the mixer's Close leaves the song where it is
+  // the mixer out at the same time: both windows, each node in its own; closing the mixer's window leaves the song where it is
   const both = await X(`${WAITJ} $('mixer-open').click(); await until(() => rtc.holds.has('mixer') && $('mixer').querySelector('.strip'));
     const r = { mixer: $('mixer').ownerDocument === mixWin?.document, jam: $('jam-dialog').ownerDocument === jamWin?.document, apart: mixWin !== jamWin };
-    $('mixer-close').click(); await until(() => !mixWin); r.mixerBack = $('mixer').ownerDocument === document && !$('mixer').open;
+    mixWin.close(); await until(() => !mixWin); r.mixerBack = $('mixer').ownerDocument === document && !$('mixer').open;
     r.jamStays = $('jam-dialog').ownerDocument === jamWin?.document && $('jam-dialog').open; return r`);
   check('jam pop-out: the mixer and the song in their own windows at once; closing the mixer leaves the song out',
     both.mixer && both.jam && both.apart && both.mixerBack && both.jamStays && (await pages()) === 2, JSON.stringify(both));

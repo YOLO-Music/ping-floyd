@@ -143,6 +143,7 @@ function nativeSettings(input, i, n) {
   const slot = setSlot(pop, `Input ${n} buffer`, { ariaLabel: `Input ${n} low latency settings`, title: 'The buffer, how late you hear yourself, the device it runs on' },
     !!part?.native && !error, firstGuitar(input) ? `${shared ? part.native.buffer : input.native?.buffer ?? 64} samples` : 'Latency', ms);
   slot.classList.toggle('err', !!error);
+  slot.classList.toggle('warn', performance.now() - nativeState.dropAt <= 10000); // dropouts lately (the row's show() also keeps it, between renders)
   // what needs doing, said on the strip (the popover has the whole of it)
   const say = error || (!rtc.nativeOk ? 'Low latency runs only in the desktop app.' : !nativeState.devices?.length ? 'No audio device is listed.'
     : input.muted ? 'Muted: friends can\'t hear this input.' : rack?.ampOn !== false && part?.native?.missing ? 'TONE3000 isn\'t installed.' : '');
