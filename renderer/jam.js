@@ -270,7 +270,7 @@ function peaksOf(buf) {
 // Low latency strip records in pf-host (jam.arm: a take file each, back as take.done); any other strip in the browser
 // (startWeb: renderer/jam-rec.js on its part's tap before the fader, into main's take file). The song plays in pf-host
 // while a Low latency strip has the interface open (a browser take is then placed on pf-host's clock: pfOffset), else in
-// Web Audio on the mixer's own context (one clock). The end unlocks and uploads every take, each onto its own track.
+// Web Audio on its own context (mapped to the mixer's by output timestamps: placeWeb). The end unlocks and uploads every take, each onto its own track.
 function armedTrack() { return jam.song?.tracks.find((t) => t.id === jam.armed)?.id; }
 function unlock() { send({ t: 'jam', do: 'unlock' }); }
 const waitFor = (ok, ms) => new Promise((res) => {
@@ -319,13 +319,17 @@ async function record() {
   rec.loop = jam.loop.on ? loopRange() : null;
   // for a take never finished (pf-host or the app stopped): which song and track (the armed one for the first), and where
   const saveMeta = () => strips.forEach((i, k) => {
-    const take = rec.takes?.find((t) => t.key === i.key)?.take ?? rec.web?.find((w) => w.input === i)?.take;
-    if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ song: rec.song, track: k ? undefined : rec.track, start: rec.at, punch });
+    const pf = rec.takes?.find((t) => t.key === i.key)?.take, take = pf ?? rec.web?.find((w) => w.input === i)?.take;
+    const start = pf ? rec.at : Math.max(0, rec.at - (rec.lead ?? 0)); // a browser take's file starts with the count-in
+    if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ song: rec.song, track: k ? undefined : rec.track, start, punch });
   });
   try {
     if (engineOn()) {
       await eng(async () => {
         if (punch && engPlaying()) engState(await ncall('jam.stop')); // playing: from the pre-roll, as from a stop
+        // for the browser takes: pf-host's playhead as seen here (engState), from the last one seen
+        rec.clock = engPlaying() && jam.eng ? [{ t: jam.eng.at, pos: jam.eng.pos }] : [];
+        rec.lead = engPlaying() ? 0 : countIn * bar();
         rec.at = Math.round(engPlaying() ? nowPos() : from); // where the take starts (a punch-in: where it is)
         if (!engPlaying()) engState(await ncall('jam.seek', { pos: from }));
         if (rec.cancel) return;
@@ -338,8 +342,7 @@ async function record() {
         await startWeb(rec, web);
         if (rec.cancel) return void (nat.length && await ncall('jam.arm', { off: true }));
         saveMeta();
-        // for the browser takes: pf-host's playhead as seen here (engState) and its output latency (how late you hear it)
-        rec.clock = [];
+        // for the browser takes: pf-host's output latency (how late you hear it)
         rec.outLat = rtc.part(nat[0] ?? rtc.inputs.find((i) => i.type === 'guitar' && rtc.part(i)?.native))?.native?.outLatency ?? 0;
         if (nat.length) engState(await ncall('jam.record', { on: true }));
         else if (!engPlaying()) engState(await ncall('jam.play')); // counts in from a stop, as a take does
@@ -348,6 +351,7 @@ async function record() {
       });
     } else { // Web Audio: the record point's time on the song's context is known before it plays (placeWeb maps it to the mixer's)
       rec.at = from;
+      rec.lead = countIn * bar();
       await startWeb(rec, web);
       if (!rec.cancel) {
         saveMeta();
@@ -438,17 +442,34 @@ async function startWeb(rec, inputs) {
     const part = rtc.part(input), n = rtc.inputs.indexOf(input) + 1;
     if (!part?.pre) throw new Error(`${input.name || `Input ${n}`} isn't open${part?.error ? `: ${part.error}` : ''}.`);
     const mono = part.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 || (part.pre.channelCountMode === 'explicit' && part.pre.channelCount === 1);
-    const channels = mono ? 1 : 2, w = { input, part, writes: [], adjust: Math.round(offsetMs(input) * RATE / 1000) };
+    const channels = mono ? 1 : 2, w = { input, channels, bytes: 0, writes: [], adjust: Math.round(offsetMs(input) * RATE / 1000) };
     rec.web.push(w); // before the await: a failure drops what's made (dropWeb)
     w.take = (await jamFile('rec', { open: true, channels })).take;
     w.node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: channels, channelCountMode: 'explicit', processorOptions: { channels } });
     w.ended = new Promise((res) => {
-      w.node.port.onmessage = ({ data }) => (data.end ? res(data) : w.writes.push(jamFile('rec', { take: w.take, bytes: data.bytes }).catch((e) => { w.failed = e; })));
+      w.node.port.onmessage = ({ data }) => (data.end ? res(data) : gotBytes(w, data.bytes));
     });
-    w.tap = part.send ? part.pre : ctx.createMediaStreamSource(new MediaStream(part.stream.getAudioTracks().map((t) => (w.clone = t.clone())))); // a direct part has no send
-    w.tap.connect(w.node);
+    tapWeb(w, part);
   }
 }
+// A chunk into the take's file; the room's file cap (no Drive) or a failed write ends the take there, keeping what was written
+function gotBytes(w, bytes) {
+  const stop = (text) => { if (w.stopped) return; w.stopped = true; jamStatus(text); stopRecording(); };
+  if (w.stopped) return;
+  if (!state.drive?.linked && 44 + w.bytes + bytes.length > JAM_FILE_MAX) return stop(`The take reached the room's ${JAM_FILE_MAX / 2 ** 20} MB a file: it stopped there (a linked Google Drive allows far more).`);
+  w.bytes += bytes.length;
+  w.writes.push(jamFile('rec', { take: w.take, bytes }).catch((e) => { w.failed = e; stop(`Your take couldn't be written: ${e.message}`); }));
+}
+// Its part's tap before the fader into the recorder; again after a rebuild made the strip anew (retapRec, from rtc.use)
+function tapWeb(w, part) {
+  untap(w);
+  w.part = part ?? w.part; // a gone strip keeps its last part (its latency places the take)
+  if (!part?.pre) return; // gone: it records silence, keeping time
+  // a direct part has no send: a clone of its track, enabled (the take's mute in voice disables the track itself)
+  w.tap = part.send ? part.pre : rtc.actx.createMediaStreamSource(new MediaStream(part.stream.getAudioTracks().map((t) => (w.clone = Object.assign(t.clone(), { enabled: true })))));
+  w.tap.connect(w.node);
+}
+function retapRec() { for (const w of jam.rec?.web ?? []) if (w.node && !w.ended.done && rtc.part(w.input) !== w.part) tapWeb(w, rtc.part(w.input)); }
 // Stops the browser takes (once): rec.webDone, the pending takes they became
 function endWeb(rec) {
   if (!rec?.web?.length || rec.webDone) return;
@@ -457,7 +478,8 @@ function endWeb(rec) {
 }
 async function finishWeb(rec, w) {
   w.node.port.postMessage('stop');
-  const { from, frames } = await w.ended;
+  const { from, frames: made } = await w.ended, frames = Math.min(made, w.bytes / (3 * w.channels)); // past the cap: not in the file
+  w.ended.done = true;
   untap(w);
   await Promise.all(w.writes);
   let placed = {};
@@ -485,7 +507,7 @@ function placeWeb(rec, w, from, frames) {
   const k = RATE / rate, head = Math.round((g0 - from) * k);
   return { rate, passes: passesOf({ at: rec.at, recorded: Math.round(frames * k) - head, latency, loop: rec.loop, head }) };
 }
-function untap(w) { try { w.tap?.disconnect(w.node); } catch {} w.clone?.stop(); } // its strip may have gone
+function untap(w) { try { w.tap?.disconnect(w.node); } catch {} w.clone?.stop(); w.tap = w.clone = null; } // its strip may have gone
 // A take that didn't start (Cancel, a failure): its files go, and the mix it held
 function dropWeb(rec) {
   for (const w of rec?.web ?? []) {

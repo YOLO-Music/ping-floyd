@@ -1035,7 +1035,7 @@ async function recTake(a) {
     const take = crypto.randomUUID(), ch = a.channels === 1 ? 1 : 2, f = takeFile(take, 'wav');
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
     const fh = await fs.promises.open(f, 'wx'); // never over a file
-    recs.set(take, { fh, ch, size: 0 });
+    recs.set(take, { fh, ch, size: 0, pending: new Set() });
     native.takes.set(take, null); // recording: not offered as pending
     await fh.write(exportFile.wavHeader(0, ch, 24, JAM.RATE), 0, 44, 0);
     return { take };
@@ -1044,19 +1044,25 @@ async function recTake(a) {
   if (!r) throw new Error('That take is over.');
   if (a.end) {
     recs.delete(String(a.take));
-    await r.fh.write(exportFile.wavHeader(r.size, r.ch, 24, jamInt(a.rate, 47952, 48048, JAM.RATE)), 0, 44, 0);
+    await Promise.all(r.pending); // appends still landing
+    const size = Math.floor(Math.max(0, (await r.fh.stat()).size - 44) / (3 * r.ch)) * 3 * r.ch; // what the file holds, whole frames
+    await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048, JAM.RATE)), 0, 44, 0);
     await r.fh.close();
     // its passes (the page placed it: renderer/jam-pass.js passesOf), kept for a retry; none: placed where it started
     const passes = Array.isArray(a.passes) && a.passes.length <= 1000 ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10, 0), start: jamInt(p?.start, 0, 1e10, 0), length: jamInt(p?.length, 0, 1e10, 0) })) : null;
-    const one = { take: String(a.take), ext: 'wav', size: 44 + r.size, ...(passes ? { passes } : { crashed: true }) };
+    const one = { take: String(a.take), ext: 'wav', size: 44 + size, ...(passes ? { passes } : { crashed: true }) };
     native.takes.set(one.take, one); // pending until uploaded (keep) or dropped
     return one;
   }
   if (!(a.bytes instanceof Uint8Array) || a.bytes.length % (3 * r.ch) || 44 + r.size + a.bytes.length > JAM.DRIVE_MAX) throw new Error('That take is too long.');
   const at = 44 + r.size;
   r.size += a.bytes.length; // reserved now: appends may overlap
-  await r.fh.write(a.bytes, 0, a.bytes.length, at);
-  await r.fh.write(exportFile.wavHeader(r.size, r.ch, 24, JAM.RATE), 0, 44, 0);
+  const done = (async () => {
+    await r.fh.write(a.bytes, 0, a.bytes.length, at);
+    await r.fh.write(exportFile.wavHeader(r.size, r.ch, 24, JAM.RATE), 0, 44, 0);
+  })();
+  r.pending.add(done);
+  try { await done; } finally { r.pending.delete(done); }
 }
 function recsGone() { // the page went (a reload): its takes stay on disk, offered as pending (strand) to the next page
   for (const [take, r] of recs) { r.fh.close().catch(() => {}); native.takes.delete(take); }

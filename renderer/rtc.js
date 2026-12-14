@@ -292,6 +292,7 @@ const rtc = {
     parts.forEach((p) => { if (p.stream?.movedTo) p.input.id = p.stream.movedTo; }); // found by name (openInput)
     this.applyMicOn();
     this.applyMonitor();
+    globalThis.retapRec?.(); // a jam take's browser strips follow their new parts (jam.js)
     return stream;
   },
 
