@@ -2,6 +2,7 @@
 // (renderer/mp3.js), both in a worker thread, file names and never overwriting. No Electron here: export-file.test.js.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { Worker } = require('worker_threads');
 
 const RATE = 48000;
@@ -74,4 +75,8 @@ async function writeNew(dir, base, ext, bytes) {
   throw new Error('Too many files with that name.');
 }
 
-module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, encode, safeName, writeNew };
+// A region dragged out (main.js dragFile): root/<uuid>/<safe name>.<ext>, a folder of its own so the file keeps its
+// plain name (another region, or the same one changed, never collides). ext: one main checked (JAM.EXTS, or wav).
+const dragTarget = (root, name, ext) => path.join(root, crypto.randomUUID(), `${safeName(name)}.${ext}`);
+
+module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, encode, safeName, writeNew, dragTarget };

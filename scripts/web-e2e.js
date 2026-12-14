@@ -311,6 +311,16 @@ const shot = async (t, name) => {
     await sleep(1000);
     const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('p')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
     check('pasting a picture sends it with a preview; pasted text stays text', pasteIn.cancelled && pasteIn.plain && pastedSeen.text.startsWith('📎 image.png') && pastedSeen.pic, JSON.stringify({ pasteIn, pastedSeen }));
+    // a picture dragged in from another app: the outline while it is over the window, then dropped it sends like the paperclip
+    const dropIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
+      const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'dragged.png', { type: 'image/png' }));
+      $('messages').dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, bubbles: true })); const outline = document.body.classList.contains('dropping');
+      const ev = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }); $('messages').dispatchEvent(ev);
+      return { outline, cancelled: ev.defaultPrevented, after: document.body.classList.contains('dropping') }`);
+    await sleep(1000);
+    const droppedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('p')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
+    check('a picture dragged onto the window shows the drop outline and sends with a preview', dropIn.outline && dropIn.cancelled && !dropIn.after && droppedSeen.text.startsWith('📎 dragged.png') && droppedSeen.pic,
+      JSON.stringify({ dropIn, droppedSeen }));
 
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
     const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 30 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
@@ -480,6 +490,13 @@ const shot = async (t, name) => {
         punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
     await shot(B, 'web-10-jam-computer.png');
     check('jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.pop === false && jamMade.punch === false && jamMade.note !== 'none', JSON.stringify(jamMade));
+    // a file dropped on the song in the web app (view only): nothing imported, nothing sent to chat, a word in the status line
+    const webDrop = await B.run(`const chat = document.querySelectorAll('#messages li').length, shared = sharedFiles.size, lane = document.querySelector('#jam-rows .jam-lane'), q = lane.getBoundingClientRect();
+      const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(100)], 'take.wav')); const ev = new DragEvent('drop', { dataTransfer: dt, clientX: q.left + 50, clientY: q.top + 20, bubbles: true, cancelable: true });
+      lane.dispatchEvent(ev); await new Promise((r) => setTimeout(r, 500));
+      const r = { cancelled: ev.defaultPrevented, status: $('jam-status').textContent, tracks: jam.song.tracks.length, chat: document.querySelectorAll('#messages li').length - chat, shared: sharedFiles.size - shared }; jamStatus(''); return r`);
+    check('jam (web): a file dropped on the song imports nothing and goes nowhere near chat ("Import files in the desktop app.")',
+      webDrop.cancelled && /desktop app/.test(webDrop.status) && webDrop.tracks === 1 && webDrop.chat === 0 && webDrop.shared === 0, JSON.stringify(webDrop));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());

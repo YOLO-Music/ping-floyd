@@ -486,28 +486,73 @@ async function moveTake(song, t, c, m) {
   }
   jamStatus('');
 }
-// Import a file as a new track (from the start of the song), after checking that it decodes here
-$('jam-import').onchange = async (e) => {
+// Import a file onto a track (none: a new track named after the file) at timeline sample `start`, after checking that it
+// decodes here
+async function importFile(file, track, start = 0) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (!JAM_EXTS.includes(ext)) throw new Error('WAV, AIFF, FLAC, Ogg or MP3 only.');
+  if (file.size > (state.drive?.linked ? 2 ** 30 : JAM_FILE_MAX)) throw new Error(state.drive?.linked ? 'A file can be up to 1 GB.' : 'A file can be up to 50 MB.');
+  jamStatus('Checking the file…');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const buf = await ctxOf().decodeAudioData(bytes.slice().buffer).catch(() => { throw new Error(`${file.name} doesn't play here.`); });
+  jamStatus('Uploading…');
+  const tmp = `import-${crypto.randomUUID()}`; // in the cache under a local name until the room names it
+  await jamFile('put', { blob: tmp, ext, bytes });
+  const blob = await upload(jam.song.id, { track, name: file.name.replace(/\.[^.]+$/, ''), ext, size: bytes.byteLength, start, in: 0, length: buf.length }, { file: { blob: tmp, ext }, bytes })
+    .catch((e) => { jamFile('forget', { clips: [{ blob: tmp, ext }] }).catch(() => {}); throw e; });
+  await jamFile('move', { blob: tmp, ext, to: blob });
+  jam.peaks.set(blob, peaksOf(buf));
+  if (!engineOn()) jam.buffers.set(blob, Promise.resolve(buf));
+  jamStatus('');
+  renderSong();
+}
+$('jam-import').onchange = (e) => {
   const file = e.target.files[0];
   e.target.value = '';
-  if (!file || !jam.song || !canEdit()) return;
-  const ext = file.name.split('.').pop().toLowerCase();
-  if (!JAM_EXTS.includes(ext)) return jamStatus('WAV, AIFF, FLAC, Ogg or MP3 only.');
-  if (file.size > (state.drive?.linked ? 2 ** 30 : JAM_FILE_MAX)) return jamStatus(state.drive?.linked ? 'A file can be up to 1 GB.' : 'A file can be up to 50 MB.');
-  try {
-    jamStatus('Checking the file…');
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const buf = await ctxOf().decodeAudioData(bytes.slice().buffer).catch(() => { throw new Error("That file doesn't play here."); });
-    jamStatus('Uploading…');
-    const tmp = `import-${crypto.randomUUID()}`; // in the cache under a local name until the room names it
-    await jamFile('put', { blob: tmp, ext, bytes });
-    const blob = await upload(jam.song.id, { name: file.name.replace(/\.[^.]+$/, ''), ext, size: bytes.byteLength, start: 0, in: 0, length: buf.length }, { file: { blob: tmp, ext }, bytes })
-      .catch((e) => { jamFile('forget', { clips: [{ blob: tmp, ext }] }).catch(() => {}); throw e; });
-    await jamFile('move', { blob: tmp, ext, to: blob });
-    jam.peaks.set(blob, peaksOf(buf));
-    if (!engineOn()) jam.buffers.set(blob, Promise.resolve(buf));
-    jamStatus('');
-    renderSong();
-  } catch (err) { jamStatus(err.message); }
+  if (file && jam.song && canEdit()) importFile(file).catch((err) => jamStatus(err.message));
 };
+// ---------- audio files dropped on the timeline (desktop; also in the song's own window): onto a track's lane at the drop
+// point (snapped like a move: Snap, Alt or Shift free), or below the tracks onto a new one; more files stack onto new
+// tracks at the same point. A ghost region shows where while dragging. Never sent to chat (files.js skips #jam-dialog).
+function dropPlace(e) {
+  const row = e.target.closest?.('#jam-rows .jam-row'), lane = (row ?? $('jam-rows').querySelector('.jam-row'))?.querySelector('.jam-lane'), box = $('jam-tracks');
+  const left = lane ? lane.getBoundingClientRect().left : box.getBoundingClientRect().left + headW() - box.scrollLeft;
+  const track = jam.song?.tracks.find((t) => row && String(t.id) === row.dataset.id)?.id; // the new track's ghost row has none
+  return { track, row: track === undefined ? null : row, start: dropStart(e.clientX - left, jam.pps, beat(), jam.snap && !e.altKey && !e.shiftKey) };
+}
+function dropGhost(e) {
+  clearTimeout(jam.ghostTimer);
+  const g = jam.ghost ??= el('div', { className: 'jam-drop-ghost' });
+  if (!e) { g.remove(); jam.ghostRow?.remove(); return; }
+  const { row, start } = dropPlace(e);
+  jam.ghostRow ??= el('div', { className: 'jam-row jam-drop-new' }, el('div', { className: 'jam-head-cell', textContent: 'New track' }), el('div', { className: 'jam-lane' }));
+  if (row) jam.ghostRow.remove();
+  else $('jam-rows').append(jam.ghostRow);
+  g.style.setProperty('--x', start / RATE);
+  (row ?? jam.ghostRow).querySelector('.jam-lane').append(g);
+  jam.ghostTimer = setTimeout(dropGhost, 200); // dragover comes every ~50 ms while a file is over the song: gone once it leaves
+}
+const draggingFiles = (e) => e.dataTransfer?.types.includes('Files');
+$('jam-dialog').addEventListener('dragover', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  if (canEdit() && jam.song) dropGhost(e);
+});
+$('jam-dialog').addEventListener('drop', async (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const place = jam.song && dropPlace(e), all = [...e.dataTransfer.files];
+  const files = all.filter((f) => !jam.out.has(`${f.name}|${f.size}`)); // not a region dragged out of here and let go over it
+  dropGhost();
+  if (!place || !all.length) return;
+  if (!files.length) return jamStatus("That's this song's own region.");
+  if (!canEdit()) return jamStatus(desktop ? "Wait for the take: nothing can change while someone records." : 'Import files in the desktop app.');
+  const audio = files.filter((f) => JAM_EXTS.includes(f.name.split('.').pop().toLowerCase()));
+  if (!audio.length) return jamStatus(files.every((f) => f.type.startsWith('image/')) ? 'Pictures go in chat: drop them there.' : 'WAV, AIFF, FLAC, Ogg or MP3 only.');
+  try {
+    for (const [k, f] of audio.entries()) await importFile(f, k ? undefined : place.track, place.start); // one at a time: the room's tickets
+    if (audio.length < files.length) jamStatus(`Only audio goes on the timeline: ${files.length - audio.length} other file${files.length - audio.length === 1 ? '' : 's'} left out.`);
+  } catch (err) { jamStatus(err.message); }
+});
 if (state.jamStart) gotJams(...state.jamStart); // the welcome came while this file was loading
