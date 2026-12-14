@@ -15,10 +15,10 @@ const SOFT_CLIP = Float32Array.from({ length: 4097 }, (_, k) => {
   return a < 0.5 ? u : Math.sign(u) * (0.5 + 0.39 * Math.tanh((a - 0.5) / 0.39)); // slope 1 at the knee: no kink
 });
 
-// A block of samples' { peak, rms } in dBFS, −100 for silence: pf-host's levels scale, so every meter reads one way
 // An AudioWorklet module's URL (or the wasm's) with the web deploy's build: release.yml stamps <meta name="build"> and
 // ?v= on index.html's own links only, so a phone could run an old worklet with new code. dev (desktop, tests): the file.
 const workletUrl = (file, build = document.querySelector('meta[name="build"]')?.content) => (build && build !== 'dev' ? `${file}?v=${build}` : file);
+// A block of samples' { peak, rms } in dBFS, −100 for silence: pf-host's levels scale, so every meter reads one way
 const dbfs = (samples) => {
   let peak = 0, sum = 0;
   for (const v of samples) { peak = Math.max(peak, Math.abs(v)); sum += v * v; }
