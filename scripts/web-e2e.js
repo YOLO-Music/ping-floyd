@@ -98,47 +98,67 @@ const shot = async (t, name) => {
 };
 
 // The release dashboard (status.html) at 390 px with GitHub and the deployed index.html answered by the tab: Live when
-// the versions match, each section from the stubbed answers (API text as text), then the rate-limit message on a 403.
+// the versions match and nothing runs, each section from the stubbed answers (API text as text, quiet and cancelled runs
+// hidden), Deploying… and Publishing release… while a Release run is active, then the rate-limit message on a 403.
 async function statusChecks(t) {
   const now = Date.now(), iso = (minsAgo) => new Date(now - minsAgo * 60e3).toISOString(), gh = 'https://github.com/awgibson/ping-floyd';
-  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Resource' };
-  const reset = Math.floor(now / 1000) + 1800;
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Resource', 'Cache-Control': 'no-store' };
+  const reset = Math.floor(now / 1000) + 1800, R = 'repos/awgibson/ping-floyd/';
+  const run = (id, title, status, conclusion, mins) => ({ id, name: 'Release', display_title: title, status, conclusion, html_url: `${gh}/actions/runs/${id}`, run_started_at: iso(mins), updated_at: iso(mins - 1), head_branch: 'main' });
+  const job = (name, status, conclusion = null) => ({ name, status, conclusion });
+  const runs = [run(11, 'Release 0.2.40', 'completed', 'success', 150), run(12, 'Quiet merge', 'completed', 'success', 30), run(13, 'Cancelled one', 'completed', 'cancelled', 20)];
   const api = {
-    'repos/awgibson/ping-floyd/releases/latest': { tag_name: 'v0.2.40', html_url: `${gh}/releases/tag/v0.2.40`, published_at: iso(120), body: 'Fixed:\n- One thing.\n<b>not html</b>' },
-    'repos/awgibson/ping-floyd/actions/workflows/release.yml/runs': { workflow_runs: [
-      { id: 11, name: 'Release', display_title: 'Release 0.2.41', status: 'in_progress', conclusion: null, html_url: `${gh}/actions/runs/11`, run_started_at: iso(5), updated_at: iso(1), head_branch: 'main' },
-      { id: 12, name: 'Release', display_title: 'Quiet merge', status: 'completed', conclusion: 'success', html_url: `${gh}/actions/runs/12`, run_started_at: iso(30), updated_at: new Date(now - 30 * 60e3 + 9000).toISOString(), head_branch: 'main' }] },
-    'repos/awgibson/ping-floyd/actions/workflows/deploy.yml/runs': { workflow_runs: [] },
-    'repos/awgibson/ping-floyd/actions/runs/11/jobs': { jobs: [{ name: 'build (windows-latest)', status: 'completed', conclusion: 'success' }, { name: 'deploy / deploy', status: 'queued', conclusion: null }] },
-    'repos/awgibson/ping-floyd/contents/changes': [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/awgibson/ping-floyd/main/changes/status-page.md' }],
-    'repos/awgibson/ping-floyd/pulls': [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }],
+    [`${R}releases/latest`]: { tag_name: 'v0.2.40', html_url: `${gh}/releases/tag/v0.2.40`, published_at: iso(120), body: 'Fixed:\n- One thing.\n<b>not html</b>' },
+    [`${R}actions/workflows/release.yml/runs`]: { workflow_runs: runs },
+    [`${R}actions/workflows/deploy.yml/runs`]: { workflow_runs: [] },
+    [`${R}actions/runs/11/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'success'), job('deploy / deploy', 'completed', 'success'), job('release', 'completed', 'success')] },
+    [`${R}actions/runs/12/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'skipped'), job('release', 'completed', 'skipped')] },
+    [`${R}actions/runs/14/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (macos-26)', 'completed', 'success'), job('deploy / deploy', 'in_progress'), job('release', 'queued')] },
+    [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/awgibson/ping-floyd/main/changes/status-page.md' }],
+    [`${R}pulls`]: [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }],
   };
-  let limited = false;
+  let limited = false, web = '0.2.40';
+  const asked = [];
   ghStub = (url) => {
-    if (url === `${SITE}/`) return { headers: { 'Content-Type': 'text/html' }, body: '<meta name="version" content="0.2.40">\n<meta name="build" content="abc1234">' };
+    if (url === `${SITE}/`) return { headers: { 'Content-Type': 'text/html' }, body: `<meta name="version" content="${web}">\n<meta name="build" content="abc1234">` };
     if (url.startsWith('https://raw.githubusercontent.com/')) return { headers: { ...cors, 'Content-Type': 'text/plain' }, body: 'New:\n- A release page.' };
     if (!url.startsWith('https://api.github.com/')) return null;
+    asked.push(new URL(url).pathname);
     if (limited) return { status: 403, headers: { ...cors, 'X-RateLimit-Remaining': 0, 'X-RateLimit-Reset': reset, 'Content-Type': 'application/json' }, body: '{"message":"API rate limit exceeded"}' };
     const data = api[new URL(url).pathname.slice(1)];
     return { status: data ? 200 : 404, headers: { ...cors, 'X-RateLimit-Remaining': 55, 'X-RateLimit-Reset': reset, 'X-RateLimit-Resource': 'core', 'Content-Type': 'application/json' }, body: JSON.stringify(data ?? { message: 'Not Found' }) };
   };
+  const read = `const q = (s) => document.querySelector(s);
+    return { live: q('#live .pill')?.textContent, facts: q('#live .facts')?.textContent, notes: q('#live .notes')?.textContent, bold: !!q('#live .notes b'),
+      runs: [...document.querySelectorAll('#runs > li')].map((li) => li.textContent), next: q('#next').textContent, open: q('#open').textContent, italic: !!q('#open i'),
+      updated: q('#updated').textContent, overflow: document.documentElement.scrollWidth }`;
+  // Refresh with the cache emptied (Refresh alone keeps answers under 30 s old), until the headline says `want`
+  const again = async (want) => {
+    await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
+    return waitFor(t, `const p = document.querySelector('#live .pill')?.textContent; if (p !== ${JSON.stringify(want)}) return null; ${read}`);
+  };
   await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await t.cdp('Fetch.enable', { patterns: [...FETCHED, { urlPattern: 'https://api.github.com/*' }, { urlPattern: 'https://raw.githubusercontent.com/*' }, { urlPattern: `${SITE}/`, resourceType: 'Fetch' }] });
   await t.cdp('Page.navigate', { url: `${SITE}/status.html` });
-  const got = await waitFor(t, `const q = (s) => document.querySelector(s);
-    if (!q('#open li a')) return null;
-    return { live: q('#live .pill').textContent, facts: q('#live .facts').textContent, notes: q('#live .notes').textContent, bold: !!q('#live .notes b'),
-      runs: [...document.querySelectorAll('#runs > li')].map((li) => li.textContent), next: q('#next').textContent, open: q('#open').textContent, italic: !!q('#open i'),
-      updated: q('#updated').textContent, overflow: document.documentElement.scrollWidth, scripts: [...document.scripts].map((s) => s.src.split('/').pop()) }`, 15000);
+  const got = await waitFor(t, `if (!document.querySelector('#open li a')) return null; ${read}`, 15000);
   await shot(t, 'web-13-status-phone.png');
-  check('release dashboard: Live when the web version matches the latest release; build, notes as text; fits 390 px',
+  check('release dashboard: Live when the web version matches the latest release and nothing runs; build, notes as text; fits 390 px',
     got?.live === 'Live' && /0\.2\.40 · build abc1234/.test(got.facts) && /v0\.2\.40 · 2 h ago/.test(got.facts) && got.notes.includes('<b>not html</b>') && !got.bold && got.overflow <= 390, JSON.stringify(got));
-  check('release dashboard: the running release with its jobs (the quiet run hidden), the changes/ fragment, the draft PR as text',
-    got?.runs.length === 1 && /Release 0\.2\.41/.test(got.runs[0]) && /build Windows/.test(got.runs[0]) && /◷ deploy/.test(got.runs[0])
-    && /New/.test(got.next) && /A release page\./.test(got.next) && /Draft#7 A draft <i>thing<\/i>/.test(got.open) && !got.italic && /55 GitHub calls left/.test(got.updated), JSON.stringify(got));
-  await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k))`);
+  check('release dashboard: the last release with its jobs (a merge\'s version check and a cancelled run hidden, no jobs call for the cancelled), the changes/ fragment, the draft PR as text',
+    got?.runs.length === 1 && /Release 0\.2\.40/.test(got.runs[0]) && /✓ build Windows/.test(got.runs[0]) && /✓ deploy/.test(got.runs[0]) && !asked.some((p) => p.includes('/runs/13/'))
+    && /New/.test(got.next) && /A release page\./.test(got.next) && /Draft#7 A draft <i>thing<\/i>/.test(got.open) && !got.italic && /55 GitHub calls left/.test(got.updated), JSON.stringify({ got, asked }));
+  runs.unshift(run(14, 'Release 0.2.41', 'in_progress', null, 10)); // release.yml: build, deploy, then publish
+  const deploying = await again('Deploying…');
+  web = '0.2.41';
+  const publishing = await again('Publishing release…');
+  await shot(t, 'web-13b-status-publishing-phone.png');
+  check('release dashboard: Deploying… while a Release run is active, Publishing release… once the web has the new version',
+    !!deploying && !!publishing && /Release 0\.2\.41/.test(publishing.runs[0]) && /… deploy/.test(publishing.runs[0]) && /◷ release/.test(publishing.runs[0]), JSON.stringify({ deploying, publishing }));
+  runs.shift(); // the run is gone from the list, the web still ahead: a manual deploy
+  const ahead = await again('Web is newer');
+  check('release dashboard: "Web is newer" only with no Release run active', !!ahead, JSON.stringify(ahead));
   limited = true;
-  await t.run(`document.getElementById('refresh').click()`);
+  await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
   const note = await waitFor(t, `const n = document.getElementById('note'); return !n.hidden && n.textContent`);
   check('release dashboard: GitHub\'s rate limit says when to try again', /^GitHub's rate limit is reached; try again at \d{1,2}:\d{2}/.test(note ?? ''), note);
   ghStub = null;

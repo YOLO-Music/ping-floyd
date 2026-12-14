@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- its own CSP (index.html's is a meta tag too, so none of it applies here): GitHub's public API and the fragments' raw text -->
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com">
+      content="default-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1e1f22">
 <meta name="robots" content="noindex">

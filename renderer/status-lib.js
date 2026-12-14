@@ -11,6 +11,16 @@ function liveState(web, release) {
   return d === 0 ? 'live' : d < 0 ? 'deploying' : 'ahead';
 }
 
+// the headline: release.yml deploys first and publishes the GitHub release last, so while a Release (or Deploy) run
+// is active the web is either still the old version ('deploying') or already the new one ('publishing'); 'ahead'
+// with nothing running is a manual deploy of something newer than the latest release
+function headline(web, release, active) {
+  const s = liveState(web, release);
+  if (s === 'unknown') return s;
+  if (s === 'ahead') return active ? 'publishing' : 'ahead';
+  return active ? 'deploying' : s;
+}
+
 // how long ago an ISO time was, short: "just now", "5 min ago", "2 h ago", "3 d ago"
 function ago(iso, now = Date.now()) {
   const s = Math.max(0, (now - Date.parse(iso)) / 1000);
@@ -33,19 +43,22 @@ function took(from, to) {
 // a meta tag's content from an HTML page's text (the deploy stamps version and build into index.html)
 const metaOf = (html, name) => new RegExp(`<meta name="${name}" content="([^"]*)"`).exec(String(html))?.[1] ?? null;
 
-// a changes/<branch>.md fragment: an optional first line "New:", "Better:" or "Fixed:" (text after it is a line too),
-// then one to three plain lines, "- " or "* " bullets or not. -> {kind, lines}
+// a changes/<branch>.md fragment, read as scripts/changelog.js reads it: a line "New", "Better" or "Fixed" (a colon or
+// "## " allowed) starts that group, every other line is a bullet ("- " or "* " or not). -> [[kind, lines], …], '' = no group
 function fragmentOf(text) {
-  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const m = /^(New|Better|Fixed):\s*(.*)$/i.exec(lines[0] ?? '');
-  if (m) lines.splice(0, 1, ...(m[2] ? [m[2]] : []));
-  const kind = m ? m[1][0].toUpperCase() + m[1].slice(1).toLowerCase() : '';
-  return { kind, lines: lines.map((l) => l.replace(/^[-*]\s+/, '')).filter(Boolean) };
+  const groups = [];
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const line = raw.trim(), m = /^(?:#+\s*)?(new|better|fixed):?$/i.exec(line);
+    if (m) groups.push([m[1][0].toUpperCase() + m[1].slice(1).toLowerCase(), []]);
+    else if (line) (groups.at(-1) ?? groups[groups.push(['', []]) - 1])[1].push(line.replace(/^[-*]\s+/, ''));
+  }
+  return groups.filter(([, lines]) => lines.length);
 }
 
-// Release runs on every push to main, but only a version bump builds: a run that finished in under a minute was that
-// check alone. shortcut: by its length, not its jobs (a jobs call each); if release.yml's quick path grows past a minute, read the jobs.
-const quiet = (run) => run.status === 'completed' && run.conclusion === 'success' && Date.parse(run.updated_at) - Date.parse(run.run_started_at) < 60000;
+// Release runs on every push to main, but only a version bump builds: a run that was cancelled, or finished with every
+// job but `version` skipped, did nothing worth showing. A running or failed one always shows (its jobs may not exist yet).
+const quiet = (run, jobs) => run.conclusion === 'cancelled'
+  || (run.status === 'completed' && run.conclusion === 'success' && Array.isArray(jobs) && jobs.every((j) => j.name === 'version' || j.conclusion === 'skipped'));
 
 // a job's name, short: "build (windows-latest)" -> "build Windows", "deploy / deploy" -> "deploy"
 function jobName(name) {
@@ -62,4 +75,4 @@ function allowance(rate, now, every) {
   return Math.max(0, Math.floor((rate.remaining - 5) / ticks));
 }
 
-if (typeof module !== 'undefined') module.exports = { versionOf, liveState, ago, took, metaOf, fragmentOf, quiet, jobName, allowance };
+if (typeof module !== 'undefined') module.exports = { versionOf, liveState, headline, ago, took, metaOf, fragmentOf, quiet, jobName, allowance };

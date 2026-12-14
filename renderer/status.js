@@ -48,15 +48,16 @@ async function get(path, ttl, free) {
 const STATE = { success: ['ok', '✓'], failure: ['bad', '✗'], cancelled: ['off', '⊘'], skipped: ['off', '–'], timed_out: ['bad', '✗'] };
 const stateOf = (x) => x.status === 'completed' ? (STATE[x.conclusion] ?? ['off', x.conclusion ?? '?']) : ['run', x.status === 'in_progress' ? '…' : '◷'];
 
-async function liveNow(rel) {
+async function liveNow(rel, active) {
   let html = '';
   try { html = await (await fetch('/', { cache: 'no-store' })).text(); } catch {}
   const web = metaOf(html, 'version'), build = metaOf(html, 'build');
-  const s = liveState(web, rel?.tag_name);
+  const s = headline(web, rel?.tag_name, active);
   const box = $('live');
   box.replaceChildren(
     el('div', { className: 'live-row' },
-      { live: pill('ok', 'Live'), deploying: pill('run', 'Deploying…'), ahead: pill('off', 'Web is newer') }[s] ?? pill('off', web === 'dev' ? 'Dev build' : 'Unknown')),
+      { live: pill('ok', 'Live'), deploying: pill('run', 'Deploying…'), publishing: pill('run', 'Publishing release…'), ahead: pill('off', 'Web is newer') }[s]
+        ?? pill('off', web === 'dev' ? 'Dev build' : 'Unknown')),
     el('dl', { className: 'facts' },
       el('dt', { textContent: 'Web app' }),
       el('dd', {}, web ?? '?', build && build !== 'dev' ? [' · build ', /^[0-9a-f]{7,40}$/.test(build) ? link(`https://github.com/${REPO}/commit/${build}`, build) : build] : null),
@@ -65,23 +66,31 @@ async function liveNow(rel) {
     rel?.body ? el('div', { className: 'notes', textContent: rel.body.trim() }) : null);
 }
 
+// the last 3 Release runs that did something and the last 2 manual Deploys, each with its jobs -> whether one is running
 async function pipeline() {
-  const runs = [
-    ...((await get('actions/workflows/release.yml/runs?per_page=10', HOT))?.workflow_runs ?? []).filter((r) => !quiet(r)).slice(0, 3),
-    ...((await get('actions/workflows/deploy.yml/runs?per_page=2', COLD))?.workflow_runs ?? []),
-  ].filter((r) => Number.isSafeInteger(r.id));
-  const rows = [];
-  for (const r of runs) {
+  const ok = (r) => Number.isSafeInteger(r.id);
+  const release = ((await get('actions/workflows/release.yml/runs?per_page=10', HOT))?.workflow_runs ?? []).filter(ok);
+  const deploys = ((await get('actions/workflows/deploy.yml/runs?per_page=2', COLD))?.workflow_runs ?? []).filter(ok);
+  const rows = [], shown = new Map(); // workflow -> runs shown
+  let active = false;
+  for (const r of [...release, ...deploys]) {
+    const kind = release.includes(r) ? 'release' : 'deploy';
+    if ((shown.get(kind) ?? 0) >= (kind === 'release' ? 3 : 2) || quiet(r)) continue; // cancelled: no jobs call
     const path = `actions/runs/${r.id}/jobs`;
     const done = r.status === 'completed' && load(`gh:${path}`)?.data?.jobs?.every((j) => j.status === 'completed');
-    const jobs = (await get(path, done ? Infinity : HOT))?.jobs ?? [];
+    const jobs = (await get(path, done ? Infinity : HOT))?.jobs;
+    // a finished run whose jobs aren't known yet (no budget) is most likely a merge's version check: shown once they are
+    if (r.status === 'completed' && (!Array.isArray(jobs) || quiet(r, jobs))) continue;
+    shown.set(kind, (shown.get(kind) ?? 0) + 1);
+    active ||= r.status !== 'completed';
     const [cls, mark] = stateOf(r);
     rows.push(el('li', { className: 'run' },
       el('div', { className: 'run-head' }, pill(cls, mark), link(r.html_url, `${r.name}: ${r.display_title}`)),
       el('div', { className: 'sub', textContent: `${ago(r.run_started_at)}${r.status === 'completed' ? ` · took ${took(r.run_started_at, r.updated_at)}` : ''} · ${r.head_branch}` }),
-      jobs.length ? el('ul', { className: 'jobs' }, jobs.map((j) => { const [c, m] = stateOf(j); return el('li', { className: `job ${c}`, title: j.conclusion ?? j.status, textContent: `${m} ${jobName(j.name)}` }); })) : null));
+      jobs?.length ? el('ul', { className: 'jobs' }, jobs.map((j) => { const [c, m] = stateOf(j); return el('li', { className: `job ${c}`, title: j.conclusion ?? j.status, textContent: `${m} ${jobName(j.name)}` }); })) : null));
   }
-  $('runs').replaceChildren(...(rows.length ? rows : [el('li', { className: 'sub', textContent: 'No runs loaded yet.' })]));
+  $('runs').replaceChildren(...(rows.length ? rows : [el('li', { className: 'sub', textContent: release.length ? 'No releases or deploys lately.' : 'No runs loaded yet.' })]));
+  return active;
 }
 
 async function comingNext(rel) {
@@ -93,19 +102,19 @@ async function comingNext(rel) {
     for (const f of files) {
       const text = await get(f.download_url, COLD, true);
       if (text == null) continue;
-      const { kind, lines } = fragmentOf(text);
-      items.push(el('li', { className: 'frag' }, kind ? pill(kind.toLowerCase(), kind) : null,
-        el('ul', {}, lines.map((l) => el('li', { textContent: l }))), el('div', { className: 'sub', textContent: f.name.replace(/\.md$/i, '') })));
+      items.push(el('li', { className: 'frag' },
+        fragmentOf(text).map(([kind, lines]) => [kind ? pill(kind.toLowerCase(), kind) : null, el('ul', {}, lines.map((l) => el('li', { textContent: l })))]).flat(),
+        el('div', { className: 'sub', textContent: f.name.replace(/\.md$/i, '') })));
     }
     box.replaceChildren(items.length ? el('ul', { className: 'list' }, items) : el('p', { className: 'sub', textContent: 'Nothing waiting: everything merged is released.' }));
     return;
   }
   if (list === undefined || !rel?.published_at) { box.replaceChildren(el('p', { className: 'sub', textContent: 'Not loaded yet.' })); return; }
-  // no changes/ folder: the pull requests merged since the latest release
+  // no changes/ folder (a release deletes the fragments; git keeps no empty folder): the PRs merged since the release
   const q = encodeURIComponent(`repo:${REPO} is:pr is:merged merged:>${rel.published_at}`);
   const found = await get(`https://api.github.com/search/issues?q=${q}&sort=updated&per_page=30`, COLD);
   const prs = found?.items ?? [];
-  box.replaceChildren(el('p', { className: 'sub', textContent: `Pull requests merged since ${rel.tag_name}:` }),
+  box.replaceChildren(el('p', { className: 'sub', textContent: `No release notes waiting in changes/. Pull requests merged since ${rel.tag_name}:` }),
     prs.length ? el('ul', { className: 'list' }, prs.map((p) => el('li', {}, link(p.html_url, `#${p.number} ${p.title}`), el('span', { className: 'sub', textContent: ` · ${ago(p.closed_at)}` }))))
       : el('p', { className: 'sub', textContent: found ? 'None yet.' : 'Not loaded yet.' }));
 }
@@ -123,9 +132,11 @@ function refresh(force) {
     budget = force ? Infinity : allowance(rate, Date.now(), EVERY);
     cap = force ? 30e3 : Infinity;
     problems = []; limited = 0;
-    const rel = await get('releases/latest', COLD);
-    await liveNow(rel); // first: the page's own answer, and the one most looked at
-    await pipeline(); await comingNext(rel); await inProgress();
+    // the pipeline first: while a run is active the release may appear any minute (release.yml publishes it after deploy)
+    const active = await pipeline();
+    const rel = await get('releases/latest', active ? HOT : COLD);
+    await liveNow(rel, active);
+    await comingNext(rel); await inProgress();
     const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const note = limited ? `GitHub's rate limit is reached; try again at ${hhmm(limited * 1000)}.` : problems[0] ?? '';
     $('note').textContent = note; $('note').hidden = !note;

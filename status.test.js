@@ -1,7 +1,7 @@
 // The release dashboard's pure helpers (renderer/status-lib.js): versions, times, fragments, runs and the call budget.
 const test = require('node:test');
 const assert = require('node:assert');
-const { versionOf, liveState, ago, took, metaOf, fragmentOf, quiet, jobName, allowance } = require('./renderer/status-lib');
+const { versionOf, liveState, headline, ago, took, metaOf, fragmentOf, quiet, jobName, allowance } = require('./renderer/status-lib');
 
 test('liveState: the web version against the latest release tag', () => {
   assert.deepEqual(versionOf('v0.2.40'), [0, 2, 40]);
@@ -12,6 +12,15 @@ test('liveState: the web version against the latest release tag', () => {
   assert.equal(liveState('0.2.41', 'v0.2.40'), 'ahead');
   assert.equal(liveState('dev', 'v0.2.40'), 'unknown');
   assert.equal(liveState('0.2.40', undefined), 'unknown');
+});
+
+test('headline: release.yml deploys, then publishes the release', () => {
+  assert.equal(headline('0.2.40', 'v0.2.40', false), 'live');
+  assert.equal(headline('0.2.40', 'v0.2.40', true), 'deploying'); // a Release run building or deploying 0.2.41
+  assert.equal(headline('0.2.41', 'v0.2.40', true), 'publishing'); // deployed, the release not out yet
+  assert.equal(headline('0.2.41', 'v0.2.40', false), 'ahead'); // a manual deploy of something newer
+  assert.equal(headline('0.2.39', 'v0.2.40', false), 'deploying'); // the release newer than the web
+  assert.equal(headline('dev', 'v0.2.40', true), 'unknown');
 });
 
 test('ago and took: short times', () => {
@@ -34,20 +43,27 @@ test('metaOf: the deployed version and build from index.html', () => {
   assert.equal(metaOf('<html></html>', 'version'), null);
 });
 
-test('fragmentOf: a changes/*.md fragment', () => {
-  assert.deepEqual(fragmentOf('New:\n- A release page.\n- It shows what is live.\n'), { kind: 'New', lines: ['A release page.', 'It shows what is live.'] });
-  assert.deepEqual(fragmentOf('fixed: Riffs play on iPhone.\r\n* And faster.'), { kind: 'Fixed', lines: ['Riffs play on iPhone.', 'And faster.'] });
-  assert.deepEqual(fragmentOf('\n\nThe mixer opens quicker.\n'), { kind: '', lines: ['The mixer opens quicker.'] });
-  assert.deepEqual(fragmentOf(''), { kind: '', lines: [] });
-  assert.deepEqual(fragmentOf('Better:'), { kind: 'Better', lines: [] });
+test('fragmentOf: a changes/*.md fragment, grouped as scripts/changelog.js groups it', () => {
+  assert.deepEqual(fragmentOf('New:\n- A release page.\n- It shows what is live.\n'), [['New', ['A release page.', 'It shows what is live.']]]);
+  assert.deepEqual(fragmentOf('## Fixed\r\n* Riffs play on iPhone.\r\nbetter\nfaster'), [['Fixed', ['Riffs play on iPhone.']], ['Better', ['faster']]]);
+  assert.deepEqual(fragmentOf('\n\nThe mixer opens quicker.\n'), [['', ['The mixer opens quicker.']]]);
+  assert.deepEqual(fragmentOf('Fixed: riffs on iPhone.'), [['', ['Fixed: riffs on iPhone.']]]); // text after the colon: a line, as changelog.js reads it
+  assert.deepEqual(fragmentOf(''), []);
+  assert.deepEqual(fragmentOf('Better:'), []);
 });
 
-test('quiet: a Release run that was only the version check', () => {
-  const run = (status, conclusion, secs) => ({ status, conclusion, run_started_at: '2026-12-14T12:00:00Z', updated_at: new Date(Date.parse('2026-12-14T12:00:00Z') + secs * 1000).toISOString() });
-  assert.equal(quiet(run('completed', 'success', 9)), true);
-  assert.equal(quiet(run('completed', 'success', 1500)), false); // a release
-  assert.equal(quiet(run('completed', 'failure', 9)), false); // a failure always shows
-  assert.equal(quiet(run('in_progress', null, 9)), false);
+test('quiet: a Release run that did nothing worth showing', () => {
+  const run = (status, conclusion) => ({ status, conclusion });
+  const job = (name, conclusion) => ({ name, status: 'completed', conclusion });
+  const versionOnly = [job('version', 'success'), job('build (windows-latest)', 'skipped'), job('deploy / deploy', 'skipped'), job('release', 'skipped')];
+  assert.equal(quiet(run('completed', 'success'), versionOnly), true); // a merge's version check
+  assert.equal(quiet(run('completed', 'success'), [job('version', 'success')]), true);
+  assert.equal(quiet(run('completed', 'success'), [job('version', 'success'), job('build (windows-latest)', 'success'), job('release', 'skipped')]), false); // a build
+  assert.equal(quiet(run('completed', 'failure'), [job('version', 'failure'), job('build (windows-latest)', 'skipped')]), false); // a failed version check shows
+  assert.equal(quiet(run('completed', 'cancelled')), true); // cancelled: no jobs needed
+  assert.equal(quiet(run('completed', 'success')), false); // jobs not known: the caller decides
+  assert.equal(quiet(run('queued', null), []), false); // a queued run always shows
+  assert.equal(quiet(run('in_progress', null), [job('version', 'success')]), false); // its build jobs come later
 });
 
 test('jobName: matrix and called-workflow jobs, short', () => {
