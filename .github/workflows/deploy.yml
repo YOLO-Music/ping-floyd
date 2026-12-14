@@ -1,8 +1,9 @@
 # Deploys the room server and the web app (renderer/, served by it as static files). Called by release.yml after each
 # release, so phones and desktops run the same version; also runnable on its own (Actions > Deploy > Run workflow) to
-# deploy main, e.g. with deploy_now when a release's deploy couldn't wait. A deploy restarts every room, which drops
-# calls, so it waits until nobody is in voice (the server's /busy), up to ~5.5 h, unless deploy_now. A newer deploy
-# replaces one still waiting.
+# deploy a release, e.g. with deploy_now when its deploy couldn't wait: pick its tag (Use workflow from: v0.2.41),
+# not main, which may hold unreleased changes. A deploy restarts every room, which drops calls, so it waits until
+# nobody is in voice (the server's /busy), up to ~5.5 h, unless deploy_now. A manual run cancels a release's waiting
+# deploy; a newer release queues behind it (release.yml's concurrency).
 # Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets.
 name: Deploy
 

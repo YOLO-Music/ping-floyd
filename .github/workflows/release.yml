@@ -21,10 +21,6 @@ on:
         type: choice
         options: [patch, minor, major, none]
         default: patch
-      deploy_now:
-        description: 'Deploy the room server right away, even with people in voice (it drops their calls).'
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -154,5 +150,4 @@ jobs:
     uses: ./.github/workflows/deploy.yml
     with:
       ref: ${{ needs.version.outputs.sha }}
-      deploy_now: ${{ inputs.deploy_now == true }}
     secrets: inherit
