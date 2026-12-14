@@ -5,7 +5,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, togetherOf } = require('./rules');
+const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -80,7 +80,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   const jamTickets = new Map(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
 
-  // ---------- jam room: the same rules as the room server (rules.js); songs in chat.json, audio in jamDir
+  // ---------- jam room: the same rules as the room server (rules.js); songs in chat.json, audio in jamDir (riffs' too)
+  const riffs = () => riffsIn(Object.values(history).flat()); // riffs in chat: counted in the jam caps
+  const freeRiffs = (msgs) => msgs.forEach((m) => m.riff && fs.unlink(path.join(jamDir, m.riff.blob), () => {}));
   function jamDone({ song, removed, freed = [] }, me, created) {
     jams = removed ? jams.filter((s) => s.id !== removed) : jams.some((s) => s.id === song.id) ? jams.map((s) => (s.id === song.id ? song : s)) : [...jams, song];
     save();
@@ -90,9 +92,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
   }
   function jam(ws, me, msg) {
     if (msg.do === 'open') return send(ws, { t: 'jamSong', song: jams.find((s) => s.id === msg.song) ?? { id: String(msg.song).slice(0, 40), deleted: true } });
-    const upload = msg.do === 'upload';
+    const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
-    const change = upload && limited(jamUploads, me.ip, LIMITS.jamUpload) ? { error: LIMITS.jamUpload.error } : jamChange(jams, msg, me, { lock: jamLockOf([...members.values()]) });
+    const change = upload && limited(jamUploads, me.ip, LIMITS.jamUpload) ? { error: LIMITS.jamUpload.error }
+      : msg.do === 'riff' ? riffChange(jams, msg, me, Object.keys(history), { riffs: riffs() })
+        : jamChange(jams, msg, me, { lock: jamLockOf([...members.values()]), ...(upload && { riffs: riffs() }) });
     if (change.error) return send(ws, upload ? { t: 'jamTicket', req, error: change.error } : { t: 'notice', text: change.error });
     if (change.lock || change.unlock) { me.jamLock = change.lock; return pushRoster(); } // the record lock: rec in the roster
     if (!upload) return jamDone(change, me, msg.do === 'new');
@@ -143,9 +147,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const file = path.join(jamDir, id);
       fs.mkdir(jamDir, { recursive: true }, () => fs.writeFile(file, Buffer.concat(parts), (e) => {
         if (e) return no(500, "Couldn't save the recording on the host.");
-        const change = jamAdd(jams, up, id, me); // after the write: the songs as they are now
+        // after the write: the songs (and riffs) as they are now
+        const change = up.riff ? riffAdd(jams, up, id, me, Object.keys(history), { riffs: riffs() }) : jamAdd(jams, up, id, me, { riffs: riffs() });
         if (change.error) { fs.unlink(file, () => {}); return no(409, change.error); }
-        jamDone(change, me);
+        if (change.entry) postChat(change.entry); // a riff: its chat message
+        else jamDone(change, me);
         reply(200, JSON.stringify({ blob: id }));
       }));
     });
@@ -173,7 +179,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (msg.do === 'newchannel' || msg.do === 'deletechannel') {
       const change = channelChange(Object.keys(history), msg);
       if (change.error) return notice(me.ws, change.error);
-      if (msg.do === 'newchannel') history[change.name] = []; else delete history[change.name];
+      if (msg.do === 'newchannel') history[change.name] = []; else { freeRiffs(history[change.name]); delete history[change.name]; }
       save();
       broadcast({ t: 'channels', channels: change.channels });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
@@ -189,6 +195,19 @@ function startHost({ port = 7777, host, password, dataFile }) {
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
     }
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
+  }
+
+  // A new chat message: its id, the channel trimmed to KEEP (pins stay; a trimmed riff's audio goes), the newest
+  // PIC_KEEP pictures' previews kept; saved and sent to everyone
+  function postChat(entry) {
+    entry = { ...entry, id: nextMsg++ };
+    const all = [...history[entry.channel], entry];
+    const keep = (m, i) => i >= all.length - KEEP || m.pinned;
+    const h = history[entry.channel] = all.filter(keep);
+    freeRiffs(all.filter((m, i) => !keep(m, i)));
+    for (let i = h.length - 1, pics = 0; i >= 0; i--) if (h[i].image && ++pics > PIC_KEEP) { const { image, w, h: hh, ...rest } = h[i]; h[i] = rest; }
+    save();
+    broadcast({ t: 'chat', msg: entry });
   }
 
   wss.on('connection', (ws, req) => {
@@ -233,11 +252,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const me = members.get(id);
       if (!me) return; // removed by an admin; its socket is closing
       if (isChat(msg, Object.keys(history))) {
-        const entry = { ...chatEntry(msg, { id, name: me.name }), id: nextMsg++ };
-        const h = history[msg.channel] = [...history[msg.channel], entry].filter((m, i, all) => i >= all.length - KEEP || m.pinned); // pins stay
-        for (let i = h.length - 1, pics = 0; i >= 0; i--) if (h[i].image && ++pics > PIC_KEEP) { const { image, w, h: hh, ...rest } = h[i]; h[i] = rest; }
-        save();
-        broadcast({ t: 'chat', msg: entry });
+        postChat(chatEntry(msg, { id, name: me.name }));
       } else if (msg.t === 'voice') {
         const voice = voiceOf(msg, voiceChannels);
         if (voice === undefined) return;
@@ -285,6 +300,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (change.error) return notice(ws, change.error);
         h[i] = change.entry;
         save();
+        (change.freed ?? []).forEach((blob) => fs.unlink(path.join(jamDir, blob), () => {})); // a deleted riff's audio
         broadcast({ t: 'update', msg: change.entry });
       } else if (msg.t === 'pins' && Object.keys(history).includes(msg.channel)) {
         send(ws, { t: 'pins', channel: msg.channel, msgs: history[msg.channel].filter((m) => m.pinned).map(({ image, w, h, ...m }) => m) }); // the list shows no pictures

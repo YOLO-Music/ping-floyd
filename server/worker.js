@@ -6,7 +6,7 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles, togetherOf } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles, riffChange, riffAdd, togetherOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -90,7 +90,8 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS jam_songs (id TEXT PRIMARY KEY, song TEXT);
       CREATE TABLE IF NOT EXISTS jam_chunks (blob TEXT, n INTEGER, data BLOB, PRIMARY KEY (blob, n)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
-      CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1`); // only pinned rows
+      CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
+      CREATE INDEX IF NOT EXISTS chat_riffs ON chat (n) WHERE json_extract(msg, '$.riff') IS NOT NULL`); // only riffs: riffs()
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
   async voiceChannels() { return (await this.ctx.storage.get('voiceChannels')) ?? VOICE_CHANNELS; }
@@ -137,16 +138,7 @@ export class Room extends DurableObject {
       // per address: friends never hit it; a script would use up the free plan's daily writes
       const error = limited(this.chatTimes ??= new Map(), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error });
-      // the row's n is the message's id, stored in it too (deletes leave a tombstone row, so the newest n is never reused)
-      const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
-      const entry = { ...chatEntry(msg, me), id: n };
-      this.sql('INSERT INTO chat (n, channel, msg) VALUES (?, ?, ?)', n, msg.channel, JSON.stringify(entry));
-      if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
-        AND n < (SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL ORDER BY n DESC LIMIT 1 OFFSET ?)`, msg.channel, msg.channel, PIC_KEEP - 1);
-      // trimmed every 50th message, not every one: each trim reads ~KEEP rows, and the free plan counts rows read per day
-      if (n % 50 === 0) this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
-        AND json_extract(msg, '$.pinned') IS NOT 1`, msg.channel, msg.channel, KEEP); // pins stay
-      this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
+      this.postChat(chatEntry(msg, me));
     } else if (msg.t === 'voice') {
       const voice = voiceOf(msg, await this.voiceChannels());
       if (voice === undefined) return;
@@ -228,6 +220,29 @@ export class Room extends DurableObject {
     }
   }
 
+  // A new chat message: stored (the row's n is its id, stored in it too; deletes leave a tombstone row, so the newest n is
+  // never reused), the channel trimmed now and then, sent to everyone
+  postChat(entry) {
+    const { channel } = entry;
+    const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
+    entry = { ...entry, id: n };
+    this.sql('INSERT INTO chat (n, channel, msg) VALUES (?, ?, ?)', n, channel, JSON.stringify(entry));
+    if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
+      AND n < (SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL ORDER BY n DESC LIMIT 1 OFFSET ?)`, channel, channel, PIC_KEEP - 1);
+    // trimmed every 50th message, not every one: each trim reads ~KEEP rows, and the free plan counts rows read per day.
+    // Pins stay; a trimmed riff's audio goes. CHAT_KEEP: tests make it small.
+    if (n % 50 === 0) this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
+      AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob`, channel, channel, Number(this.env.CHAT_KEEP) || KEEP));
+    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
+  }
+  // Riffs in chat (rules.js): their stored audio, counted in the jam caps and kept by join's cleanup. Reads only riff
+  // rows (the chat_riffs index: SQLite uses it for this very WHERE term).
+  riffs() {
+    return this.sql(`SELECT json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.riff.size') AS size, json_extract(msg, '$.name') AS by
+      FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL`);
+  }
+  freeRiffs(rows) { for (const { blob } of rows) if (blob) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob); }
+
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
   // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
   messageChange(ws, me, msg) {
@@ -243,6 +258,7 @@ export class Room extends DurableObject {
     const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length);
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
+    this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
     this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: change.entry }));
   }
 
@@ -374,8 +390,9 @@ export class Room extends DurableObject {
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     this.sql('DELETE FROM profiles WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     // jam audio rows no song lists (an upload cut off by a restart); not while one is coming in (its rows aren't listed yet)
+    // (riffs' audio is listed by their chat messages: kept)
     if (!this.jamUploading) this.sql('DELETE FROM jam_chunks WHERE blob NOT IN (SELECT value FROM json_each(?))',
-      JSON.stringify(jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob))); // a take folder's lanes too
+      JSON.stringify([...jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob), ...this.riffs().map((r) => r.blob)])); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, { t: 'welcome', id, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
@@ -391,7 +408,7 @@ export class Room extends DurableObject {
   jamSongs() { return this.sql('SELECT song FROM jam_songs').map((r) => JSON.parse(r.song)).sort((a, b) => a.ts - b.ts); }
   // The room's budget for audio (JAM_ROOM_MAX: tests make it small). shortcut: per room and per member only; the free
   // plan's 5 GB is for the whole account, so a ledger Durable Object reserving bytes across rooms (~3.5 GB) goes here.
-  jamBudget() { return { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined }; }
+  jamBudget() { return { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() }; } // riffs in chat count too
   async driveOn() { return !!(await this.ctx.storage.get('drive'))?.enc; } // a Google Drive linked: the audio goes there
   async jam(ws, me, msg) {
     if (msg.do === 'uploaded') return this.jamUploaded(ws, me, msg);
@@ -400,14 +417,15 @@ export class Room extends DurableObject {
       const song = songs.find((s) => s.id === msg.song);
       return this.send(ws, { t: 'jamSong', song: song ?? { id: String(msg.song).slice(0, 40), deleted: true } });
     }
-    const upload = msg.do === 'upload';
+    const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined; // the app's own number for this upload
     const fail = (error) => this.send(ws, upload ? { t: 'jamTicket', req, error } : { t: 'notice', text: error });
     const limit = limited(upload ? (this.jamUploads ??= new Map()) : (this.jamEdits ??= new Map()), me.ip, upload ? LIMITS.jamUpload : LIMITS.jamEdit);
     if (limit) return fail(limit);
-    const drive = upload && (await this.driveOn());
-    const change = jamChange(songs, msg, me, { ...this.jamBudget(), drive, lock: jamLockOf(this.members()) });
-    if (change.error) return fail(/room is full/.test(change.error) ? `${change.error} Or a room admin can link a Google Drive (Room settings).` : change.error);
+    const drive = msg.do === 'upload' && (await this.driveOn());
+    const change = msg.do === 'riff' ? riffChange(songs, msg, me, await this.channels(), this.jamBudget())
+      : jamChange(songs, msg, me, { ...(upload && this.jamBudget()), drive, lock: jamLockOf(this.members()) });
+    if (change.error) return fail(/room is full/.test(change.error) && msg.do === 'upload' ? `${change.error} Or a room admin can link a Google Drive (Room settings).` : change.error);
     if (change.lock || change.unlock) { // the record lock lives in the recorder's attachment; the roster tells everyone (rec)
       const { jamLock, ...rest } = me;
       ws.serializeAttachment(change.lock ? { ...rest, jamLock: change.lock } : rest);
@@ -548,9 +566,11 @@ export class Room extends DurableObject {
       }
       flush();
       if (got !== up.size) throw { status: 400, error: 'The upload was cut short, or not the size announced.' };
-      const change = jamAdd(this.jamSongs(), up, id, me, this.jamBudget()); // the songs as they are now
+      // the songs (and riffs) as they are now
+      const change = up.riff ? riffAdd(this.jamSongs(), up, id, me, await this.channels(), this.jamBudget()) : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
       if (change.error) throw { status: 409, error: change.error };
-      await this.jamDone(change, me);
+      if (change.entry) this.postChat(change.entry); // a riff: its chat message
+      else await this.jamDone(change, me);
       return Response.json({ blob: id }, { headers: cors });
     } catch (e) {
       try { this.sql('DELETE FROM jam_chunks WHERE blob = ?', id); } catch {}
@@ -603,7 +623,7 @@ export class Room extends DurableObject {
         const change = channelChange(await this.channels(), msg);
         if (change.error) return tell(change.error);
         await this.ctx.storage.put('channels', change.channels);
-        if (msg.do === 'deletechannel') this.sql('DELETE FROM chat WHERE channel = ?', change.name);
+        if (msg.do === 'deletechannel') this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob", change.name));
         all({ t: 'channels', channels: change.channels });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
       }

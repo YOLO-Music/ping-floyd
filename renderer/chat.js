@@ -91,7 +91,9 @@ function appendMessage(m) {
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
   const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
-  if (!onlyLinks) li.append(text);
+  if (!onlyLinks && !(m.riff && !m.edited)) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
+  const player = m.riff ? riffPlayer(m) : fileId && audioFile(m, fileId); // a riff, or an audio file: played inline
+  if (player) li.append(player);
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
     for (const pic of images) {
