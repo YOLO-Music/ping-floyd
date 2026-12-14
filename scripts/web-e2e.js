@@ -1225,7 +1225,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const energy = async () => { const e = [0, 0]; for (let k = 0; k < 60; k++) { ans.forEach((a, i) => { a.getFloatTimeDomainData(buf); e[i] += buf.reduce((s, x) => s + x * x, 0); }); await wait(25); } return e.map((x) => +x.toFixed(4)); };
       const set = async (l, n) => { const s = q(l); s.value = n; s.dispatchEvent(new Event('input')); await wait(150); }; // past the analyser's window
       await wait(500); r.both = await energy(); // [guitar, voice]
-      r.speaking = false; for (let k = 0; k < 40 && !r.speaking; k++) { r.speaking = state.speaking.has(v.peerId); await wait(50); } // the ring reads his voice's meter
+      // the ring reads his voice's meter: a steady tone into it (the fake mic's short beeps fall between watchLevel's 10 ms reads every 100 ms by luck of phase)
+      const tone = new OscillatorNode(rtc.actx, { frequency: 440 }), half = new GainNode(rtc.actx, { gain: 0.5 }); tone.connect(half).connect(v.meter); tone.start();
+      r.speaking = false; for (let k = 0; k < 40 && !r.speaking; k++) { r.speaking = state.speaking.has(v.peerId); await wait(50); }
+      tone.stop(); half.disconnect();
       await set("bob's voice volume", 0); r.voiceOff = await energy(); await set("bob's voice volume", 100);
       await set("bob's instrument volume", 0); r.guitarOff = await energy(); await set("bob's instrument volume", 100);
       const top = earPop.chans.map(() => -100); for (let k = 0; k < 60; k++) { earPop.chans.forEach((c, i) => { top[i] = Math.max(top[i], c.meter.level().peak); }); await wait(25); } r.meters = top.map((x) => x > -60).join(); // the voice beeps: its loudest over 1.5 s
