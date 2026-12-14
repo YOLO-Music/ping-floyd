@@ -66,6 +66,13 @@ $('jam-loop-from').onchange = $('jam-loop-to').onchange = () => {
   jam.loop = { ...jam.loop, from, to: Math.max(from, Math.round(Number($('jam-loop-to').value)) || from) + 1 };
   loopChanged();
 };
+$('jam-punch').onclick = () => { jam.punch.on = !jam.punch.on; paintPunch(); paintTransport(); };
+$('jam-punch-from').onchange = $('jam-punch-to').onchange = () => { // bar numbers, to the nearest beat
+  const beats = jam.song?.beats ?? 4, at = (id) => Math.min(999 * beats, Math.max(0, Math.round((Number($(id).value) - 1) * beats) || 0));
+  const from = at('jam-punch-from');
+  jam.punch = { ...jam.punch, from, to: Math.max(from + 1, at('jam-punch-to')) };
+  paintPunch();
+};
 function loopChanged() {
   paintLoop();
   paintTransport();
@@ -83,6 +90,16 @@ function paintLoop() {
   box.style.setProperty('--loop-l', `${px(start)}px`);
   box.style.setProperty('--loop-w', `${px(end - start)}px`);
   $('jam-loop').title = `Loop bars ${jam.loop.from}–${jam.loop.to - 1} (record a loop: a take per pass)`;
+  paintPunch(); // the other brace on the ruler: drawn wherever the cycle is
+}
+// The punch brace (desktop, only while Punch is on) and its bars in ⚙ (a beat shows as a fraction of a bar)
+function paintPunch() {
+  const { start, end } = punchRange(), band = $('jam-punch-band'), beats = jam.song?.beats ?? 4, barNo = (b) => Math.round((1 + b / beats) * 1000) / 1000;
+  band.hidden = !jam.punch.on;
+  band.parentNode.style.setProperty('--punch-l', `${px(start)}px`);
+  band.parentNode.style.setProperty('--punch-w', `${px(end - start)}px`);
+  $('jam-punch-from').value = barNo(jam.punch.from);
+  $('jam-punch-to').value = barNo(jam.punch.to);
 }
 
 function frame() {
@@ -119,8 +136,10 @@ function paintTransport() {
   $('jam-click').setAttribute('aria-pressed', jam.click);
   $('jam-snap').setAttribute('aria-pressed', jam.snap);
   $('jam-loop').setAttribute('aria-pressed', jam.loop.on);
+  $('jam-punch').setAttribute('aria-pressed', jam.punch.on);
   $('jam-countin').value = String(jam.countIn);
   $('jam-loop-from').disabled = $('jam-loop-to').disabled = $('jam-loop').disabled = $('jam-start').disabled = !!jam.rec;
+  $('jam-punch').disabled = $('jam-punch-from').disabled = $('jam-punch-to').disabled = !!jam.rec;
   const recBtn = $('jam-rec');
   recBtn.setAttribute('aria-pressed', !!jam.rec);
   recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
@@ -158,7 +177,7 @@ function paintHow() {
   if (jview().document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
   $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs Low latency (the Windows or macOS app).'
     : !engineOn() ? 'To record: turn on Low latency on an input in the Mixer, then open the song again. It then plays through your interface, and in voice the room hears it too.'
-      : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
+      : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache

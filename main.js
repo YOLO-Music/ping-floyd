@@ -775,6 +775,13 @@ const jamInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= 
 const jamNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const jamBool = (v) => v === true;
 // The disk side, with or without pf-host (the desktop app without it still caches downloads)
+// Windows: a file just written can be held for a moment (pf-host closing it, an antivirus scan): EPERM/EBUSY/EACCES on rename. Retry ~1 s.
+async function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { return await fs.promises.rename(from, to); } catch (err) { if (i >= 10 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err; }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
 async function jamFiles(cmd, a, e) {
   if (cmd === 'has') return (Array.isArray(a.clips) ? a.clips : []).filter((c) => { try { return fs.existsSync(cached(c)); } catch { return false; } }).map((c) => c.blob);
   if (cmd === 'get') return fs.promises.readFile(cached(a));
@@ -789,7 +796,7 @@ async function jamFiles(cmd, a, e) {
   if (cmd === 'keep') { // uploaded: it is that blob now
     const f = cached({ blob: a.blob, ext: a.ext === 'wav' ? 'wav' : 'flac' });
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
-    await fs.promises.rename(takeFile(a.take, a.ext), f);
+    await renameRetry(takeFile(a.take, a.ext), f);
     return void native.takes.delete(a.take);
   }
   if (cmd === 'drop') {
