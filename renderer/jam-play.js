@@ -57,15 +57,17 @@ $('jam-play').onclick = togglePlay;
 $('jam-start').onclick = () => !jam.rec && seek(jam.loop.on ? loopRange().start : 0);
 $('jam-click').onclick = () => { jam.click = !jam.click; localStorage.jamClick = jam.click ? 'on' : 'off'; paintTransport(); syncTempo(); };
 // Recording offset (ms, per interface): moves takes earlier (+) for converter delay the driver doesn't report
-// (WASAPI shared has its own: Windows' mixer adds delay exclusive mode doesn't)
+// (WASAPI shared has its own: Windows' mixer adds delay exclusive mode doesn't); a browser strip's per device, for what
+// Chromium's reported latencies leave out. ⚙'s field is the first armed strip's.
 const guitarDevice = () => {
   const g = rtc.inputs.find((i) => i.type === 'guitar');
   return (g?.native?.device || 'default') + (g && rtc.part(g)?.native?.path === 'WASAPI shared' ? ' (shared)' : '');
 };
-const offsetMs = () => Number(localStorage[`jamOffset:${guitarDevice()}`]) || 0;
+const offsetKey = (i = armedStrips()[0]) => `jamOffset:${!i || i.type === 'guitar' ? guitarDevice() : `${i.app ?? i.label ?? 'default'} (browser)`}`;
+const offsetMs = (i) => Number(localStorage[offsetKey(i)]) || 0;
 $('jam-offset').onchange = () => {
   const ms = Math.max(-1000, Math.min(1000, Number($('jam-offset').value) || 0));
-  localStorage[`jamOffset:${guitarDevice()}`] = ms;
+  localStorage[offsetKey()] = ms;
   $('jam-offset').value = ms;
 };
 $('jam-countin').onchange = () => { jam.countIn = Number($('jam-countin').value); localStorage.jamCountIn = jam.countIn; }; // sent when a take starts
@@ -125,7 +127,7 @@ function paintHead() {
   const pos = Math.max(0, nowPos());
   $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
   $('jam-time').textContent = jamClock(pos / RATE);
-  $('jam-bar').textContent = engPlaying() && jam.eng.counting ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+  $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
 }
 // A take mutes you in voice (owner: friends shouldn't hear it) the way the master Mute does: the whole call track, so the
 // guitar and the song on pf-host's track bus too; the take and Hear yourself are untouched. Every jam.rec change repaints here.
@@ -153,47 +155,55 @@ function paintTransport() {
   const recBtn = $('jam-rec');
   recBtn.setAttribute('aria-pressed', !!jam.rec);
   recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
-  recBtn.disabled = !jam.rec && (!engineOn() || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
-  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Low latency input (Mixer: Low latency on an input)' : lockedOut() ? `${lockOf().name} is recording` : '';
+  recBtn.disabled = !jam.rec && (!armedStrips().length || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
+  const why = jam.rec || !desktop ? '' : !rtc.inputs.length ? 'Needs an input (Mixer: Add input)' : !armedStrips().length ? 'Its Low latency input isn\'t open yet' : lockedOut() ? `${lockOf().name} is recording` : '';
   $('jam-rec-why').textContent = why;
   paintArms();
-  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Low latency inputs');
+  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your inputs');
   paintHow();
   if (on && !jam.raf) { jam.headAt = undefined; jam.raf = jview().requestAnimationFrame(frame); } // playing starts: the view may follow
 }
-// An R per guitar strip (pf-host's strips): Record takes each armed one to its own track, all from the same sample
-const guitarStrips = () => rtc.inputs.filter((i) => i.type === 'guitar' && rtc.part(i)?.native);
+// Every strip records (desktop; owner: "inputs should be kinda whatever you want"): a Low latency one in pf-host, from
+// its rack on the driver's sample (only while its interface is open), any other from the browser (jam.js startWeb:
+// placed by Chromium's reported latencies, about ±10 ms). An R per strip once there are two: Record takes each armed one
+// to its own track, all from the same start; none picked: the first Low latency strip, else the first strip.
+const recStrips = () => (desktop ? rtc.inputs.filter((i) => i.type !== 'guitar' || rtc.part(i)?.native) : []);
+const armKey = (i) => i.key ?? i; // a browser strip has no key: the input itself (rtc.inputs keeps its objects)
 function armedStrips() {
-  const all = guitarStrips(), on = all.filter((i) => jam.arms.has(i.key));
-  return on.length ? on : all.slice(0, 1);
+  const all = recStrips(), on = all.filter((i) => jam.arms.has(armKey(i)));
+  const g = rtc.inputs.find((i) => i.type === 'guitar'); // a voice mic never stands in for it (closed: nothing records)
+  return on.length ? on : g ? all.filter((i) => i === g) : all.slice(0, 1);
 }
 function paintArms() {
-  const all = desktop && engineOn() ? guitarStrips() : [], armed = armedStrips();
-  const key = JSON.stringify([all.map((i) => [i.key, rtc.inputs.indexOf(i)]), armed.map((i) => i.key), !!jam.rec]);
+  const all = recStrips(), armed = armedStrips();
+  const key = JSON.stringify([all.map((i) => [i.key, i.type, rtc.inputs.indexOf(i)]), armed.map((i) => rtc.inputs.indexOf(i)), !!jam.rec]);
   if (jam.armsKey === key) return; // painted each second (stats): keep the buttons, and the keyboard on them
   jam.armsKey = key;
   $('jam-arms').replaceChildren(...(all.length > 1 ? all : []).map((i) => {
-    const n = rtc.inputs.indexOf(i) + 1;
-    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track`, `Record input ${n}${i.name ? `: ${i.name}` : ''}`, armed.includes(i), () => {
-      if (!jam.arms.size) armed.forEach((x) => jam.arms.add(x.key)); // from the default (the first)
-      if (!jam.arms.delete(i.key)) jam.arms.add(i.key);
+    const n = rtc.inputs.indexOf(i) + 1, how = i.type === 'guitar' ? 'Low latency: exact' : 'Browser: about ±10 ms, set the Recording offset';
+    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track (${how})`, `Record input ${n}${i.name ? `: ${i.name}` : ''}`, armed.includes(i), () => {
+      if (!jam.arms.size) armed.forEach((x) => jam.arms.add(armKey(x))); // from the default
+      if (!jam.arms.delete(armKey(i))) jam.arms.add(armKey(i));
       paintTransport();
     }, !!jam.rec);
   }));
 }
 function paintHow() {
   if (!desktop || !jam.song) return;
-  const onto = jam.song.tracks.find((t) => t.id === jam.armed), n = armedStrips().length;
-  if (jview().document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
-  $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs Low latency (the Windows or macOS app).'
-    : !engineOn() ? 'To record: turn on Low latency on an input in the Mixer, then open the song again. It then plays through your interface, and in voice the room hears it too.'
-      : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
+  const onto = jam.song.tracks.find((t) => t.id === jam.armed), armed = armedStrips(), n = armed.length, web = armed.filter((i) => i.type !== 'guitar');
+  if (jview().document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // the first armed strip's
+  const what = n > 1 ? `your ${n} armed inputs onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your ${web.length ? 'input' : 'Low latency input (after its plug-ins)'} onto ${onto ? `“${onto.name}”` : 'a new track'}`;
+  $('jam-how').textContent = !recStrips().length ? 'To record: add an input in the Mixer.'
+    : `Record takes ${what}; in voice the room hears ${engineOn() ? 'the song and you' : 'you (the song plays only here: with a Low latency input it plays for them too)'} (unless the strip's Send is off).${web.length
+      ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Listen hears ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
+      : rtc.inputs.find((i) => i.type === 'guitar')?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${state.drive?.linked ? '' : ` A take can be up to about ${web.length ? 3 : 4} minutes (the room's storage: 50 MB a file; a linked Google Drive allows far more).`}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache
 const eng = (fn) => (jam.queue = jam.queue.catch(() => {}).then(fn)); // one command chain at a time
 function engState(r) {
   if (!r || typeof r !== 'object') return;
+  if (jam.rec?.clock && r.playing && Number.isFinite(r.pos)) jam.rec.clock.push({ t: performance.now(), pos: r.pos }); // a browser strip's take: pf-host's clock (pfOffset)
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
   paintTransport();
 }
@@ -242,9 +252,11 @@ function gotJamEngine(ev) {
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
     jam.eng = null; // loaded again on the next play
     if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload
+      const rec = jam.rec;
       jam.rec = null;
       unlock();
       jamStatus('The low latency engine stopped while you recorded: the take so far is kept on this computer.');
+      if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
     }
     paintTransport();
@@ -356,7 +368,8 @@ function tick() {
     if (!q) continue;
     const b = beat() / RATE, stop = Math.min(ahead, q.t0 + (q.until - q.from));
     for (let at; (at = q.t0 + (q.beat * b - q.from)) < stop; q.beat++) {
-      if (jam.click && at >= ctx.currentTime) {
+      const counting = jam.rec?.at !== undefined && q.beat * beat() < jam.rec.at - 1; // a take's count-in clicks with Click off too (pf-host's)
+      if ((jam.click || counting) && at >= ctx.currentTime) {
         const src = new AudioBufferSourceNode(ctx, { buffer: jam.clicks[q.beat % (jam.song?.beats ?? 4) === 0 ? 0 : 1] });
         src.connect(jam.clickGain);
         src.start(at);

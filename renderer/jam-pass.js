@@ -18,6 +18,46 @@ function takePlace(passes, punch) {
   return { place: all[lane], lanes: all, lane };
 }
 
+// ---------- takes the page records (a browser strip: Web Audio, jam.js startWeb)
+// pf-host's take.done passes (pf-host.cpp punchOut's clip) for a file the page recorded: take sample k was recorded with
+// the playhead at at + k (wrapping at the loop's end) and answers what was played `latency` samples earlier; the file's
+// first `head` samples come before the record point (the count-in: kept in the file, unplayed). loop {start, end} or null.
+function passesOf({ at, recorded, latency, loop, head = 0 }) {
+  const looped = !!loop && loop.end > loop.start && at < loop.end, len = looped ? loop.end - loop.start : 0, start = at - latency;
+  const passes = [], pass = (from, s, to) => {
+    from += head; to += head;
+    if (from < 0) { s -= from; from = 0; } // a negative adjust (or a file that began late): a pass can begin before the file
+    if (to > from) passes.push({ in: from, start: s, length: to - from });
+  };
+  const in0 = Math.max(0, (looped && at >= loop.start ? loop.start : 0) - start);
+  let b = looped ? loop.end - at + latency : recorded; // the first wrap, in take samples
+  pass(in0, start + in0, Math.min(b, recorded));
+  for (; b < recorded; b += len) pass(b, loop.start, Math.min(b + len, recorded));
+  if (passes.length > 1 && passes.at(-1).length < 12000) passes.pop(); // a last pass under 0.25 s
+  return passes;
+}
+// pf-host's clock against this page's (performance.now, ms), from its playhead as seen here: events [{t, pos}] in arrival
+// order (jam events, command answers). Each arrives after pf-host read it, so the least delayed one bounds it: the
+// offset c with playhead(t) = (t − c) × 48 is min(t − u / 48) over the events that arrived in [from, to] (ms), u the
+// unwrapped playhead (pos jumps back by the loop's length at each wrap: counted from the time between events). null: none.
+function pfOffset(events, loop, from = -Infinity, to = Infinity) {
+  const len = loop && loop.end > loop.start ? loop.end - loop.start : 0;
+  let c = null, prev = null;
+  for (const e of events) {
+    const k = len && prev ? Math.max(0, Math.round((prev.u + (e.t - prev.t) * 48 - e.pos) / len)) : 0;
+    prev = { t: e.t, u: e.pos + k * len };
+    if (e.t >= from && e.t <= to) c = Math.min(c ?? Infinity, e.t - prev.u / 48);
+  }
+  return c;
+}
+// A browser take's WAV rate when pf-host's clock ran apart from the page's: `frames` recorded (the page's 48 kHz) over
+// `samples` of pf-host's timeline. Only for takes over a minute (the offsets' ~1 ms jitter is then under 20 ppm) and up
+// to ±500 ppm (real clocks are ~±100 ppm); else 48000. shortcut: whole Hz (~21 ppm, 5 ms in 4 min).
+function fileRate(frames, samples) {
+  const r = 48000 * frames / samples;
+  return frames < 60 * 48000 || !(Math.abs(r / 48000 - 1) <= 5e-4) ? 48000 : Math.round(r);
+}
+
 // What a song plays, per track (song.tracks' order): plain clips {blob, ext, start, in, length, gain, fadeIn, fadeOut}
 // for pf-host's jam.load and Web Audio alike. A clip's optional gain (linear, 1) and fades (samples) pass through; a comp
 // ({lane, from}: from relative to the clip's start) becomes a sub-clip per segment, each from its lane's pass (clamped to
@@ -164,4 +204,4 @@ function sourceAt(c, u) {
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

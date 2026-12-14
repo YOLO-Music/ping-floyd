@@ -1448,6 +1448,36 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
     punchEnds(pr, { start: 0, end: 96000 }), punchEnds(pr, { start: 192000, end: 288000 })], [true, false, false, true, true]);
 });
 
+test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf), on pf-host\'s clock when it plays (pfOffset, fileRate)', () => {
+  const { passesOf, pfOffset, fileRate, takePlace } = require('./renderer/jam-pass');
+  // no loop: the file starts `latency` before the record point; the count-in before it (head) stays in the file, unplayed
+  assert.deepEqual(passesOf({ at: 96000, recorded: 48000, latency: 300, loop: null }), [{ in: 0, start: 95700, length: 48000 }]);
+  assert.deepEqual(passesOf({ at: 96000, recorded: 48000, latency: 300, loop: null, head: 1000 }), [{ in: 1000, start: 95700, length: 48000 }]);
+  assert.deepEqual(passesOf({ at: 0, recorded: 48000, latency: 300, loop: null }), [{ in: 300, start: 0, length: 47700 }]); // nothing before the song
+  assert.deepEqual(passesOf({ at: 96000, recorded: 48000, latency: 0, loop: null, head: -500 }), [{ in: 0, start: 96500, length: 47500 }]); // began late
+  // a loop from its start: each pass starts `latency` after its wrap in the file; a last pass under 0.25 s goes (pf-host's numbers)
+  assert.deepEqual(passesOf({ at: 0, recorded: 200000, latency: 300, loop: { start: 0, end: 96000 } }),
+    [{ in: 300, start: 0, length: 96000 }, { in: 96300, start: 0, length: 96000 }]);
+  assert.deepEqual(passesOf({ at: 60000, recorded: 300000, latency: 0, loop: { start: 0, end: 115200 } }).slice(0, 2), [{ in: 0, start: 60000, length: 55200 }, { in: 55200, start: 0, length: 115200 }]);
+  assert.equal(takePlace(passesOf({ at: 0, recorded: 400000, latency: 300, loop: { start: 0, end: 96000 }, head: 96000 })).lanes[0].in, 96300);
+  // the e2e's loop take (bar 1 at 100 BPM, a bar of count-in in the file, ~2.5 passes): a lane per pass, each from the loop's start
+  const e2eLoop = passesOf({ at: 0, recorded: 288000, latency: 1440, loop: { start: 0, end: 115200 }, head: 115200 });
+  assert.deepEqual(e2eLoop, [{ in: 116640, start: 0, length: 115200 }, { in: 231840, start: 0, length: 115200 }, { in: 347040, start: 0, length: 56160 }]);
+  assert.deepEqual([takePlace(e2eLoop).lanes.length, takePlace(e2eLoop).lane, takePlace(e2eLoop).place.start], [3, 1, 0]); // the last full pass plays
+  // pf-host's playhead as seen here: true offset 1000 ms, each event 0.2–6 ms late, the loop (2 s) wrapping between them
+  const loop = { start: 0, end: 96000 }, late = [3, 0.2, 5, 1, 6, 2.5, 4, 0.9];
+  const events = Array.from({ length: 40 }, (_, i) => ({ t: 1000 + i * 250 + late[i % late.length], pos: (i * 12000) % 96000 }));
+  assert.ok(Math.abs(pfOffset(events, loop) - 1000.2) < 1e-9);
+  assert.ok(Math.abs(pfOffset(events, loop, 1000 + 25 * 250) - 1000.2) < 1e-9); // the last seconds only, past the 3rd wrap: still 0.2 ms
+  assert.ok(Math.abs(pfOffset(events.slice(0, 8), null) - 1000.2) < 1e-9); // before any wrap, no loop
+  assert.equal(pfOffset(events, loop, 1e9), null);
+  assert.ok(Math.abs(pfOffset(events, loop, 1000 + 2 * 250, 1000 + 4 * 250) - 1001) < 1e-9); // events 3 and 4 only (5 and 1 ms late)
+  // the WAV rate for pf-host's clock 100 ppm slow over 2 minutes; short takes and nonsense stay 48000
+  assert.equal(fileRate(48000 * 120, 48000 * 120 * (1 - 1e-4)), 48005);
+  assert.equal(fileRate(48000 * 30, 48000 * 30 * (1 - 1e-4)), 48000);
+  assert.equal(fileRate(48000 * 120, 48000 * 120 * 0.99), 48000);
+});
+
 test('jam: a file dropped on the timeline lands where it was dropped, on the nearest beat with Snap, never before the song', () => {
   const { dropStart } = require('./renderer/jam-pass');
   const beat = 28800; // 100 BPM
