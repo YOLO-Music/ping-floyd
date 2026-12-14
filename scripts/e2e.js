@@ -1361,12 +1361,13 @@ if (require.main !== module) return;
     await sleep(300);
     const zoomed = (await A(`return devicePixelRatio`)) / dpr;
     check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
-    // the footer at 150%: the version and Zoom go on a second line, so the name keeps the row's width (it was squeezed to "Mr A…")
+    // the footer at 150%: one line (picture, name and status, buttons) where the name still gets the room (it was squeezed to "Mr A…");
+    // the version and Zoom live in User settings (the gear)
     await A(`setZoom(1.5)`);
     await sleep(300);
-    const meRow = await A(`const n = $('me-name').getBoundingClientRect(), v = document.querySelector('.me-row .version').getBoundingClientRect(), z = document.querySelector('.me-row .zoom').getBoundingClientRect();
-      return { below: v.top >= n.bottom - 1 && z.top >= n.bottom - 4, name: Math.round(n.width), row: Math.round(document.querySelector('.me-row').getBoundingClientRect().width) }`);
-    check('the footer at 150%: version and Zoom under your name, which gets the row', meRow.below && meRow.name >= meRow.row - 40, JSON.stringify(meRow));
+    const meRow = await A(`const n = $('me-name').getBoundingClientRect(), g = $('me-settings').getBoundingClientRect();
+      return { line: Math.abs(n.top + n.height / 2 - (g.top + g.height / 2)) < 12, name: Math.round(n.width), zoom: !!$('zoom').closest('#user-settings'), version: !!document.querySelector('#user-settings .version')?.textContent }`);
+    check('the footer at 150%: your name and the gear on one line, the name still readable; Zoom and the version in User settings', meRow.line && meRow.name >= 80 && meRow.zoom && meRow.version, JSON.stringify(meRow));
     await A(`setZoom(1)`);
 
     // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).
@@ -1575,7 +1576,7 @@ if (require.main !== module) return;
     check('leave closes the call', (await A(`return rtc.peers.size`)) === 0);
 
     // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
-    const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '🔊 ${name}').click()`;
+    const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
     await A(`admin('newvoice', { name: 'Jam' })`); // alice hosts: she's the admin
     await sleep(500);
     await B(tap('Jam'));
@@ -1584,7 +1585,7 @@ if (require.main !== module) return;
     apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
       handle({ t: 'signal', from: bob, data: { description: { type: 'offer', sdp: 'v=0' } } }); await new Promise((r) => setTimeout(r, 300)); return rtc.peers.size`);
     check('different voice channels: no call, a forged offer is ignored; the sidebar shows who is where', apart.peers === 0 && apart.alicePeers === 0
-      && /Lounge.*alice.*Jam.*bob/s.test(apart.list) && apart.title === '🔊 Jam' && /bob/.test(apart.mine) && !/alice/.test(apart.mine), JSON.stringify(apart));
+      && /Lounge.*alice.*Jam.*bob/s.test(apart.list) && apart.title === 'Jam' && /bob/.test(apart.mine) && !/alice/.test(apart.mine), JSON.stringify(apart));
     const t1 = Date.now();
     await A(tap('Jam'));
     while ((await A(STATE)) !== 'connected' && Date.now() - t1 < 15000) await sleep(100);

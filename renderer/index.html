@@ -107,46 +107,51 @@
   <div id="app" class="app" hidden>
     <nav id="rail" class="rail" aria-label="Your rooms">
       <ul id="rail-rooms"></ul>
-      <button id="rail-add" type="button" class="rail-add" title="Join another room" aria-label="Join another room" aria-haspopup="dialog">+</button>
+      <button id="rail-add" type="button" class="rail-add" title="Join another room" aria-label="Join another room" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
     </nav>
     <nav class="sidebar" aria-label="Channels">
       <div id="drawer" class="drawer"><!-- phones: a side drawer with the rail (☰ in .chat-head); computers: display: contents -->
       <header class="server-name"><span id="room-name" class="room-name">Ping Floyd</span>
-        <button id="settings-btn" type="button" class="link settings-btn" title="Room settings" aria-label="Room settings" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
-        <button id="leave-room" type="button" class="link settings-btn" title="Leave this room" aria-label="Leave this room"><svg class="icon" aria-hidden="true"><use href="#i-log-out"/></svg></button>
+        <button id="settings-btn" type="button" class="btn-ghost btn-icon settings-btn" title="Room settings" aria-label="Room settings" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+        <button id="leave-room" type="button" class="btn-ghost btn-icon settings-btn" title="Leave this room" aria-label="Leave this room"><svg class="icon" aria-hidden="true"><use href="#i-log-out"/></svg></button>
       </header>
       <div id="host-info" class="host-info" hidden>
         <span>Friends join with</span>
         <code id="host-ip"></code>
         <button id="copy-ip" class="link">Copy</button>
       </div>
-      <h2 class="with-action">Text channels <button id="add-channel" type="button" class="link" title="New channel" aria-label="New channel" hidden>+</button></h2>
+      <h2 class="with-action">Text channels <button id="add-channel" type="button" class="btn-ghost head-add" title="New channel" aria-label="New channel" hidden><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h2>
       <ul id="channels" class="channel-list"></ul>
       <h2 id="dm-head" hidden>Direct messages</h2>
       <ul id="dms" class="channel-list" hidden></ul>
-      <h2 class="with-action">Voice channels <button id="add-voice" type="button" class="link" title="New voice channel" aria-label="New voice channel" hidden>+</button></h2>
+      <h2 class="with-action">Voice channels <button id="add-voice" type="button" class="btn-ghost head-add" title="New voice channel" aria-label="New voice channel" hidden><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h2>
       <ul id="voice-channels" class="channel-list"></ul>
       <ul id="voice-members" class="voice-members"></ul>
       <div id="jams-section"> <!-- the jam room (jam.js); the web app only listens -->
-        <h2 id="jams-head" class="with-action">Jams <span class="jam-badge" title="Experimental">experimental</span> <button id="add-jam" type="button" class="link desktop-only" title="New song" aria-label="New song">+</button></h2>
+        <h2 id="jams-head" class="with-action">Jams <span class="head-flask" title="Experimental"><svg class="icon" aria-hidden="true"><use href="#i-flask-conical"/></svg><span class="sr-only">experimental</span></span> <button id="add-jam" type="button" class="btn-ghost head-add desktop-only" title="New song" aria-label="New song"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h2>
         <ul id="jams" class="channel-list"></ul>
       </div>
       </div>
 
       <div class="me-panel">
+        <!-- the call controls: one set, moved by placeVoice (voice.js), ids kept. Phones: this row as it is. Computers, the call
+             view: .buttons is a dock at the bottom of #call; the chat view: Mute and Deafen by your name, Mixer and Leave by the status -->
         <div id="voice-bar" class="voice-bar" hidden>
-          <div class="voice-status">Voice connected <span id="voice-where" class="voice-where"></span></div>
-          <div class="buttons">
-            <button id="mute-btn" aria-pressed="false" title="Mute" aria-label="Mute"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
-            <button id="deafen-btn" aria-pressed="false" title="Deafen" aria-label="Deafen"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg></button>
-            <button id="share-btn" aria-pressed="false" title="Share screen" aria-label="Share screen"><svg class="icon" aria-hidden="true"><use href="#i-screen-share"/></svg></button>
-            <button id="camera-btn" aria-pressed="false" title="Camera" aria-label="Camera"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></button>
-            <button id="speaker-btn" aria-pressed="true" title="Loudspeaker" aria-label="Loudspeaker" hidden><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></button>
-            <button id="sound-btn" class="sound-btn" title="Soundboard" aria-label="Soundboard"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
-            <button id="together-btn" class="desktop-only" popovertarget="together-pop" aria-pressed="false" title="Click for everyone: one metronome, in time for all of you" aria-label="Click for everyone"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></button>
-            <button id="clipbuf-btn" class="desktop-only" popovertarget="clip-pop" aria-pressed="false" title="Clip that: keep the last minutes of the call, save a moment" aria-label="Clip that"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></button>
-            <button id="mixer-btn" class="mixer-btn" title="Mixer: inputs, guitar, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
-            <button id="leave-btn" class="danger" title="Leave" aria-label="Leave"><svg class="icon" aria-hidden="true"><use href="#i-phone-off"/></svg></button>
+          <div id="voice-head" class="voice-head">
+            <svg class="icon" aria-hidden="true"><use href="#i-signal"/></svg>
+            <div class="voice-status">Voice connected <span id="voice-where" class="voice-where"></span></div>
+          </div>
+          <div class="buttons" role="group" aria-label="Call controls">
+            <button id="mute-btn" class="call-btn" aria-pressed="false" title="Mute" aria-label="Mute"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
+            <button id="deafen-btn" class="call-btn" aria-pressed="false" title="Deafen" aria-label="Deafen"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg></button>
+            <button id="share-btn" class="call-btn" aria-pressed="false" title="Share screen" aria-label="Share screen"><svg class="icon" aria-hidden="true"><use href="#i-screen-share"/></svg></button>
+            <button id="camera-btn" class="call-btn" aria-pressed="false" title="Camera" aria-label="Camera"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></button>
+            <button id="speaker-btn" class="call-btn" aria-pressed="true" title="Loudspeaker" aria-label="Loudspeaker" hidden><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></button>
+            <button id="sound-btn" class="call-btn" title="Soundboard" aria-label="Soundboard"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
+            <button id="together-btn" class="call-btn desktop-only" popovertarget="together-pop" aria-pressed="false" title="Click for everyone: one metronome, in time for all of you" aria-label="Click for everyone"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></button>
+            <button id="clipbuf-btn" class="call-btn desktop-only" popovertarget="clip-pop" aria-pressed="false" title="Clip that: keep the last minutes of the call, save a moment" aria-label="Clip that"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></button>
+            <button id="mixer-btn" class="call-btn" title="Mixer: inputs, guitar, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+            <button id="leave-btn" class="call-btn" title="Leave" aria-label="Leave"><svg class="icon" aria-hidden="true"><use href="#i-phone-off"/></svg></button>
           </div>
         </div>
         <div id="together-pop" class="jam-pop together-pop" popover>
@@ -174,14 +179,53 @@
         <div class="update" role="status" hidden></div>
         <div class="me-row">
           <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
-          <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
-          <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
-          <span class="version"></span>
-          <button id="dnd-btn" type="button" class="me-mixer" aria-pressed="false"></button>
-          <button id="mixer-open" type="button" class="me-mixer desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
-          <button id="keys-open" type="button" class="me-mixer" title="Keyboard shortcuts (and MIDI pedal)" aria-label="Keyboard shortcuts" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg></button>
-          <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
+          <div class="me-who">
+            <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
+            <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
+            <span id="me-status" class="me-status"></span>
+          </div>
+          <button id="mixer-open" type="button" class="btn-ghost btn-icon desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+          <button id="me-settings" type="button" class="btn-ghost btn-icon" title="User settings" aria-label="User settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         </div>
+        <!-- your own settings in one place (people.js, user settings): the profile and keyboard dialogs are a click away -->
+        <dialog id="user-settings" class="card dlg settings-dialog user-settings" closedby="any" aria-labelledby="user-settings-title">
+          <header class="settings-head">
+            <div class="dialog-head">
+              <h2 id="user-settings-title">User settings</h2>
+              <button id="user-settings-close" type="button" class="dialog-x" title="Close" aria-label="Close user settings"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+            </div>
+          </header>
+          <section class="set-section" aria-labelledby="us-account-title">
+            <h3 id="us-account-title">My account</h3>
+            <div class="us-row"><span>Profile<small>Your picture, name color and font, about me, chat font, message sound and jam alerts</small></span>
+              <button id="us-profile" type="button" class="btn-secondary" aria-haspopup="dialog">Edit profile</button></div>
+            <div class="us-row"><span>Name<small>What friends see in this room</small></span>
+              <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
+          </section>
+          <section class="set-section" aria-labelledby="us-notify-title">
+            <h3 id="us-notify-title">Notifications</h3>
+            <div class="us-row"><span>Do Not Disturb<small>No sounds or notifications on this device; the unread badge stays</small></span>
+              <button id="dnd-btn" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false"></button></div>
+          </section>
+          <section class="set-section" aria-labelledby="us-keys-title">
+            <h3 id="us-keys-title">Keybinds</h3>
+            <div class="us-row"><span>Keyboard shortcuts<small>Hotkeys, push-to-talk and a MIDI pedal; also Ctrl/⌘ + /</small></span>
+              <button id="keys-open" type="button" class="btn-secondary" title="Keyboard shortcuts (and MIDI pedal)" aria-label="Open keyboard shortcuts" aria-haspopup="dialog">Open</button></div>
+          </section>
+          <section class="set-section desktop-only" aria-labelledby="us-audio-title">
+            <h3 id="us-audio-title">Voice and audio</h3>
+            <div class="us-row"><span>Mixer<small>Your inputs and guitar, what goes to voice, Play friends through, Mute friends' guitars</small></span>
+              <button id="us-mixer" type="button" class="btn-secondary" aria-label="Open the mixer">Open</button></div>
+          </section>
+          <section class="set-section desktop-only" aria-labelledby="us-look-title">
+            <h3 id="us-look-title">Appearance</h3>
+            <div class="us-row"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
+          </section>
+          <section class="set-section" aria-labelledby="us-app-title">
+            <h3 id="us-app-title">App</h3>
+            <div class="us-row"><span>Ping Floyd <span class="version"></span><small class="desktop-only">Close to the tray and Start with the computer: in the tray icon's menu</small></span></div>
+          </section>
+        </dialog>
       </div>
     </nav>
 
