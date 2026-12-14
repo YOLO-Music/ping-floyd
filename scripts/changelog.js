@@ -27,7 +27,7 @@ function trim(lines) {
 
 function build(changelog, fragments, version, date) {
   const lines = changelog.split(/\r?\n/);
-  let start = lines.findIndex(l => /^## Unreleased\s*$/i.test(l));
+  let start = lines.findIndex(l => /^## \[?Unreleased\b/i.test(l));
   let end;
   if (start < 0) {
     start = end = lines.findIndex(l => l.startsWith('## '));
@@ -42,6 +42,10 @@ function build(changelog, fragments, version, date) {
   for (const f of fragments) collect(groups, f, true);
   if (!Object.values(groups).some(g => g.length)) {
     throw new Error('Nothing to release: no changes/ fragments and an empty Unreleased section.');
+  }
+  // the Beth easter egg is a surprise (CLAUDE.md): never in the release notes
+  if (Object.values(groups).some(g => g.some(l => /\bbeth\b/i.test(l)))) {
+    throw new Error('Release notes mention Beth: keep the surprise.');
   }
   const out = [`## ${version} (${date})`, ''];
   if (groups[''].length) out.push(...groups[''], '');

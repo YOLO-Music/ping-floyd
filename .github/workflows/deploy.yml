@@ -1,10 +1,11 @@
-# Deploys the room server and the web app (renderer/, served by it as static files). Called by release.yml after each
-# release with deploy_now, so phones and desktops run the same version at once; also runnable on its own (Actions >
-# Deploy > Run workflow) to deploy a release again: pick its tag (Use workflow from: v0.2.41), not main, which may hold
-# unreleased changes. A deploy restarts every room; seamless reconnect (#144) keeps calls up across it, and the owner
-# doesn't wait for an empty voice channel, so deploy_now is on by default. A manual run with deploy_now off still waits
-# until nobody is in voice (the server's /busy, polled over workers.dev), up to ~5.5 h. A newer deploy cancels a
-# running one (the deploy concurrency group).
+# Deploys the room server and the web app (renderer/, served by it as static files). Called by release.yml with
+# deploy_now after the build and before it publishes the GitHub release, so the server is live before installed apps
+# see the update; also runnable on its own (Actions > Deploy > Run workflow) to deploy a release again: pick its tag
+# (Use workflow from: v0.2.41), not main, which may hold unreleased changes. A deploy restarts every room; seamless
+# reconnect (#144) keeps calls up across it, and the owner doesn't wait for an empty voice channel, so deploy_now is on
+# by default. A manual run with deploy_now off still waits until nobody is in voice (the server's /busy, polled over
+# workers.dev), up to ~5.5 h. A release's deploy cancels a running manual one; a manual run never cancels a running
+# deploy, it queues (the deploy concurrency group).
 # Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets.
 name: Deploy
 
@@ -33,7 +34,7 @@ jobs:
     timeout-minutes: 350
     concurrency:
       group: deploy
-      cancel-in-progress: true
+      cancel-in-progress: ${{ inputs.ref != '' }} # only release.yml passes a ref
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

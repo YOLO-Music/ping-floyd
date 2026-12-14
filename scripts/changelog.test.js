@@ -26,3 +26,12 @@ test('nothing to release', () => {
   assert.throws(() => build(HEAD + '## Unreleased\n\n' + OLD, ['\n'], '0.2.41', 'd'),
     /^Error: Nothing to release: no changes\/ fragments and an empty Unreleased section\.$/);
 });
+
+test('[Unreleased] heading, and Beth stays a surprise', () => {
+  const out = build('# Changelog\n\n## [Unreleased] - soon\n- Kept.\n', [], '0.4.0', '2027-03-03');
+  assert.strictEqual(out, '# Changelog\n\n## 0.4.0 (2027-03-03)\n\n- Kept.\n');
+  assert.throws(() => build(HEAD + OLD, ['Fixed:\n- A party for BETH.\n'], '0.2.41', 'd'),
+    /^Error: Release notes mention Beth: keep the surprise\.$/);
+  assert.throws(() => build(HEAD + '## Unreleased\n- beth\'s banner\n' + OLD, [], '0.2.41', 'd'), /Beth/);
+  build(HEAD + OLD, ['- Bethany-free bethel words pass.\n'], '0.2.41', 'd'); // whole word only
+});
