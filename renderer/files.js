@@ -42,7 +42,7 @@ function dropping(n) {
   $('messages').parentElement.dataset.drop = `#${state.channel}`;
   document.body.classList.toggle('dropping', n > 0);
 }
-addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm) dropping(drags + 1); });
+addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm && !e.target.closest?.('#jam-dialog')) dropping(drags + 1); }); // the song takes its own drops (jam.js)
 addEventListener('dragleave', (e) => { // WebKit gives no relatedTarget inside the window too: out means the pointer is past an edge
   const out = !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight);
   if (drags) dropping(out ? 0 : drags - 1);

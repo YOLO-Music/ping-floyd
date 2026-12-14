@@ -1228,6 +1228,16 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
     punchEnds(pr, { start: 0, end: 96000 }), punchEnds(pr, { start: 192000, end: 288000 })], [true, false, false, true, true]);
 });
 
+test('jam: a file dropped on the timeline lands where it was dropped, on the nearest beat with Snap, never before the song', () => {
+  const { dropStart } = require('./renderer/jam-pass');
+  const beat = 28800; // 100 BPM
+  assert.equal(dropStart(100, 40, beat, false), 120000); // 2.5 s at 40 px a second
+  assert.equal(dropStart(100, 40, beat, true), 115200); // beat 4.17 → 4
+  assert.equal(dropStart(110, 40, beat, true), 144000); // beat 4.58 → 5
+  assert.equal(dropStart(-50, 40, beat, true), 0);
+  assert.equal(dropStart(0.01, 400, beat, false), 1); // whole samples
+});
+
 test('jam editing: trims stay inside what was recorded; undo and redo (as the room applies them) put a take back, never over someone else\'s edit', () => {
   const { trimmed, clipEdit, editStep } = require('./renderer/jam-pass');
   const { jamChange } = require('./rules');

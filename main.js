@@ -151,6 +151,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   if (second) return; // quitting: the running copy shows its window
+  try { clearDrags(); } catch (e) { console.warn('jam-drag', e.message); } // regions dragged out last time
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
   // Win/Linux hide the menu bar but its shortcuts still fire (Ctrl+R reload drops the call). Mac keeps it for Cmd+C/V.
   else Menu.setApplicationMenu(null);
@@ -349,6 +350,7 @@ const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
   nativeStop(); // pf-host quits when its stdin closes
+  if (!second) try { clearDrags(); } catch {} // regions dragged out (a file a DAW still reads: Windows keeps it, rm fails)
   // macOS: the staged update replaces this app once we've exited (relaunched with our arguments after Restart to update)
   if (process.platform === 'darwin' && update.state === 'ready') {
     try {
@@ -826,6 +828,8 @@ async function jamFiles(cmd, a, e) {
     return { token };
   }
   if (cmd === 'reveal') return void (lastExport && shell.showItemInFolder(lastExport));
+  if (cmd === 'dragFile') return dragFile(a);
+  if (cmd === 'drag') return startDrag(a, e);
   throw new Error(`Unknown jam file command: ${cmd}`);
 }
 // Export (renderer/jam-export.js mixes the song offline): the page sends {name, format, channels} and never names a path.
@@ -863,6 +867,40 @@ async function jamExport(a, e) {
   lastExport = file;
   return { saved: path.basename(file) };
 }
+// A region dragged out (renderer/jam-export.js dragGrip): dragFile makes its file beforehand, a hard link of the cached
+// file ({name, blob, ext}: a copy where links fail) or {name, channels} written as a WAV 24 (export-file.js: in a worker),
+// as userData/jam-drag/<uuid>/<name>.<ext> → {id}; drag {id, pop} starts the OS drag with it, from the window the
+// pointer is in (the song's own, pop). The page names neither. The folder is emptied at launch and on quit.
+const dragDir = () => path.join(app.getPath('userData'), 'jam-drag');
+const dragFiles = new Map(); // id -> its file
+let dragIcon = null;
+async function dragFile(a) {
+  const name = typeof a.name === 'string' ? a.name : '';
+  if (a.channels === undefined) {
+    const from = cached(a), file = exportFile.dragTarget(dragDir(), name, a.ext);
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.link(from, file).catch(() => fs.promises.copyFile(from, file)); // another volume, or FAT
+    return remember(file);
+  }
+  exportFile.checkAudio('wav24', a.channels);
+  const bytes = await exportFile.encode('wav24', a.channels), file = exportFile.dragTarget(dragDir(), name, 'wav');
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  await fs.promises.writeFile(file, bytes);
+  return remember(file);
+}
+function remember(file) {
+  const id = path.basename(path.dirname(file));
+  dragFiles.set(id, file);
+  return { id };
+}
+function startDrag(a, e) {
+  const file = dragFiles.get(String(a.id));
+  if (!file || !fs.existsSync(file)) throw new Error('That file is gone: drag it again.');
+  const w = a.pop === true && pops['pf-jam'] && !pops['pf-jam'].isDestroyed() ? pops['pf-jam'].webContents : e.sender;
+  dragIcon ??= nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon-192.png')).resize({ width: 48, height: 48, quality: 'best' }); // mac refuses an empty icon
+  w.startDrag({ file, icon: dragIcon });
+}
+const clearDrags = () => fs.rmSync(dragDir(), { recursive: true, force: true });
 // A take pf-host finished: the page gets its take id, not its file
 // (<take>.flac, or <take>.flac.wav when pf-host couldn't convert it: renamed <take>.wav so the extension says what it is)
 // A multi-strip take has one per armed strip (`takes`), each its own file, all from the same sample; the first one's

@@ -1,4 +1,4 @@
-/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile */
+/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile, barOf, cacheOf, jamWin */
 // ---------- the jam room's Export (desktop): the song mixed offline exactly as Web Audio plays it (playable(), the
 // same track chain, gains, fades, mute and your solo), then main encodes and saves it (jamFile export: WAV 24/16, MP3
 // 320/192; the page never names a path). Stems: a file per track with audio in the range, each at its own gain and pan
@@ -78,3 +78,39 @@ $('jam-export-go').onclick = async () => {
     $('jam-export-go').disabled = false;
   }
 };
+
+// ---------- a region dragged out to the desktop, a folder or a DAW (desktop): the grip in its tools. The OS drag must
+// start during dragstart (main's startDrag while the button is still down), so the file is made before: while the pointer
+// rests on the grip. A region that plays its whole file as is (an untouched import) drags the cached
+// file itself (main hard-links it; its own format); any other (trimmed, split, a loop take's pass, a comp, gain, fades)
+// is rendered by mixdown alone (its window, gain, fades and comp; unity, centre) and main writes it as a WAV 24 in a
+// worker thread. main keeps them in userData/jam-drag until the app quits or starts again.
+jam.drags = new Map(); // a region's state -> the promise of its file, then main's { id }
+const plainClip = (c) => !c.in && c.end === undefined && !c.lanes && !c.comp && (c.gain ?? 1) === 1 && !c.fadeIn && !c.fadeOut;
+function dragGrip(t, c) {
+  const nameOf = () => `${jam.song.name || 'Song'} - ${t.name} - bar ${barOf(c.start)}`, keyOf = () => JSON.stringify([jam.song.id, nameOf(), c]); // a renamed song isn't a new row
+  const g = el('button', { type: 'button', className: 'jam-tool jam-grip', draggable: true, textContent: '⇱', title: 'Drag to your desktop or DAW: a file of this region' });
+  g.setAttribute('aria-label', `Drag the take by ${c.by} at bar ${barOf(c.start)} out as a file`);
+  const ready = () => {
+    const key = keyOf(), name = nameOf();
+    if (!jam.drags.has(key)) {
+      jam.drags.set(key, (async () => {
+        if (plainClip(c)) { await cacheOf(c); return jamFile('dragFile', { name, blob: c.blob, ext: c.ext }); }
+        const channels = await mixdown({ from: c.start, to: c.start + c.length, only: t.id }, { tracks: [{ ...t, gain: 1, pan: 0, stereo: true, mute: false, clips: [c] }] });
+        return jamFile('dragFile', { name, channels });
+      })().then((r) => (jam.drags.set(key, r), r), (e) => { jam.drags.delete(key); jamStatus(`Couldn't make the file to drag: ${e.message}`); }));
+    }
+    return jam.drags.get(key);
+  };
+  let timer = 0;
+  g.onpointerenter = () => { timer = setTimeout(ready, 150); }; // not every pointer passing by
+  g.onpointerleave = () => clearTimeout(timer);
+  g.ondragstart = (e) => {
+    e.preventDefault(); // main's OS drag instead, with a file
+    const r = jam.drags.get(keyOf());
+    if (!r?.id) { ready(); return jamStatus('Getting the file ready: drag it again in a moment.'); }
+    jamFile('drag', { id: r.id, pop: !!jamWin }).catch((err) => jamStatus(`Couldn't drag it out: ${err.message}`));
+  };
+  g.onclick = () => jamStatus('Drag this onto your desktop, a folder or your DAW for a file of this region.');
+  return g;
+}
