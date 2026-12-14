@@ -99,6 +99,7 @@
       <label>Room password <input id="password" type="password"></label>
       <button type="submit" class="join-btn">Join</button>
       <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
+      <button id="account-open" type="button" class="btn-ghost account-link" aria-haspopup="dialog">Sign in or create an account (optional): keeps your settings on every device</button>
       <p id="connect-error" class="error" role="alert"></p>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
@@ -198,11 +199,16 @@
             </div>
           </header>
           <section class="set-section" aria-labelledby="us-account-title">
-            <h3 id="us-account-title">My account</h3>
+            <h3 id="us-account-title">Profile</h3>
             <div class="us-row"><span>Profile<small>Your picture, name color and font, about me, chat font, message sound and jam alerts</small></span>
               <button id="us-profile" type="button" class="btn-secondary" aria-haspopup="dialog">Edit profile</button></div>
             <div class="us-row"><span>Name<small>What friends see in this room</small></span>
               <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
+          </section>
+          <section class="set-section" aria-labelledby="us-sync-title">
+            <h3 id="us-sync-title">Account</h3>
+            <div class="us-row"><span>Settings on every device<small id="us-sync-status">Optional: sign in or create an account</small></span>
+              <button id="us-sync" type="button" class="btn-secondary" aria-haspopup="dialog">Sign in</button></div>
           </section>
           <section class="set-section" aria-labelledby="us-notify-title">
             <h3 id="us-notify-title">Notifications</h3>
@@ -550,6 +556,60 @@
     </form>
   </dialog>
 
+  <!-- optional account (account.js): sign in to keep your settings on every device; guests never need it -->
+  <dialog id="account-dialog" class="card dlg settings-dialog" aria-labelledby="account-title">
+    <header class="settings-head">
+      <div class="dialog-head"><h2 id="account-title">Account</h2><button type="button" class="dialog-x" aria-label="Close account" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    </header>
+    <form id="acct-form" class="set-section">
+      <div class="sb-tabs" role="tablist" aria-label="Sign in or create an account">
+        <button id="acct-tab-in" type="button" role="tab" aria-selected="true">Sign in</button>
+        <button id="acct-tab-new" type="button" role="tab" aria-selected="false">Create account</button>
+      </div>
+      <p class="hint">Optional: keeps your name, picture, profile, rooms, admin keys, notifications, volumes and push-to-talk the same on every device. Rooms still use their passwords; guests need no account.</p>
+      <label>Username <input id="acct-user" autocomplete="username" maxlength="32" required autocapitalize="none" spellcheck="false"></label>
+      <label id="acct-code-row" hidden>Recovery code <input id="acct-code" autocomplete="off" maxlength="40" autocapitalize="characters" spellcheck="false"></label>
+      <label><span id="acct-pass-label">Password</span> <input id="acct-pass" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <p id="acct-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button id="acct-forgot" type="button" class="btn-ghost">Forgot your password?</button>
+        <button id="acct-go" type="submit">Sign in</button>
+      </div>
+    </form>
+    <section id="acct-code-view" class="set-section" hidden aria-labelledby="acct-code-title">
+      <h3 id="acct-code-title">Your recovery code</h3>
+      <p class="hint">The only way back in if you forget your password. Write it down or keep it in a password manager: it won't be shown again.</p>
+      <p><code id="acct-recovery" class="recovery-code"></code></p>
+      <div class="dialog-buttons">
+        <button id="acct-copy" type="button" class="btn-secondary">Copy</button>
+        <button id="acct-saved" type="button">I saved it</button>
+      </div>
+    </section>
+    <div id="acct-in" hidden>
+      <section class="set-section" aria-labelledby="acct-in-title">
+        <h3 id="acct-in-title">Signed in</h3>
+        <div class="us-row"><span><span id="acct-name"></span><small>Your settings sync to this account</small></span>
+          <button id="acct-signout" type="button" class="btn-secondary">Sign out</button></div>
+      </section>
+      <section class="set-section" aria-labelledby="acct-devices-title">
+        <h3 id="acct-devices-title">Devices</h3>
+        <ul id="acct-devices" class="acct-devices"></ul>
+        <div class="dialog-buttons"><button id="acct-everywhere" type="button" class="danger">Sign out everywhere</button></div>
+      </section>
+      <form id="acct-pass-form" class="set-section" aria-labelledby="acct-pass-title">
+        <h3 id="acct-pass-title">Password and recovery code</h3>
+        <input autocomplete="username" id="acct-pass-user" hidden>
+        <label>Current password <input id="acct-cur" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <label>New password <small class="hint">(only to change it)</small> <input id="acct-new" type="password" autocomplete="new-password" maxlength="256"></label>
+        <p id="acct-in-error" class="error" role="alert"></p>
+        <div class="dialog-buttons">
+          <button id="acct-newcode" type="button" class="btn-secondary">New recovery code</button>
+          <button id="acct-change" type="submit">Change password</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <dialog id="search-dialog" class="card dlg search-dialog" aria-labelledby="search-title">
     <form method="dialog">
       <header class="dialog-head"><h2 id="search-title">Search messages</h2><button type="button" class="dialog-x" aria-label="Close search" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
@@ -801,6 +861,8 @@
   <script src="clip-ring.js"></script>
   <script src="clip.js"></script>
   <script src="shortcuts.js"></script>
+  <script src="sync.js"></script>
+  <script src="account.js"></script>
   <script src="boot.js"></script>
 </body>
 </html>

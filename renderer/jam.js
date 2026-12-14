@@ -238,11 +238,14 @@ $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong
 $('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
 $('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
-// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256, or older items by my name, or I'm
-// an admin; a take folder: every take recorded over it too
-const mine = (x) => desktop && (amAdmin() || ((x.byKey ? x.byKey === jam.byKey : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
-crypto.subtle.digest('SHA-256', new TextEncoder().encode(ownerKey())).then((h) => {
-  jam.byKey = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256 (or an older key's this install
+// had before an account's replaced it: ownerKeysOld, account.js), or older items by my name, or I'm an admin; a take
+// folder: every take recorded over it too
+const mine = (x) => desktop && (amAdmin() || ((x.byKey ? jam.byKeys.includes(x.byKey) : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
+jam.byKeys = [];
+const hex = async (k) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+Promise.all([ownerKey(), ...ownerKeysOld()].map(hex)).then((keys) => {
+  jam.byKeys = keys;
   if (jam.song) { jam.rows.clear(); $('jam-rows').replaceChildren(); renderSong(); }
 });
 

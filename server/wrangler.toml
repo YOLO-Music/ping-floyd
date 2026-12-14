@@ -10,7 +10,7 @@ workers_dev = true
 routes = [{ pattern = "ping.shittydev.com", custom_domain = true }]
 
 # The web app (phones, browsers): the desktop app's own pages, served at https://ping.shittydev.com/. Files are
-# served before the Worker runs, free; /room/* and /update/* match no file, so they still reach the Worker.
+# served before the Worker runs, free; /room/*, /update/* and /account/* match no file, so they still reach the Worker.
 [assets]
 directory = "../renderer"
 
@@ -18,6 +18,14 @@ directory = "../renderer"
 name = "ROOMS"
 class_name = "Room"
 
+[[durable_objects.bindings]]
+name = "ACCOUNTS" # optional accounts (accounts.js): one object, idFromName('accounts')
+class_name = "Accounts"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Accounts"]

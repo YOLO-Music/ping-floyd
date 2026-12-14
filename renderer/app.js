@@ -210,6 +210,8 @@ function urlFor(address) {
 // A room admin's key, kept per room: the room server knows admins only by it.
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
 // who made what (jam songs and takes), per install: 32 random url-safe characters; the servers keep only its hash
+// this install's ownerKeys from before an account's replaced it (account.js, ≤ 2): what they made stays ours
+const ownerKeysOld = () => { try { const a = JSON.parse(localStorage.ownerKeysOld ?? '[]'); return Array.isArray(a) ? a.slice(0, 2) : []; } catch { return []; } };
 const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
@@ -225,7 +227,8 @@ function connect(address) {
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey(),
-    ...(state.reconnecting && { resume: state.resume }) })); // our member id back, so calls keyed by it go on
+    ...(ownerKeysOld().length && { ownerKeysOld: ownerKeysOld() }),
+    ...(state.reconnecting && { resume: state.resume }) })); // resume: our member id back, so calls keyed by it go on // our member id back, so calls keyed by it go on
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);

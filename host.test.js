@@ -947,7 +947,7 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
 });
 
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
-  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('./rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
   const now = 1000;
   let songs = [];
@@ -1044,6 +1044,11 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
     assert.match(jamChange(songs, { do: 'delsong', song: ds.id }, who).error, /made the song/);
   }
   assert.ok(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, admin: true }).removed, 'admins still can');
+  // signed in to an account (account.js): the account's key, and the install's own as an older one (byKeys)
+  assert.ok(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, byKeys: ['k-x', 'k-dave'] }).removed);
+  assert.match(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, byKeys: ['k-x'] }).error, /made the song/);
+  assert.deepEqual([undefined, 'x', [7, 'a'.repeat(22), 'short', 'a'.repeat(22), 'b'.repeat(22), 'c'.repeat(22)]].map(ownerKeysOf),
+    [[], [], ['a'.repeat(22), 'b'.repeat(22)]]);
   assert.deepEqual(jamChange(songs, { do: 'deltrack', song: ds.id, track: dt.id }, { ...real, name: 'renamed' }).freed, ['blob-d']);
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: ds.id }, real).freed, ['blob-d']);
 });
@@ -1431,6 +1436,28 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     await b.join('bob', 'pw');
     const wb = await b.next('welcome');
     assert.notEqual(wa.jamKey, wb.jamKey);
+    // alice's install signed in to an account: what her old key made stays hers (ownerKeysOld → byKeys)
+    a.send({ t: 'jam', do: 'new', name: 'Old key' });
+    const oldSong = (await b.next('jamSong')).song;
+    await b.next('jams'); await a.next('jamSong'); await a.next('jams');
+    const a2 = client();
+    await a2.join('alice', 'pw', { ownerKey: 'alice-account-key-0123456789', ownerKeysOld: ['alice-install-key-0123456789'] });
+    const w2 = await a2.next('welcome');
+    const c3 = client();
+    await c3.join('carol', 'pw');
+    const w3 = await c3.next('welcome');
+    for (const [x, w] of [[a2, w2], [c3, w3]]) { // everyone on this machine is an admin, and admins may delete anything
+      a.send({ t: 'admin', do: 'unadmin', id: w.id });
+      await noticeLike(x, /no longer an admin/);
+    }
+    c3.send({ t: 'jam', do: 'delsong', song: oldSong.id });
+    assert.match(await noticeLike(c3, /made the song/), /Only whoever made the song/);
+    a2.send({ t: 'jam', do: 'delsong', song: oldSong.id });
+    assert.equal((await b.next('jamSong')).song.deleted, true);
+    await b.next('jams'); await a.next('jamSong'); await a.next('jams');
+    for (let i; (i = a.inbox.findIndex((m) => m.t === 'members')) >= 0;) a.inbox.splice(i, 1);
+    a2.ws.close(); c3.ws.close();
+    while ((await a.next('members')).members.length > 2); // gone before the roster checks below
 
     a.send({ t: 'jam', do: 'new', name: 'Song', bpm: 100 });
     const made = await b.next('jamSong');

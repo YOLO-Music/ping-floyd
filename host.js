@@ -6,7 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -298,8 +298,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (resumes.size > 500) resumes.delete(resumes.keys().next().value);
         const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
         const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+        const olds = ownerKeysOf(msg.ownerKeysOld); // this install's keys from before an account's replaced it (account.js)
         members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, clip: back?.clip, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
-          ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }) });
+          ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }),
+          ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: Object.keys(history), voiceChannels,
           history: fitHistory(Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board,

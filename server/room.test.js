@@ -1123,6 +1123,15 @@ test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, n
     assert.match(await noticeLike(imp, /made the song/), /Only whoever made the song/);
     imp.ws.close();
   }
+  // bob's install signed in to an account: the account's key now, his own as an older one (ownerKeysOld, ≤ 2, junk ignored)
+  b.send({ t: 'jam', do: 'new', name: "Bob's 2" });
+  const song2 = (await until(b, 'jamSong', (m) => m.song.name === "Bob's 2")).song;
+  const signedIn = client('jamown', { ip: '198.51.100.26' });
+  await signedIn.send({ t: 'join', name: 'bob', password: 'pw', ownerKey: 'account-key-0123456789abcdefgh', ownerKeysOld: [7, 'short', bobKey, 'x'.repeat(22)] });
+  await signedIn.next('welcome');
+  signedIn.send({ t: 'jam', do: 'delsong', song: song2.id });
+  assert.deepEqual((await until(a, 'jamSong', (m) => m.song.id === song2.id && m.song.deleted)).song, { id: song2.id, deleted: true });
+  signedIn.ws.close();
   const bob2 = await as('198.51.100.25', 'bobby', bobKey); // the real one, renamed and reconnected: same install
   bob2.send({ t: 'jam', do: 'delsong', song: song.id });
   assert.deepEqual((await until(a, 'jamSong', (m) => m.song.deleted)).song, { id: song.id, deleted: true });
@@ -1139,15 +1148,15 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
   // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
-  // a profile, the record lock (a track lock on all 16 tracks) and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
+  // a profile, the record lock (a track lock on all 16 tracks) and the channel's click (playing together), two older ownerKeys' hashes (byKeys: account.js); tickets are in room storage, so 32 lanes add nothing here
   const name = '𝄞'.repeat(32), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
   const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
-    profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true };
+    profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true, byKeys: ['e'.repeat(64), 'd'.repeat(64)] };
   assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
   const w = client('jamworst', { ip: '2001:db8:1:2:3:4:5:6' });
-  await w.send({ t: 'join', name: '𝄞'.repeat(40), password: 'pw', ownerKey: 'k'.repeat(64) });
+  await w.send({ t: 'join', name: '𝄞'.repeat(40), password: 'pw', ownerKey: 'k'.repeat(64), ownerKeysOld: ['j'.repeat(64), 'i'.repeat(64), 'h'.repeat(64)] });
   await w.next('welcome');
   w.send({ t: 'admin', do: 'newvoice', name: voice });
   await w.next('voiceChannels');
