@@ -468,11 +468,16 @@ const rtc = {
   // Our own offer/answer gets mungeOpus too: Chrome's Opus decoder takes its channel count from the local description's
   // stereo=1, so without it every friend heard us in mono. False when a remote offer came in meanwhile (handleSignal answers it).
   async setLocal(pc) {
-    const offer = pc.signalingState === 'stable';
-    const d = await (offer ? pc.createOffer() : pc.createAnswer());
-    if (pc.signalingState !== (offer ? 'stable' : 'have-remote-offer')) return false;
-    // a browser that refuses an edited local SDP still gets a call (in mono)
-    await pc.setLocalDescription({ type: d.type, sdp: mungeOpus(d.sdp) }).catch((e) => { console.warn('stereo SDP refused', e); return pc.setLocalDescription(); });
+    const want = pc.signalingState === 'stable' ? 'stable' : 'have-remote-offer';
+    const d = await (want === 'stable' ? pc.createOffer() : pc.createAnswer());
+    if (pc.signalingState !== want) return false;
+    try {
+      await pc.setLocalDescription({ type: d.type, sdp: mungeOpus(d.sdp) });
+    } catch (e) {
+      if (pc.signalingState !== want) return false; // glare: their offer landed while ours was set, not a refused edit
+      console.warn('stereo SDP refused', e); // a browser that refuses an edited local SDP still gets a call (in mono)
+      await pc.setLocalDescription();
+    }
     return true;
   },
 
