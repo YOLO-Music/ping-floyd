@@ -107,9 +107,9 @@ function reloadForUpdate() {
   location.reload();
 }
 // A reload that rejoins (a dropped connection, an update) is the same session on the same output: it keeps voice, mute,
-// deafen and Listen (never restored at launch: Listen on speakers would feed back).
+// deafen and Listen (never restored at launch: Listen on speakers would feed back). Not a take's mute: its end never comes.
 function saveRetry(address) {
-  sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.voice, muted: state.muted, deafened: state.deafened,
+  sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.voice, muted: state.muted && !jam.recMuted, deafened: state.deafened,
     listen: rtc.inputs.flatMap((x, i) => (x.listen ? [i] : [])), mixer: $('mixer').open, song: $('jam-dialog').open ? jam.openId : null, n: 0 });
 }
 $('web-update').onclick = reloadForUpdate;

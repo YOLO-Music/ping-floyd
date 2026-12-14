@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey */
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -225,8 +225,8 @@ function renderSong() {
 function paintLock() {
   const l = lockOf(), song = l && jam.list.find((x) => x.id === l.rec);
   const where = l && l.rec !== jam.openId ? ` in “${song?.name ?? 'another song'}”` : '';
-  $('jam-lock').textContent = !l ? '' : l.id === state.me ? 'You are recording: the room hears you in voice. Nothing can change until you stop.'
-    : `${l.name} is recording${where}. Nothing can change until they stop; join their voice channel to hear them live.`;
+  $('jam-lock').textContent = !l ? '' : l.id === state.me ? `You are recording${state.muted ? ': muted in voice while recording' : ''}. Nothing can change until you stop.`
+    : `${l.name} is recording${where}. Nothing can change until they stop; you'll hear the take when it lands.`;
   $('jam-dialog').classList.toggle('locked', !!l);
   if (!l && /is recording: wait/.test($('jam-status').textContent)) jamStatus(''); // a refusal from while it was locked
 }
@@ -594,7 +594,20 @@ function paintHead() {
   $('jam-time').textContent = jamClock(pos / RATE);
   $('jam-bar').textContent = engPlaying() && jam.eng.counting ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
 }
+// A take mutes you in voice (owner: friends shouldn't hear it) the way the master Mute does: the whole call track, so the
+// guitar and the song on pf-host's track bus too; the take and Hear yourself are untouched. Every jam.rec change repaints here.
+// Rule: the end unmutes only if the take muted you (already muted stays muted; an Unmute meanwhile stands); saveRetry skips it.
+function recMute() {
+  if (jam.rec && jam.muteFor !== jam.rec) {
+    jam.muteFor = jam.rec;
+    if (!state.muted) { jam.recMuted = state.muted = true; applyMicState(); }
+  } else if (!jam.rec && jam.recMuted) {
+    jam.recMuted = state.muted = false;
+    applyMicState();
+  }
+}
 function paintTransport() {
+  recMute();
   const on = jamPlaying() || !!jam.rec;
   setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
   $('jam-click').setAttribute('aria-pressed', jam.click);
