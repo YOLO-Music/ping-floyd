@@ -95,7 +95,9 @@ function createTray() {
   trayIcons = { plain: trayIcon(), dot: trayIcon(dotted) };
   tray = new Tray(trayIcons.plain);
   tray.setToolTip('Ping Floyd');
-  tray.on('click', showWindow); // Windows (mac opens the menu)
+  // Windows. Not mac: a left click there opens the menu and also emits 'click' (on mouse-down), so every menu opened
+  // (to Mute, Quit) would bring the window and the mixer back from the tray behind it.
+  if (process.platform !== 'darwin') tray.on('click', showWindow);
   trayMenu();
 }
 // ---------- unread badge and attention (the page's alerts.js decides what counts): Windows' taskbar overlay (the page
