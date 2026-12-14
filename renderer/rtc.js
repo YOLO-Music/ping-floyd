@@ -658,11 +658,11 @@ Object.assign(rtc, {
   async openNatives(inputs) {
     if (!this.nativeOk) throw new Error('Guitar runs in the Windows and Mac desktop apps.');
     const native = window.pingFloyd.native;
-    const { type = 'ASIO', device, buffer = 64 } = inputs.find((i) => i.native?.device)?.native ?? {};
+    const { type = 'ASIO', device, buffer = 64, output } = inputs.find((i) => i.native?.device)?.native ?? {};
     if (!device) throw new Error('Pick your interface');
     const errors = new Map(), on = inputs.filter((i) => i.native?.device === device);
     for (const i of inputs) if (!on.includes(i)) errors.set(i, `One interface at a time: your other strips are on ${device}. Pick it here too.`);
-    const open = await native.call('open', { type, device, buffer });
+    const open = await native.call('open', { type, device, buffer, ...(output && { output }) }); // output: an input-only device's playback
     this.nativeUsers++;
     const release = () => { if (--this.nativeUsers === 0) native.call('close').catch(() => {}); };
     try {

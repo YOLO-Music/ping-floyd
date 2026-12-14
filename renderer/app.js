@@ -2700,6 +2700,8 @@ async function listNative() {
   if (!rtc.nativeOk) return;
   const types = await window.pingFloyd.native.call('list').catch(() => []);
   nativeState.devices = types.flatMap((t) => t.inputs.map((name) => ({ type: t.type, name })));
+  nativeState.outputs = types.flatMap((t) => t.outputs);
+  rtc.inputs.filter((x) => x.type === 'guitar' && x.native?.device).forEach((x) => pickNative(x, x.native.device)); // outputs may have changed
   // a guitar with no driver yet (new, or saved In-app) gets one as soon as one is listed (plugged in later)
   const fresh = rtc.inputs.filter((x) => x.type === 'guitar' && !x.native?.device);
   fresh.forEach(useNative);
@@ -2751,6 +2753,12 @@ function useNative(input) {
   const d = other ? { type: other.type, name: other.device } : asioFor(mics.find((x) => x.deviceId === input.id)?.label ?? input.label, devices, mics.map((x) => x.label));
   input.muted = false;
   input.native = { buffer: other?.buffer ?? 64, ...input.native, type: d.type, device: d.name };
+  pickNative(input, d.name);
+}
+// The system's output (Chromium's "Default - MacBook Pro Speakers (Built-in)") among pf-host's output devices, else the first
+function outputMatch(label, outputs) {
+  const name = String(label ?? '').replace(/^Default - /, '');
+  return outputs.filter((o) => name.includes(o)).sort((a, b) => b.length - a.length)[0] ?? outputs[0];
 }
 
 // A muted guitar says so in its row: the strip's small Mute lamp was missed and friends heard nothing
@@ -2771,6 +2779,10 @@ function nativeOptions(input) {
 function pickNative(input, name) {
   const d = nativeState.devices?.find((x) => x.name === name);
   if (d) Object.assign(input.native, { type: d.type, device: d.name });
+  // a device with no outputs (a Mac's built-in or a USB mic) plays you back on another: the system's output at first
+  const outs = nativeState.outputs ?? [];
+  if (d?.type === 'ASIO' || outs.includes(input.native.device)) delete input.native.output;
+  else if (!outs.includes(input.native.output)) input.native.output = outputMatch(state.devices.find((x) => x.kind === 'audiooutput' && x.deviceId === 'default')?.label, outs);
 }
 
 function nativeRow(input, i, head) {
@@ -2783,6 +2795,13 @@ function nativeRow(input, i, head) {
   // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
   const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack && firstGuitar(input) ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []), // the interface's monitor pair, for every strip
     el('label', {}, 'Buffer ', buffer), el('div', { className: 'row-break' }));
+  if (native.output && firstGuitar(input)) { // an input-only device (a Mac's mic): you hear yourself and the song on another
+    const out = el('select', { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
+      ...(nativeState.outputs ?? []).map((o) => new Option(o, o, false, o === native.output)));
+    out.onchange = () => changeInputs(() => { native.output = out.value; });
+    row.insertBefore(el('label', {}, 'Hear on device ', out), row.lastChild);
+    row.append(el('p', { className: 'hint', textContent: 'Wear headphones while you record: from speakers the song bleeds into the mic.' }));
+  }
   if (!nativeState.devices?.length) {
     row.append(el('p', { className: 'strip-error', textContent: DRIVER === 'ASIO' ? 'Guitar needs an audio interface with an ASIO driver.' : 'Guitar needs an audio interface.' }),
       el('p', { className: 'hint', textContent: DRIVER === 'ASIO' ? 'Install your interface\'s driver from its maker (Focusrite, Behringer, PreSonus…), plug it in, then open the mixer again.'

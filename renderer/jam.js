@@ -605,7 +605,7 @@ function paintHow() {
   if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
   $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs the guitar engine (the Windows or macOS app).'
     : !engineOn() ? 'To record: add a Guitar strip (Mixer → Add guitar), then open the song again. It then plays through your interface, and in voice the room hears it too.'
-      : `Record takes ${n > 1 ? `your ${n} armed Guitar strips (each after its rack) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Guitar strip (its rack) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
+      : `Record takes ${n > 1 ? `your ${n} armed Guitar strips (each after its rack) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Guitar strip (its rack) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache

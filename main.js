@@ -487,11 +487,20 @@ async function nativeRun(cmd, args = {}) {
   if (cmd === 'open') {
     const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64 };
     if (open.type !== (NATIVE_TEST ? 'null' : NATIVE_TYPE)) throw new Error('No such device.'); // only what list offers: never WASAPI/DirectSound speakers
+    // CoreAudio: a device with no outputs (a Mac's built-in mic, a USB mic) plays you back on another device (ASIO is one driver)
+    if (args.output != null && open.type !== 'ASIO') {
+      const t = (await nativeCmd('list')).types.find((x) => x.type === open.type);
+      if (!t?.outputs.includes(String(args.output))) throw new Error(`No output device ${args.output}.`);
+      open.output = String(args.output);
+    }
     const key = JSON.stringify(open);
     if (native.opened?.key === key) return native.opened.reply;
     native.open = open;
     native.opened = null;
-    const reply = await nativeCmd('open', { ...open, rate: 48000 });
+    const reply = await nativeCmd('open', { ...open, rate: 48000 }).catch((e) => {
+      const hz = /runs at ([\d.]+) Hz|sample ?rate/i.exec(e.message); // pf-host's check, or the driver refusing 48 kHz
+      throw hz ? new Error(`${open.device} ${hz[1] ? `runs at ${Number(hz[1]).toLocaleString('en-US')} Hz` : 'can\'t run at 48 kHz now'}. Set it to 48,000 Hz (${NATIVE_TYPE === 'CoreAudio' ? 'Audio MIDI Setup → the device → Format' : 'its control panel'}), then pick it again.`) : e;
+    });
     native.opened = { key, reply };
     for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...routeOf(st.rack) }); // another interface may have fewer channels
     return reply;
@@ -682,6 +691,7 @@ function takeDone(m) {
 // the header every second). Pending as { take, ext, crashed: true }; nothing on disk: forgotten.
 function strand(take) {
   const flac = takeFile(take), wav = takeFile(take, 'wav');
+  fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true }); // pf-host's FLAC cut short: the .flac.wav beside it is the take
   try { if (fs.existsSync(`${flac}.wav`)) fs.renameSync(`${flac}.wav`, wav); } catch (e) { console.warn('jam: take rename', e.message); }
   const ext = fs.existsSync(flac) ? 'flac' : fs.existsSync(wav) ? 'wav' : null;
   if (ext) native.takes.set(take, { take, ext, size: fs.statSync(takeFile(take, ext)).size, crashed: true }); else native.takes.delete(take);

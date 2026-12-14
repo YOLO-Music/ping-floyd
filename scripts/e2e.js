@@ -251,6 +251,11 @@ async function nativeChecks(X, Y, xPid, dir) {
 // pf-host's levels; a third strip on the loopback (Send on, the others off) carries exactly what the monitor plays, so
 // Listen on one strip is heard and Listen off is silence. Ends with X back on one guitar strip, Send on.
 async function multiChecks(X, Y) {
+  const mac = await X(`const err = await window.pingFloyd.native.call('open', { type: 'null', device: 'Null (test tone)', output: 'Nope' }).then(() => '', (e) => e.message);
+    const outs = ['MacBook Pro Speakers', 'External Headphones', 'BlackHole 2ch'];
+    return { err, users: rtc.nativeUsers, speakers: outputMatch('Default - MacBook Pro Speakers (Built-in)', outs), phones: outputMatch('Default - External Headphones (Built-in)', outs), none: outputMatch('', outs) }`);
+  check('an input-only device (a Mac mic) plays back on another: main checks the output against the engine\'s list; the default is the system output',
+    /No output device Nope/.test(mac.err) && mac.speakers === 'MacBook Pro Speakers' && mac.phones === 'External Headphones' && mac.none === 'MacBook Pro Speakers', JSON.stringify(mac));
   const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
   const PRE = `${WAIT} const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); return f(); };
