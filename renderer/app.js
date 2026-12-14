@@ -509,16 +509,10 @@ $('jump-btn').onclick = () => {
 
 // A line with the date before each day's first message, and "New" before the first one you hadn't seen (only when the
 // channel is drawn: renderMessages, and the day line for live ones; redraw reuses appendMessage, so never there).
-// The last li is always a message; a divider has no <p>. Its text is aria-hidden: #messages is a live region.
+// The last li is always a message; a divider has no <p>, just its readable text (a date, or New).
 const dayOf = (ts) => new Date(ts).toDateString();
 function breaksBefore(m, prev, isNew) {
-  const line = (text, className) => {
-    const li = el('li', { className }, el('span', { textContent: text }));
-    li.setAttribute('role', 'separator');
-    li.setAttribute('aria-label', text);
-    li.firstChild.setAttribute('aria-hidden', 'true');
-    return li;
-  };
+  const line = (text, className) => el('li', { className }, el('span', { textContent: text }));
   const out = [];
   if (!prev || dayOf(prev.ts) !== dayOf(m.ts)) out.push(line(new Date(m.ts).toLocaleDateString([], { dateStyle: 'long' }), 'divider'));
   if (isNew) out.push(line('New', 'divider new-line'));
@@ -573,7 +567,7 @@ function appendMessage(m) {
   }
   messageTools(li, m);
   box.append(li);
-  if (nearBottom || m.from === state.me) { box.scrollTop = box.scrollHeight; stuck = true; }
+  if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
   return li;
 }
 
@@ -1163,9 +1157,10 @@ $('file-input').onchange = () => {
 // Drop a file anywhere on the window to send it, like the paperclip. Every drop is cancelled either way: left alone,
 // the window would open the file in place of the app (the call drops).
 addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', () => dropping(0), true); // capture: the outline goes even when a handler stops the drop
 addEventListener('drop', (e) => {
   e.preventDefault();
-  dropping(0);
+  if (e.target.closest?.('#jam-dialog')) return; // the jam room takes audio files itself
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
 });
@@ -1178,7 +1173,10 @@ function dropping(n) {
   document.body.classList.toggle('dropping', n > 0);
 }
 addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm) dropping(drags + 1); });
-addEventListener('dragleave', (e) => { if (drags) dropping(e.relatedTarget ? drags - 1 : 0); }); // no relatedTarget: it left the window
+addEventListener('dragleave', (e) => { // WebKit gives no relatedTarget inside the window too: out means the pointer is past an edge
+  const out = !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight);
+  if (drags) dropping(out ? 0 : drags - 1);
+});
 // Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
 $('chat-input').addEventListener('paste', (e) => {
   const file = e.clipboardData?.files[0];
@@ -1429,7 +1427,11 @@ function messageUpdate(m) {
 function redraw(m) {
   const box = $('messages');
   const old = box.querySelector(`li[data-id="${m.id}"]`);
-  if (!old || m.deleted) return old?.remove();
+  if (!old || m.deleted) {
+    // its day and New lines go with it when nothing of theirs is left after it (else two date lines, or a line last)
+    if (old && !old.nextElementSibling?.matches(':not(.divider)')) while (old.previousElementSibling?.classList.contains('divider')) old.previousElementSibling.remove();
+    return old?.remove();
+  }
   if (old.querySelector('.edit-box')) return;
   const top = box.scrollTop;
   appendMessage(m); // drawn like any message, then moved into the old one's place

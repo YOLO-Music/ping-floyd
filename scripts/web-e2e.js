@@ -48,7 +48,7 @@ async function tab(port) {
       if (t) {
         const ws = new WebSocket(t.webSocketDebuggerUrl);
         await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
-        let n = 0; const pending = new Map(); const errors = [];
+        let n = 0; const pending = new Map(); const errors = []; let cleared = 0; // when the page's JS last went (a reload)
         ws.on('message', (raw) => {
           const m = JSON.parse(raw);
           // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
@@ -57,13 +57,15 @@ async function tab(port) {
             ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: 200,
               responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: mp3 ? SILENT_MP3 : TINY_GIF } }));
           }
+          if (m.method === 'Runtime.executionContextsCleared') cleared = Date.now();
           if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
           pending.get(m.id)?.(m);
         });
         const cdp = (method, params = {}) => { const id = ++n; ws.send(JSON.stringify({ id, method, params })); return new Promise((r) => pending.set(id, r)); };
         const run = async (expr) => {
           const m = await cdp('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
-          if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description);
+          const desc = m.result?.exceptionDetails && m.result.exceptionDetails.exception?.description;
+          if (desc) throw new Error(Date.now() - cleared < 15000 ? `tab reloaded ${Date.now() - cleared} ms before this step: ${desc}` : desc);
           return m.result?.result?.value;
         };
         await cdp('Runtime.enable');
@@ -150,24 +152,27 @@ const shot = async (t, name) => {
     await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click()`);
     await A.run(`$('chat-input').value = 'while you were away'; $('chat-form').requestSubmit();`);
     await waitFor(B, `return state.history.general.some((m) => m.text === 'while you were away')`);
-    const lines = await B.run(`$('channels').querySelector('.channel').click(); const lis = [...$('messages').children];
+    const lines = await B.run(`$('channels').querySelector('.channel').click(); const r = {}; const lis = [...$('messages').children];
       const d = lis.filter((li) => li.classList.contains('divider')), nl = document.querySelector('#messages .new-line'), t = lis.at(-1).querySelector('time');
-      return { days: d.filter((li) => !li.classList.contains('new-line')).map((li) => li.getAttribute('aria-label')), today: new Date().toLocaleDateString([], { dateStyle: 'long' }),
-        separators: d.every((li) => li.getAttribute('role') === 'separator' && !li.querySelector('p')), first: lis[0].classList.contains('divider'), news: d.length - 1,
-        newBefore: nl?.nextElementSibling?.querySelector('p')?.textContent, lastIsMsg: !!lis.at(-1).querySelector('p'), time: !!t?.dateTime && t.title.length > t.textContent.length }`);
-    check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (separators; the last row a message; full date on the time)',
-      lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.separators && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time, JSON.stringify(lines));
+      Object.assign(r, { days: d.filter((li) => !li.classList.contains('new-line')).map((li) => li.textContent), today: new Date().toLocaleDateString([], { dateStyle: 'long' }),
+        plain: d.every((li) => !li.querySelector('p')), first: lis[0].classList.contains('divider'), news: d.length - 1,
+        newBefore: nl?.nextElementSibling?.querySelector('p')?.textContent, lastIsMsg: !!lis.at(-1).querySelector('p'), time: !!t?.dateTime && t.title.length > t.textContent.length });
+      // a deleted message takes its date and New lines along when nothing of theirs follows (drawn alone, then put back)
+      const box = $('messages'), only = el('li'); only.dataset.id = 999999; box.replaceChildren(...breaksBefore({ ts: Date.now() }, null, true), only);
+      redraw({ id: 999999, deleted: true }); r.orphans = box.children.length; box.replaceChildren(...lis); return r`);
+    check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
+      lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
     // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
     await B.run(`$('messages').style.maxHeight = '120px'; $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
     await A.run(`$('chat-input').value = 'jump check'; $('chat-form').requestSubmit();`);
     await waitFor(B, `return state.history.general.some((m) => m.text === 'jump check')`);
     const jump = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const b = $('jump-btn'), box = $('messages');
-      const r = { shown: b.checkVisibility(), text: b.textContent, label: b.getAttribute('aria-label'), up: box.scrollTop < 10 };
+      const r = { shown: b.checkVisibility(), text: b.textContent, label: b.hasAttribute('aria-label'), up: box.scrollTop < 10 };
       b.click(); await wait(1200); r.bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 2; r.gone = b.hidden; r.focus = document.activeElement === $('chat-input');
       box.scrollTop = 0; await wait(200); r.older = b.checkVisibility() && b.textContent; box.scrollTop = box.scrollHeight; await wait(200); r.back = b.hidden;
       box.style.maxHeight = ''; return r`);
-    check('chat: scrolled up, a new message shows "1 new message"; the pill jumps to the bottom and goes; scrolled up with none new it says Jump to present',
-      jump.shown && jump.text === '1 new message' && jump.label === 'Jump to the newest messages' && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
+    check('chat: scrolled up, a new message shows "1 new message" (its visible text is its name); the pill jumps to the bottom and goes; scrolled up with none new it says Jump to present',
+      jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
     // reduced motion: no animations (the message tools rise in otherwise)
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
     const motion = { normal: await B.run(tools) };

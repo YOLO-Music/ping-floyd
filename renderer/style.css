@@ -18,6 +18,7 @@
 @keyframes pf-rise { from { opacity: 0; transform: translateY(4px); } }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition-duration: 0s !important; scroll-behavior: auto !important; }
+  .messages li.flash { background: rgba(88, 101, 242, .3); } /* a jumped-to message still shows, without the fade */
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; overflow: hidden; }
@@ -671,7 +672,6 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .free-fx a { color: #00a8fc; }
 .free-fx p { margin: 6px 0 0; }
 .fx-dialog { width: min(520px, 94vw); }
-.fx-dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
 .fx-list { max-height: min(55vh, 100vh - 290px); overflow-y: auto; display: grid; gap: 10px; margin-bottom: 12px; } /* 290: the dialog itself never scrolls too (150% zoom) */
 .fx-list h3 { margin: 0 0 4px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .fx-pick { display: flex; width: 100%; align-items: baseline; gap: 8px; padding: 6px 10px; margin-bottom: 2px; border-radius: 6px; text-align: left; background: var(--bg-2); color: var(--text); cursor: pointer; }
@@ -707,9 +707,6 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   .fader::-webkit-slider-thumb { width: 40px; margin-left: -18px; }
   .gate-level, .track-seek { height: 40px; }
   .gate-level input::-webkit-slider-thumb { height: 40px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mixer *, .jam * { transition: none !important; } /* beats each rule's own transition */
 }
 
 /* ---------- direct messages (a list under the text channels; in the drawer on phones) and rename */
@@ -769,7 +766,6 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
 #chat-input { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px 12px; border: 0; border-radius: var(--r-3); background: none; color: inherit; font: inherit; }
 #chat-input:focus-visible { outline: none; } /* the composer shows it */
-#chat-input::placeholder { color: var(--muted); }
 .typing { position: absolute; left: 16px; bottom: 100%; margin: 0 0 1px; padding: 0 4px; font-size: 12px; color: var(--muted); background: var(--bg); pointer-events: none; }
 .typing strong { color: var(--text); font-weight: 600; }
 /* three dots that breathe while someone types (the only endless animation: it exists only while .typing has text) */
@@ -903,7 +899,6 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-rec::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--led-red); }
 .jam-rec[aria-pressed="true"] { background: #c42b2f; border-color: transparent; color: #fff; } /* white on it: 5.6:1 */
 .jam-rec[aria-pressed="true"]::before { background: #fff; border-radius: 2px; }
-@media (prefers-reduced-motion: reduce) { .jam-rec[aria-pressed="true"]::before, .jam-lock::before { animation: none; } }
 .jam-note { margin-left: auto; font-size: 13px; color: var(--muted); }
 .jam-how { flex: 1 1 260px; font-size: 12px; color: var(--muted); }
 .jam-status { margin: 0; padding: 6px 16px; font-size: 13px; color: #f0b232; }
