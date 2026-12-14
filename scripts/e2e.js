@@ -291,7 +291,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent); await until(() => fx.list || $('fx-error').textContent);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
-    r.builtins = fx.list?.filter((p) => p.category === 'Built-in').map((p) => `${p.name}/${p.vendor}`).join();
+    r.builtins = fx.list?.filter((p) => p.category === 'Built-in').map((p) => p.name + '/' + p.vendor).join();
     if (!fx.list?.length) { $('fx-dialog').close(); return r; }
     const name = r.name = fx.list[0].name;
     $('fx-search').value = 'zzz-none'; $('fx-search').dispatchEvent(new Event('input')); r.nothing = $('fx-list').textContent;
