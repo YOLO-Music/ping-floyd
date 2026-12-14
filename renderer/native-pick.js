@@ -112,4 +112,13 @@ const VIRTUAL = /vb-audio|virtual audio cable|\bcable(-[a-d])? output\b|voicemee
 // A DAW strip on Voicemeeter can be Low latency when pf-host lists Voicemeeter's own ASIO driver (Windows)
 const dawLowLatency = (label, devices) => /voicemeeter/i.test(label ?? '') && devices.some((d) => d.type === 'ASIO' && /voicemeeter.*asio/i.test(d.name));
 
-if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };
+// The tuner (native-strip.js): pf-host's pitch as the nearest note (A4 = 440 Hz, equal temperament), its octave and how
+// far off it is in cents (-50 to +50); null for no pitch (0)
+const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+function noteOf(hz) {
+  if (!(hz > 0)) return null;
+  const m = 69 + 12 * Math.log2(hz / 440), k = Math.round(m);
+  return { name: NOTE_NAMES[((k % 12) + 12) % 12], octave: Math.floor(k / 12) - 1, cents: (m - k) * 100 };
+}
+
+if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError, noteOf };

@@ -1067,6 +1067,31 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       }
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }
+    // the tuner (desktop: pf-host's pitch; no pf-host here, so a made-up Low latency strip and made-up levels): no key on a
+    // browser strip; the key, the note, cents, Hz and needle from the levels, Mute while tuning (off by default) sent with
+    // tune, closed by its key and with the mixer
+    const tune = await B.run(`if (!$('mixer').open) $('mixer-btn').click(); await new Promise((r) => setTimeout(r, 500));
+      const calls = window.tuneCalls = [], input = { id: '', type: 'guitar', key: 'tune', name: 'Guitar', gain: 1, native: { device: 'Null (test tone)' } }, was = window.tuneWas = rtc.part;
+      const rack = { inputNames: ['In 1'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: false, hear: 'both', pre: [], post: [] };
+      window.pingFloyd = { native: { call: async (cmd, a) => { calls.push(JSON.stringify(a)); return {}; } } }; rtc.nativeOk = true; rtc.inputs.push(input);
+      rtc.part = (x) => (x === input ? { native: { rack, path: 'Null', buffer: 64 } } : was.call(rtc, x)); renderMixer();
+      const n = rtc.inputs.length, q = window.tuneQ = (l) => $('mixer').querySelector(\`[aria-label="Input \${n} \${l}"]\`);
+      const lv = window.tuneLv = (hz) => nativeEvent({ event: 'levels', strips: { tune: { peak: -20, rms: -23, hz } } });
+      const read = window.tuneRead = () => [$('mixer').querySelector('.tuner-note')?.textContent, $('mixer').querySelector('.tuner-read')?.textContent, $('mixer').querySelector('.tuner-bar i')?.style.left, $('mixer').querySelector('.tuner')?.classList.contains('in-tune')].join('|');
+      const r = { web: !$('mixer').querySelector('[aria-label="Input 1 tuner"]'), closed: !$('mixer').querySelector('.tuner'), pressed0: q('tuner')?.getAttribute('aria-pressed') };
+      delete localStorage.tunerMute; q('tuner').focus(); q('tuner').click(); r.pressed = q('tuner').getAttribute('aria-pressed'); r.focus = document.activeElement?.getAttribute('aria-label');
+      r.none = read(); lv(110 * 2 ** (20 / 1200)); r.sharp = read(); lv(82.41 * 2 ** (-7 / 1200)); r.flat = read(); lv(0); r.quiet = read(); lv(110); r.a2 = read(); return r`);
+    if (SHOTS) await shot(B, 'web-5h-mixer-tuner-computer.png');
+    Object.assign(tune, await B.run(`const q = tuneQ, r = {}; q('mute while tuning').click(); r.mute = localStorage.tunerMute;
+      q('tuner').click(); r.off = [q('tuner').getAttribute('aria-pressed'), !$('mixer').querySelector('.tuner')].join();
+      q('tuner').click(); $('mixer').close(); await new Promise((ok) => setTimeout(ok, 100)); r.shut = tuner.key; /* the close event comes in a task of its own */ r.calls = tuneCalls.filter((a) => a.includes('"tune"')).join(' ');
+      delete window.pingFloyd; rtc.inputs.pop(); rtc.part = tuneWas; rtc.nativeOk = false; nativeState.levels = null; delete localStorage.tunerMute; return r`));
+    const T = (tune, mute) => JSON.stringify({ key: 'tune', tune, mute });
+    check('tuner: none on a browser strip; a Low latency strip\'s Tuner key shows the note, cents, Hz and needle from pf-host\'s levels (green within 3 cents)',
+      tune.web && tune.closed && tune.pressed0 === 'false' && tune.pressed === 'true' && tune.focus === `Input ${tune.focus?.match(/\d+/)?.[0]} tuner` && tune.none === '–|Play one string|50%|false'
+        && tune.sharp === 'A2|+20 cents111.3 Hz|70%|false' && tune.flat === 'E2|-7 cents82.1 Hz|43%|false' && tune.quiet === tune.none && tune.a2 === 'A2|0 cents110.0 Hz|50%|true', JSON.stringify(tune));
+    check('tuner: Mute while tuning (off by default, saved) is sent with tune; its key closes it, and so does closing the mixer',
+      tune.mute === 'on' && tune.off === 'false,true' && tune.shut === null && tune.calls === [T(true, false), T(true, true), T(false, false), T(true, true), T(false, false)].join(' '), JSON.stringify(tune));
     // a computer in a call, like Discord desktop: one set of call controls (ids kept), moved. The call view: a dock at the bottom
     // of the call, the tiles above it, the sidebar's voice panel only its status. The chat view: the panel's status with Mixer and
     // Leave, Share and the rest under it, Mute and Deafen by your name; no dock.

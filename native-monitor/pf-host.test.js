@@ -723,7 +723,7 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }])
     assert.strictEqual((await h.send('mix', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
   const { id: _, ...defaults } = await h.send('mix', { strip: 'b' });
-  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
+  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false, tune: false }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
 
   // a new strip isn't in the call, not even for a block; sent, each at unity
   const call = async () => { await sleep(100); const b = await h.feed(600); return [side(b, 0), side(b, 1)]; };
@@ -908,6 +908,39 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   const { outPeaks } = await h.fresh('stats');
   assert.ok(outPeaks.slice(0, 2).every((x) => x > 0.99 && x <= 1), `outputs 1 + 2 clamped at full scale: ${outPeaks}`);
   assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
+});
+
+test('tuner: the null device\'s test tones read within ±1 cent, only while a strip\'s tuner is on; Mute while tuning silences only that strip', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  // a: 110 Hz, b: 220 Hz, c: both as a stereo pair (110 Hz is the fundamental), d: the loopback, silent (nothing monitored)
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }, { id: 'c', inputs: [0, 1] }, { id: 'd', inputs: [2] }] })).ok);
+  for (const bad of [{ strip: 'a', tune: 1 }, { strip: 'a', tune: 'on' }, { strip: 'track', tune: true }])
+    assert.strictEqual((await h.send('mix', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
+  assert.ok(!('hz' in (await h.fresh('levels')).strips.a), 'no pitch while no tuner is on');
+  for (const strip of ['a', 'b', 'c', 'd']) assert.strictEqual((await h.send('mix', { strip, tune: true, send: true })).tune, true);
+  await sleep(200); // a window of input (76 ms) first
+  const cents = (hz, f) => 1200 * Math.log2(hz / f);
+  const seen = [];
+  for (let k = 0; k < 10; k++) {
+    const { strips } = await h.fresh('levels');
+    seen.push(strips);
+    for (const [id, f] of [['a', 110], ['b', 220], ['c', 110]]) assert.ok(Math.abs(cents(strips[id].hz, f)) <= 1, `${id} reads ${strips[id].hz} Hz for ${f}`);
+    assert.strictEqual(strips.d.hz, 0, 'silence: no pitch');
+  }
+  t.diagnostic(`worst: ${Math.max(...seen.flatMap((x) => [cents(x.a.hz, 110), cents(x.b.hz, 220), cents(x.c.hz, 110)].map(Math.abs))).toFixed(3)} cents`);
+  // Mute while tuning (the page sends mute with tune): a is out of the call and its meter, still tuned; b goes on
+  assert.ok((await h.send('mix', { strip: 'c', send: false })).ok && (await h.send('mix', { strip: 'a', tune: true, mute: true })).ok);
+  await sleep(100);
+  const x = side(await h.feed(600), 0);
+  assert.ok(amp(x, 110) < 2e-4 && near(amp(x, 220), 0.05), `a muted, b sent: ${amp(x, 110)} ${amp(x, 220)}`);
+  const lv = (await h.fresh('levels')).strips;
+  assert.ok(lv.a.peak === -100 && Math.abs(cents(lv.a.hz, 110)) <= 1, `a muted, still tuned: ${JSON.stringify(lv.a)}`);
+  // off: no pitch, and the tuner (in pf-host) starts again from new input
+  assert.strictEqual((await h.send('mix', { strip: 'a', tune: false, mute: false })).tune, false);
+  assert.ok(!('hz' in (await h.fresh('levels')).strips.a), 'tuner off: no pitch');
 });
 
 test('console: 16 strips with dry files record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
