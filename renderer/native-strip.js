@@ -61,6 +61,7 @@ function nativeEvent(ev) {
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
+    rtc.trackPlaying = !!ev.playing;
     if (was?.playing !== ev.playing || was?.loop !== ev.loop || was?.name !== ev.name) renderMixer(); else trackLines.forEach((f) => f());
   } else if (ev.event === 'stats') {
     if (ev.dropouts > (nativeState.stats?.dropouts ?? ev.dropouts)) nativeState.dropAt = performance.now(); // counts since the device opened
@@ -316,7 +317,10 @@ function nativeTop(input, n, slots) {
   };
   const amp = el('select', { className: 'amp-pick', ariaLabel: `Input ${n} amp`, title: 'TONE3000\'s plug-in, or none when you play through a hardware amp or modeler' },
     new Option('TONE3000', 'on', false, rack.ampOn), new Option('None (hardware amp)', 'off', false, !rack.ampOn));
-  amp.onchange = () => rackDo(input, 'amp', { on: amp.value === 'on' });
+  amp.onchange = () => { // None: a hardware amp you already hear, so this strip's Hear goes off (as before)
+    if (amp.value !== 'on') rtc.setListen(rtc.inputs.indexOf(input), false);
+    rackDo(input, 'amp', { on: amp.value === 'on' });
+  };
   const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
     : part.native.missing ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
       : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { key: input.key, show: true }).catch(oops) }, 'TONE3000');

@@ -277,6 +277,7 @@ const rtc = {
   // a mix of only Low latency strips (no mic open: no OS mic light) outlives its last hold this long, so closing the song
   // and opening the mixer (or the other way round) doesn't close and reopen the interface (its plug-ins, a pop)
   grace: 30000,
+  trackPlaying: false, // pf-host's backing track (native-strip.js keeps it from its track events)
   onlyJam() { return this.holds.size === 1 && this.holds.has('jam'); },
   hold(why) {
     clearTimeout(this.graceTimer);
@@ -286,9 +287,11 @@ const rtc = {
     return (this.starting ??= this.restartMic().finally(() => { this.starting = null; })).then(whole);
   },
   release(why) {
+    clearTimeout(this.graceTimer);
     this.holds.delete(why);
     if (!this.holds.size) {
-      if (this.mixParts.length && this.mixParts.every((p) => p.native)) this.graceTimer = setTimeout(() => { if (!this.holds.size) this.stopMic(); }, this.grace);
+      // a playing backing track stops now, not cut mid-bar 30 s later, unseen with the mixer closed
+      if (this.mixParts.length && this.mixParts.every((p) => p.native) && !this.trackPlaying) this.graceTimer = setTimeout(() => { if (!this.holds.size) this.stopMic(); }, this.grace);
       else this.stopMic();
     } else if (this.onlyJam() && this.mic && !this.mixJam) this.restartMic().catch(() => {}); // close the voice mics
   },

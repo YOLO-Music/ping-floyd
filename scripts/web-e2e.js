@@ -1035,7 +1035,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await shot(B, 'web-5c-mixer-computer.png');
       await B.run(`const input = { id: '', type: 'guitar', key: 'shot', name: 'Guitar', color: 'purple', listen: true, gain: 1, native: { device: 'Focusrite USB ASIO' } };
         const fx = (slot, name, bypass) => ({ slot, name, bypass, hasEditor: true }), was = { part: rtc.part, ns: { ...nativeState } };
-        const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, hear: 'both', pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
+        const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
         Object.assign(nativeState, { devices: [{ name: 'Focusrite USB ASIO', type: 'ASIO' }], dropAt: -1e9, track: { loaded: true, name: 'Backing track.wav', loop: true, pos: 12, dur: 184, volume: 0.8, syncMs: 9.3 } });
         window.pingFloyd = { native: { call: async () => ({}) } }; rtc.nativeOk = true; const bad = { id: '', type: 'guitar', key: 'shot2', name: 'Bass', color: 'teal', gain: 1, native: { device: 'Focusrite USB ASIO' } }; rtc.inputs.push(input, bad); // and one whose device failed: its red line
         rtc.part = (x) => (x === input ? { native: { rack, path: 'ASIO', buffer: 64, roundTripMs: 5.3 } } : x === bad ? { error: "Couldn't open Focusrite USB ASIO: the device is in use by another app." } : was.part.call(rtc, x));
