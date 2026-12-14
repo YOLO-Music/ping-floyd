@@ -147,7 +147,6 @@ copy, a second Mac or the web app). **RISKY** = new, touches audio or timing, or
 - **Built-in Reverb/Delay/EQ/Compressor** (top of the + list on a Low latency strip): add each, click its name for sliders.
   Pass: no zipper noise or clicks while dragging sliders (use a sustained note), bypass and unbypass are clean (no pop, no
   tail cut or doubled), settings survive quitting and reopening the app. **RISKY**
-- **Tuner:** Tuner on a Low latency strip shows note and cents for open strings; muting the input while tuning works.
 - **DAW hookup on Mac:** install BlackHole or Loopback, route the DAW's output to it, Add input > that device. Pass: the DAW's
   signal check says it hears signal, friends hear the DAW, stereo stays stereo (pan something hard left: the friend hears left only).
 - **Optional accounts:** sign up on the web (https://ping.shittydev.com), sign in on the Mac app: settings arrive; change one
