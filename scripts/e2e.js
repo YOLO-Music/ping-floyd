@@ -94,6 +94,7 @@ const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (
     guitar: [...state.media.values()].some((m) => m.guitar && m.stream?.getAudioTracks()[0]?.id === r.trackIdentifier) }); // a friend's guitar track
 }); return out;`;
 const shot = (run, file) => run.shot(file);
+const DIAG = (X, tag) => X(`return JSON.stringify({ screen: [screen.width, screen.height, screen.availWidth, screen.availHeight], inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight], dpr: devicePixelRatio, phone: phoneLayout.matches, vc: !!document.getElementById('voice-channel'), vcs: state.voiceChannels, lis: $('voice-channels')?.children.length, href: location.href.slice(-40), voice: state.voice, view: document.body.dataset.view, tab: document.body.dataset.tab })`).then((d) => console.log('DIAG', tag, d));
 const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
 const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
 // A rebuild keeps the devices it has open (getMic): ended, they are opened again, through a patched rtc.openInput
@@ -1176,6 +1177,7 @@ async function anytimeChecks(A, B) {
       on > 0.005 && off < 0.005 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen, JSON.stringify({ on, off, hush }));
     await A(`$('leave-btn').click()`);
     const left = await A(`${UNTIL} return { inVoice: state.inVoice, same: rtc.mic === mic0, users: rtc.nativeUsers, device: await opened(), rms: await level(), listen: rtc.inputs[0].listen }`);
+    await DIAG(A, 'A before voice'); await DIAG(B, 'B before voice'); await shot(A, 'diag-a-voice.png'); await shot(B, 'diag-b-voice.png');
     A(`$('voice-channel').click()`);
     const back = { state: await connected(), ...(await A(`return { same: rtc.mic === mic0, builds: builds - builds0 }`)) };
     check('leaving voice with the mixer open keeps the guitar\'s interface and monitoring; rejoining reuses the mix',
@@ -1392,6 +1394,7 @@ if (require.main !== module) return;
 
     // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
     for (const X of [A, B]) await X(`document.hasFocus = () => true`);
+    await DIAG(A, 'A after join'); await DIAG(B, 'B after join'); await shot(A, 'diag-a-join.png');
     await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
     await sleep(400);
     check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
@@ -1429,8 +1432,10 @@ if (require.main !== module) return;
     // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
     const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
     await A.cdp('Input.insertText', { text: 'helo wrld ' }); await sleep(1500); // spellcheck runs on typed text
+    console.log('DIAG menu point', x, y, await A(`window.cm = 0; addEventListener('contextmenu', () => window.cm++, true); const e = document.elementFromPoint(${x}, ${y}); return e && (e.id || e.tagName)`));
     for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
     await sleep(300);
+    console.log('DIAG menu after', await A(`return JSON.stringify({ cm: window.cm, t: await window.pingFloyd.alertTest() })`)); await shot(A, 'diag-a-menu.png');
     const menu = (await A(`$('chat-input').value = ''; return window.pingFloyd.alertTest()`)).menu ?? [];
     check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
       ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
@@ -1482,6 +1487,7 @@ if (require.main !== module) return;
     // the version and Zoom live in User settings (the gear)
     await A(`setZoom(1.5)`);
     await sleep(300);
+    await DIAG(A, 'A at 150%'); await shot(A, 'diag-a-150.png');
     const meRow = await A(`const n = $('me-name').getBoundingClientRect(), g = $('me-settings').getBoundingClientRect();
       return { line: Math.abs(n.top + n.height / 2 - (g.top + g.height / 2)) < 12, name: Math.round(n.width), zoom: !!$('zoom').closest('#user-settings'), version: !!document.querySelector('#user-settings .version')?.textContent }`);
     check('the footer at 150%: your name and the gear on one line, the name still readable; Zoom and the version in User settings', meRow.line && meRow.name >= 80 && meRow.zoom && meRow.version, JSON.stringify(meRow));
