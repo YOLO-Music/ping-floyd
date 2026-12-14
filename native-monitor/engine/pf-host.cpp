@@ -37,8 +37,13 @@
 //   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}], dry?: {file,
 //   latencySamples, passes}, takes: [{strip, file, latencySamples, passes, dry?}]} (the first take's fields at the top): each
 //   take as clips (one, or one per loop pass), placed by the round trip (and its strip's plug-ins', for a processed take). The metronome's click is on the monitor outputs only.
-// pf-host --scan [--skip <file>]...: lists the VST3 effects in the standard folders as JSON lines on stdout
-//   ({"scanning": file}, then {"plugin": {...}} per effect, then {"done": true}) and quits. main.js runs it as its own
+// Render (a MIDI region's bounce; no device needed, one at a time, refused while a take records): render {render: id,
+//   file: a new .flac | .wav, notes: [on, length, key, velocity, …] (samples from the region's start), length, pre?: 0-2 s
+//   (0.5 s), tail?: 0-10 s (10 s), sound: {kind: keys | bass | pad | drums} (PfSynth, pf-synth.h) | {plugin: {file, uid?},
+//   state?: base64}, rt?}; render.stop {render}. Events render {render, pct}, render.done {render, file, end, pre, tail,
+//   peak, latencySamples}, render.error {render, error} ("stopped" after render.stop).
+// pf-host --scan [--skip <file>]...: lists the VST3 effects and instruments in the standard folders as JSON lines on stdout
+//   ({"scanning": file}, then {"plugin": {..., inst, cid}} per plug-in, then {"done": true}) and quits. main.js runs it as its own
 //   process with a timeout, so a plug-in that crashes or hangs while scanned never takes down the engine or the call.
 // Device type "null" has no audio I/O: an internal clock, 4 inputs and 4 outputs (tests, CI). Inputs 1-2 are quiet test
 // tones (110 and 220 Hz); inputs 3-4 are outputs 1-2 coming back after the reported round trip (in + out latency, one
@@ -46,6 +51,7 @@
 // Licence: AGPLv3 (see ../LICENSE.md): JUCE under its AGPLv3 option, the ASIO SDK under GPLv3.
 #define _CRT_SECURE_NO_WARNINGS // _open for NUL below
 #include <JuceHeader.h>
+#include "pf-synth.h"
 #include <cstdio>
 #include <iostream>
 #include <map>
@@ -454,6 +460,7 @@ private:
         countLeft = pre; countTo = at;
     }
 
+public: // the take files, also render's
     // A take always records to a WAV, whose header is rewritten every second, so a crash keeps all but the last second
     // (FLAC can't be flushed): a .flac take records to <name>.flac.wav and is converted after punch-out.
     static File recPath (const File& f) { return f.hasFileExtension ("flac") ? f.getSiblingFile (f.getFileName() + ".wav") : f; }
@@ -494,6 +501,8 @@ private:
         wav.deleteFile();
         return f;
     }
+
+private:
 
     // ----- the streaming thread: the next chunk of every track into the FIFO, in the playhead's order (loop included)
     void run() override
@@ -950,6 +959,108 @@ private:
     std::function<void()> closed;
 };
 
+// ---------- render: a MIDI region to an audio file (a bounce), offline on its own thread, with no device open
+// Its own instance of the instrument (PfSynth or a VST3) at 48 kHz in 512-sample blocks, non-realtime (as fast as the
+// plug-in goes; `rt` paces it to real time for plug-ins that render wrong offline). The file is `pre` samples of lead-in
+// (warm-up: a note at region sample k is at file sample pre + k), the region, then its tail: until the output stays under
+// -90 dBFS for 200 ms, at most `tailMax`, cut after the last sound. The plug-in's latency is compensated: its first
+// getLatencySamples() output samples are dropped. A .flac is written as a WAV first and converted, as a take is.
+struct Render final : private Thread
+{
+    String id;
+    File file;
+    std::vector<int64> notes; // [on, length, key, velocity] in samples from the region's start
+    int64 length = 0, pre = 0, tailMax = 0;
+    bool rt = false;
+    std::unique_ptr<AudioProcessor> proc; // made, prepared and freed on the message thread
+    std::function<void (Render*)> done;   // the thread finished (posted to the message thread)
+
+    Render() : Thread ("pf-render") {}
+    ~Render() override { stopThread (60000); }
+    void begin() { startThread (Thread::Priority::normal); }
+    void stop() { signalThreadShouldExit(); }
+    static constexpr int BLOCK = 512;
+
+private:
+    static constexpr int64 QUIET = 9600; // 200 ms
+    void say (const var& v) { emit (v); }
+    void finish() { MessageManager::callAsync ([d = done, self = this] { d (self); }); }
+
+    void run() override
+    {
+        struct Ev { int64 at; int key; float vel; };
+        std::vector<Ev> ev; // vel 0: a note-off; at a tie, offs first (a re-struck key)
+        for (size_t i = 0; i + 3 < notes.size(); i += 4)
+            if (notes[i] < length)
+            {
+                ev.push_back ({ pre + notes[i], (int) notes[i + 2], (float) notes[i + 3] / 127.0f });
+                ev.push_back ({ pre + jmin (length, notes[i] + notes[i + 1]), (int) notes[i + 2], 0.0f }); // cut at the region's end
+            }
+        std::stable_sort (ev.begin(), ev.end(), [] (const Ev& a, const Ev& b) { return a.at < b.at || (a.at == b.at && a.vel == 0 && b.vel > 0); });
+
+        const auto rec = Jam::recPath (file);
+        auto w = Jam::fileWriter (rec, 2);
+        if (w == nullptr) { say (object ({ { "event", "render.error" }, { "render", id }, { "error", "can't write " + file.getFileName() } })); return finish(); }
+        const int latency = jmax (0, proc->getLatencySamples()), outs = proc->getTotalNumOutputChannels();
+        AudioBuffer<float> buf (jmax (2, proc->getTotalNumInputChannels(), outs), BLOCK), body (2, BLOCK);
+        std::vector<float> tail[2]; // held until we know where the sound ends
+        MidiBuffer midi;
+        const int64 bodyEnd = pre + length;
+        int64 t = 0, lastLoud = -1;
+        float peak = 0;
+        size_t e = 0;
+        int told = 0;
+        const double t0 = Time::getMillisecondCounterHiRes();
+        bool more = true;
+        while (more && ! threadShouldExit())
+        {
+            midi.clear();
+            for (; e < ev.size() && ev[(size_t) e].at < t + BLOCK; ++e)
+                midi.addEvent (ev[e].vel > 0 ? MidiMessage::noteOn (1, ev[e].key, ev[e].vel) : MidiMessage::noteOff (1, ev[e].key), (int) (ev[e].at - t));
+            buf.clear();
+            proc->processBlock (buf, midi);
+            int n = 0;
+            for (int i = 0; i < BLOCK && more; ++i)
+            {
+                const int64 o = t + i - latency; // the output sample this is
+                if (o < 0) continue;
+                const float l = buf.getSample (0, i), r = outs > 1 ? buf.getSample (1, i) : l;
+                const float a = jmax (std::abs (l), std::abs (r));
+                peak = jmax (peak, a);
+                if (a > 3.1623e-5f) lastLoud = o; // -90 dBFS
+                if (o < bodyEnd) { body.setSample (0, n, l); body.setSample (1, n, r); ++n; }
+                else if (o - bodyEnd >= tailMax || o - jmax (lastLoud, bodyEnd - 1) > QUIET) more = false;
+                else { tail[0].push_back (l); tail[1].push_back (r); }
+            }
+            if (n > 0) w->writeFromAudioSampleBuffer (body, 0, n);
+            t += BLOCK;
+            if (const int pct = (int) jmin<int64> (9, (t - latency) * 10 / jmax<int64> (1, bodyEnd)); pct > told)
+            {
+                told = pct;
+                say (object ({ { "event", "render" }, { "render", id }, { "pct", pct * 10 } }));
+            }
+            if (rt) if (const double wait = t0 + t / 48.0 - Time::getMillisecondCounterHiRes(); wait > 1) Thread::sleep ((int) wait);
+        }
+        const int64 tl = jlimit<int64> (0, (int64) tail[0].size(), lastLoud + 1 - bodyEnd); // cut after the last sound
+        if (! threadShouldExit() && tl > 0)
+        {
+            const float* chans[2] = { tail[0].data(), tail[1].data() };
+            w->writeFromFloatArrays (chans, 2, (int) tl);
+        }
+        w = nullptr; // closes the file
+        if (threadShouldExit()) // render.stop, or a quit
+        {
+            rec.deleteFile();
+            say (object ({ { "event", "render.error" }, { "render", id }, { "error", "stopped" } }));
+            return finish();
+        }
+        const auto out = Jam::finish (file); // the FLAC, or the WAV if converting failed
+        say (object ({ { "event", "render.done" }, { "render", id }, { "file", out.getFullPathName() }, { "end", bodyEnd + tl },
+                       { "pre", pre }, { "tail", tl }, { "peak", peak }, { "latencySamples", latency } }));
+        finish();
+    }
+};
+
 class App final : public JUCEApplication, private Timer, private ChangeListener
 {
 public:
@@ -993,6 +1104,7 @@ public:
     {
         if (! engine) return; // --scan
         stopTimer();
+        render = nullptr; // stops it (its file deleted) before the plug-ins go
         closeDevice();
         editors.clear();
         engine->setStrips ({});
@@ -1114,6 +1226,13 @@ public:
             p->getStateInformation (mb);
             return reply (object ({ { "state", Base64::toBase64 (mb.getData(), mb.getSize()) } }));
         }
+        if (cmd == "render") { const auto err = startRender (msg); return err.isEmpty() ? reply (object ({ { "render", msg["render"] } })) : refuse (err); }
+        if (cmd == "render.stop")
+        {
+            if (render == nullptr || msg["render"].toString() != render->id) return refuse ("no such render");
+            render->stop(); // it answers render.error "stopped"
+            return reply (object ({}));
+        }
         if (cmd == "track") { const auto err = track (msg); return err.isEmpty() ? reply (trackInfo()) : refuse (err); }
         if (cmd.startsWith ("jam.")) { const auto err = jam (cmd.substring (4), msg); return err.isEmpty() ? reply (engine->jam.info()) : refuse (err); }
         if (cmd == "stats") return reply (stats());
@@ -1129,9 +1248,7 @@ private:
     std::unique_ptr<Slot> make (const String& file, const String& uid, String& err)
     {
         OwnedArray<PluginDescription> found;
-        for (auto* fmt : formats.getFormats()) if (fmt->fileMightContainThisPluginType (file)) fmt->findAllTypesForFile (found, file);
-        PluginDescription* d = nullptr;
-        for (auto* f : found) if (uid.isEmpty() || f->createIdentifierString() == uid) { d = f; break; }
+        auto* d = typeIn (found, file, uid, false);
         if (d == nullptr) { err = "no plug-in in " + file; return nullptr; }
         auto p = formats.createPluginInstance (*d, 48000.0, 64, err);
         if (! p) { err = "the plug-in failed to load: " + err; return nullptr; }
@@ -1141,6 +1258,14 @@ private:
         s->plugin = std::move (p);
         engine->prepareSlot (*s);
         return s;
+    }
+
+    // The plug-in type in a file (by the scanned uid, if given; an instrument only if asked), or null
+    PluginDescription* typeIn (OwnedArray<PluginDescription>& found, const String& file, const String& uid, bool instrument)
+    {
+        for (auto* fmt : formats.getFormats()) if (fmt->fileMightContainThisPluginType (file)) fmt->findAllTypesForFile (found, file);
+        for (auto* f : found) if ((uid.isEmpty() || f->createIdentifierString() == uid) && (! instrument || f->isInstrument)) return f;
+        return nullptr;
     }
 
     // The chain the audio thread runs: PRE, the amp (if on and loaded), POST.
@@ -1669,6 +1794,78 @@ private:
         return types;
     }
 
+    // ---------- render (see Render): checked here, the instrument made and prepared here, run on its own thread; one at a time
+    String startRender (const var& msg)
+    {
+        if (render != nullptr) return "a render is running";
+        if (engine->jam.isRecording()) return "Bounce after the take"; // it would compete with the take for the CPU
+        const auto whole = [] (const var& v, double lo, double hi)
+        {
+            if (! (v.isInt() || v.isInt64() || v.isDouble())) return false;
+            const double x = v;
+            return x >= lo && x <= hi && x == std::floor (x);
+        };
+        const double HOUR = 48000.0 * 3600;
+        auto r = std::make_unique<Render>();
+        r->id = msg["render"].toString();
+        if (r->id.isEmpty() || r->id.length() > 100) return "render needs an id";
+        const auto path = msg["file"].toString();
+        r->file = File::isAbsolutePath (path) ? File (path) : File();
+        if (! (r->file.hasFileExtension ("flac") || r->file.hasFileExtension ("wav"))) return "file must be an absolute .flac or .wav path";
+        if (r->file.exists() || Jam::recPath (r->file).exists()) return "file exists";
+        if (! whole (msg["length"], 1, HOUR)) return "length must be whole samples, 1 to an hour";
+        if (msg.hasProperty ("pre") && ! whole (msg["pre"], 0, 2 * 48000)) return "pre must be whole samples, 0 to 2 s";
+        if (msg.hasProperty ("tail") && ! whole (msg["tail"], 0, 10 * 48000)) return "tail must be whole samples, 0 to 10 s";
+        if (msg.hasProperty ("rt") && ! msg["rt"].isBool()) return "rt must be true or false";
+        const auto* a = msg["notes"].getArray();
+        if (a == nullptr || a->size() % 4 || a->size() > 4096 * 4) return "notes must be [on, length, key, velocity, ...], up to 4096 notes";
+        for (int i = 0; i < a->size(); i += 4)
+        {
+            const auto& n = *a;
+            if (! whole (n[i], 0, HOUR) || ! whole (n[i + 1], 1, HOUR) || ! whole (n[i + 2], 0, 127) || ! whole (n[i + 3], 1, 127))
+                return "a note is on and length (samples), key 0-127, velocity 1-127";
+            for (int j = 0; j < 4; ++j) r->notes.push_back ((int64) n[i + j]);
+        }
+        const auto& s = msg["sound"];
+        if (const int kind = PfSynth::kindOf (s["kind"].toString()); kind >= 0) r->proc = std::make_unique<PfSynth> ((PfSynth::Kind) kind);
+        else if (s["plugin"].isObject())
+        {
+            OwnedArray<PluginDescription> found;
+            auto* d = typeIn (found, s["plugin"]["file"].toString(), s["plugin"]["uid"].toString(), true);
+            if (d == nullptr) return "no instrument in " + s["plugin"]["file"].toString();
+            String err;
+            auto p = formats.createPluginInstance (*d, 48000.0, Render::BLOCK, err);
+            if (! p) return "the instrument failed to load: " + err;
+            auto layout = p->getBusesLayout(); // no inputs and a stereo main out, if it takes that (else its own)
+            for (auto& b : layout.inputBuses) b = AudioChannelSet::disabled();
+            if (! layout.outputBuses.isEmpty()) layout.outputBuses.getReference (0) = AudioChannelSet::stereo();
+            p->setBusesLayout (layout);
+            if (s.hasProperty ("state"))
+            {
+                MemoryOutputStream mo;
+                if (! Base64::convertFromBase64 (mo, s["state"].toString())) return "state is not base64";
+                p->setStateInformation (mo.getData(), (int) mo.getDataSize());
+            }
+            r->proc = std::move (p);
+        }
+        else return "sound must be {kind: keys | bass | pad | drums} or {plugin: {file, uid?}, state?}";
+        r->length = (int64) msg["length"];
+        r->pre = msg.hasProperty ("pre") ? (int64) msg["pre"] : 24000; // 0.5 s: plug-in warm-up
+        r->tailMax = msg.hasProperty ("tail") ? (int64) msg["tail"] : 10 * 48000;
+        r->rt = (bool) msg["rt"];
+        r->proc->setNonRealtime (! r->rt);
+        r->proc->prepareToPlay (48000, Render::BLOCK);
+        r->done = [this] (Render* x)
+        {
+            if (render.get() != x) return;
+            render->proc->releaseResources();
+            render = nullptr; // the instrument is freed here, on the message thread
+        };
+        render = std::move (r);
+        render->begin();
+        return {};
+    }
+
     // ---------- plug-in scan (pf-host --scan, its own process)
     void scan (FILE* out, const StringArray& args)
     {
@@ -1682,10 +1879,11 @@ private:
             line (object ({ { "scanning", file } })); // main.js blames this file if we die or hang now
             OwnedArray<PluginDescription> found;
             vst3.findAllTypesForFile (found, file);
-            for (auto* d : found)
-                if (! d->isInstrument && (d->numInputChannels > 0 || d->category.startsWith ("Fx"))) // effects (some report no buses until loaded)
+            for (auto* d : found) // effects (some report no buses until loaded) and instruments (inst); cid: the same on every computer
+                if (d->isInstrument || d->numInputChannels > 0 || d->category.startsWith ("Fx"))
                     line (object ({ { "plugin", object ({ { "name", d->name }, { "vendor", d->manufacturerName }, { "category", d->category },
-                                                          { "file", d->fileOrIdentifier }, { "uid", d->createIdentifierString() } }) } }));
+                                                          { "file", d->fileOrIdentifier }, { "uid", d->createIdentifierString() },
+                                                          { "inst", d->isInstrument }, { "cid", String::toHexString (d->uniqueId) } }) } }));
         }
         line (object ({ { "done", true } }));
     }
@@ -1729,6 +1927,7 @@ private:
     bool stripsSent = false; // false: the one-strip protocol (one strip, "main", routed by route)
     int lastId = 0, ticks = 0;
     std::map<Slot*, std::unique_ptr<EditorWindow>> editors;
+    std::unique_ptr<Render> render; // the one running
     std::unique_ptr<AudioFormatReaderSource> trackSource;
     std::unique_ptr<BufferingAudioSource> trackBuffer;
     String trackName;
