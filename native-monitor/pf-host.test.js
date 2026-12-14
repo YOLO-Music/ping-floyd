@@ -46,8 +46,8 @@ function start() {
   return { p, send, event, takePcm, feed, fresh };
 }
 
-// a channel of 16-bit stereo PCM as numbers
-const side = (b, c) => Array.from({ length: Math.floor(b.length / 4) }, (_, i) => b.readInt16LE(i * 4 + c * 2));
+// a channel of float32 stereo PCM as numbers, in 16-bit units (full scale 32768) so thresholds read as 16-bit
+const side = (b, c) => Array.from({ length: Math.floor(b.length / 8) }, (_, i) => b.readFloatLE(i * 8 + c * 4) * 32768);
 // its frequency, from rising zero crossings (the null device's inputs 1 and 2 are 110 and 220 Hz)
 const hz = (x) => { let n = 0; for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) n++; return Math.round((n * 48000) / x.length / 10) * 10; };
 // a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
@@ -102,9 +102,9 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   assert.ok(open.roundTripMs > 0);
   assert.deepStrictEqual([open.inputNames.length, open.outputNames.length], [4, 4], 'the null device has 4 inputs and 4 outputs');
 
-  await t.test('PCM flows: 16-bit stereo 48 kHz, input 1 (110 Hz) on both sides', async () => {
+  await t.test('PCM flows: float32 stereo 48 kHz, input 1 (110 Hz) on both sides', async () => {
     const b = await h.feed(1000);
-    const frames = b.length / 4;
+    const frames = b.length / 8;
     assert.ok(frames > 48000 * 0.6 && frames < 48000 * 1.4, `${frames} frames in 1 s`);
     assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [110, 110]);
     const stats = await h.event('stats');
@@ -517,14 +517,14 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     const b = await h.send('getState', { slot: 0 });
     assert.strictEqual(b.state, a.state);
     assert.strictEqual((await h.send('setState', { state: '***' })).ok, false, 'bad base64 refused');
-    assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM keeps flowing through the plug-in');
+    assert.ok((await h.feed(500)).length > 48000 * 8 * 0.3, 'PCM keeps flowing through the plug-in');
     assert.ok((await h.send('amp', { on: false })).ok);
     assert.strictEqual((await h.send('rack')).ampOn, false);
     assert.strictEqual(hz(side(await h.feed(500), 0)), 110, 'amp off: the dry input again');
     // a bigger buffer while the amp is off (it used to keep its 64-frame buffers: heap corruption, pf-host crashed at quit)
     assert.ok((await h.send('open', { type: 'null', buffer: 256 })).ok);
     assert.ok((await h.send('amp', { on: true })).ok);
-    assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM flows through the amp at 256');
+    assert.ok((await h.feed(500)).length > 48000 * 8 * 0.3, 'PCM flows through the amp at 256');
     assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   });
 
@@ -558,7 +558,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('setState', { slot: a.slot, state: s1.state })).ok);
     assert.strictEqual((await h.send('getState', { slot: a.slot })).state, s1.state, 'state round trip');
     assert.strictEqual((await h.send('getState', { slot: 999 })).ok, false);
-    assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM keeps flowing through the rack');
+    assert.ok((await h.feed(500)).length > 48000 * 8 * 0.3, 'PCM keeps flowing through the rack');
     const stats = await h.event('stats');
     assert.strictEqual(stats.pluginLatencySamples, rack.latencySamples, 'the readout counts the plug-ins\' latency');
     rack = await h.send('remove', { slot: a.slot });
@@ -591,7 +591,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
       assert.ok(load.ok, load.error);
       const a = await h.send('getState');
       assert.ok(a.ok && (await h.send('setState', { state: a.state })).ok);
-      assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM keeps flowing through the plug-in');
+      assert.ok((await h.feed(500)).length > 48000 * 8 * 0.3, 'PCM keeps flowing through the plug-in');
       if (noEditor) return;
       const ed = await h.send('editor', { show: true });
       assert.ok(ed.ok, ed.error);
@@ -633,7 +633,7 @@ test('pf-host killed mid-take: the take\'s WAV keeps all but about the last seco
 });
 
 // ---------- the console: several strips on one interface (null device: inputs 1 + 2 are 110 and 220 Hz tones at 0.05)
-// a tone's amplitude in a channel of 16-bit PCM (0-1): one DFT bin over whole periods (4800 samples hold whole
+// a tone's amplitude in a channel of PCM (0-1): one DFT bin over whole periods (4800 samples hold whole
 // periods of 110 and 220 Hz), so the other tone adds nothing
 const amp = (x, f) => {
   const n = Math.floor(x.length / 4800) * 4800;
@@ -780,7 +780,7 @@ test('console: each strip has its own rack; a strip keeps it when its id survive
   assert.ok((await h.send('getState', { strip: 'a', slot: a.slot })).ok);
   for (let k = 0; k < 7; k++) await h.send('add', { strip: 'b', side: 'post', index: 0, file: fx2.file, uid: fx2.uid });
   assert.deepStrictEqual([(await h.send('rack', { strip: 'b' })).post.length, (await h.send('rack', { strip: 'a' })).pre.length], [6, 1], '6 per side, per strip');
-  assert.ok((await h.feed(500)).length > 48000 * 4 * 0.3, 'PCM keeps flowing through both racks');
+  assert.ok((await h.feed(500)).length > 48000 * 8 * 0.3, 'PCM keeps flowing through both racks');
   const st = await h.fresh('stats');
   assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins]), [['a', 1], ['b', 6]], JSON.stringify(st.strips));
   // reordered, b gone, c new: a keeps its rack, b's plug-ins are released
@@ -791,7 +791,7 @@ test('console: each strip has its own rack; a strip keeps it when its id survive
   assert.ok((await h.feed(300)).length > 0, 'still flowing');
 });
 
-test('console: no levels without strips; the call bus\'s peak before the clamp shows clipping', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: no levels without strips; a hot call bus shows over 0 dBFS and reaches the page unclipped; the outputs stay clamped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -805,7 +805,14 @@ test('console: no levels without strips; the call bus\'s peak before the clamp s
   for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, gain: 18, send: true })).ok);
   const lv = await h.fresh('levels');
   assert.ok(near(lv.bus.call.peak, 20 * Math.log10(3 * 0.05 * 10 ** (18 / 20)), 0.3) && lv.bus.monitor.peak === -100, `call bus over 0 dBFS, monitor off: ${JSON.stringify(lv.bus)}`);
-  assert.ok(Math.max(...side(await h.feed(300), 0)) === 32767, 'the PCM itself is clamped');
+  const hot = Math.max(...side(await h.feed(300), 0)) / 32768;
+  assert.ok(near(hot, 3 * 0.05 * 10 ** (18 / 20), 0.01), `the PCM itself is unclipped (for the page's soft clip): ${hot}`);
+  // the same strips monitored: over full scale on the bus, but the interface's outputs stay clamped at ±1
+  for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, monitor: true })).ok);
+  assert.ok((await h.send('monitor', { on: true })).ok);
+  const { outPeaks } = await h.fresh('stats');
+  assert.ok(outPeaks.slice(0, 2).every((x) => x > 0.99 && x <= 1), `outputs 1 + 2 clamped at full scale: ${outPeaks}`);
+  assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
 });
 
 test('console: 16 strips with dry files record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {

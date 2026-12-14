@@ -12,7 +12,7 @@
 //   stdin   commands  {"id": 1, "cmd": "open", ...}; closing stdin quits cleanly
 //   stderr  replies   {"id": 1, "ok": true, ...} / {"id": 1, "ok": false, "error": "..."}
 //           events    {"event": "ready" | "stats" | "levels" | "editor" | "closed" | "error" | "track", ...}
-//   stdout  PCM only: the processed stereo, 16-bit 48 kHz interleaved, 10 ms chunks (renderer/app-audio.js's format)
+//   stdout  PCM only: the call bus, float32 stereo 48 kHz interleaved, unclamped, 10 ms chunks (renderer/app-audio.js)
 // Commands: list; open {type, device, output?, rate, buffer} (every channel; type "Windows Audio..." (WASAPI): device is the
 //   input and output the output device, opened at exactly 48 kHz); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
 //   close; load {path?} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
@@ -24,8 +24,8 @@
 //   none: the first). Until the first strips command there is one strip, "main", and monitor {on, guitar?} also sets its
 //   monitor (as before strips); after it, monitor {on} is the master switch. The call = the send strips post-fader + the
 //   delayed track; the monitor = the monitor strips (the soloed ones while any is) + track + click. "levels" (20x a second):
-//   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak before the clamp: above 0
-//   is clipping), once a strips command came.
+//   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0 is over full
+//   scale: the monitor clamps it, the call goes on unclamped), once a strips command came.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
 //   in?, length?}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac, dry?: file}] (or file, dry? for the
@@ -595,7 +595,7 @@ public:
     void setDeviceLatency (int samples) { deviceLatency = samples; } // the driver's input + output latency
     int getDeviceLatency() const { return deviceLatency; }
     int trackDelay() const { return trackDelayNow; }
-    std::atomic<float> callPeak { 0 }, monPeak { 0 }; // the buses' peaks before the clamp since the last levels
+    std::atomic<float> callPeak { 0 }, monPeak { 0 }; // the buses' peaks (the monitor's before its clamp) since the last levels
 
     void prepare (double r, int b)
     {
@@ -647,11 +647,11 @@ public:
         last = t0;
 
         // a plug-in's (or a float track file's) NaN or Inf never reaches the headphones (a float driver takes it raw) or
-        // the call: jlimit lets NaN through
+        // the call: jlimit lets NaN through. ±64, not ±1: the call stays unclipped for the page's soft clip
         const auto finite = [n] (AudioBuffer<float>& b)
         {
             for (int c = 0; c < 2; ++c)
-                for (auto* x = b.getWritePointer (c), * e = x + n; x < e; ++x) *x = std::isfinite (*x) ? jlimit (-1.0f, 1.0f, *x) : 0.0f;
+                for (auto* x = b.getWritePointer (c), * e = x + n; x < e; ++x) *x = std::isfinite (*x) ? jlimit (-64.0f, 64.0f, *x) : 0.0f;
         };
         callBus.clear (0, n);
         monBus.clear (0, n);
@@ -723,7 +723,7 @@ public:
         // Hearing yourself: the monitored strips and the track (and the metronome, only here: never the call or a take)
         // on the chosen output pair, under the master switch, ramped over one block. Every other output is silent.
         const float m0 = mon, m1 = monTarget;
-        float mp = 0, cp = 0; // the monitor's and the call's peaks before the clamp (above 1: clipping)
+        float mp = 0, cp = 0; // the monitor's (before its clamp) and the call's peaks (above 1: over full scale)
         const int o0 = out0;
         for (int c = 0; c < numOut; ++c)
         {
@@ -762,7 +762,7 @@ public:
                 ring[(tw + i) & TRACK_MASK] = t[i];
                 const float v = o[i] + ring[(tw + i - d) & TRACK_MASK];
                 cp = jmax (cp, std::abs (v));
-                o[i] = jlimit (-1.0f, 1.0f, v);
+                o[i] = v; // unclamped: the page's soft clip shapes it
             }
         }
         tw = (tw + n) & TRACK_MASK;
@@ -834,7 +834,7 @@ public:
     TimeSliceThread readAhead { "pf-track" };
 
 private:
-    // RT side of the feed: stereo float into a lock-free FIFO; the feed thread converts and writes stdout.
+    // RT side of the feed: stereo float into a lock-free FIFO; the feed thread writes it to stdout as float32.
     void push (const AudioBuffer<float>& buf, int n)
     {
         int s1, n1, s2, n2;
@@ -847,17 +847,16 @@ private:
 
     void run() override
     {
-        std::vector<int16_t> pcm (2 * CHUNK);
+        std::vector<float> pcm (2 * CHUNK);
         while (! threadShouldExit())
         {
             if (fifo.getNumReady() < CHUNK) { wait (1); continue; }
             int s1, n1, s2, n2;
             fifo.prepareToRead (CHUNK, s1, n1, s2, n2);
-            auto conv = [] (float v) { return (int16_t) jlimit (-32768.0f, 32767.0f, v * 32768.0f); };
-            for (int i = 0; i < 2 * n1; ++i) pcm[(size_t) i] = conv (ring[(size_t) (2 * s1 + i)]);
-            for (int i = 0; i < 2 * n2; ++i) pcm[(size_t) (2 * n1 + i)] = conv (ring[(size_t) (2 * s2 + i)]);
+            std::copy_n (ring.begin() + 2 * s1, 2 * n1, pcm.begin());
+            std::copy_n (ring.begin() + 2 * s2, 2 * n2, pcm.begin() + 2 * n1);
             fifo.finishedRead (n1 + n2);
-            if (std::fwrite (pcm.data(), 2, pcm.size(), out) != pcm.size() || std::fflush (out) != 0)
+            if (std::fwrite (pcm.data(), sizeof (float), pcm.size(), out) != pcm.size() || std::fflush (out) != 0)
             {
                 MessageManager::callAsync ([] { JUCEApplication::quit(); }); // Electron is gone
                 return;

@@ -2565,8 +2565,7 @@ function renderMixer() {
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  // pf-host's call bus before its clamp (several hot guitar strips summed) lights it too
-  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88, hot: () => rtc.mixParts.some((p) => p.native) && (nativeState.bus?.call?.peak ?? -100) >= 0 });
+  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88 });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   const stereoLamp = $('stereo').parentElement;
@@ -2602,7 +2601,7 @@ function drawMeters(now) { // now: the frame's time (rAF), so a late callback do
     const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
     m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
     if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= (m.clip ?? 0.99) || m.hot?.()) {
+    if (peak >= (m.clip ?? 0.99)) {
       if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
       m.clipAt = now; // at full scale: the clip LED holds 1 s
     }
@@ -2764,7 +2763,7 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
-  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; return; } // 20x a second: drawMeters reads them
+  if (ev.event === 'levels') { nativeState.levels = ev.strips; return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
