@@ -495,6 +495,27 @@ const shot = async (t, name) => {
     check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
       jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
         && !/Record|Delete|Import|\+ Track/.test(jamA.controls) && jamA.mixLocked && jamA.fits && jamA.playing && jamA.label === 'Stop' && paused.stopped && paused.at > 0.3 * 48000 && paused.closed, JSON.stringify({ jamA, paused }));
+    // Web Audio mixes like pf-host: pan a balance (centre unity), mono (L + R) / 2 at unity (not 3 dB down), a clip's fades
+    const mixRule = await A.run(`const render = async (stereo, pan) => {
+        const ctx = new OfflineAudioContext(2, 128, 48000), buf = new AudioBuffer({ numberOfChannels: 2, length: 128, sampleRate: 48000 });
+        buf.getChannelData(0).fill(0.5); buf.getChannelData(1).fill(0.25);
+        const c = trackChain(ctx, ctx.destination), src = new AudioBufferSourceNode(ctx, { buffer: buf });
+        c.gain.channelCount = stereo ? 2 : 1; [c.l.gain.value, c.r.gain.value] = balance(pan);
+        src.connect(c.gain); src.start();
+        const out = await ctx.startRendering(); return [out.getChannelData(0)[64], out.getChannelData(1)[64]];
+      };
+      const fade = async (from) => { // a clip of 1.0 at gain 0.5, fading 32 in and 64 out, from song sample \`from\`
+        const ctx = new OfflineAudioContext(1, 128, 48000), buf = new AudioBuffer({ length: 128, sampleRate: 48000 }), c = { start: 0, length: 128, gain: 0.5, fadeIn: 32, fadeOut: 64 };
+        buf.getChannelData(0).fill(1);
+        const src = new AudioBufferSourceNode(ctx, { buffer: buf });
+        src.connect(clipGain(ctx, c, from, 0)).connect(ctx.destination); src.start();
+        const out = (await ctx.startRendering()).getChannelData(0);
+        return Math.max(...Array.from({ length: 128 - from }, (_, k) => Math.abs(out[from + k] - levelAt(c, from + k))));
+      };
+      return { stereo: await render(true, 0), mono: await render(false, 0), right: await render(false, 0.5), left: await render(true, -1), fade: [await fade(0), await fade(16), await fade(80)] }`);
+    const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+    check('jam (web): Web Audio mixes as pf-host does: mono is (L + R) / 2 at unity, pan a balance; a clip\'s fades match pf-host\'s to the sample (also from mid-fade)',
+      near(mixRule.stereo, [0.5, 0.25]) && near(mixRule.mono, [0.375, 0.375]) && near(mixRule.right, [0.1875, 0.375]) && near(mixRule.left, [0.5, 0]) && mixRule.fade.every((e) => e < 1e-6), JSON.stringify(mixRule));
     // the record lock reaches the web app: a banner, and Record stays off
     const lockSeen = await A.run(`$('jams').querySelector('.jam-song').click(); await new Promise((r) => setTimeout(r, 300)); return true`)
       && await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id }); await new Promise((r) => setTimeout(r, 500)); return true`)
