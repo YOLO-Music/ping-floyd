@@ -117,7 +117,56 @@ rates). pf-host reads the input through the app's microphone permission: with it
 - **Latency numbers:** `npm run monitor-latency` per output device, and the mixer's latency line for each buffer
   size. Write them down: the scripts have never been run on a Mac.
 
-## 5. Reporting
+## 5. 0.2.42 / 0.3.0 features to check on a real Mac
+Test `main` after the 0.2.42 release (or `origin/integ62`). Interface at 48 kHz, headphones, a friend in the call (a second
+copy, a second Mac or the web app). **RISKY** = new, touches audio or timing, or a suspected bug: spend time there and note exact numbers.
+
+### In 0.2.42
+- **Audio quality and fixed bitrate:** friend on the other end; set Max, then High, then Data saver (Settings). Pass: the
+  friend hears each setting for the whole call (no sag or dulling over minutes); in `chrome://webrtc-internals`-style stats or the
+  latency graph, the send rate stays at the picked rate. Mute your mic: the send drops to ~0 kbps, unmute and it returns. **RISKY**
+- **Protect from clipping** (mixer master strip, on by default): play a hot guitar (or shout) into the call. Pass: the GR bar
+  moves on peaks, the friend hears no distortion, and ordinary playing and talking show no pumping or dulling. Turn Protect
+  off and the same peak clips for them. **RISKY**
+- **Input trim:** every strip has Trim and an input meter (amber when hot). With a real interface turn its gain up until it
+  clips: the strip warns the converter is clipping; turn the interface knob down and the warning clears. Auto level off per mic sticks.
+- **Song strip / Plays for:** a jam song's strip: Just me (only you hear it), Into the call (friends hear it, "In sync (+N ms)"),
+  Everyone (the song plays for all). Pass: each hears exactly who they should and nobody gets it twice.
+- **My ears:** the mixer's My ears side (and click a friend's tile or name): each friend has Voice and Instrument faders, a
+  mute each, a live level; also your output, Instruments off, Deafen.
+  **RISKY: the Voice fader must change the voice and not the guitar.** The friend talks while playing: pull Voice down, the
+  voice drops and the guitar stays; pull Instrument down, the reverse. Repeat after the friend rejoins, after you rejoin,
+  with two friends, and while dragging fast. Any swap is a bug (suspected race): note the order of steps.
+- **Jam voice:** open a song, Join jam voice. Pass: friends in it hear you; Play starts the song for everyone; a friend joining
+  late hears it from where it is; your takes are heard live. **RISKY**
+  **One metronome:** Click for everyone waits while a song plays for everyone, and in a jam voice follows the song's tempo. Pass: never two clicks.
+- **Markers:** double-click the strip under the bar numbers (or M) to add; drag, name, click to jump. Share this spot into
+  chat: the link opens the song at that bar for the friend.
+- **Jam extras:** song notes (gear menu) save and show for the friend; Duplicate song makes an independent copy; an armed
+  track shows an input meter that moves with your playing before the take; Export with normalize to -1 dBFS peaks at -1 (check in a DAW).
+- **Built-in Reverb/Delay/EQ/Compressor** (top of the + list on a Low latency strip): add each, click its name for sliders.
+  Pass: no zipper noise or clicks while dragging sliders (use a sustained note), bypass and unbypass are clean (no pop, no
+  tail cut or doubled), settings survive quitting and reopening the app. **RISKY**
+- **DAW hookup on Mac:** install BlackHole or Loopback, route the DAW's output to it, Add input > that device. Pass: the DAW's
+  signal check says it hears signal, friends hear the DAW, stereo stays stereo (pan something hard left: the friend hears left only).
+- **Optional accounts:** sign up on the web (https://ping.shittydev.com), sign in on the Mac app: settings arrive; change one
+  on the Mac, it shows on the web; sign out keeps guest use working; a guest join still works untouched.
+- **Vocal strips on a 44.1 kHz built-in mic** (never tried on a real Mac) **RISKY**: (a) with the built-in mic at 44.1 kHz, add it as a vocal strip and
+  record a take into a jam song: it lands in time and at the right pitch (not sped up or down). (b) Mid-take, change that
+  device's rate in Audio MIDI Setup (or from another app): expect a clear message or a clean recovery, no crash, no wrong-speed audio. (c) Unplug a USB mic (or
+  switch the input) during a call and during a take: the strip shows it gone, the call survives, plugging it back in recovers.
+- **Status page:** https://ping.shittydev.com/status shows the live version.
+
+### Coming in 0.3.0 (once batch 3 lands)
+- **MIDI import/export and the built-in synth, by ear:** import a .mid, it plays through the synth on the right notes and
+  tempo; export and open the file in GarageBand or Logic: same notes, timing, tempo. No stuck notes on stop or loop. **RISKY**
+- **Drag-reorder strips and tracks:** reorder mixer strips and jam tracks by dragging; order persists after restart.
+  **RISKY: reordering mid-song must NOT restart playback** (no jump, no gap, the click and position keep going; a friend
+  hears no hiccup).
+- **Scenes and strip presets:** save a scene and a strip preset, change things, recall: levels, effects and settings return.
+  A plug-in's state (e.g. a TONE3000 capture, an effect's knobs) is restored too, after quitting and reopening. **RISKY**
+
+## 6. Reporting
 - Write findings to `.claude/notes/mac-findings.md` on a branch `mac-findings-<date>`: each item as **what you did,
   what you expected, what happened**, screenshots in `.claude/notes/mac-shots/` (small PNGs), the macOS version, Mac
   model (Apple silicon or Intel), interface and plug-ins used. Open a PR with it (`gh pr create`).
