@@ -7,7 +7,7 @@ const OUT = path.join(__dirname, '..', 'docs', 'screenshots');
 const PICK = { // the web e2e's file → the README's
   'web-0b-chat-computer.png': 'chat.png',
   'web-3c-call-dock-computer.png': 'call.png',
-  'web-5d-mixer-low-latency-computer.png': 'mixer.png',
+  'web-5h-mixer-readme-computer.png': 'mixer.png',
   'web-10b-jam-timeline-computer.png': 'jam.png',
   'web-3-voice-tab.png': 'phone.png',
   'web-4b-user-settings-computer.png': 'settings.png',

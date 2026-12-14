@@ -1046,6 +1046,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         renderMixer();
         window.unfake = () => { delete window.pingFloyd; rtc.inputs.splice(-2); rtc.part = was.part; rtc.nativeOk = false; for (const k in nativeState) delete nativeState[k]; Object.assign(nativeState, was.ns); };`);
       await sleep(300); await shot(B, 'web-5d-mixer-low-latency-computer.png');
+      // the README's mixer: the same without the failed strip
+      await B.run(`[...$('strips').children].find((x) => x.querySelector('.strip-alert')).style.display = 'none'`);
+      await sleep(300); await shot(B, 'web-5h-mixer-readme-computer.png');
+      await B.run(`for (const x of $('strips').children) x.style.display = ''`);
       await B.run(`$('strips').querySelector('[aria-label="Input 2 low latency settings"]').click()`);
       await sleep(300); await shot(B, 'web-5f-mixer-low-latency-settings-computer.png');
       // the mixer as its own window (desktop's pop-out, emulated: body.mixer-window with the node alone on the page), resizable:
