@@ -190,6 +190,7 @@ function renderMixer() {
   streamTaps = [];
   meters = [];
   trackLines = [];
+  lateLines = [];
   const mics = state.devices.filter((d) => d.kind === 'audioinput');
   const mixing = hasFaders(); // a guitar is always in Web Audio: it gets a fader
   const guitar = rtc.inputs.some((x) => x.type);
@@ -231,7 +232,8 @@ function renderMixer() {
     const head = el('div', { className: 'strip-head' }, el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name);
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
-    const top = input.type && nativeTop(input, n); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip
+    const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
+    const top = low && nativeTop(input, n, set.slots); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip
     if (top) strip.classList.add('native');
     const taking = typeof jam === 'object' && !!jam?.rec, held = taking && (low || !!jam.rec.strips?.includes(input)); // a take records the Low latency strips and the armed ones: they stay until it stops
     if (rtc.inputs.length > 1 || input.app) {
@@ -253,19 +255,23 @@ function renderMixer() {
       tape.onchange = () => changeInputs(() => { input.id = tape.value; });
     }
     strip.append(tape);
+    // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
+    // (a laptop mic) has no inputs to pick.
+    const mono = rtc.part(input)?.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 && input.channel !== 1;
+    if (!low && !input.app && rtc.stereo && !mono) strip.append(channelPick(input, n, 'In 1 + 2 (stereo)'));
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', { type: 'button', className: 'lamp low', textContent: 'Low latency', ariaLabel: `Input ${n} low latency`, disabled: lowFull || taking,
         title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear yourself in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
       ll.setAttribute('aria-pressed', low);
-      ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input)))
-        .then(() => input.type && [...$('noise').querySelectorAll('.guitar-row')].at(-1)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+      ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input))) // it widens: keep it in view
+        .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
       strip.append(el('div', { className: 'low-row' }, ll, why));
     }
     // the dB readout above the fader: everything under the fader is the same on every strip, so faders line up
-    strip.append(...(top ? [top] : []), ...(readout ? [readout] : []), body);
+    strip.append(...(top ? [top] : set ? [el('div', { className: 'strip-top' }, ...set.slots)] : []), ...(set?.alert ? [set.alert] : []), ...(readout ? [readout] : []), body);
     // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
     // what you hear yourself; Mute changes what friends hear
     const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
@@ -280,7 +286,7 @@ function renderMixer() {
       mixing
         ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted))
         : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute),
-    ));
+    ), ...(set ? [set.pop] : []));
     return strip;
   });
 
@@ -302,6 +308,9 @@ function renderMixer() {
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
+  // the settings that were open stay open (their controls were re-made): the focus below goes back into them
+  const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.querySelector('.strip-pop');
+  if (pop) { pop.showPopover(); placePop(pop); } else popOpen = null; // its input was removed
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
   // the louder of the voice track and the guitar track (read off its bus: no second source on a sent track)
@@ -314,8 +323,15 @@ function renderMixer() {
   const stereoLamp = $('stereo').parentElement;
   stereoLamp.dataset.title ??= stereoLamp.title;
   stereoLamp.title = (rtc.guitarStereo ? 'On because a Low latency or DAW input is in the mix. ' : '') + stereoLamp.dataset.title;
-  renderNoise();
-  announce([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent).join(' '));
+  // the hints that aren't one input's: a line in the footer
+  const hints = [rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music) // a guitar turns music mode on for every input: say what that does to a voice mic
+    && el('span', { textContent: 'A Low latency or DAW input turns off echo cancellation on the other inputs: use headphones.',
+      title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' }),
+  rtc.nativeOk && rtc.inputs.some((x) => x.app) // the track you jam to belongs on the guitar strip: friends get it there in sync with you
+    && el('span', { textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })].filter(Boolean);
+  $('mixer-hint').replaceChildren(...hints);
+  $('mixer-hint').hidden = !hints.length;
+  announce([...new Set([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
 
@@ -381,7 +397,7 @@ function popMixer() {
 }
 function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {
@@ -392,9 +408,9 @@ $('output-device').onchange = (e) => {
 };
 
 // ---------- noise suppression
-// A row per mic input under the mixer's console: suppression Off / Standard / Strong, and the gate with its threshold
-// over a live level, like Discord's input sensitivity. Saved on the input (localStorage.inputs); music mode keeps its
-// own suppression choice (rtc.noise). Changes rebuild the mic through the queue; the threshold applies live.
+// A mic strip's settings: suppression Off / Standard / Strong, and the gate with its threshold over a live level, like
+// Discord's input sensitivity. Saved on the input (localStorage.inputs); music mode keeps its own suppression choice
+// (rtc.noise). Changes rebuild the mic through the queue; the threshold applies live.
 function noiseSaved(i) {
   const ns = (v) => (['off', 'standard', 'strong'].includes(v) ? v : undefined);
   const db = i?.threshold == null ? NaN : Number(i.threshold);
@@ -402,38 +418,24 @@ function noiseSaved(i) {
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
-function renderNoise() {
-  lateLines = [];
-  const rows = rtc.inputs.map((input, i) => {
-    const n = i + 1;
-    if (input.app) { // the track you jam to belongs on the guitar strip: friends get it there in sync with you
-      return rtc.nativeOk && el('div', { className: 'noise-row' }, el('span', { className: 'noise-name', textContent: `Input ${n}` }),
-        el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' }));
-    }
-    const head = [el('span', { className: 'noise-name', textContent: `Input ${n}${input.name ? `: ${input.name}` : ''}` })];
-    if (input.type) return nativeRow(input, i, head);
-    const key = rtc.stereo ? 'nsMusic' : 'ns';
-    const pick = el('select', { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
-      new Option('Off', 'off'), new Option('Standard', 'standard'), new Option('Strong (RNNoise)', 'strong'));
-    pick.value = input[key] ?? (rtc.stereo ? 'off' : 'standard');
-    pick.onchange = () => changeInputs(() => { input[key] = pick.value; });
-    // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
-    // (a laptop mic) has no inputs to pick.
-    const mono = rtc.part(input)?.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 && input.channel !== 1;
-    if (rtc.stereo && !mono) head.push(channelPick(input, n, 'In 1 + 2 (stereo)'));
-    return el('div', { className: 'noise-row' }, ...head, el('label', {}, 'Noise suppression ', pick), ...gateControls(input, i, n));
-  }).filter(Boolean);
+// On the strip a Noise and a Gate slot (lit when on); both open the popover with the controls and the note
+function micSettings(input, i, n) {
+  const key = rtc.stereo ? 'nsMusic' : 'ns';
+  const pick = el('select', { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
+    new Option('Off', 'off'), new Option('Standard', 'standard'), new Option('Strong (RNNoise)', 'strong'));
+  pick.value = input[key] ?? (rtc.stereo ? 'off' : 'standard');
+  pick.onchange = () => changeInputs(() => { input[key] = pick.value; });
   const note = rtc.noiseError ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
     : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
-  // a guitar turns music mode on for every input: say what that does to a voice mic (it used to happen silently)
-  const voiceToo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music)
-    && el('p', { className: 'hint', textContent: 'A Low latency or DAW input turns off echo cancellation on the other inputs: use headphones.',
-      title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
-  $('noise').replaceChildren(...rows, ...(voiceToo ? [voiceToo] : []), el('p', { className: 'hint', textContent: note }));
+  const ns = pick.selectedOptions[0].textContent.replace(' (RNNoise)', ''), gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' });
+  const pop = stripPop(input, n, el('div', { className: 'pop-body' }, el('label', {}, 'Noise suppression', pick), ...gateControls(input, i, n, gate), el('p', { className: 'hint', textContent: note })));
+  return { pop, slots: [
+    setSlot(pop, `Input ${n} noise suppression`, { ariaLabel: `Input ${n} noise: ${ns}`, title: 'Noise suppression: click for its settings' }, pick.value !== 'off', 'Noise', el('small', { textContent: ns })),
+    setSlot(pop, `Input ${n} noise gate`, { ariaLabel: `Input ${n} gate: ${input.gate ? 'on' : 'off'}`, title: 'Noise gate: click for its settings' }, input.gate, 'Gate', gate)] };
 }
 
-// The gate's checkbox, and while on, its threshold slider over the live level (rtc.denoise).
-function gateControls(input, i, n) {
+// The gate's checkbox, and while on, its threshold slider over the live level (rtc.denoise); shown: the strip's Gate value
+function gateControls(input, i, n, shown) {
   const gate = el('input', { type: 'checkbox', checked: !!input.gate, ariaLabel: `Input ${n} noise gate` });
   gate.onchange = () => changeInputs(() => { input.gate = gate.checked; });
   const parts = [el('label', { className: 'gate-toggle' }, gate, ' Noise gate')];
@@ -441,7 +443,7 @@ function gateControls(input, i, n) {
     const db = input.threshold ?? -50;
     const out = el('output', { value: `${db} dB`, ariaHidden: 'true' });
     const slider = el('input', { type: 'range', min: GATE_MIN, max: 0, step: 1, value: db, ariaLabel: `Input ${n} gate threshold`, ariaValueText: `${db} dB`, title: 'Below this level friends hear silence' });
-    slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = slider.ariaValueText = `${slider.value} dB`; saveInputs(); };
+    slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = slider.ariaValueText = shown.textContent = `${slider.value} dB`; saveInputs(); };
     const bar = el('div', { className: 'gate-level' }, el('i'), slider); // the level under the slider; its thumb marks the threshold
     const heard = rtc.part(input)?.gateLevel; // what the gate hears
     if (heard) meters.push({ el: bar, level: () => rtc.levelOf(heard), gate: slider }); // drawn by drawMeters
@@ -452,9 +454,62 @@ function gateControls(input, i, n) {
 
 // Which input of a 2-channel device (rtc.pick): In 1, In 2, or both (stereo)
 function channelPick(input, n, both) {
-  const channel = el('select', { ariaLabel: `Input ${n} channel`, title: 'The input of your audio interface it is plugged into' },
+  const channel = el('select', { className: 'tape', ariaLabel: `Input ${n} channel`, title: 'The input of your audio interface it is plugged into' },
     new Option('In 1', '0'), new Option('In 2', '1'), new Option(both, 'both'));
   channel.value = input.channel ?? 'both';
   channel.onchange = () => changeInputs(() => { input.channel = channel.value === 'both' ? null : +channel.value; });
   return channel;
 }
+
+// ---------- strip settings
+// Everything for an input is on its strip, like a DAW channel strip: summary slots (an LED and a value) and, in a popover
+// anchored to the strip, the detailed controls, hints and errors. renderMixer re-makes it with the strip, shows the open
+// one again (popOpen) and puts the focus back in it (by aria-label). Its own document: the mixer may be in its window.
+let popOpen = null; // the input whose settings are open
+const focusables = (root) => [...root.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled), a[href], summary')].filter((x) => x.checkVisibility());
+function stripPop(input, n, ...body) {
+  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: `Close input ${n} settings` });
+  const pop = el('div', { className: 'strip-pop', popover: 'auto', role: 'dialog', ariaLabel: `Input ${n} settings` },
+    el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `Input ${n}${input.name ? `: ${input.name}` : ''}` }), close), ...body);
+  pop.openers = [];
+  close.onclick = () => pop.hidePopover();
+  pop.ontoggle = (e) => {
+    if (!pop.isConnected) return; // re-made by a render, which showed the new one
+    const open = e.newState === 'open', doc = pop.ownerDocument, at = doc.activeElement;
+    pop.openers.forEach((b) => { b.ariaExpanded = open; });
+    if (open) {
+      popOpen = input;
+      placePop(pop);
+      if (!pop.contains(at)) (pop.querySelector(`[aria-label="${CSS.escape(pop.want ?? '')}"]`) ?? focusables(pop).find((x) => x !== close) ?? close).focus();
+    } else {
+      if (popOpen === input) popOpen = null;
+      if (!at || at === doc.body || pop.contains(at)) pop.openers.find((b) => b.checkVisibility())?.focus(); // back where it opened from
+    }
+  };
+  pop.onkeydown = (e) => { // Tab stays inside (Escape closes: the popover's own)
+    if (e.key !== 'Tab') return;
+    const f = focusables(pop), at = pop.ownerDocument.activeElement;
+    if (e.shiftKey ? at === f[0] : at === f.at(-1)) { e.preventDefault(); (e.shiftKey ? f.at(-1) : f[0]).focus(); }
+  };
+  return pop;
+}
+// under its opener, from the strip's left edge, inside the window (above the opener when there's no room below)
+function placePop(pop) {
+  const w = pop.ownerDocument.defaultView, strip = pop.closest('.strip');
+  const r = ([pop.from, ...pop.openers].find((b) => b?.isConnected && b.checkVisibility()) ?? strip).getBoundingClientRect();
+  const h = pop.offsetHeight, below = r.bottom + 4, above = r.top - 4 - h, room = w.innerHeight - 8;
+  Object.assign(pop.style, { left: `${Math.max(8, Math.min(strip.getBoundingClientRect().left, w.innerWidth - pop.offsetWidth - 8))}px`,
+    top: `${Math.max(8, below + h <= room || above < 8 ? Math.min(below, room - h) : above)}px` });
+}
+// a button that opens the strip's settings (focus: the aria-label of the control to land on)
+function popOpener(pop, focus, b) {
+  b.popoverTargetElement = pop;
+  b.ariaHasPopup = 'dialog';
+  b.ariaExpanded = 'false';
+  b.addEventListener('click', () => { Object.assign(pop, { want: focus, from: b }); });
+  pop.openers.push(b);
+  return b;
+}
+// a slot on the strip: an LED (lit: on), its name and value
+const setSlot = (pop, focus, props, lit, name, value) => popOpener(pop, focus,
+  el('button', { type: 'button', className: 'set-slot', ...props }, el('i', { className: `led${lit ? ' on' : ''}` }), el('span', { textContent: name }), value ?? ''));

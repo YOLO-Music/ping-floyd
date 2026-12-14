@@ -261,10 +261,10 @@
         <div class="tape fixed">Friends hear</div>
       </section>
     </div>
-    <section id="noise" class="noise" aria-label="Noise suppression and gate"></section>
-    <p id="mixer-status" class="sr-only" role="status"></p> <!-- errors and warnings, said once (mixer.js announce) --> <!-- filled by mixer.js, noise section -->
+    <p id="mixer-status" class="sr-only" role="status"></p> <!-- errors and warnings, said once (mixer.js announce) -->
     <footer class="mixer-foot">
       <label>Play friends through <select id="output-device"></select></label>
+      <p id="mixer-hint" class="hint mixer-hint" hidden></p> <!-- the hints that are no one input's (mixer.js renderMixer) -->
       <button id="mixer-guitars-off" type="button" class="secondary" aria-pressed="false" title="Friends' guitars, backing tracks and songs off for you; their voices stay">Mute friends' guitars</button>
     </footer>
     <!-- its own dialogs inside it, so they open in its window on desktop (mixer.js popMixer) -->

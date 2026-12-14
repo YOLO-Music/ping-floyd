@@ -10,7 +10,7 @@
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
 const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
-let lateLines = []; // the guitar row's latency and dropout lines, refreshed each second by drawMeters
+let lateLines = []; // the Low latency settings' latency and dropout lines, refreshed each second by drawMeters
 window.pingFloyd?.native?.available().then((ok) => {
   rtc.nativeOk = ok;
   if (ok) window.pingFloyd.native.onEvent(nativeEvent);
@@ -112,7 +112,7 @@ function mutedLine(input, i, n) {
   return [el('p', { className: 'muted-line' }, 'Muted: friends can\'t hear this input. ', un)];
 }
 
-// The interfaces to pick (the strip's tape and its row), the saved one first if it's gone
+// The interfaces to pick (the strip's tape), the saved one first if it's gone
 function nativeOptions(input) {
   const { device } = input.native ?? {}, devices = nativeState.devices ?? [];
   const option = (d) => new Option(d.name, d.name, false, d.name === device);
@@ -133,23 +133,41 @@ function pickNative(input, name) {
   else if (!outs.includes(input.native.output)) input.native.output = outputMatch(state.devices.find((x) => x.kind === 'audiooutput' && x.deviceId === 'default')?.label, outs);
 }
 
-function nativeRow(input, i, head) {
+// A Low latency strip's settings. On the strip: a slot with the buffer and how late you hear yourself (red on an error,
+// amber while it drops out) and a red line for what needs doing; in its popover the buffer, the device's figures and
+// prompts, its errors. (Hear on, the monitor outputs, sits in the strip's HEAR section.)
+function nativeSettings(input, i, n) {
+  const part = rtc.part(input), rack = part?.native?.rack, error = part?.error ?? nativeState.note;
+  const ms = el('small'), pop = stripPop(input, n, nativeRow(input, i, ms));
+  const shared = part?.native?.path === 'WASAPI shared';
+  const slot = setSlot(pop, `Input ${n} buffer`, { ariaLabel: `Input ${n} low latency settings`, title: 'The buffer, how late you hear yourself, the device it runs on' },
+    !!part?.native && !error, firstGuitar(input) ? `${shared ? part.native.buffer : input.native?.buffer ?? 64} samples` : 'Latency', ms);
+  slot.classList.toggle('err', !!error);
+  // what needs doing, said on the strip (the popover has the whole of it)
+  const say = error || (!rtc.nativeOk ? 'Low latency runs only in the desktop app.' : !nativeState.devices?.length ? 'No audio device is listed.'
+    : input.muted ? 'Muted: friends can\'t hear this input.' : rack?.ampOn !== false && part?.native?.missing ? 'TONE3000 isn\'t installed.' : '');
+  const alert = say && popOpener(pop, '', el('button', { type: 'button', className: 'strip-alert', textContent: say, title: say }));
+  return { pop, slots: [slot], alert };
+}
+
+// The popover's body: what doesn't fit on the strip (the buffer, the readouts and prompts)
+function nativeRow(input, i, ms) {
   const n = i + 1, part = rtc.part(input);
-  if (!rtc.nativeOk) return el('div', { className: 'noise-row guitar-row' }, ...head, el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' }));
+  const row = el('div', { className: 'pop-body guitar-row' });
+  if (!rtc.nativeOk) return row.append(el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' })), row;
   const native = input.native ??= {}, rack = part?.native?.rack;
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
     ...[64, 128, 256].map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
-  // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
-  const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack && firstGuitar(input) ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []), // the interface's monitor pair, for every strip
-    ...(!firstGuitar(input) ? [] : part?.native?.path === 'WASAPI shared' ? [el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })]
-      : [el('label', {}, 'Buffer ', buffer)]), el('div', { className: 'row-break' })); // the buffer is the interface's too
+  if (firstGuitar(input)) { // the buffer is the interface's: every strip's
+    row.append(part?.native?.path === 'WASAPI shared' ? el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })
+      : el('label', {}, 'Buffer', buffer));
+  }
   if (native.output && firstGuitar(input)) { // an input-only device (a Mac's or a Windows audio mic): you hear yourself and the song on another
     const out = el('select', { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
       ...(nativeState.outputs ?? []).map((o) => new Option(o, o, false, o === native.output)));
     out.onchange = () => changeInputs(() => { native.output = out.value; });
-    row.insertBefore(el('label', {}, 'Hear on device ', out), row.lastChild);
-    row.append(el('p', { className: 'hint', textContent: 'Wear headphones while you record: from speakers the song bleeds into the mic.' }));
+    row.append(el('label', {}, 'Hear on device', out), el('p', { className: 'hint', textContent: 'Wear headphones while you record: from speakers the song bleeds into the mic.' }));
   }
   if (!nativeState.devices?.length) {
     row.append(el('p', { className: 'strip-error', textContent: 'Low latency needs an audio device: none is listed.' }),
@@ -160,9 +178,9 @@ function nativeRow(input, i, head) {
   if (rack?.ampOn !== false && part?.native?.missing) {
     const check = el('button', { type: 'button', className: 'file-btn', textContent: 'Check again', ariaLabel: `Input ${n} check for TONE3000` });
     check.onclick = () => changeInputs(() => {});
-    row.append(el('a', { className: 'file-btn primary big', href: T3K_PLUGIN, target: '_blank', textContent: 'Install the TONE3000 plug-in (free)' }), check,
-      el('span', { textContent: 'Friends hear your dry sound until it\'s installed.' }), el('div', { className: 'row-break' }));
-  } else if (part?.native && rack?.ampOn !== false) row.append(el('span', { className: 'powered', textContent: 'Powered by TONE3000' }));
+    row.append(el('a', { className: 'file-btn primary big', href: T3K_PLUGIN, target: '_blank', textContent: 'Install the TONE3000 plug-in (free)' }),
+      el('div', { className: 'pop-buttons' }, check, el('span', { textContent: 'Friends hear your dry sound until it\'s installed.' })));
+  }
   if (!part?.native) row.append(el('p', { className: 'hint', textContent: 'Your effects and backing track show on the strip once your interface opens.' }));
 
   // the driver's own figures (in + out + this strip's plug-ins), not a cable measurement
@@ -175,13 +193,15 @@ function nativeRow(input, i, head) {
   const show = () => {
     const s = nativeState.stats?.open ? nativeState.stats : part?.native, mine = nativeState.stats?.strips?.find((x) => x.key === input.key);
     // roundTripMs counts the first strip's plug-ins: this strip's instead
-    const ms = s?.roundTripMs && s.roundTripMs + ((mine?.latencySamples ?? rack?.latencySamples ?? 0) - (s.pluginLatencySamples ?? 0)) / 48;
-    late.textContent = ms ? `You hear yourself ${ms.toFixed(1)} ms late: ${ms < 10 ? 'feels instant' : ms < 15 ? 'playable' : ms < 25 ? 'OK' : 'laggy'}` : '';
-    late.title = ms ? `The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
+    const ms2 = s?.roundTripMs && s.roundTripMs + ((mine?.latencySamples ?? rack?.latencySamples ?? 0) - (s.pluginLatencySamples ?? 0)) / 48;
+    late.textContent = ms2 ? `You hear yourself ${ms2.toFixed(1)} ms late: ${ms2 < 10 ? 'feels instant' : ms2 < 15 ? 'playable' : ms2 < 25 ? 'OK' : 'laggy'}` : '';
+    late.title = ms2 ? `The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
+    ms.textContent = ms2 ? `${ms2.toFixed(1)} ms` : ''; // the strip's slot
     count.textContent = mine ? `${mine.plugins} plug-in${mine.plugins === 1 ? '' : 's'} on this strip` : '';
     const hide = performance.now() - nativeState.dropAt > 10000;
     if (drops.hidden && !hide) announce(drops.textContent);
     drops.hidden = hide;
+    ms.parentElement?.classList.toggle('warn', !hide); // the slot's LED goes amber
     if (useShared) useShared.hidden = hide;
   };
   show();
@@ -239,7 +259,7 @@ function routePick(input, n, rack, which) {
 // (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
 // with the whole rack (part.native.rack). Effects are any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
-function nativeTop(input, n) {
+function nativeTop(input, n, slots) {
   const part = rtc.part(input), rack = part?.native?.rack;
   if (!rack) return null;
   const call = window.pingFloyd.native.call, oops = (e) => { nativeState.note = e.message; renderMixer(); };
@@ -302,12 +322,15 @@ function nativeTop(input, n) {
   const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear`, title: 'What Listen plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
     new Option('Input + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
   hear.onchange = () => rackDo(input, 'hear', { mode: hear.value });
-  return el('div', { className: 'strip-top' },
+  // HEAR: what Listen plays, and where (the interface's monitor pair: every strip's, so on the first)
+  const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
+  return el('div', { className: 'strip-top' }, ...slots,
     el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
     el('div', { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
-        el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)), ...inserts('post')),
-    ...(firstGuitar(input) ? [trackStrip()] : []), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear));
+        el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)),
+      ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []), ...inserts('post')),
+    ...(firstGuitar(input) ? [trackStrip()] : []), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear), ...where);
 }
 
 // ---------- backing track (native guitar)
