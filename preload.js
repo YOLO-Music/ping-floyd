@@ -23,7 +23,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
   trayState: (s) => ipcRenderer.send('tray-state', s),
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
-  focusMixer: () => ipcRenderer.send('focus-mixer'), // the mixer's own window to the front (app.js popMixer)
+  focusPop: (name) => ipcRenderer.send('focus-pop', name), // the mixer's or the song's own window ('pf-mixer', 'pf-jam') to the front (app.js popOut)
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; pcm(key) has main post a MessagePort for the call bus (float32 stereo 48 kHz) as { pcmPort: key }.
   native: {
