@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   listSources: () => ipcRenderer.invoke('list-sources'),
   pickSource: (src) => ipcRenderer.invoke('pick-source', src),
   startHost: (password) => call('start-host', password),
-  setZoom: (factor) => webFrame.setZoomFactor(factor),
+  setZoom: (factor) => { webFrame.setZoomFactor(factor); ipcRenderer.send('zoom', factor); }, // main zooms the mixer's window too
   cameraAccess: () => ipcRenderer.invoke('camera-access'), // macOS camera prompt (once); true elsewhere
   micAccess: () => ipcRenderer.invoke('mic-access'), // macOS: false when the app's mic access is off; true elsewhere
   listApps: () => call('list-apps'),
@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
   trayState: (s) => ipcRenderer.send('tray-state', s),
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
+  focusMixer: () => ipcRenderer.send('focus-mixer'), // the mixer's own window to the front (app.js popMixer)
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; pcm(key) has main post a MessagePort for the call bus (float32 stereo 48 kHz) as { pcmPort: key }.
   native: {

@@ -246,7 +246,7 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
   body, .connect { height: 100dvh; } /* the visible height, between the phone's browser bars */
   /* the keyboard is up (app.js typing-open): Android shrinks the page to above it (interactive-widget in index.html) */
   body.typing-open .tabs, body.typing-open .voice-bar { display: none; }
-  input, select { font-size: 16px; } /* smaller text makes iPhones zoom in on focus */
+  :where(body:not(.mixer-window)) :is(input, select) { font-size: 16px; } /* smaller text makes iPhones zoom in on focus (not the narrow mixer window) */
   #connect-form { width: min(400px, calc(100vw - 24px)); padding: 24px 20px; }
 
   .app { display: flex; flex-direction: column; height: 100dvh; }
@@ -436,7 +436,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-color { width: 100%; font-size: 11px; }
 .ll-help { max-width: min(440px, calc(100vw - 32px)); box-sizing: border-box; }
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  .strip-name, .strip-color, .tape { font-size: 16px; } /* after their own rules: iPhones zoom in on smaller text */
+  :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape) { font-size: 16px; } /* after their own rules: iPhones zoom in on smaller text */
 }
 
 /* segmented LED meter: the gradient is the scale, the clip shows the level */
@@ -881,3 +881,8 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 }
 @keyframes beth-pop { 0% { opacity: 0; transform: translateX(-50%) scale(.5); } 12%, 75% { opacity: 1; transform: translateX(-50%) scale(1); } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .beth-banner { animation: none; } }
+
+/* ---------- the mixer in its own window (desktop: popMixer in app.js; a native title bar drags it). The phone rules
+   above skip body.mixer-window: a narrow mixer window isn't a phone. ---------- */
+body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
+.mixer-window .mixer { position: static; width: auto; min-height: 100vh; margin: 0; border: 0; border-radius: 0; box-shadow: none; }

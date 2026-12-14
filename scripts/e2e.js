@@ -34,7 +34,7 @@ async function stop(proc) {
 async function page(port, tries = 60) {
   for (let i = 0; i < tries; i++) {
     try {
-      const [t] = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:')); // not the mixer's window
       if (t?.webSocketDebuggerUrl) {
         // rewrite the host so this also works through a forwarded port (e.g. a Docker container)
         const ws = new WebSocket(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`));
@@ -619,6 +619,46 @@ async function anytimeChecks(A, B) {
   for (const t = Date.now(); !(await A('return state.inVoice')) && Date.now() - t < 5000;) await sleep(100);
 }
 
+// Desktop: the mixer opens in its own window (popMixer): the #mixer node moves into an about:blank window of the page's
+// realm. Its document is its own (stylesheet, icons), it gets no window.pingFloyd and can't navigate or open windows,
+// its meters run on its own frames, its dialogs open in it, and closing it (its × or the mixer's Close) brings the node
+// back and releases the mix. X has the mixer closed; port is X's debugging port.
+async function popoutChecks(X, port) {
+  const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page').length;
+  const OPEN = `${WAIT} $('mixer-open').click(); for (let i = 0; i < 50 && !(rtc.holds.has('mixer') && $('mixer').querySelector('.strip')); i++) await wait(100);`;
+  const out = await X(`${OPEN} const m = $('mixer'), d = m.ownerDocument, w = d.defaultView;
+    let frames = 0; const raf = w.requestAnimationFrame; w.requestAnimationFrame = function (f) { frames++; return raf.call(this, f); };
+    const moves = new Set(); for (let i = 0; i < 20; i++, await wait(100)) moves.add([...m.querySelectorAll('.meter b')].map((b) => b.style.transform).join());
+    w.requestAnimationFrame = raf;
+    const r = { own: d !== document && w === mixWin && d.body.classList.contains('mixer-window'), open: m.open, title: d.title, frames, moves: moves.size,
+      css: w.getComputedStyle(m).position === 'static' && w.getComputedStyle(d.querySelector('.icons')).display === 'none',
+      icon: m.querySelector('use')?.getBBox().width > 0, preload: typeof w.pingFloyd };
+    for (const id of ['ll-help', 'fx-dialog']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
+    r.stillOpen = m.open; return r`);
+  check('desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs open in it',
+    out.own && out.open && out.title === 'Mixer · Ping Floyd' && out.css && out.icon && out.frames > 0 && out.moves > 1 && out['ll-help'] && out['fx-dialog'] && out.stillOpen, JSON.stringify(out));
+  check('the mixer\'s window has no window.pingFloyd', out.preload === 'undefined', out.preload);
+  const n = await pages();
+  // a page there would get the mixer's controls (and its links open in the browser): no navigation, no popups (not even about:blank)
+  await X(`const w = mixWin; setTimeout(() => { w.location.href = 'https://example.com/'; }, 0); w.open('about:blank', '_blank');
+    const a = Object.assign(w.document.createElement('a'), { href: 'about:blank', target: '_blank' }); w.document.body.append(a); a.click(); a.remove();`);
+  await sleep(1500);
+  const locked = await X(`return { url: mixWin?.location.href, there: $('mixer').ownerDocument === mixWin?.document, open: $('mixer').open }`);
+  check('the mixer\'s window can\'t navigate or open windows', n === 2 && (await pages()) === 2 && locked.url === 'about:blank' && locked.there && locked.open, JSON.stringify({ n, locked }));
+  // closed from outside (its ×, Alt+F4) with the effects dialog open: the node comes back, the mix is released, its size and place are kept (main.js)
+  const shut = await X(`${WAIT} const size = [mixWin.outerWidth, mixWin.outerHeight, mixWin.screenX, mixWin.screenY].join(); $('fx-dialog').showModal(); mixWin.close(); for (let i = 0; i < 30 && ($('mixer').open || mixWin); i++) await wait(100);
+    return { open: $('mixer').open, back: $('mixer').ownerDocument === document && document.body.contains($('mixer')), win: mixWin, hold: rtc.holds.has('mixer'), fx: $('fx-dialog').open, size }`);
+  check('closing the mixer\'s window closes the mixer: the node back in the page, no mixer hold, its effects dialog closed',
+    !shut.open && shut.back && shut.win === null && !shut.hold && !shut.fx && (await pages()) === 1, JSON.stringify(shut));
+  // reopened there (its effects dialog opens again); the mixer's own Close does the same
+  const again = await X(`${OPEN} const r = { own: $('mixer').ownerDocument !== document, size: [mixWin.outerWidth, mixWin.outerHeight, mixWin.screenX, mixWin.screenY].join() };
+    $('fx-dialog').showModal(); r.fx = $('fx-dialog').matches(':modal'); $('fx-dialog').close(); $('mixer-close').click();
+    for (let i = 0; i < 30 && ($('mixer').open || mixWin); i++) await wait(100); return { ...r, open: $('mixer').open, back: $('mixer').ownerDocument === document, win: mixWin, hold: rtc.holds.has('mixer') }`);
+  const near = (a, b) => a.split(',').every((v, i) => Math.abs(v - b.split(',')[i]) <= 2); // ±2 px: rounding at a scaled display
+  check('reopened at its size and place, its dialogs work; the mixer\'s Close closes its window too', again.own && again.fx && near(again.size, shut.size) && !again.open && again.back && again.win === null && !again.hold && (await pages()) === 1,
+    JSON.stringify(again));
+}
+
 module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
 if (require.main !== module) return;
 
@@ -714,6 +754,7 @@ if (require.main !== module) return;
     const where = await A(`return location.protocol`);
     const pages = (await (await fetch('http://127.0.0.1:9401/json')).json()).filter((t) => t.type === 'page').length;
     check('app window can\'t leave the app or open popups', where === 'file:' && pages === 1, `${where} ${pages} page(s)`);
+    await popoutChecks(A, 9401);
 
     const { version } = require('../package.json');
     const shown = await A(`return [...document.querySelectorAll('.version')].map((e) => e.textContent)`);
@@ -870,11 +911,12 @@ if (require.main !== module) return;
     B = await page(9402);
     let back = null;
     for (let i = 0; i < 40 && !back; i++, await sleep(250)) {
-      back = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && { mixer: $('mixer').open, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
+      back = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && { mixer: $('mixer').open, popped: $('mixer').ownerDocument !== document, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
         listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
     }
+    if (back) back.pages = (await (await fetch('http://127.0.0.1:9402/json')).json()).filter((t) => t.type === 'page').length; // the old page's mixer window closed
     if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
-    check('a reconnect keeps Mute, Deafen, Listen and the open mixer (its audio running without a tap); Deafen silences Listen', deaf === 0 && back?.mixer && back.audio === 'running' && back.muted && back.deafened && back.sending === false && back.listen
+    check('a reconnect keeps Mute, Deafen, Listen and the open mixer (in its own window; its audio running without a tap); Deafen silences Listen', deaf === 0 && back?.mixer && back.popped && back.pages === 2 && back.audio === 'running' && back.muted && back.deafened && back.sending === false && back.listen
       && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
 
     await B(`$('leave-btn').click()`);

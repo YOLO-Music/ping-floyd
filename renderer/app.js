@@ -1,5 +1,6 @@
 /* global rtc, jam, openSong */
-const $ = (id) => document.getElementById(id);
+let mixWin = null; // desktop: the mixer's own window while it's open (popMixer); same realm, so all code stays here
+const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id);
 const PORT = 7777;
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
 // for phones: there, desktop-only parts (hosting, zoom, app sound, updates; screen share on phones) are hidden.
@@ -60,14 +61,15 @@ const setZoom = (z) => { window.pingFloyd?.setZoom(z); localStorage.zoom = z; $(
 $('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, z)));
 $('zoom').onchange = (e) => setZoom(Number(e.target.value));
 setZoom(ZOOMS.includes(Number(localStorage.zoom)) ? Number(localStorage.zoom) : 1);
-document.addEventListener('keydown', (e) => {
+function zoomKeys(e) { // also on the mixer's own window (popMixer)
   if (!(e.ctrlKey || e.metaKey) || e.altKey || !desktop) return; // a browser zooms by itself
   const i = ZOOMS.indexOf(Number(localStorage.zoom));
   const next = { '=': i + 1, '+': i + 1, '-': i - 1, 0: ZOOMS.indexOf(1) }[e.key];
   if (next === undefined) return;
   e.preventDefault(); // also stops the built-in View-menu zoom from stepping a second time
   setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, next))]);
-});
+}
+document.addEventListener('keydown', zoomKeys);
 
 // ---------- updates (main.js checkForUpdates): version, download progress, then a Restart button like Discord's ----------
 // On the connect card and in the sidebar footer: someone who can't connect needs the update most.
@@ -2133,7 +2135,7 @@ async function swapMic(change) {
     const mic = await change();
     if (mic && state.inVoice) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); } // your speaking light
   } catch (err) {
-    alert(`Could not update your inputs: ${err.message}`);
+    (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window
   }
 }
 $('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
@@ -2513,7 +2515,7 @@ function renderMixer() {
   if (!$('mixer').open) return;
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
   const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
-  const focused = document.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused);
+  const focused = $('mixer').ownerDocument.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused); // its own window's focus when popped out
   streamTaps.forEach((s) => s.disconnect());
   streamTaps = [];
   meters = [];
@@ -2633,9 +2635,9 @@ function renderMixer() {
   });
   const addApp = el('button', { className: 'strip add', ariaLabel: 'Add app to the mix' }, el('span', { textContent: '♪' }), 'Add app');
   addApp.onclick = async () => {
-    try { state.apps = await window.pingFloyd.listApps(); } catch (e) { return alert(e.message); }
+    try { state.apps = await window.pingFloyd.listApps(); } catch (e) { return (mixWin ?? window).alert(e.message); }
     const unused = state.apps.find((a) => !rtc.inputs.some((x) => x.app === a.name));
-    if (!unused) return alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
+    if (!unused) return (mixWin ?? window).alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
@@ -2649,7 +2651,7 @@ function renderMixer() {
   stereoLamp.title = (rtc.guitarStereo ? 'On because a Low latency input is in the mix. ' : '') + stereoLamp.dataset.title;
   renderNoise();
   announce([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent).join(' '));
-  if (at >= 0 && !$('mixer').contains(document.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
+  if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
 
 const meterBuf = new Float32Array(512);
@@ -2657,7 +2659,7 @@ let lateAt = 0, meterAt = 0;
 function drawMeters(now) { // now: the frame's time (rAF), so a late callback doesn't skip a frame
   if (!$('mixer').open) return;
   // 30 fps: each drawn frame costs a composite of the window (renderer + GPU); 60 fps meters doubled that for no visible gain
-  if (now - meterAt < 30) return requestAnimationFrame(drawMeters);
+  if (now - meterAt < 30) return nextMeters();
   const dt = Math.min(100, now - meterAt);
   meterAt = now;
   for (const m of meters) {
@@ -2688,7 +2690,12 @@ function drawMeters(now) { // now: the frame's time (rAF), so a late callback do
     m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
   }
   if (now - lateAt > 1000) { lateAt = now; lateLines.forEach((show) => show()); }
-  requestAnimationFrame(drawMeters);
+  nextMeters();
+}
+// the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock
+function nextMeters() {
+  const w = $('mixer').ownerDocument.defaultView;
+  w.requestAnimationFrame((t) => drawMeters(t + w.performance.timeOrigin - performance.timeOrigin));
 }
 let clipSaid = 0;
 // a meter's style is written only when it moves visibly (1/500 of its height): a still meter costs nothing
@@ -2701,15 +2708,44 @@ function paintMeter(m, key, v, write) {
 // Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
 // meters, Listen and the guitar's interface work without voice (rtc.hold)
 $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
+  if (mixWin) return window.pingFloyd.focusMixer(); // already open in its window: to the front
   rtc.audio().resume(); // inside the tap: Listen must be heard
-  $('mixer').showModal();
+  if (!desktop || !popMixer()) $('mixer').showModal();
   await navigator.mediaDevices.ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
   if ($('mixer').open) await swapMic(() => rtc.hold('mixer')); // after the devices: a guitar picks its interface first
   renderMixer();
-  requestAnimationFrame(drawMeters);
+  nextMeters();
 };
+// Desktop: the mixer in its own window, to drag anywhere (owner). The #mixer node moves into an empty about:blank
+// window of this page's realm (main.js allows only that one), so rtc, the meters and IPC all stay in this page.
+function popMixer() {
+  const w = window.open('', 'pf-mixer', 'popup'); // main.js gives it its last size and place
+  if (!w) return false;
+  mixWin = w;
+  const d = w.document;
+  d.title = 'Mixer · Ping Floyd';
+  d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: document.querySelector('link[rel="stylesheet"]').href })); // a file, not <style>: the CSP
+  d.body.className = 'mixer-window';
+  d.addEventListener('keydown', zoomKeys);
+  for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
+  d.body.append(document.querySelector('svg.icons').cloneNode(true), $('mixer')); // <use href="#i-…"> finds only its own document's icons
+  $('mixer').show();
+  setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
+  w.addEventListener('pagehide', () => { dockMixer(); $('mixer').close(); }); // its ×, Alt+F4, quitting: the close event must fire in this page
+  return true;
+}
+// the mixer back into this page and its window closed
+function dockMixer() {
+  const m = $('mixer'), w = mixWin;
+  if (!w) return;
+  mixWin = null;
+  m.querySelectorAll('dialog[open]').forEach((x) => x.close()); // else #fx-dialog comes back open (not modal) and showModal throws
+  document.body.append(m);
+  w.close();
+}
+addEventListener('pagehide', () => mixWin?.close()); // a reload (reconnect) or quit: main.js closes it too
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); };
+$('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {
@@ -3066,7 +3102,7 @@ function nativeTop(input, n) {
       menu.ariaExpanded = e.newState === 'open';
       if (e.newState !== 'open') return;
       const r = menu.getBoundingClientRect();
-      Object.assign(pop.style, { left: `${Math.min(r.left, innerWidth - pop.offsetWidth - 8)}px`, top: `${r.bottom + 2}px` });
+      Object.assign(pop.style, { left: `${Math.min(r.left, pop.ownerDocument.defaultView.innerWidth - pop.offsetWidth - 8)}px`, top: `${r.bottom + 2}px` });
       pop.querySelector('button:not(:disabled)')?.focus();
     };
     return el('div', { className: `slot${s.bypass ? ' off' : ''}`, draggable: true, ondragstart: (e) => { drag = { s, side, k }; e.dataTransfer.setData('text/plain', String(s.slot)); }, ondragend: () => { drag = null; }, ...dropAt(side, k) },
@@ -3154,9 +3190,9 @@ const freeEffects = () => el('details', { className: 'free-fx', open: fxGet.busy
   el('p', { className: 'fx-status', role: 'status', textContent: fxGet.text }), el('p', { textContent: 'More from their sites:' }),
   el('ul', {}, ...FREE_EFFECTS.map(([name, href]) => el('li', {}, el('a', { href, target: '_blank', textContent: name })))));
 async function installFx() {
-  const show = (text) => { fxGet.text = text; document.querySelectorAll('.fx-status').forEach((s) => { s.textContent = text; }); };
+  const show = (text) => { fxGet.text = text; $('mixer').querySelectorAll('.fx-status').forEach((s) => { s.textContent = text; }); };
   fxGet.busy = true;
-  document.querySelectorAll('.free-fx button').forEach((b) => { b.disabled = true; });
+  $('mixer').querySelectorAll('.free-fx button').forEach((b) => { b.disabled = true; });
   try {
     const r = await window.pingFloyd.native.installFx(show);
     show([r.installed.length && `Installed ${r.installed.join(', ')}: pick one with +.`, r.skipped.length && `Already there: ${r.skipped.join(', ')}.`,
