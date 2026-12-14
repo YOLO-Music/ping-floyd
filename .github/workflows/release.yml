@@ -79,9 +79,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15 (arm64) pinned: a silent move of macos-latest brings a new Xcode, so pf-host rebuilds from scratch
-        # mid-release; bump it on purpose. A mac job that never gets a runner is re-run by rerun-unacquired.yml.
-        os: [windows-latest, macos-15, ubuntu-latest]
+        # macos-26 (arm64, what macos-latest is today) pinned: a silent move of macos-latest brings a new Xcode, so pf-host
+        # rebuilds from scratch mid-release; bump it on purpose. (macos-15 sat unacquired for 15 min, twice, while
+        # macos-latest got runners.) A mac job that never gets a runner is re-run by rerun-unacquired.yml.
+        os: [windows-latest, macos-26, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60 # a cold pf-host build (JUCE from scratch) included; time in the queue doesn't count
     steps:
