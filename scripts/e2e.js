@@ -599,7 +599,8 @@ async function jamChecks(A, B, hostDir) {
     const r = { armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000);
     const at = jam.rec.at, buf = new AudioBuffer({ length: 128, sampleRate: 48000 }); buf.getChannelData(0)[0] = 0.9;
-    const click = new AudioBufferSourceNode(ctx, { buffer: buf }); click.connect(dest); click.start(jam.rec.g0 / 48000 + 0.5); // 0.5 s past the record point
+    const click = new AudioBufferSourceNode(ctx, { buffer: buf }); click.connect(dest); const s = jam.ctx.getOutputTimestamp(), m = ctx.getOutputTimestamp(); // the mixer's time heard with the song's record point
+    click.start(m.contextTime + (s.performanceTime + (jam.rec.t0 - s.contextTime) * 1000 - m.performanceTime) / 1000 + 0.5); // 0.5 s past it
     r.counting = $('jam-bar').textContent; r.held = rtc.holds.has('rec');
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);

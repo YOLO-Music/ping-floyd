@@ -253,17 +253,16 @@ function gotJamEngine(ev) {
 }
 
 // ---------- Web Audio (the web app; the desktop app without a Guitar strip): one AudioContext at 48 kHz on your chosen output
-// (desktop: the mixer's own, rtc.audio(), so a browser strip's take and the song share one clock: jam.js startWeb)
 function ctxOf() {
   if (!jam.ctx) {
-    jam.ctx = desktop ? rtc.audio() : new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
     jam.master = new GainNode(jam.ctx);
     jam.master.connect(jam.ctx.destination);
     jam.clickGain = new GainNode(jam.ctx, { gain: 0.5 });
     jam.clickGain.connect(jam.master);
     jam.clicks = [clickBuffer(jam.ctx, 1760), clickBuffer(jam.ctx, 1320)]; // the bar's first beat, the others
   }
-  if (!desktop && state.outputId && jam.ctx.sinkId !== state.outputId) jam.ctx.setSinkId?.(state.outputId).catch(() => {}); // like friends' voices (desktop: rtc.setOutput moves it)
+  if (state.outputId && jam.ctx.sinkId !== state.outputId) jam.ctx.setSinkId?.(state.outputId).catch(() => {}); // like friends' voices
   return jam.ctx;
 }
 function clickBuffer(ctx, freq) { // a short decaying sine

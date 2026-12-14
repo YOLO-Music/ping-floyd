@@ -346,14 +346,14 @@ async function record() {
         rec.stamp = stampOf();
         rec.started = true;
       });
-    } else { // Web Audio on the mixer's context: the record point's frame is known before it plays
+    } else { // Web Audio: the record point's time on the song's context is known before it plays (placeWeb maps it to the mixer's)
       rec.at = from;
       await startWeb(rec, web);
       if (!rec.cancel) {
         saveMeta();
         await browserPlay(from - countIn * bar());
         const p = jam.playing;
-        rec.g0 = Math.round((p.t0 + (from / RATE - p.from)) * RATE);
+        rec.t0 = p.t0 + (from / RATE - p.from);
         rec.started = true;
       }
     }
@@ -421,14 +421,14 @@ async function landTakes(rec, pf) {
 
 // ---------- a browser strip's take: renderer/jam-rec.js on its part's tap before the fader (`pre`; a lone direct mic: a clone
 // of its track, which the take's mute in voice disables), 24-bit PCM into main's takes/<take>.wav (jamFile rec: the header rewritten as it grows, so a crash keeps
-// it, offered as pending). It records from when it starts; the record point's frame (rec.g0, else from pf-host's clock)
+// it, offered as pending). It records from when it starts; the record point's frame (from the song's context, rec.t0, or pf-host's clock)
 // and the latency then place it as pf-host places its own (passesOf).
 // How late this strip's sound is in the mix after you play along to what you hear, in s: its capture latency, the
 // context's base and output latency (rtc.selfLatency; 30 ms until the output reports one), an app's ~30 ms capture
 // (Add app: grabbed before your speakers, then buffered) and the delay live inputs get beside an app
 const selfOf = (p) => (rtc.selfLatency(p.stream?.getAudioTracks()[0]) ?? 0.01 + rtc.actx.baseLatency + 0.02) + (p.input.app ? 0.02 : 0) + (p.delay?.delayTime.value ?? 0);
 // when the context's frames are heard: { contextTime (s), performanceTime (ms) }
-const stampOf = () => { const s = rtc.actx.getOutputTimestamp?.(); return s?.performanceTime ? s : { contextTime: rtc.actx.currentTime, performanceTime: performance.now() }; };
+const stampOf = (ctx = rtc.actx) => { const s = ctx.getOutputTimestamp?.(); return s?.performanceTime ? s : { contextTime: ctx.currentTime, performanceTime: performance.now() }; };
 async function startWeb(rec, inputs) {
   if (!inputs.length) return;
   const ctx = rtc.audio();
@@ -452,7 +452,7 @@ async function startWeb(rec, inputs) {
 // Stops the browser takes (once): rec.webDone, the pending takes they became
 function endWeb(rec) {
   if (!rec?.web?.length || rec.webDone) return;
-  rec.end = { stamp: stampOf(), t: performance.now() };
+  rec.end = { stamp: stampOf(), song: !rec.clock && jam.ctx && stampOf(jam.ctx), t: performance.now() };
   rec.webDone = Promise.all(rec.web.map((w) => finishWeb(rec, w).catch((e) => { jamStatus(`Your take wasn't saved: ${e.message}`); return null; }))).then((l) => l.filter(Boolean));
 }
 async function finishWeb(rec, w) {
@@ -467,16 +467,21 @@ async function finishWeb(rec, w) {
 // The take's passes (and its WAV rate): `from` is its first frame on the mixer's context, `frames` long
 function placeWeb(rec, w, from, frames) {
   const self = selfOf(w.part);
-  let g0 = rec.g0, latency = Math.round(self * RATE) + w.adjust, rate = RATE;
+  // a context's frame <-> when it is heard (performance.now() ms), from its output timestamp
+  const frameAt = (s, ms) => Math.round((s.contextTime + (ms - s.performanceTime) / 1000) * RATE);
+  const msAt = (s, f) => s.performanceTime + (f / RATE - s.contextTime) * 1000;
+  // Web Audio played the song (its own context, together.js's click's, on the same output): the mixer's frame heard
+  // when the record point is heard. shortcut: stamps from the end, so two outputs' clock drift over the take isn't
+  // followed; pick the same output for the mixer and the song if takes drift
+  let g0 = rec.end.song && frameAt(rec.end.stamp, msAt(rec.end.song, rec.t0 * RATE)), latency = Math.round(self * RATE) + w.adjust, rate = RATE;
   if (rec.clock) { // pf-host played: the frame you played its record point at, from its clock and when the context is heard
-    const frameAt = (s, ms) => Math.round((s.contextTime + (ms - s.performanceTime) / 1000) * RATE);
-    const msAt = (s, f) => s.performanceTime + (f / RATE - s.contextTime) * 1000;
     const c0 = pfOffset(rec.clock, rec.loop, -Infinity, rec.stamp.performanceTime + 3000), c1 = pfOffset(rec.clock, rec.loop, rec.end.t - 3000);
     if (c0 === null) throw new Error('No clock.');
     g0 = frameAt(rec.stamp, c0 + rec.at / 48 + self * 1000);
     latency = rec.outLat + w.adjust;
     if (c1 !== null) rate = fileRate(from + frames - g0, (msAt(rec.end.stamp, from + frames) - self * 1000 - c1) * 48 - rec.at); // pf-host's clock ran apart
   }
+  if (!Number.isFinite(g0)) throw new Error('No record point.'); // placed where it started (main: crashed)
   const k = RATE / rate, head = Math.round((g0 - from) * k);
   return { rate, passes: passesOf({ at: rec.at, recorded: Math.round(frames * k) - head, latency, loop: rec.loop, head }) };
 }
