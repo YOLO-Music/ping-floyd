@@ -734,9 +734,9 @@ function renderMixer() {
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const top = input.type && nativeTop(input, n); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip
     if (top) strip.classList.add('native');
-    const taking = typeof jam === 'object' && !!jam?.rec; // a take records the Low latency strips: they stay until it stops
+    const taking = typeof jam === 'object' && !!jam?.rec, held = taking && (low || !!jam.rec.strips?.includes(input)); // a take records the Low latency strips and the armed ones: they stay until it stops
     if (rtc.inputs.length > 1 || input.app) {
-      const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: taking && low ? 'Stop the take first' : 'Remove input', disabled: taking && low });
+      const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: held ? 'Stop the take first' : 'Remove input', disabled: held });
       rm.onclick = () => changeInputs(() => { rtc.inputs.splice(i, 1); if (input.key && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: input.key }).catch(() => {}); });
       head.append(rm);
     }
