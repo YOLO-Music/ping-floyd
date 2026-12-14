@@ -735,7 +735,7 @@ async function anytimeChecks(A, B) {
     const r = { shown: getComputedStyle($('mixer-open')).display !== 'none', open: $('mixer').open, inVoice: state.inVoice, holds: [...rtc.holds].join(),
       send: q('send to voice')?.getAttribute('aria-pressed') };
     const probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start();
-    rtc.setListen(0, true); r.listen = await heard(); rtc.setListen(0, false); r.quiet = await heard(); tone.stop(); probe.disconnect();
+    rtc.setListen(0, true); r.listen = await heard(); rtc.setListen(0, false); r.quiet = await heard(); probe.stop(); probe.disconnect();
     if (${native}) {
       q('low latency').click(); await rtc.rebuilding; await until(() => rtc.part(rtc.inputs[0])?.native);
       rtc.setGain(0, fromDb(18)); // the null device's tone is quiet: as loud as a guitar sits with voices
@@ -1177,7 +1177,7 @@ if (require.main !== module) return;
     const on = await A(heard);
     await A(`rtc.setListen(0, false); rtc.setSolo(0, true)`);
     const solo = await A(heard);
-    await A(`rtc.setSolo(0, false); tone.stop(); probe.disconnect();`);
+    await A(`rtc.setSolo(0, false); probe.stop(); probe.disconnect();`);
     check('listen / solo monitor yourself, silent when off', off === 0 && on > 0 && solo > 0, `off ${off} listen ${on.toFixed(4)} solo ${solo.toFixed(4)}`);
 
     try {
