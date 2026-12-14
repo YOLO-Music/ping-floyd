@@ -697,6 +697,33 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
       jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
         && !/Record|Delete|Import|\+ Track/.test(jamA.controls) && jamA.mixLocked && jamA.fits && jamA.playing && jamA.label === 'Stop' && paused.stopped && paused.at > 0.3 * 48000 && paused.closed, JSON.stringify({ jamA, paused }));
+    // markers (rules.js 'marker', through the room server; the web app only views them): drawn under the ruler at their
+    // beat, junk refused; a click jumps there and its Share in chat posts a link that opens the song at that bar for ann
+    const marks = await B.run(`if (!$('jam-dialog').open) openSong(jam.list.find((s) => s.name === 'Web jam').id);
+      for (let i = 0; i < 40 && !jam.song; i++) await new Promise((r) => setTimeout(r, 100));
+      send({ t: 'jam', do: 'marker', song: jam.song.id, at: 8, name: 'Chorus' }); send({ t: 'jam', do: 'marker', song: jam.song.id, at: 2.5 });
+      for (let i = 0; i < 40 && !(jam.song.markers?.length && /whole beat/.test($('jam-status').textContent)); i++) await new Promise((r) => setTimeout(r, 100));
+      const m = document.querySelector('#jam-markers .jam-marker'), x = m && m.getBoundingClientRect().left - $('jam-ruler').getBoundingClientRect().left;
+      const r = { markers: JSON.stringify(jam.song.markers.map(({ at, name }) => ({ at, name }))), status: $('jam-status').textContent, name: m?.textContent, x: Math.round(x), want: Math.round(px(8 * beat())), shown: !!m?.checkVisibility() };
+      m.click(); r.pos = jam.pos === 8 * beat(); r.pop = document.querySelector('.jam-mark-pop')?.matches(':popover-open');
+      r.items = [...document.querySelectorAll('.jam-mark-pop button')].map((b) => b.textContent).join(); r.ro = document.querySelector('.jam-mark-pop input')?.readOnly;
+      const ch = state.channel, had = state.history[ch].length;
+      [...document.querySelectorAll('.jam-mark-pop button')].find((b) => b.textContent === 'Share in chat').click();
+      for (let i = 0; i < 40 && state.history[ch].length === had; i++) await new Promise((res) => setTimeout(res, 100));
+      Object.assign(r, { ch, text: state.history[ch].at(-1)?.text, closed: !document.querySelector('.jam-mark-pop').matches(':popover-open') });
+      seek(0); jamStatus(''); return r`);
+    const jamId = await B.run(`return jam.song.id`);
+    const linked = await A.run(`const ch = ${JSON.stringify(marks.ch)};
+      if (state.channel !== ch) [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + ch)).click();
+      let b; for (let i = 0; i < 50 && !(b = [...document.querySelectorAll('#messages .jam-link')].at(-1)); i++) await new Promise((r) => setTimeout(r, 100));
+      const r = { label: b?.textContent, text: b?.closest('li')?.textContent };
+      b.click(); for (let i = 0; i < 50 && !(jam.song && jam.pos); i++) await new Promise((res) => setTimeout(res, 100));
+      Object.assign(r, { open: $('jam-dialog').open, song: jam.song?.id, bar: jam.pos / bar() + 1, markers: document.querySelectorAll('#jam-markers .jam-marker').length });
+      $('jam-close').click(); return r`);
+    check('jam markers: one sent to the room server is drawn under the ruler at its beat, junk refused ("whole beat"); a click jumps there and opens its popover (read-only: Share in chat only); Share posts a jam: link that ann sees as "Open at bar 3" and that opens the song at bar 3',
+      marks.markers === '[{"at":8,"name":"Chorus"}]' && /whole beat/.test(marks.status) && marks.name === 'Chorus' && Math.abs(marks.x - marks.want) <= 1 && marks.shown && marks.pos && marks.pop && marks.items === 'Share in chat' && marks.ro
+        && marks.text === `📍 Chorus in “Web jam” jam:${jamId}@3` && marks.closed && linked.label === '♫ Open at bar 3' && /📍 Chorus in “Web jam”/.test(linked.text) && linked.open && linked.song === jamId && linked.bar === 3 && linked.markers === 1,
+      JSON.stringify({ marks, linked }));
     // Web Audio mixes like pf-host: pan a balance (centre unity), mono (L + R) / 2 at unity (not 3 dB down), a clip's fades
     const mixRule = await A.run(`const render = async (stereo, pan) => {
         const ctx = new OfflineAudioContext(2, 128, 48000), buf = new AudioBuffer({ numberOfChannels: 2, length: 128, sampleRate: 48000 });
@@ -727,8 +754,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('jam (phone): while someone records (a track lock), the song shows "<name> is recording: the tempo and the meter wait" and the list a REC mark; it goes when they stop',
       /is recording: the tempo and the meter wait for the take/.test(lockSeen.banner) && lockSeen.rec === 'REC' && lockSeen.lock[0]?.recTracks?.length === 0 && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
-    check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
-      && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
+    check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat (but a spot shared on purpose)', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
+      && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent) && !li.querySelector('.jam-link'))`)));
     // the timeline at a computer's size with a made-up song (no audio: made-up waveform peaks): track colors (own and by
     // name), regions (one faded in and out, one at −6 dB), a loop take's passes, a muted track, the cycle, a selection; then zoom, the brace, selection, lazy waveforms
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

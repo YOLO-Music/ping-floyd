@@ -608,6 +608,20 @@ async function jamChecks(A, B, hostDir) {
     await until(() => jam.song.tracks[0].color === 3); r.color = jam.song.tracks[0].color; r.painted = document.querySelector('#jam-rows .jam-row').style.getPropertyValue('--c') === JAM_COLORS[3]; return r`);
   check('jam: dragging a take a beat right moves it a beat for everyone and selects it; "Move to the playhead" puts it back; the chip sets the track color (12 swatches)',
     edited.moved === edited.old + Math.round(edited.beat) && edited.sel && edited.back === 0 && edited.swatches === 12 && edited.color === 3 && edited.painted, JSON.stringify(edited));
+  // markers (through host.js): M adds one at the playhead's beat, a drag moves it a beat, a click jumps there and its
+  // popover renames it; Delete on it deletes it (not the selected take)
+  const marked = await A(`${WAITJ} seek(2 * beat()); $('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true }));
+    await until(() => jam.song.markers?.length); const r = { added: JSON.stringify(jam.song.markers.map(({ at, name }) => [at, name])) };
+    const b = document.querySelector('#jam-markers .jam-marker'), q = b.getBoundingClientRect(), ev = (type, x) => b.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: q.top + 5, button: 0, pointerId: 1, bubbles: true }));
+    ev('pointerdown', q.left + 5); ev('pointermove', q.left + 5 + px(beat())); ev('pointerup', q.left + 5 + px(beat()));
+    await until(() => jam.song.markers[0].at === 3); r.moved = jam.song.markers[0].at;
+    seek(0); document.querySelector('#jam-markers .jam-marker').click(); r.pos = jam.pos === 3 * beat();
+    const name = document.querySelector('.jam-mark-pop input'); name.value = 'Solo'; name.dispatchEvent(new Event('change')); document.querySelector('.jam-mark-pop').hidePopover();
+    await until(() => jam.song.markers[0].name === 'Solo'); r.named = jam.song.markers[0].name; r.label = document.querySelector('#jam-markers .jam-marker').textContent;
+    const takes = jam.song.tracks[0].clips.length; document.querySelector('#jam-markers .jam-marker').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    await until(() => !jam.song.markers.length); Object.assign(r, { gone: !jam.song.markers.length, takes: jam.song.tracks[0].clips.length === takes, asked: $('confirm-dialog').open }); return r`);
+  check('jam markers: M adds one at the playhead (bar 1 beat 3), a drag moves it a beat, a click jumps there, its popover renames it; Delete on it deletes only it',
+    marked.added === '[[2,"Marker 1"]]' && marked.moved === 3 && marked.pos && marked.named === 'Solo' && marked.label === 'Solo' && marked.gone && marked.takes && !marked.asked, JSON.stringify(marked));
   // editing, one edit per drag (on release): the end trimmed a beat, the fade-in handle, Gain… at −6 dB, S splits at the
   // playhead, Ctrl/⌘ + Z joins it back, Ctrl/⌘ + Shift + Z splits again; four more undos put the take back as imported
   const edits = await A(`${WAITJ} const all = () => jam.song.tracks[0].clips, c0 = () => all()[0], b = beat(), mod = /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
