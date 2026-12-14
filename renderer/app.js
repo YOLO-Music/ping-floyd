@@ -527,6 +527,7 @@ function popOut(node, kind, title, gone) {
   d.title = `${title} · Ping Floyd`;
   d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: document.querySelector('link[rel="stylesheet"]').href })); // a file, not <style>: the CSP
   d.body.className = `${kind}-window`;
+  d.documentElement.className = document.documentElement.className; // .mac (sdp.js): its scrollbars too
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
