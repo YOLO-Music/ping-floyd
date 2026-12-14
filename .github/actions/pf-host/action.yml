@@ -1,8 +1,8 @@
 # Builds the native guitar engine (pf-host) with npm run native:build: Windows x64 (MSVC, Ninja), macOS universal.
 # The finished binary is cached by its sources, so a release that doesn't touch the engine skips the build (2–6.5 min).
 # Otherwise the CMake build dir (JUCE's checkout, its compiled modules and the incremental LTO state included) is
-# restored, so a rebuild compiles pf-host.cpp and re-optimizes only what changed (CMakeLists.txt) in the link. Used by release.yml and native-mac.yml (they share both caches); run it after actions/checkout
-# and npm ci.
+# restored, so a rebuild compiles pf-host.cpp and re-optimizes only what changed (CMakeLists.txt) in the link. Used by
+# release.yml and native-mac.yml (they share both caches); run it after actions/checkout and npm ci.
 name: pf-host
 description: Build pf-host (Windows or macOS), or restore it when its sources are unchanged
 runs:
