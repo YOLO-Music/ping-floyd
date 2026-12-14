@@ -351,8 +351,13 @@ function handle(msg) {
     case 'profile':
       return gotProfile(msg);
     case 'chat': {
-      state.history[msg.msg.channel].push(msg.msg);
-      const li = msg.msg.channel === state.channel && !state.dm && appendMessage(msg.msg);
+      const h = state.history[msg.msg.channel];
+      h.push(msg.msg);
+      const here = msg.msg.channel === state.channel && !state.dm;
+      if (here) $('messages').append(...breaksBefore(msg.msg, h.at(-2), false)); // a new day
+      const li = here && appendMessage(msg.msg);
+      if (li) { $('messages').querySelector('.arrive')?.classList.remove('arrive'); li.classList.add('arrive'); } // it rises in (live only; one at a time, so showing the list again replays none but the last)
+      if (li && !atBottom()) { below++; stuck = false; paintJump(); } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
       return;
@@ -470,21 +475,65 @@ function renderChannels() {
 
 function renderMessages() {
   if (state.dm) return renderDm();
+  const since = seen[state.channel]; // before chatShown marks it all seen
+  let fresh = since !== undefined;
+  below = 0;
   $('messages').replaceChildren();
-  state.history[state.channel].forEach(appendMessage);
+  state.history[state.channel].forEach((m, i, h) => {
+    const isNew = fresh && m.ts > since && m.from !== state.me;
+    if (isNew) fresh = false;
+    $('messages').append(...breaksBefore(m, h[i - 1], isNew));
+    appendMessage(m);
+  });
+  $('messages').querySelector('.new-line')?.scrollIntoView({ block: 'center' }); // else it stays at the bottom
+  stuck = atBottom();
+  paintJump();
   chatShown();
+}
+
+// Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
+let stuck = true, below = 0; // at the bottom (new messages scroll into view); messages that arrived below the view
+const atBottom = (box = $('messages')) => box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+function paintJump() {
+  if (stuck) below = 0;
+  const text = below ? `${below} new message${below > 1 ? 's' : ''}` : 'Jump to present';
+  $('jump-btn').hidden = stuck;
+  if ($('jump-text').textContent !== text) $('jump-text').textContent = text;
+}
+$('messages').addEventListener('scroll', () => { if (atBottom() !== stuck) { stuck = !stuck; paintJump(); } }, { passive: true });
+$('jump-btn').onclick = () => {
+  const box = $('messages');
+  box.scrollTo({ top: box.scrollHeight, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  if (!phoneLayout.matches) $('chat-input').focus(); // the pill goes: the focus mustn't fall to the page (phones: no keyboard)
+};
+
+// A line with the date before each day's first message, and "New" before the first one you hadn't seen (only when the
+// channel is drawn: renderMessages, and the day line for live ones; redraw reuses appendMessage, so never there).
+// The last li is always a message; a divider has no <p>, just its readable text (a date, or New).
+const dayOf = (ts) => new Date(ts).toDateString();
+function breaksBefore(m, prev, isNew) {
+  const line = (text, className) => el('li', { className }, el('span', { textContent: text }));
+  const out = [];
+  if (!prev || dayOf(prev.ts) !== dayOf(m.ts)) out.push(line(new Date(m.ts).toLocaleDateString([], { dateStyle: 'long' }), 'divider'));
+  if (isNew) out.push(line('New', 'divider new-line'));
+  return out;
+}
+// a message's time: the time of day, its full date and time as the tooltip
+function timeOf(ts) {
+  const d = new Date(ts);
+  return el('time', { dateTime: d.toISOString(), title: d.toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }),
+    textContent: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
 }
 
 function appendMessage(m) {
   const box = $('messages');
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const nearBottom = atBottom(box);
   const li = document.createElement('li');
   markMessage(li, m);
   const who = document.createElement('strong');
   who.textContent = m.name;
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
-  const time = document.createElement('time');
-  time.textContent = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const time = timeOf(m.ts);
   const text = document.createElement('p');
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
@@ -502,7 +551,7 @@ function appendMessage(m) {
     for (const pic of images) {
       const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
       if (pic.w && pic.h) { img.width = pic.w; img.height = pic.h; } // reserves its space, so the chat doesn't jump
-      img.onload = () => { if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight; }; // size wasn't known
+      img.onload = () => { if (stuck || m.from === state.me) box.scrollTop = box.scrollHeight; }; // size wasn't known; not if you scrolled away (or to the New line)
       img.onerror = () => { // gone, blocked or not an image: fall back to the link
         fig.remove();
         if (!wrap.children.length) { wrap.remove(); if (!text.isConnected) li.append(text); }
@@ -938,8 +987,7 @@ function loadUnread() { // on welcome
   seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
   unread.clear();
   for (const c of state.channels) for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
-  chatShown();
-  paintUnread();
+  paintUnread(); // welcome's renderMessages marks the open channel seen (after drawing its New line)
   askToNotify();
 }
 function countUnread(c, m) {
@@ -1023,8 +1071,11 @@ function gotTyping(msg) {
 function paintTyping() {
   for (const [id, t] of typing) if (t.until <= Date.now() || !state.members.some((m) => m.id === id)) typing.delete(id);
   const names = [...typing].filter(([, t]) => t.channel === state.channel).map(([id]) => nameOf(id));
-  $('typing').textContent = names.length > 2 ? 'Several people are typing…'
-    : names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} typing…` : '';
+  const verb = ` ${names.length > 1 ? 'are' : 'is'} typing…`;
+  const text = names.length > 2 ? 'Several people are typing…' : names.length ? names.join(' and ') + verb : '';
+  if ($('typing').textContent === text) return; // a live region: unchanged, it isn't said again
+  if (names.length > 2 || !names.length) $('typing').textContent = text;
+  else $('typing').replaceChildren(...names.flatMap((n, i) => [i ? ' and ' : '', el('strong', { textContent: n })]), verb); // the names stand out
 }
 const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
@@ -1106,10 +1157,25 @@ $('file-input').onchange = () => {
 // Drop a file anywhere on the window to send it, like the paperclip. Every drop is cancelled either way: left alone,
 // the window would open the file in place of the app (the call drops).
 addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', () => dropping(0), true); // capture: the outline goes even when a handler stops the drop
 addEventListener('drop', (e) => {
   e.preventDefault();
+  if (e.target.closest?.('#jam-dialog')) return; // the jam room takes audio files itself
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
+});
+// While a file from the computer is dragged over the window: an outline says where it goes (not a mixer slot being moved,
+// not in a direct message). dragenter/dragleave fire per element, so they're counted.
+let drags = 0;
+function dropping(n) {
+  drags = n;
+  $('messages').parentElement.dataset.drop = `#${state.channel}`;
+  document.body.classList.toggle('dropping', n > 0);
+}
+addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm) dropping(drags + 1); });
+addEventListener('dragleave', (e) => { // WebKit gives no relatedTarget inside the window too: out means the pointer is past an edge
+  const out = !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight);
+  if (drags) dropping(out ? 0 : drags - 1);
 });
 // Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
 $('chat-input').addEventListener('paste', (e) => {
@@ -1285,14 +1351,20 @@ function messageTools(li, m) {
   if (!m.id) return;
   li.dataset.id = m.id;
   const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
-  const tool = (label, text, onclick) => {
+  // an emoji's text, or a Lucide icon (its label is the tooltip and what screen readers say)
+  const tool = (label, text, onclick, icon) => {
     const b = el('button', { type: 'button', textContent: text, title: label, onclick });
     b.setAttribute('aria-label', label);
-    return b;
+    return icon ? setIcon(b, icon, label) : b;
   };
   const time = li.querySelector('time');
   if (m.edited) time.after(el('span', { className: 'edited', textContent: '(edited)' }));
-  if (m.pinned) time.after(el('span', { className: 'pinned-mark', textContent: '📌', title: 'Pinned' }));
+  if (m.pinned) {
+    const mark = el('span', { className: 'pinned-mark', title: 'Pinned' }, iconOf('pin'));
+    mark.setAttribute('role', 'img');
+    mark.setAttribute('aria-label', 'Pinned');
+    time.after(mark);
+  }
   if (m.reply) {
     // the quoted message as it is now when loaded here; missing but newer than the oldest loaded means deleted (ids only grow)
     const h = state.history[m.channel] ?? [];
@@ -1320,16 +1392,17 @@ function messageTools(li, m) {
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
     ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
-    tool('Reply', '↩', () => startReply(m)),
-    tool(m.pinned ? 'Unpin' : 'Pin', '📌', () => change('pin', { pinned: !m.pinned })),
-    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '✏️', () => startEdit(li, m))] : []),
-    ...(mine || amAdmin() ? [tool('Delete', '🗑', () => askDelete(() => change('delete')))] : []));
+    el('span', { className: 'tools-sep' }),
+    tool('Reply', '', () => startReply(m), 'reply'),
+    tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
+    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
+    ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
   // (built once on a touch, though: a touch laptop shows them on :hover)
   li.addEventListener('pointerenter', (e) => (e.pointerType !== 'touch' || !tools.childElementCount) && fill());
   li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
   // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
-  const more = tool('Message actions', '⋯', () => { fill(); li.classList.toggle('tools-open'); });
+  const more = tool('Message actions', '', () => { fill(); li.classList.toggle('tools-open'); }, 'ellipsis');
   more.className = 'tools-toggle';
   tools.addEventListener('click', () => li.classList.remove('tools-open')); // a tool was picked: the bar goes
   li.append(more, tools);
@@ -1354,7 +1427,11 @@ function messageUpdate(m) {
 function redraw(m) {
   const box = $('messages');
   const old = box.querySelector(`li[data-id="${m.id}"]`);
-  if (!old || m.deleted) return old?.remove();
+  if (!old || m.deleted) {
+    // its day and New lines go with it when nothing of theirs is left after it (else two date lines, or a line last)
+    if (old && !old.nextElementSibling?.matches(':not(.divider)')) while (old.previousElementSibling?.classList.contains('divider')) old.previousElementSibling.remove();
+    return old?.remove();
+  }
   if (old.querySelector('.edit-box')) return;
   const top = box.scrollTop;
   appendMessage(m); // drawn like any message, then moved into the old one's place
@@ -1364,10 +1441,11 @@ function redraw(m) {
   box.scrollTop = top;
 }
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function jumpTo(id) {
   const li = $('messages').querySelector(`li[data-id="${Number(id)}"]`);
   if (!li) return; // deleted, or older than the history loaded
-  li.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  li.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
   li.classList.add('flash');
   setTimeout(() => li.classList.remove('flash'), 1500);
 }
@@ -1428,7 +1506,7 @@ function showPins(msg) {
     b.onclick = () => { $('pins-dialog').close(); jumpTo(m.id); };
     return el('li', {}, b);
   }));
-  if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its 📌 button.' }));
+  if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
 }
 
 // ---------- members ----------
@@ -1442,6 +1520,7 @@ function renderMembers() {
     li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
     return li;
   }));
+  $('members-title').textContent = `Online — ${state.members.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();
@@ -1867,14 +1946,16 @@ function renderDm() {
   $('messages').replaceChildren(el('li', { className: 'notice', textContent: "Direct messages aren't saved: they're gone when either of you leaves or reloads." }));
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
+  below = 0;
+  stuck = atBottom();
+  paintJump();
 }
 function appendDm(m) {
   const box = $('messages');
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const nearBottom = atBottom(box);
   const li = el('li'), who = el('strong', { textContent: m.name });
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
-  li.append(who, el('time', { textContent: new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }),
-    el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  li.append(who, timeOf(m.ts), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
@@ -2031,6 +2112,8 @@ function renderVoiceChannels() {
   });
   if (!sameChildren($('voice-channels'), lis)) $('voice-channels').replaceChildren(...lis);
   $('call-title').textContent = state.voice ? `🔊 ${voiceTitle(state.voice)}` : '';
+  const where = state.voice ? `${voiceTitle(state.voice)} / ${$('room-name').textContent}` : '';
+  if ($('voice-where').textContent !== where) $('voice-where').textContent = where; // the voice bar's second line
 }
 // Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
 function switchVoice(channel) {
