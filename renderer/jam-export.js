@@ -35,6 +35,12 @@ function peakOf(channels) {
   for (const c of channels) for (let i = 0; i < c.length; i++) { const v = Math.abs(c[i]); if (v > m) m = v; }
   return m;
 }
+// Export's Normalize: the channels scaled in place so their peak is at db dBFS (silence stays silence); the peak before
+function normalize(channels, db = -1) {
+  const peak = peakOf(channels), k = peak && 10 ** (db / 20) / peak;
+  if (k) for (const c of channels) for (let i = 0; i < c.length; i++) c[i] *= k;
+  return peak;
+}
 
 $('jam-export').addEventListener('click', () => { $('jam-export-range').value = jam.loop.on ? 'cycle' : 'song'; });
 $('jam-export-go').onclick = async () => {
@@ -50,6 +56,7 @@ $('jam-export-go').onclick = async () => {
   $('jam-export-go').disabled = true;
   try {
     let token, clipped = false;
+    const norm = $('jam-export-norm').checked;
     if (what === 'stems') {
       const d = await jamFile('exportDir');
       if (d.canceled) return;
@@ -60,7 +67,8 @@ $('jam-export-go').onclick = async () => {
       const of = jobs.length > 1 ? `stem ${k + 1} of ${jobs.length}: ` : '';
       jamStatus(`Exporting ${of}mixing…`);
       const channels = await mixdown({ from, to, only: job.only }, song);
-      clipped ||= peakOf(channels) > 1;
+      clipped ||= !norm && peakOf(channels) > 1;
+      if (norm) normalize(channels);
       jamStatus(`Exporting ${of}saving…`);
       const r = await window.pingFloyd.jamFile('export', { name: job.name, format, channels, ...(token && { token }) }, (p) => { // every 10%: a live region reads each change
         const pc = Math.floor(p * 10) * 10;

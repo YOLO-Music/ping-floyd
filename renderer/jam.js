@@ -181,12 +181,15 @@ function jamActivity(song, from) {
 }
 function gotJamSong({ song, from, created }) {
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
+  // a duplicated song plays the same files: one another known song still plays stays cached
+  const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => x.blob === c.blob));
   if (song.deleted) {
-    if (desktop && jam.known.has(song.id)) jamFile('forget', { clips: jam.known.get(song.id) }).catch(() => {});
+    const gone = (jam.known.get(song.id) ?? []).filter(own);
+    if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.delete(song.id);
   } else { // files that left the song (a deleted take, a take moved to the Drive) leave the cache
     const now = song.tracks.flatMap((t) => t.clips.flatMap(filesOf)).map(({ blob, ext }) => ({ blob, ext }));
-    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob));
+    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob)).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.set(song.id, now);
   }
@@ -234,6 +237,8 @@ const editSong = (change) => send({ t: 'jam', do: 'edit', song: jam.song.id, ...
 $('jam-name').onchange = () => canEdit() && jam.song && editSong({ name: $('jam-name').value });
 $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ bpm: Number($('jam-bpm').value) });
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
+$('jam-notes').onchange = () => canEdit() && jam.song && editSong({ text: $('jam-notes').value });
+$('jam-dup').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'dupsong', song: jam.song.id }); // the copy opens (created)
 $('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
 $('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });

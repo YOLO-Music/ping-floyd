@@ -980,6 +980,41 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: ds.id }, real).freed, ['blob-d']);
 });
 
+test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 characters) and Duplicate song (its blobs shared, freed with the last song)', () => {
+  const { JAM, jamChange, jamAdd } = require('./rules');
+  const alice = { id: 1, name: 'alice', byKey: 'k-alice' }, bob = { id: 2, name: 'bob' };
+  let songs = [];
+  const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Riff' }, alice, { now: 1 })).song;
+  const notes = () => songs.find((x) => x.id === s.id).text;
+  // notes: line breaks kept (CRLF to LF), other control and bidi characters become spaces, the end trimmed; anyone, even during a take
+  const locks = [{ id: 3, name: 'carol', song: s.id, tracks: [], takes: 1 }];
+  apply(jamChange(songs, { do: 'edit', song: s.id, text: 'Verse: Am F C G\r\nChorus\u0000x2\u202e\tend  \n\n' }, bob, { locks }));
+  assert.equal(notes(), 'Verse: Am F C G\nChorus x2  end');
+  apply(jamChange(songs, { do: 'edit', song: s.id, name: 'Riff 2' }, bob));
+  assert.equal(notes(), 'Verse: Am F C G\nChorus x2  end', 'a rename keeps them');
+  assert.ok(jamChange(songs, { do: 'edit', song: s.id, text: '😀'.repeat(4000) }, bob).song, '4000 characters (not UTF-16 units)');
+  for (const text of ['é'.repeat(4001), 5, null]) assert.match(jamChange(songs, { do: 'edit', song: s.id, text }, bob).error, /up to 4000 characters/);
+  apply(jamChange(songs, { do: 'edit', song: s.id, text: ' \n ' }, bob));
+  assert.ok(!('text' in JSON.parse(JSON.stringify(songs[0]))), 'cleared: no text kept');
+  apply(jamChange(songs, { do: 'edit', song: s.id, text: 'Intro x4' }, bob));
+
+  // Duplicate song (anyone): the copy is its maker's, with the same tracks and notes, playing the same blob
+  apply(jamChange(songs, { do: 'addtrack', song: s.id }, alice));
+  const t = songs[0].tracks[0], take = { do: 'upload', song: s.id, track: t.id, ext: 'flac', size: 1000, start: 0, in: 0, length: 4800 };
+  apply(jamAdd(songs, jamChange(songs, take, alice).upload, 'blob-1', alice));
+  const copy = apply(jamChange(songs, { do: 'dupsong', song: s.id }, bob, { now: 5 })).song, orig = songs.find((x) => x.id === s.id);
+  assert.deepEqual([copy.name, copy.by, copy.byKey, copy.ts, copy.changed, copy.text, copy.id !== s.id], ['Riff 2 copy', 'bob', undefined, 5, 5, 'Intro x4', true]);
+  assert.deepEqual(copy.tracks, orig.tracks);
+  assert.ok(jamChange(songs, { ...take, song: copy.id, track: undefined, name: 'x' }, bob, { roomMax: 2000 }).upload, 'the shared blob counts once against the room');
+  assert.match(jamChange(songs, { do: 'delsong', song: copy.id }, alice).error, /made the song/, 'the copy is bob\'s');
+  assert.deepEqual(apply(jamChange(songs, { do: 'delsong', song: s.id }, alice)).freed, [], 'the copy still plays it');
+  assert.deepEqual(apply(jamChange(songs, { do: 'delsong', song: copy.id }, bob)).freed, ['blob-1'], 'freed with the last song');
+  assert.match(jamChange(songs, { do: 'dupsong', song: s.id }, bob).error, /gone/);
+  songs = Array.from({ length: JAM.SONGS }, (_, k) => ({ ...copy, id: `s${k}` }));
+  assert.match(jamChange(songs, { do: 'dupsong', song: 's0' }, bob).error, /holds 20 songs/);
+});
+
 test('jam rules: track locks (several recorders; their tracks, the tempo and the song held; room kept for their takes)', () => {
   const { JAM, jamChange, jamAdd, jamMove, jamLocksOf } = require('./rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };

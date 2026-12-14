@@ -486,7 +486,7 @@ export class Room extends DurableObject {
       await this.ctx.storage.put(`jamUp:${ticket}`, { ...change.upload, by: me.name, ...(me.byKey && { byKey: me.byKey }), id: me.id, until });
       return this.send(ws, { t: 'jamTicket', req, ticket, ...(session && { drive: session.url }) });
     }
-    await this.jamDone(change, me, msg.do === 'new');
+    await this.jamDone(change, me, msg.do === 'new' || msg.do === 'dupsong'); // created: the maker's app opens it
   }
   // The member who held a ticket (it may have reconnected since: another id), for jamAdd and jamDone
   ticketOwner(up) { return { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; }

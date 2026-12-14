@@ -282,6 +282,7 @@ const JAM = { FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 *
 const ownerKeyOf = (k) => (typeof k === 'string' && /^[\w-]{22,64}$/.test(k) ? k : null);
 const byKeyOf = (me) => (me.byKey ? { byKey: me.byKey } : {});
 const HOUR = JAM.RATE * 3600; // the timeline's end
+const SONG_TEXT = 4000; // a song's notes, in characters (index.html's #jam-notes maxlength)
 const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
 const jamInt = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
@@ -452,8 +453,17 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (!name) return { error: 'A song needs a name.' };
       if (!bpm) return { error: 'The tempo goes from 30 to 300 BPM.' };
       if (!beats) return { error: 'A bar has 1 to 12 beats.' };
+      // notes (lyrics, chords, structure): plain text with its line breaks, anyone, even during a take; '' clears them
+      const text = msg.text === undefined ? song.text : typeof msg.text === 'string' && [...msg.text].length <= SONG_TEXT
+        ? msg.text.replace(/\r\n?/g, '\n').replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ').trimEnd() || undefined : null;
+      if (text === null) return { error: `Song notes are text up to ${SONG_TEXT} characters.` };
       if (busy.length && (bpm !== song.bpm || beats !== song.beats)) return { error: `${busy[0].name} is recording: the tempo and meter wait for the take.` };
-      return changed(song.tracks, { name, bpm, beats });
+      return changed(song.tracks, { name, bpm, beats, text });
+    }
+    case 'dupsong': { // anyone: a copy to try an idea on, theirs; its clips play the same blobs (counted once, freed with the last song playing them)
+      if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
+      const { byKey, ...copy } = song;
+      return { song: { ...copy, id: crypto.randomUUID(), name: plain(`${song.name} copy`, 40), by: me.name, ...byKeyOf(me), ts: now, changed: now } };
     }
     case 'addtrack':
       if (tracksFull()) return tracksFull();
