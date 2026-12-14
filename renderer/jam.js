@@ -572,10 +572,10 @@ function paintTransport() {
   recBtn.setAttribute('aria-pressed', !!jam.rec);
   recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
   recBtn.disabled = !jam.rec && (!engineOn() || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
-  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Guitar strip (Mixer → Add guitar)' : lockedOut() ? `${lockOf().name} is recording` : '';
+  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Low latency input (Mixer: Low latency on an input)' : lockedOut() ? `${lockOf().name} is recording` : '';
   $('jam-rec-why').textContent = why;
   paintArms();
-  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Guitar strip');
+  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Low latency inputs');
   paintHow();
   if (on && !jam.raf) jam.raf = requestAnimationFrame(frame);
 }
@@ -592,7 +592,7 @@ function paintArms() {
   jam.armsKey = key;
   $('jam-arms').replaceChildren(...(all.length > 1 ? all : []).map((i) => {
     const n = rtc.inputs.indexOf(i) + 1;
-    return toggle('r', `R${n}`, `Record Input ${n} in the next take, on its own track`, `Record input ${n}`, armed.includes(i), () => {
+    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track`, `Record input ${n}`, armed.includes(i), () => {
       if (!jam.arms.size) armed.forEach((x) => jam.arms.add(x.key)); // from the default (the first)
       if (!jam.arms.delete(i.key)) jam.arms.add(i.key);
       paintTransport();
@@ -604,8 +604,8 @@ function paintHow() {
   const onto = jam.song.tracks.find((t) => t.id === jam.armed), n = armedStrips().length;
   if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
   $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs the guitar engine (the Windows or macOS app).'
-    : !engineOn() ? 'To record: add a Guitar strip (Mixer → Add guitar), then open the song again. It then plays through your interface, and in voice the room hears it too.'
-      : `Record takes ${n > 1 ? `your ${n} armed Guitar strips (each after its rack) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Guitar strip (its rack) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
+    : !engineOn() ? 'To record: turn on Low latency on an input in the Mixer, then open the song again. It then plays through your interface, and in voice the room hears it too.'
+      : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache

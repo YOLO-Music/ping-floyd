@@ -56,6 +56,13 @@ async function page(port, tries = 60) {
           const m = await new Promise((r) => pending.set(id, r));
           fs.writeFileSync(path.join(process.env.SHOTS, file), Buffer.from(m.result.data, 'base64'));
         };
+        run.key = async (key, code = key, keyCode = 0) => { // a real key press (Enter, Escape: untrusted events don't close dialogs)
+          for (const type of ['rawKeyDown', 'keyUp']) {
+            const id = ++n;
+            ws.send(JSON.stringify({ id, method: 'Input.dispatchKeyEvent', params: { type, key, code, windowsVirtualKeyCode: keyCode } }));
+            await new Promise((r) => pending.set(id, r));
+          }
+        };
         return run;
       }
     } catch {} // not up yet
@@ -108,15 +115,33 @@ async function nativeChecks(X, Y, xPid, dir) {
   const ok = await X('return rtc.nativeOk');
   if (!ok) return console.log('SKIP  native guitar engine (pf-host not built: npm run native:build)');
   const without = await X(`${WAIT} $('mixer').showModal(); await fillDevices(); rtc.nativeOk = false; renderMixer();
-    const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), type: !!$('noise').querySelector('[aria-label="Input 1 type"]') };
-    rtc.nativeOk = true; renderMixer(); r.withTiles = [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'); return r`);
-  check('native only: Add guitar and the Guitar type show only with the native engine (pf-host)', without.tiles === '+Add input|♪Add app' && !without.type && without.withTiles === '+Add input|Add guitar|♪Add app', JSON.stringify(without));
+    const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), low: !!$('mixer').querySelector('[aria-label="Input 1 low latency"]') };
+    rtc.nativeOk = true; renderMixer(); r.withTiles = [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|');
+    r.withLow = $('mixer').querySelector('[aria-label="Input 1 low latency"]')?.getAttribute('aria-pressed');
+    r.voiceFirst = [lowLatencyFirst('Microphone (Realtek(R) Audio)'), lowLatencyFirst('MacBook Pro Microphone'), lowLatencyFirst('Headset Microphone (Jabra)'), lowLatencyFirst('Analogue 1 + 2 (Focusrite USB Audio)'), lowLatencyFirst('Quad Cortex (1+2) (Quad Cortex)')].join(); return r`);
+  check('one kind of strip: Add input and Add app only; the Low latency switch shows only with the native engine (pf-host); an interface\'s input starts On, a mic you talk into Off',
+    without.tiles === '+Add input|♪Add app' && !without.low && without.withTiles === '+Add input|♪Add app' && without.withLow === 'false' && without.voiceFirst === 'false,false,false,true,true', JSON.stringify(without));
+  // the ? beside it explains it in plain words, by keyboard: Enter opens it with the focus inside, Escape closes it back onto the ?
+  await X(`document.querySelector('#mixer [aria-label="What is Low latency?"]').focus()`);
+  await X.key('Enter', 'Enter', 13); await sleep(300);
+  const help = await X(`const d = $('ll-help'); return { open: d.open, focus: d.contains(document.activeElement), text: d.textContent.replace(/\\s+/g, ' ').trim(), wide: d.getBoundingClientRect().width }`);
+  await X.key('Escape', 'Escape', 27); await sleep(300);
+  const closed = await X(`return { open: $('ll-help').open, back: document.activeElement?.getAttribute('aria-label') }`);
+  check('Low latency: "What is Low latency?" opens a dialog by keyboard (On, Off, the tip), Escape closes it back on the button',
+    help.open && help.focus && /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) && help.wide <= 440 && !closed.open && closed.back === 'What is Low latency?', JSON.stringify({ help, closed }));
+  const named = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`), r = { placeholder: q('name').placeholder };
+    q('name').value = ' Vocals '; q('name').dispatchEvent(new Event('change')); q('color').value = 'teal'; q('color').dispatchEvent(new Event('change'));
+    Object.assign(r, { saved: JSON.parse(localStorage.inputs)[0], color: $('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color'), row: $('noise').querySelector('.noise-name').textContent });
+    q('name').value = ''; q('name').dispatchEvent(new Event('change')); q('color').value = ''; q('color').dispatchEvent(new Event('change'));
+    r.cleared = JSON.parse(localStorage.inputs)[0]; return r`);
+  check('each strip has a name (its source\'s until typed) and a color, saved with the input',
+    named.placeholder && named.saved.name === 'Vocals' && named.saved.color === 'teal' && named.color === '#2dbdb6' && named.row === 'Input 1: Vocals' && !('name' in named.cleared) && !('color' in named.cleared), JSON.stringify(named));
   const METER = `await rtc.rebuilding; await wait(600); const a = rtc.part(rtc.inputs[0])?.meter, b = new Float32Array(512); let s = 0;
     for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
   const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
   const on = await X(`${WAIT} const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`);
-    rtc.inputs[0].muted = true; q('type').value = 'guitar'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding;
-    const r = { guitarMuted: rtc.inputs[0].muted, engine: !!q('engine'), second: $('strips').querySelector('[aria-label="Add guitar to the mix"]').disabled };
+    rtc.inputs[0].muted = true; renderMixer(); q('low latency').click(); await rtc.rebuilding;
+    const r = { guitarMuted: rtc.inputs[0].muted, engine: !!q('engine'), second: !!$('strips').querySelector('[aria-label="Add guitar to the mix"]'), pressed: q('low latency').getAttribute('aria-pressed') };
     rtc.setInputMuted(0, true); renderMixer(); r.mutedLine = $('noise').querySelector('.muted-line')?.textContent; rtc.setInputMuted(0, false);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input'));
     ${METER} renderMixer(); const part = rtc.part(rtc.inputs[0]);
@@ -130,13 +155,13 @@ async function nativeChecks(X, Y, xPid, dir) {
         ...['Quad Cortex (1+2) (Quad Cortex)', 'Analogue 1 + 2 (Focusrite USB Audio)'].map((l) => asioFor(l, ['ASIO Stadium', 'Focusrite Thunderbolt ASIO', 'Focusrite USB ASIO', 'Voicemeeter Virtual ASIO', 'NeuralDSP Quad Cortex'].map((name) => ({ name }))))].map((d) => d.name).join('|') });
     const devices = nativeState.devices; nativeState.devices = []; renderMixer(); r.noAsio = $('noise').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
     return r`);
-  check('native guitar: a strip made Guitar runs native at once (no engine choice), unmuted; Add guitar stays on (several strips on one interface); a muted guitar says so',
-    on.guitarMuted === false && !on.engine && !on.second && /^Muted: friends can't hear your guitar/.test(on.mutedLine), JSON.stringify(on));
+  check('native guitar: Low latency on runs the strip native at once (no engine choice), unmuted; no separate Add guitar; a muted one says so',
+    on.guitarMuted === false && !on.engine && !on.second && on.pressed === 'true' && /^Muted: friends can't hear your guitar/.test(on.mutedLine), JSON.stringify(on));
   check('native guitar: the null device streams its tone through pf-host into the mix; latency readout; Open TONE3000 or the install link; Listen says where; none of the in-app amp controls',
     on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error && /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency)
       && (on.open || on.get) && /on your interface's outputs/.test(on.hear) && !on.inApp.length, JSON.stringify(on));
   check('native guitar: no interface listed says what\'s needed (Windows: an ASIO driver)', process.platform === 'win32'
-    ? /Guitar needs an audio interface with an ASIO driver\..*driver from its maker/.test(on.noAsio) : /Guitar needs an audio interface\..*Audio MIDI Setup/.test(on.noAsio), on.noAsio);
+    ? /Low latency needs an audio interface with an ASIO driver\..*driver from its maker/.test(on.noAsio) : /Low latency needs an audio device: none is listed\..*Audio MIDI Setup/.test(on.noAsio), on.noAsio);
   check('native guitar: the ASIO driver matching the interface\'s Windows name (most brand words, USB breaks a tie), else one matching another input, else the first',
     on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium|NeuralDSP Quad Cortex|Focusrite USB ASIO', on.asio);
   const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
@@ -241,7 +266,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   await multiChecks(X, Y);
   const off = await X(`${WAIT} const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
-    q('type').value = 'voice'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding; await wait(300);
+    q('low latency').click(); await rtc.rebuilding; await wait(300);
     const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') }; $('mixer').close(); return r`);
   check('native guitar: Voice again closes the device', off.users === 0 && off.stats.open === false, JSON.stringify({ users: off.users, open: off.stats.open }));
 }
@@ -264,7 +289,7 @@ async function multiChecks(X, Y) {
   // Send per strip, as the lamps set it: [strip 1, strip 2, ...]
   const sends = (on) => X(`${PRE} for (const [k, v] of ${JSON.stringify(on)}.entries()) { const b = q(\`Input \${k + 1} send to voice\`);
     if ((b.getAttribute('aria-pressed') === 'true') !== v) { b.click(); await rtc.rebuilding; } } await wait(400);`);
-  const two = await X(`${PRE} q('Add guitar to the mix').click(); await until(() => rtc.part(rtc.inputs[1])?.native?.rack); await rtc.rebuilding;
+  const two = await X(`${PRE} q('Add input to the mix').click(); await rtc.rebuilding; q('Input 2 low latency').click(); await until(() => rtc.part(rtc.inputs[1])?.native?.rack); await rtc.rebuilding;
     const [a, b] = rtc.inputs;
     await set('Input 1 input channels', '0', () => rtc.part(a).native.rack.inputs.join() === '0');
     await set('Input 2 input channels', '1', () => rtc.part(b).native.rack.inputs.join() === '1');
@@ -272,7 +297,7 @@ async function multiChecks(X, Y) {
     return { types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
       natives: rtc.mixParts.filter((p) => p.native).length, levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: meters.filter((m) => m.db).map((m) => m.db()),
       tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('noise').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
-  check('guitar strips: Add guitar adds a second strip on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
+  check('guitar strips: Low latency on a second input puts it on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
     two.types === 'guitar,guitar' && two.same && two.pcm === 1 && two.natives === 2 && two.tracks === 1 && /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts), JSON.stringify(two));
   check('guitar strips: each strip\'s meter is pf-host\'s levels (post-fader peak)', two.levels.every((p) => p > -60) && two.meters.length === 2 && two.meters.every((p) => p > -60), JSON.stringify(two));
   const both = await gained();
@@ -282,7 +307,7 @@ async function multiChecks(X, Y) {
   check('guitar strips: both reach the other copy, and each strip\'s Send takes exactly it out (energy adds up; all off is silence)',
     only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005, JSON.stringify({ both, only1, only2, none }));
   // the loopback strip: what the monitor outputs play, sent to Y
-  const loop = await X(`${PRE} q('Add guitar to the mix').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack); await rtc.rebuilding;
+  const loop = await X(`${PRE} q('Add input to the mix').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack); await rtc.rebuilding;
     const c = rtc.inputs[2]; await set('Input 3 input channels', '2', () => rtc.part(c).native.rack.inputs.join() === '2'); rtc.setGain(2, fromDb(18));
     const b = q('Input 3 send to voice'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(400);
     return { sends: rtc.inputs.map((x) => x.send !== false).join() }`);
@@ -327,7 +352,7 @@ async function jamChecks(A, B, hostDir) {
   if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
-  const guitar = await A(`${WAITJ} $('mixer').showModal(); const q = $('mixer').querySelector('[aria-label="Input 1 type"]'); q.value = 'guitar'; q.dispatchEvent(new Event('change'));
+  const guitar = await A(`${WAITJ} $('mixer').showModal(); $('mixer').querySelector('[aria-label="Input 1 low latency"]').click();
     await rtc.rebuilding; $('mixer').close(); await until(() => !$('jam-rec').disabled);
     $('jam-play').click(); await until(() => jam.eng?.playing && nowPos() > 48000 * 0.5); const r = { users: rtc.nativeUsers, loaded: jam.eng?.loaded === jam.song.id, pos: Math.round(nowPos()), label: $('jam-play').getAttribute('aria-label') };
     $('jam-play').click(); await until(() => !jam.eng.playing); r.stopped = !jam.eng.playing; r.how = $('jam-how').textContent; return r`);
@@ -374,7 +399,7 @@ async function jamChecks(A, B, hostDir) {
   check('jam: a BPM edit with Loop on moves pf-host\'s loop to the new bar (bar 1 at 120 BPM: 96000 samples)',
     tempo.bpm === 120 && tempo.loop?.start === 0 && tempo.loop?.end === 96000 && JSON.stringify(tempo.loop) === JSON.stringify(tempo.want), JSON.stringify(tempo));
   // two guitar strips armed: one take records both, each onto its own new track, from the same sample
-  const multi = await A(`${WAITJ} $('mixer').showModal(); $('mixer').querySelector('[aria-label="Add guitar to the mix"]').click();
+  const multi = await A(`${WAITJ} $('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); await rtc.rebuilding; $('mixer').querySelector('[aria-label="Input 2 low latency"]').click();
     await until(() => rtc.part(rtc.inputs[1])?.native); await rtc.rebuilding; $('mixer').close(); await until(() => $('jam-arms').children.length === 2);
     const pressed = () => [...$('jam-arms').children].map((b) => b.getAttribute('aria-pressed')).join(), r = { arms: pressed() };
     $('jam-arms').children[1].click(); r.armed = pressed(); r.how = $('jam-how').textContent;
@@ -414,7 +439,7 @@ async function jamChecks(A, B, hostDir) {
     await until(() => jam.song && jam.peaks.size === 2); return { again: jam.fetches - f }`);
   check('jam: a reopened song comes from the local disk cache (no downloads)', cached.again === 0, JSON.stringify(cached));
   const gone = await A(`${WAITJ} $('jam-delete').click(); $('confirm-yes').click(); await until(() => !$('jam-dialog').open && !jam.list.length);
-    const q = () => $('mixer').querySelector('[aria-label="Input 1 type"]'); $('mixer').showModal(); q().value = 'voice'; q().dispatchEvent(new Event('change')); await rtc.rebuilding; $('mixer').close();
+    $('mixer').showModal(); $('mixer').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; $('mixer').close();
     return { open: $('jam-dialog').open, list: jam.list.length, users: rtc.nativeUsers }`);
   await sleep(500);
   check('jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
@@ -455,7 +480,7 @@ async function anytimeChecks(A, B) {
     const probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start();
     rtc.setListen(0, true); r.listen = await heard(); rtc.setListen(0, false); r.quiet = await heard(); probe.stop(); probe.disconnect();
     if (${native}) {
-      q('type').value = 'guitar'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding; await until(() => rtc.part(rtc.inputs[0])?.native);
+      q('low latency').click(); await rtc.rebuilding; await until(() => rtc.part(rtc.inputs[0])?.native);
       rtc.setGain(0, fromDb(18)); // the null device's tone is quiet: as loud as a guitar sits with voices
       r.rms = await level(); r.users = rtc.nativeUsers; r.device = await opened();
       $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); r.hear = rtc.inputs[0].listen;
@@ -483,7 +508,7 @@ async function anytimeChecks(A, B) {
     const back = { state: await connected(), ...(await A(`return { same: rtc.mic === mic0, builds: builds - builds0 }`)) };
     check('leaving voice with the mixer open keeps the guitar\'s interface and monitoring; rejoining reuses the mix',
       !left.inVoice && left.same && left.users === 1 && left.device && left.rms > -40 && left.listen && back.state === 'connected' && back.same && back.builds === 0, JSON.stringify({ left, back }));
-    await A(`${UNTIL} $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); rtc.setGain(0, 1); q('type').value = 'voice'; q('type').dispatchEvent(new Event('change')); await rtc.rebuilding;`);
+    await A(`${UNTIL} $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); rtc.setGain(0, 1); q('low latency').click(); await rtc.rebuilding;`);
   }
   // a lone voice input with a steady tone: Send on is sent direct; Send off takes it into Web Audio with its send at 0
   const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
