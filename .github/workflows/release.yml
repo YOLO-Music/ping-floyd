@@ -122,18 +122,26 @@ jobs:
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: installers
           merge-multiple: true
       - run: |
+          # this version's section of CHANGELOG.md (## <version>), then the install line
+          awk -v v="## ${TAG#v}" '$0 == v || index($0, v " ") == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md || true
+          printf '\nInstallers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README.\n' >> notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."
             exit 0
           fi
           gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --target "$SHA" \
             --title "Ping Floyd $TAG" \
-            --notes "Installers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README."
+            --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}

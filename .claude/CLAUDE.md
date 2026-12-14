@@ -10,6 +10,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - A simple install for friends: one installer per OS.
 - Prefer the `gh` CLI for GitHub work. Repo: https://github.com/awgibson/ping-floyd (public since 2026-12-13).
 - Never push to `main`: it requires pull requests (the "main protec" ruleset, 0 approvals). Work on a branch, open a PR and merge it with `gh pr merge`.
+- **Release notes live in `CHANGELOG.md`** (plain words for the friends, newest first): merged work collects under `## Unreleased`; the release PR (the version bump) renames it to `## <version> (<date>)`, and release.yml posts that section as the GitHub release notes. Feature PRs leave the changelog alone (parallel PRs would conflict); whoever makes the release PR writes it from the merged PRs.
 
 ## Architecture (read these files first)
 | File | Role |
