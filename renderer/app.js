@@ -222,7 +222,8 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey() }));
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey(),
+    ...(isRoom(address) && localStorage.account && { account: localStorage.account }) })); // signed in (account.js): only to the room server, never a friend's host
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);

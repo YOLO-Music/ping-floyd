@@ -88,7 +88,11 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 #pic-remove { grid-column: 2; justify-self: start; padding: 0; font-size: var(--fs-sm); }
 .join-btn { padding: 10px 12px; font-weight: 600; }
 /* hosting: a quiet text row under Join, not a second big button */
-.host-btn { justify-self: center; padding: 6px 10px; font-size: var(--fs-md); color: var(--text-2); }
+.host-btn, .account-link { justify-self: center; padding: 6px 10px; font-size: var(--fs-md); color: var(--text-2); }
+.account-link { white-space: normal; text-align: center; }
+/* the account dialog (account.js): the recovery code shown once, the devices as rows */
+.recovery-code { display: block; padding: 10px 12px; background: var(--well); border-radius: var(--r-md); font-size: 18px; letter-spacing: .05em; text-align: center; user-select: all; overflow-wrap: anywhere; }
+.acct-devices { list-style: none; margin: 0; padding: 0; }
 /* opening the last room by itself (launch, reconnect, switch): only the status and Cancel, not the form */
 .connect.joining form > :not(h1, .tagline, #connect-error, #connect-cancel, .update, .version), .connect:not(.joining) #connect-cancel { display: none; }
 .connect.joining #connect-error { color: var(--muted); text-align: center; }

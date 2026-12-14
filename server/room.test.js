@@ -1139,10 +1139,10 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
   // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
-  // a profile, the record lock (a track lock on all 16 tracks) and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
+  // a profile, the record lock (a track lock on all 16 tracks) and the channel's click (playing together), an account id; tickets are in room storage, so 32 lanes add nothing here
   const name = '𝄞'.repeat(32), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
   const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
-    profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true };
+    profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true, acct: crypto.randomUUID() };
   assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)

@@ -6,6 +6,8 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
+import { accountHttp, accountOf } from './accounts.js'; // optional accounts: sign-in and settings sync
+export { Accounts } from './accounts.js';
 import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
@@ -62,6 +64,7 @@ export default {
     // shortcut: open to anyone and asks each known room; put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
     if (pathname === '/oauth/google') return oauthCallback(req, env); // drive: an admin linking Google Drive comes back here
+    if (pathname.startsWith('/account/')) return accountHttp(req, env); // optional accounts (accounts.js)
     // App updates (electron-updater's generic provider, "publish" in the app's package.json): /update/<file> goes to that
     // file of the public repo's latest release; GitHub redirects on to the asset, or 404s a file the release lacks.
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
@@ -382,6 +385,8 @@ export class Room extends DurableObject {
     }
     this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
     const iceServers = await this.ice(); // before taking an id, so no roster reaches this socket ahead of its welcome
+    // signed in (accounts.js): the account's id rides in the attachment, for room membership by account (a later PR)
+    const account = msg.account === undefined ? null : await accountOf(this.env, msg.account);
     const id = ((await this.ctx.storage.get('nextId')) ?? 1);
     await this.ctx.storage.put('nextId', id + 1);
     // an admin's app keeps its key per room (localStorage) and sends it with every join
@@ -390,7 +395,7 @@ export class Room extends DurableObject {
     const jamKey = crypto.randomUUID(); // lets this member download the room's jam audio while connected
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
-    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }) });
+    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }), ...(account && { acct: account.id }) });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = fitHistory(Object.fromEntries(channels.map((c) => [c, this.sql(
