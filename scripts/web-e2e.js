@@ -313,10 +313,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);
-      const at = await B.run(`const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
+      // the easter egg's test message stays out of the pictures (the README uses this one)
+      const at = await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;
+        const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
         li.scrollIntoView({ block: 'center' }); const b = li.getBoundingClientRect(); return { x: b.left + 300, y: b.top + 16 }`);
       await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
       await sleep(400); await shot(B, 'web-0b-chat-computer.png');
+      await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
       await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     }
     check('the reply is gone for the phone too', await A.run(`return !document.querySelector('.reply-quote') && !$('messages').textContent.includes('same here')`));
