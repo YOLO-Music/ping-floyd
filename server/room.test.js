@@ -173,6 +173,25 @@ test('admins: the maker of a room; kick, admin, channels, password, claim; other
   a2.ws.close();
 });
 
+test("a member can't make themselves admin with do 'admin' and their own id (only /claim, in a room with none)", async () => {
+  const a = client('selfadm');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('selfadm');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  b.send({ t: 'admin', do: 'admin', id: wb.id });
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  b.send('ping');
+  await b.next('pong'); // everything the request caused has arrived
+  assert.equal(b.inbox.some((m) => m.t === 'key'), false);
+  const rosters = b.inbox.filter((m) => m.t === 'members');
+  assert.equal(rosters.at(-1).members.find((m) => m.id === wb.id).admin, false);
+  b.send({ t: 'admin', do: 'password', password: 'mine' }); // still no admin rights
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  a.ws.close(); b.ws.close();
+});
+
 test('/claim (no id, as admin.js sends it) in a room with no admin, e.g. after its sole admin stepped down; names are cleaned like text', async () => {
   const a = client('claim');
   await a.join('alice', 'pw');
@@ -903,7 +922,8 @@ test('jam track locks: two record at once, each on their own track; the other\'s
   const s = (await until(b, 'jamSong', (m) => m.song.name === 'Duet')).song.id;
   b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Guitar' });
   a.send({ t: 'jam', do: 'addtrack', song: s, name: 'Drums' });
-  const [gtr, drums] = (await until(b, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks;
+  const tracks = (await until(b, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks; // added at once from two sockets: either may land first
+  const gtr = tracks.find((t) => t.name === 'Guitar'), drums = tracks.find((t) => t.name === 'Drums');
   b.send({ t: 'jam', do: 'lock', song: s, tracks: [gtr.id], takes: 1 });
   a.send({ t: 'jam', do: 'lock', song: s, tracks: [drums.id], takes: 2 });
   const both = await until(a, 'members', (m) => m.members.filter((x) => x.rec).length === 2);

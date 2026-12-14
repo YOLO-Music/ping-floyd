@@ -1,2 +1,2 @@
 New:
-Protect (on the mixer's master strip, on by default) turns loud peaks down before friends hear them, so a hot guitar or a shout doesn't distort, with no added delay.
+- Protect (on the To call strip, on by default) turns loud peaks down before friends hear them, so a loud guitar or a shout doesn't distort. It adds no delay.
