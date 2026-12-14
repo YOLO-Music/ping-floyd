@@ -228,12 +228,7 @@ function nativeRow(input, i, ms) {
       row.append(el('p', { className: 'cpu-warn', textContent: `Adds delay to what you hear: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.` }));
     }
   }
-  if (nativeState.track?.loaded && firstGuitar(input)) {
-    const sync = el('span', { className: 'track-sync', title: 'Friends get the track this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
-    trackLines.push(() => { sync.textContent = `Track synced (+${nativeState.track.syncMs.toFixed(1)} ms)`; });
-    row.append(sync);
-    if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself too (the track plays either way).' }));
-  }
+  if (nativeState.track?.loaded && firstGuitar(input) && !input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself too (the track plays either way).' }));
   row.append(...mutedLine(input, i, n));
   const error = part?.error ?? nativeState.note;
   if (error) row.append(el('p', { className: 'strip-error', textContent: error }));
@@ -333,7 +328,7 @@ function nativeTop(input, n, slots) {
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
         el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)),
       ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []), ...inserts('post')),
-    ...(firstGuitar(input) ? [trackStrip()] : []), ...where);
+    ...where);
 }
 
 // ---------- backing track (native guitar)
@@ -345,16 +340,37 @@ async function trackDo(args, file) {
   try { nativeState.track = await window.pingFloyd.native.call(file ? 'trackFile' : 'track', args); nativeState.note = ''; } catch (e) { nativeState.note = e.message; }
   renderMixer();
 }
+// The Song's Plays for (rtc.playsFor), the same picker in the Song strip and the jam bar (#jam-plays-for): Into the call
+// needs pf-host (it delays the song by your round trip), Everyone needs a voice channel
+function playsForPick(sel) {
+  const opts = [['me', 'Just me', 'Only you hear the song'],
+    ['call', 'Into the call', rtc.nativeUsers ? 'Friends hear your copy through the call, about 45 ms late, in line with your playing' : 'Needs a Low latency input'],
+    ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']];
+  sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
+    disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
+  sel.value = rtc.playsFor;
+  sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
+  sel.onchange = () => { setPlaysFor(sel.value); };
+  return sel;
+}
+// The Song strip: pf-host's track bus, the jam song (while one is open) or a backing track, and who it plays for
+function songStrip() {
+  const pick = playsForPick(el('select', { className: 'tape', ariaLabel: 'Song plays for' }));
+  const low = rtc.inputs.some((x) => x.type === 'guitar'); // the backing track plays in pf-host
+  const sync = el('span', { className: 'track-sync', title: 'Friends get the song this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
+  const synced = rtc.playsFor === 'call' && nativeState.track?.syncMs != null; // pf-host delays it by your round trip
+  const line = () => { sync.textContent = `In sync (+${nativeState.track.syncMs.toFixed(1)} ms)`; };
+  if (synced) { line(); trackLines.push(line); } // at once: a paused track sends no events
+  return el('section', { className: 'strip song', ariaLabel: 'Song' }, el('div', { className: 'strip-head' }, el('b', { textContent: 'Song' })),
+    el('div', { className: 'strip-top' }, ...(jam.song ? [el('p', { className: 'hint', textContent: `Jam song: ${jam.song.name}` })] : []),
+      low ? trackStrip() : el('p', { className: 'hint', textContent: 'A backing track plays with a Low latency input.' }),
+      el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'FOR' }), pick), ...(synced ? [sync] : [])));
+}
 function trackStrip() {
   const t = nativeState.track, button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
-  // pf-host's track bus has its own Send: the backing track and the jam song in what friends hear (rtc.trackSends)
-  const send = button({ className: 'track-btn', ariaLabel: 'Track to call', title: 'To call: friends hear the backing track and the jam song, in time with you. Off: only you hear them. Until you press it, it follows your guitar\'s Send.',
-    onclick: () => { rtc.setTrackSend(!rtc.trackSends()); localStorage.trackSend = rtc.trackSend; renderMixer(); } });
-  send.replaceChildren(iconOf('send'));
-  send.setAttribute('aria-pressed', rtc.trackSends());
   if (!t?.loaded) {
     return el('div', { className: 'strip-track' }, el('div', { className: 'track-controls' },
-      button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): friends hear it in time with you', onclick: () => trackDo({}, true) }, '+ Backing track'), send));
+      button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): its Plays for says who hears it', onclick: () => trackDo({}, true) }, '+ Backing track')));
   }
   const name = button({ className: 'track-name', ariaLabel: 'Change the backing track', title: `${t.name}: click to pick another song`, onclick: () => trackDo({}, true) }, t.name);
   const play = button({ className: 'track-btn', ariaLabel: 'Backing track play', title: t.playing ? 'Pause' : 'Play', onclick: () => trackDo({ play: !t.playing }) }, t.playing ? '❚❚' : '▶');
@@ -379,7 +395,7 @@ function trackStrip() {
     seek.setAttribute('aria-valuetext', `${clock(now.pos)} of ${clock(now.dur)}`);
   });
   return el('div', { className: 'strip-track', role: 'group', ariaLabel: 'Backing track' }, el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'TRACK' }), name),
-    el('div', { className: 'track-controls' }, play, loop, time, send, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
+    el('div', { className: 'track-controls' }, play, loop, time, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
 }
 
 // ---------- effects (native guitar)

@@ -324,33 +324,31 @@ async function nativeChecks(X, Y, xPid, dir) {
     const r = { hearSelect: !!q('Input 1 hear mix') }; // the HEAR select is gone: Hear off is the old "track only"
     await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
     await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
-    r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptySend = q('Track to call')?.getAttribute('aria-pressed');
+    r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptyFor = q('Song plays for')?.value;
     q('Load a backing track').click(); await until(() => nativeState.track?.loaded && q('Backing track play'));
     r.row = ['Backing track play', 'Backing track position', 'Backing track loop', 'Backing track volume', 'Remove the backing track', 'Change the backing track'].filter((l) => q(l)).length;
     r.name = $('strips').querySelector('.track-name')?.textContent; r.listenHint = /Turn on Hear to hear yourself too \(the track plays either way\)/.test($('strips').textContent);
     q('Backing track play').focus(); q('Backing track play').click(); await until(() => nativeState.track.playing && nativeState.track.pos > 0.5);
     await until(() => nativeState.bus?.monitor.peak > -60); r.monitorHearOff = [!!rtc.inputs[0].listen, nativeState.bus?.monitor.peak > -60].join(); // pf-host's monitor plays the track with Hear off
     r.playing = [q('Backing track play').getAttribute('aria-pressed'), document.activeElement?.getAttribute('aria-label')].join();
-    r.sync = $('strips').querySelector('.track-sync')?.textContent; r.time = $('strips').querySelector('.track-time')?.textContent;
+    r.time = $('strips').querySelector('.track-time')?.textContent;
     q('Backing track loop').click(); await until(() => nativeState.track.loop); r.loop = q('Backing track loop').getAttribute('aria-pressed');
     const seek = q('Backing track position'); seek.value = 3; seek.dispatchEvent(new Event('change')); await until(() => nativeState.track.pos >= 3 || nativeState.track.pos < 1); r.seeked = nativeState.track.pos >= 3 || nativeState.track.pos < 1;
     const vol = q('Backing track volume'); vol.value = 0.5; vol.dispatchEvent(new Event('input')); await until(() => nativeState.track.volume === 0.5); r.volume = nativeState.track.volume;
     q('Backing track play').click(); await until(() => !nativeState.track.playing);
-    // the track's own Send: on while the guitar sends until pressed, then rtc.trackSend, saved (a reload or reconnect keeps
-    // it) and not tied to which strip is the first guitar
-    const ts = () => q('Track to call')?.getAttribute('aria-pressed');
-    r.tsend = [ts()]; q('Track to call').click(); await until(() => ts() === 'false');
-    rtc.trackSend = undefined; loadTrackSend(); // the launch's load path
-    r.tsend.push(localStorage.trackSend, rtc.trackSends());
-    rtc.inputs.unshift({ type: 'guitar', key: 'earlier', send: true, gain: 1 }); r.tsend.push(rtc.trackSends()); rtc.inputs.shift(); // an earlier input made Low latency
-    q('Track to call').click(); await until(() => ts() === 'true');
-    delete localStorage.trackSend; loadTrackSend(); rtc.sendTrack(); renderMixer(); r.tsend = r.tsend.join();
-    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.'); rtc.inputs.pop(); renderMixer();
+    // the Song's Plays for: Into the call turns pf-host's track Send on (the round trip readout shows), Just me off; never saved
+    const pick = q('Song plays for');
+    r.options = [...pick.options].map((o) => o.value + (o.disabled ? '-' : '')).join();
+    await set('Song plays for', 'call', () => rtc.trackSend === true && $('strips').querySelector('.track-sync')?.textContent);
+    r.sync = $('strips').querySelector('.track-sync').textContent;
+    await set('Song plays for', 'me', () => rtc.trackSend === false && !$('strips').querySelector('.track-sync'));
+    r.saved = 'trackSend' in localStorage || Object.keys(localStorage).some((k) => /plays/i.test(k));
+    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.'); rtc.inputs.pop(); renderMixer();
     return r`);
-  check('backing track: no HEAR select; the track plays on your monitor with Hear off; the empty row', !track.hearSelect && track.monitorHearOff === 'false,true' && track.empty === '+ Backing track' && track.emptySend === 'true', JSON.stringify(track));
-  check('backing track: its own Send lamp (on while the guitar sends; pressed off it stays off after the load path and with an earlier Low latency input; on again)', track.tsend === 'true,false,false,false', JSON.stringify(track));
-  check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; "Track synced (+N ms)"; the Hear yourself hint; the App strip hint',
-    track.row === 6 && track.name === path.basename(process.env.PF_TEST_TRACK) && track.listenHint && track.playing === 'true,Backing track play' && /^Track synced \(\+2\.7 ms\)$/.test(track.sync)
+  check('backing track: no HEAR select; the track plays on your monitor with Hear off; the empty row', !track.hearSelect && track.monitorHearOff === 'false,true' && track.empty === '+ Backing track' && track.emptyFor === 'me', JSON.stringify(track));
+  check('Song strip: Plays for Just me by default; Into the call (a Low latency input is on; Everyone needs voice) sends the track, Just me stops it; nothing saved', track.options === 'me,call,all-' && !track.saved, JSON.stringify(track));
+  check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; Into the call shows "In sync (+N ms)"; the Hear yourself hint; the App strip hint',
+    track.row === 6 && track.name === path.basename(process.env.PF_TEST_TRACK) && track.listenHint && track.playing === 'true,Backing track play' && /^In sync \(\+2\.7 ms\)$/.test(track.sync)
       && /^0:0\d \/ 0:06$/.test(track.time) && track.loop === 'true' && track.seeked && track.volume === 0.5 && track.appHint, JSON.stringify(track));
   const key = await X('return rtc.inputs[0].key');
   if (on.open) {

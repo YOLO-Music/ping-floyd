@@ -585,7 +585,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
   assert.ok(Math.abs((curve[2305] - curve[2304]) / (4 / 2048) - 1) < 0.01); // no kink at the knee (index 2304 is −6 dBFS)
 });
 
-test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the track\'s Send too', () => {
+test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the Song\'s Plays for sets the track\'s Send', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
   const { rtc, dbfs } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
@@ -613,14 +613,13 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   calls.length = 0; rtc.setGain(1, 1);
   assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
-  // the track bus's Send: follows the guitars' sends until set, then its own (rtc.trackSend)
+  // the track bus's Send: the Song's Plays for Into the call only (rtc.playsFor), never the guitars' sends
   calls.length = 0; rtc.setInputMuted(1, false);
-  assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }]);
-  rtc.setTrackSend(false); rtc.setInputMuted(1, true); rtc.setInputMuted(1, false);
-  assert.deepEqual([rtc.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], [false, [true, false, false, false]], 'off while the guitar sends');
-  rtc.inputs.unshift({ key: 'h', type: 'guitar', send: true }); assert.strictEqual(rtc.trackSends(), false, 'not tied to the first guitar'); rtc.inputs.shift();
-  rtc.setTrackSend(true); rtc.setInputMuted(1, true);
-  assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }], 'on while no guitar sends');
+  assert.ok(!calls.some(([, a]) => a.track), 'a guitar Send leaves the track alone');
+  rtc.setPlaysFor('call'); assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }]);
+  rtc.setPlaysFor('all'); assert.deepEqual(calls.at(-1), ['mix', { track: true, send: false }], 'Everyone: never through the call too');
+  rtc.setPlaysFor('me'); rtc.setInputMuted(1, true);
+  assert.deepEqual([rtc.playsFor, rtc.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], ['me', false, [true, false, false]]);
   assert.strictEqual(nat.send.gain.value, 1);
   assert.deepEqual(nat.level(), { peak: -3, rms: -9 });
   delete levels.g;

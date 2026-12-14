@@ -12,9 +12,7 @@ try {
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
-// the track bus's Send (rtc.trackSend): kept across launches and reconnects, so a private track never goes out after a blip
-const loadTrackSend = () => { rtc.trackSend = { true: true, false: false }[localStorage.trackSend]; };
-loadTrackSend();
+delete localStorage.trackSend; // the old track Send (2026-12): the Song's Plays for (rtc.playsFor) is never saved
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -270,8 +268,8 @@ function renderMixer() {
     } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
     // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip) takes
     // the height left, so the dB readout, fader and lamps line up across the console; then what needs doing, in red
-    const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs on the guitar strip: friends get it in sync with you
-      ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })] : []));
+    const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs in the Song strip: Into the call keeps it in sync for friends
+      ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.' })] : []));
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })); // a guitar's is set.alert
     strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
@@ -309,7 +307,7 @@ function renderMixer() {
     if (!unused) return (mixWin ?? window).alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
     changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
   };
-  $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
+  $('strips').replaceChildren(...strips, ...(desktop ? [songStrip()] : []), add, ...(desktop ? [addApp] : []));
   fitFaders();
   // the settings that were open stay open (their controls were re-made): the focus below goes back into them
   const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.querySelector('.strip-pop');

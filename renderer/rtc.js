@@ -358,7 +358,6 @@ const rtc = {
   change(i, patch) {
     Object.assign(this.inputs[i], patch);
     this.part(this.inputs[i])?.set(patch);
-    if ('send' in patch || 'muted' in patch) this.sendTrack(); // the track's default follows the guitars' sends
   },
 
   // One rebuild at a time: an older rebuild finishing last would put a stale mix on air. One waiting is enough: it reads
@@ -816,12 +815,14 @@ Object.assign(rtc, {
     if (!nat.used) { nat.used = true; part.node = nat.node; }
     return part;
   },
-  // pf-host's track bus (the backing track, the jam song) has its own Send: trackSend once pressed (native-strip.js saves it in
-  // localStorage.trackSend), until then (undefined) on while any guitar strip sends, as before it had one
-  trackSend: undefined,
-  trackSends() { return this.trackSend ?? this.inputs.some((i) => i.type === 'guitar' && this.sends(i)); },
-  setTrackSend(on) { this.trackSend = on; this.sendTrack(); },
+  // The Song (pf-host's track bus: the backing track and the jam song) plays for 'me', 'call' (into the call, delayed by
+  // your round trip so it lines up with your playing) or 'all' (every app in your voice channel plays its own copy, in
+  // sync: together.js; so never through the call too). The Song strip's and the jam bar's Plays for; not saved: back to
+  // 'me' on leaving or switching voice channel, so a private song never goes out by itself.
+  playsFor: 'me',
+  trackSend: false,
+  setPlaysFor(v) { this.playsFor = v; this.trackSend = v === 'call'; this.sendTrack(); },
   sendTrack(parts = this.mixParts) {
-    if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSends() }).catch(() => {});
+    if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
   },
 });

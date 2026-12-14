@@ -21,6 +21,7 @@ function togglePlay() {
   if (jam.rec) return stopRecording();
   if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
+  if (rtc.playsFor === 'all') return playForEveryone();
   play();
 }
 // at: a room time (playing for everyone, together.js): every app starts there; one that starts late begins further in

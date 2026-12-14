@@ -184,6 +184,7 @@ async function joinVoice(channel) {
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true, channel });
+  paintTogether(); // the Song's Plays for: Everyone can be picked now
   if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
@@ -252,7 +253,7 @@ $('dnd-btn').addEventListener('click', paintMe); // after chat.js's own handler:
 paintMe();
 // Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
 function switchVoice(channel) {
-  endTogether(); // a song played for everyone in the old channel (together.js)
+  voiceChanged(); // a song played for everyone in the old channel ends, and the Song plays for you again (together.js)
   rtc.syncPeers([]);
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });

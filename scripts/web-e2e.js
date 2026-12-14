@@ -727,6 +727,18 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const unlocked = await A.run(`const r = { banner: $('jam-lock').textContent }; $('jam-close').click(); return r`);
     check('jam (phone): while someone records (a track lock), the song shows "<name> is recording: the tempo and the meter wait" and the list a REC mark; it goes when they stop',
       /is recording: the tempo and the meter wait for the take/.test(lockSeen.banner) && lockSeen.rec === 'REC' && lockSeen.lock[0]?.recTracks?.length === 0 && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
+    // the Song plays for Everyone (together.js): B picks it in the jam bar and presses Play; A (the web app, jam closed) follows
+    // the shared play, its Plays for Everyone meanwhile; B's Stop stops it for both, and A's pick goes back to Just me
+    const shared = await B.run(`const pick = $('jam-plays-for'), r = { voice: [state.inVoice], options: [...pick.options].map((o) => o.value + (o.disabled ? '-' : '')).join() };
+      pick.value = 'all'; pick.dispatchEvent(new Event('change')); r.picked = rtc.playsFor; $('jam-play').click(); return r`);
+    await waitFor(A, `return together.joined && jamPlaying()`, 15000);
+    shared.a = await A.run(`return { joined: together.joined, playing: jamPlaying(), play: !!together.play, inVoice: state.inVoice, open: jam.openId, list: jam.list.length, playsFor: rtc.playsFor, send: rtc.trackSend }`);
+    await B.run(`$('jam-play').click()`);
+    shared.after = await waitFor(A, `return !together.play && !jamPlaying() && rtc.playsFor`, 5000);
+    shared.b = await B.run(`return [rtc.playsFor, $('jam-plays-for').value, !!together.play].join()`);
+    await A.run(`$('jam-dialog').open && $('jam-close').click()`);
+    check('jam: the Song plays for Everyone: picked in the jam bar (Into the call disabled without a Low latency input), Play starts it on a web listener (Everyone meanwhile, no track send); Stop stops it for all and the listener goes back to Just me',
+      shared.options === 'me,call-,all' && shared.picked === 'all' && shared.a.joined && shared.a.playing && shared.a.playsFor === 'all' && shared.a.send === false && shared.after === 'me' && shared.b === 'all,all,false', JSON.stringify(shared));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
