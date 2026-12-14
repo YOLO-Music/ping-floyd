@@ -37,7 +37,7 @@
 //   resampled into the 48 kHz engine, its channels numbered from 64 (AUX_BASE: an input >= 64 is aux channel input - 64;
 //   mainInputs says how many the interface has), drift-corrected into the main clock. open, aux and deviceInfo answer inputNames (main, then
 //   "<aux>: <channel>"), mainInputs, aux (its name or null) and auxLatencySamples (its input latency + the resampler's
-//   FIFO); stats has aux {underruns, overruns, fill, ratio, rate}. With no callbacks for a second, or its rate moved by
+//   FIFO); stats has aux {underruns, overruns, fill, ratio, steer (its slow part), in, out (frames read, frames made), rate}. With no callbacks for a second, or its rate moved by
 //   another app, it is closed: event {aux, lost: <name>, rate?: the new rate} (main reopens it once). A take of an aux strip is placed by that path (+ main output
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
 //   1 plays (a mic in the room), on its own clock 0.05% fast.
@@ -202,7 +202,8 @@ struct Aux final : AudioIODeviceCallback
     AudioBuffer<float> ring;
     std::atomic<int> underruns { 0 }, overruns { 0 };
     std::atomic<int64> blocks { 0 }; // its callbacks: App's timer sees them stop (unplugged)
-    std::atomic<float> fillNow { 0 }, ratioNow { 1 };
+    std::atomic<float> fillNow { 0 }, ratioNow { 1 }, steerNow { 1 }; // steerNow: the PI's slow part alone (the clocks' learned ratio)
+    std::atomic<int64> framesIn { 0 }, framesOut { 0 }; // aux frames read, engine frames made of them: the long-term ratio
     std::thread clock;
     std::atomic<bool> running { true };
 
@@ -293,7 +294,8 @@ struct Aux final : AudioIODeviceCallback
         const int used = (int) end;
         pos = end - used;
         fifo.finishedRead (used);
-        fillNow = (float) avg; ratioNow = (float) (ratio / base);
+        fillNow = (float) avg; ratioNow = (float) (ratio / base); steerNow = (float) (1.0 + integ);
+        framesIn += used; framesOut += n;
     }
 
 private:
@@ -2008,7 +2010,8 @@ private:
         o->setProperty ("dropouts", nullOpen ? 0 : own != nullptr ? jmax (0, own->getXRunCount()) : devices.getXRunCount()); // since the device opened
         o->setProperty ("cpu", nullOpen ? 0.0 : devices.getCpuUsage());
         o->setProperty ("aux", aux ? object ({ { "underruns", aux->underruns.load() }, { "overruns", aux->overruns.load() },
-                                               { "fill", std::round (aux->fillNow.load()) }, { "ratio", aux->ratioNow.load() }, { "rate", aux->rate } }) : var());
+                                               { "fill", std::round (aux->fillNow.load()) }, { "ratio", aux->ratioNow.load() }, { "steer", aux->steerNow.load() },
+                                               { "in", aux->framesIn.load() }, { "out", aux->framesOut.load() }, { "rate", aux->rate } }) : var());
         return v;
     }
 

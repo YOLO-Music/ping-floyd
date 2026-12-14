@@ -1174,8 +1174,9 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
     const u = (await h.fresh('stats')).aux.underruns;
     if (u !== last) { last = u; since = Date.now(); }
   }
-  const before = (await h.fresh('stats')).aux;
-  const b = await h.feed(10500);
+  const before = (await h.fresh('stats')).aux, fed = h.feed(10500), polls = [];
+  for (const t0 = Date.now(); Date.now() - t0 < 9500; await sleep(500)) polls.push((await h.fresh('stats')).aux);
+  const b = await fed;
   const after = (await h.fresh('stats')).aux;
   t.diagnostic(`aux before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
   const v = side(b, 2), g = side(b, 0);
@@ -1187,9 +1188,12 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
   assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
   assert.ok(after.underruns - before.underruns <= (busy() ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
-  // busy (macOS CI, a loaded machine): the null device's own clock skips what it falls 100 blocks behind, so the aux runs past 0.1% fast
-  // against it and the steer sits at its limit (the fill cap above still holds)
-  assert.ok(busy() ? after.ratio > 1.0002 && after.ratio < 1.0011 : Math.abs(after.ratio - 1.0005) < 3e-4, `the ratio follows the aux clock (0.05% fast): ${after.ratio}`);
+  // no drift (owner): the steer's slow part (its PI integral) settles at the aux clock's 0.05%, and the ratio actually used
+  // over the window (aux frames read per engine frame) averages it. Not one ratio reading: its fast part swings with the fill.
+  const late = polls.slice(-6).map((x) => x.steer), avg = (after.in - before.in) / (after.out - before.out);
+  t.diagnostic(`steer over the last 3 s: ${late.join(' ')}; average ratio ${avg}`);
+  assert.ok(late.every((x) => Math.abs(x - 1.0005) <= 2e-4), `the steer settles at the aux clock (0.05% fast): ${late.join(' ')}`);
+  assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `the ratio over 10 s averages the aux clock's 0.05%: ${avg}`);
   assert.ok(after.fill < 9000, `the fill stays within the null aux's margin cap: ${after.fill}`);
   assert.ok(Math.abs(after.fill - before.fill) < 480, `no drift: the fill (the vocal's delay) holds within 10 ms over 10 s: ${before.fill} → ${after.fill}`);
 
@@ -1247,9 +1251,9 @@ test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, 
     assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz, not 330 × 48/44.1');
     const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330)).sort((x, y) => x - y);
     assert.ok(near(wins[wins.length >> 1], 0.05, 0.003), `its level (the median 0.1 s): ${wins[wins.length >> 1]}`);
-    let ratio = st.ratio; // the steer converging (its proportional part swings with the fill): polled up to 10 s
-    for (let k = 0; k < 50 && Math.abs(ratio - 1.0005) >= 3e-4; k++) { await sleep(200); ratio = (await h.fresh('stats')).aux.ratio; }
-    if (!busy()) assert.ok(Math.abs(ratio - 1.0005) < 3e-4, `the steer at the clock's 0.05%: ${ratio}`); // busy: the null clocks wander (the main aux test checks the steer)
+    let steer = st.steer; // the steer's slow part converging: polled up to 10 s
+    for (let k = 0; k < 50 && Math.abs(steer - 1.0005) > 2e-4; k++) { await sleep(200); steer = (await h.fresh('stats')).aux.steer; }
+    assert.ok(Math.abs(steer - 1.0005) <= 2e-4, `the steer at the clock's 0.05%: ${steer}`);
   } finally { h.p.kill(); }
 });
 
