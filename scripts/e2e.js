@@ -968,6 +968,21 @@ async function togetherChecks(A, B) {
   await B(`$('together-btn').click(); $('together-go').click(); $('together-pop').hidePopover()`); // anyone stops it
   check('click for everyone: anyone stops it for all', !!(await A(`${UNTIL} return until(() => !together.click)`)));
   await A(`${WAIT} rtc.openInput = window.realOpenT; ${REOPEN} await rtc.restartMic(); await wait(300)`);
+  // a song's jam voice (voice.js): both join it from the song's header (their call moves there); there the transport's Play
+  // is Play for everyone (B joins A's play) and Stop stops it for both; Leave jam voice takes each back to Lounge
+  const jv = await A(`${UNTIL} const had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Jam voice' });
+    await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id);
+    await until(() => jam.song?.id === id); $('jam-voice').click(); await until(() => state.rawMembers.find((m) => m.id === state.me)?.voice === 'jam:' + id); return id`);
+  const met = await B(`${UNTIL} openSong('${jv}'); await until(() => jam.song?.id === '${jv}'); $('jam-voice').click();
+    return until(() => state.voice === 'jam:${jv}' && [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000)`);
+  const shared = await A(`${UNTIL} $('jam-play').click(); return await until(() => together.joined) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`);
+  const bJoined = await B(`${UNTIL} return until(() => together.joined && together.play?.song === '${jv}')`);
+  await A(`$('jam-play').click()`); // Stop: for everyone
+  const stopped = await B(`${UNTIL} return until(() => !together.play)`);
+  check('jam voice: both join the song\'s jam voice from its header and talk there; its Play is Play for everyone (B joins), Stop stops it for both',
+    met && shared?.song === jv && shared.label === 'Stop' && bJoined && stopped, JSON.stringify({ met, shared, bJoined, stopped }));
+  for (const X of [B, A]) await X(`${UNTIL} $('jam-voice').click(); await until(() => state.voice === 'lounge'); $('jam-dialog').close()`);
+  await A(`${UNTIL} send({ t: 'jam', do: 'delsong', song: '${jv}' }); await until(() => [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000)`);
 }
 
 // Clip that (clip.js), both in voice: alice turns the clip buffer on from ✂ (bob sees "● clip buffer on" on her tile),

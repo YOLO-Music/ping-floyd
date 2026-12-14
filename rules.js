@@ -171,11 +171,14 @@ function fitChannel(msgs, budget) {
 }
 
 // { t: 'voice', joined, channel }: the voice channel the member is in now, or false; undefined for one that doesn't
-// exist (ignored). Older apps send joined: true without a channel: the first one.
-const voiceOf = (msg, voiceChannels) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
-  : voiceChannels.includes(msg.channel) ? msg.channel : undefined);
+// exist (ignored). Older apps send joined: true without a channel: the first one. A song's jam voice (renderer/voice.js)
+// is `jam:<song id>`, made on demand: taken while that song is in the room (songIds), never stored in voiceChannels (a
+// channel name has no ':', so it can't clash; MAX_VOICE and /newvoice are untouched).
+const isJamVoice = (v) => typeof v === 'string' && v.startsWith('jam:');
+const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
+  : voiceChannels.includes(msg.channel) || (isJamVoice(msg.channel) && songIds.includes(msg.channel.slice(4))) ? msg.channel : undefined);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
+module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice,KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -683,7 +686,8 @@ Object.assign(module.exports, { RIFF, riffOf, riffText, riffsIn, riffChange, rif
 // clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and
 // { t: 'play', song, from (samples), at, loop?: { from, to } (bars) } start; without bpm or song they stop. togetherOf
 // gives what to relay to the sender's voice channel ({ ...it, id }), or null; never stored (the click stays in that
-// channel's members' memory or attachments, for latecomers). `at` must be within 10 s of `now`, the server's Date.now()
+// channel's members' memory or attachments, for latecomers; so does a play in a song's jam voice, isJamVoice: a latecomer
+// gets it after the click and starts where everyone is by now). `at` must be within 10 s of `now`, the server's Date.now()
 // (an app whose clock isn't synced yet, or junk, would start everyone's beat grid far off).
 const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi; // NaN fails both
 function togetherOf(msg, now) {

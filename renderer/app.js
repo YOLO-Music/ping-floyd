@@ -1,4 +1,4 @@
-/* global rtc, jam, openSong */
+/* global rtc, jam, openSong, voiceThere */
 let mixWin = null, jamWin = null; // desktop: the mixer's and the song's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
 const PORT = 7777;
@@ -342,7 +342,7 @@ function handle(msg) {
         Object.assign(state, { muted: !!muted, deafened: !!deafened });
         applyMicState();
         listen.forEach((i) => { if (rtc.inputs[i]) rtc.inputs[i].listen = true; });
-        if (v) setTimeout(() => joinVoice(state.voiceChannels.includes(v) ? v : state.voiceChannels[0]));
+        if (v) setTimeout(() => joinVoice(voiceThere(v) ? v : state.voiceChannels[0])); // a song's jam voice too, if the song is still there
         // the mixer and an open song come back too (desktop: Electron resumes audio without a tap), so monitoring goes on
         if (desktop && song && window.togglePlay && jam.list.some((s) => s.id === song)) openSong(song); // togglePlay: jam-play.js, the last jam file: openSong needs all three
         if (desktop && mixer) $('mixer-open').click();
@@ -431,7 +431,7 @@ function handle(msg) {
       return window.gotJamTicket?.(msg);
     case 'voiceChannels':
       state.voiceChannels = msg.voiceChannels;
-      if (state.voice && !msg.voiceChannels.includes(state.voice)) { // ours was deleted: the room has us out of voice
+      if (state.voice && !voiceThere(state.voice)) { // ours was deleted: the room has us out of voice
         $('leave-btn').click();
         notice('Your voice channel was deleted, so you left voice.');
       }
@@ -448,7 +448,7 @@ rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
 const GHOST_MS = 20000; // friends not back yet stay as they were this long (their apps retry after 1, 2, 4 … s)
 function resumed() {
   if (jam.rec?.lockMsg) send(jam.rec.lockMsg); // before voice: the roster that has us back in voice has it too
-  if (state.voice && !state.voiceChannels.includes(state.voice)) { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
+  if (state.voice && !voiceThere(state.voice)) { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
   else if (state.voice) {
     send({ t: 'voice', joined: true, channel: state.voice, ...(together.click && { click: clickNow() }) });
     if (clip.on) clipAgain();

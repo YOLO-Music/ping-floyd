@@ -7,7 +7,7 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
@@ -105,7 +105,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (!(r = resumeOf(r)) || !resumes.has(r.id) || !crypto.timingSafeEqual(hash(r.secret), resumes.get(r.id))) return null;
     const old = members.get(r.id);
     if (old) { members.delete(r.id); old.ws.close(); }
-    return { id: r.id, voice: old?.voice ?? false, click: old?.click, clip: old?.voice && old.clip, jamLock: old?.jamLock };
+    return { id: r.id, voice: old?.voice ?? false, click: old?.click, play: old?.play, clip: old?.voice && old.clip, jamLock: old?.jamLock };
   };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
@@ -139,6 +139,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
     for (const blob of freed) fs.unlink(path.join(jamDir, blob), () => {});
     broadcast({ t: 'jamSong', song: song ?? { id: removed, deleted: true }, from: me.id, ...(created && { created }) });
     broadcast({ t: 'jams', jams: jamList(jams) });
+    // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
+    const gone = removed ? [...members.values()].filter((m) => m.voice === `jam:${removed}`) : [];
+    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: false }));
+    if (gone.length) pushRoster();
   }
   function jam(ws, me, msg) {
     if (msg.do === 'open') return send(ws, { t: 'jamSong', song: jams.find((s) => s.id === msg.song) ?? { id: String(msg.song).slice(0, 40), deleted: true } });
@@ -298,7 +302,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (resumes.size > 500) resumes.delete(resumes.keys().next().value);
         const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
         const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
-        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, clip: back?.clip, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
+        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, play: back?.play, clip: back?.clip, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
           ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: Object.keys(history), voiceChannels,
@@ -315,14 +319,17 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (error) return notice(ws, error);
         postChat(chatEntry(msg, { id, name: me.name }));
       } else if (msg.t === 'voice') {
-        const voice = voiceOf(msg, voiceChannels);
+        const voice = voiceOf(msg, voiceChannels, jams.map((s) => s.id));
         if (voice === undefined) return;
         me.voice = voice;
         if (!voice) me.clip = false; // the clip buffer ends with voice
-        // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it)
+        // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it); a jam
+        // voice's song playing for everyone too, so a latecomer joins it in step
         const there = voice ? [...members.values()].filter((m) => m !== me && m.voice === voice) : [];
         me.click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), id) ?? undefined : undefined);
+        me.play = isJamVoice(voice) ? there.find((m) => m.play)?.play : undefined;
         send(ws, me.click ?? { t: 'click' });
+        if (me.play) send(ws, me.play);
         pushRoster();
       } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
         if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
@@ -339,6 +346,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         members.forEach((m) => {
           if (m.voice !== me.voice) return;
           if (out.t === 'click') m.click = out.bpm ? { ...out, id } : undefined;
+          else if (isJamVoice(me.voice)) m.play = out.song ? { ...out, id } : undefined; // kept for latecomers (a plain channel's play isn't)
           send(m.ws, { ...out, id });
         });
       } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {

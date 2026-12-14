@@ -1954,6 +1954,56 @@ test('playing together: time answered (rate limited), click and play relayed to 
   await host.close();
 });
 
+test('jam voice: jam:<song> only for a song in the room (never stored), its play kept for a latecomer, the song deleted drops its members out of voice', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const until = async (x, t, ok) => { let m; do m = await x.next(t); while (!ok(m)); return m; };
+  const [a, b, c] = [client(), client(), client()];
+  const ids = [];
+  for (const [x, n] of [[a, 'alice'], [b, 'bob'], [c, 'cy']]) { await x.join(n, 'pw'); ids.push((await x.next('welcome')).id); }
+  const voiceIs = (x, want) => until(x, 'members', (m) => ids.every((id, i) => m.members.find((y) => y.id === id)?.voice === want[i]));
+  a.send({ t: 'jam', do: 'new', name: 'Riff' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Riff')).song.id, jv = `jam:${s}`;
+  for (const channel of ['jam:', 'jam:nope', `jam:${s}x`, `JAM:${s}`, 42, { s }]) a.send({ t: 'voice', joined: true, channel }); // ignored: no roster
+  a.send({ t: 'voice', joined: true, channel: jv });
+  b.send({ t: 'voice', joined: true, channel: 'lounge' });
+  await voiceIs(c, [jv, 'lounge', false]);
+  assert.deepEqual(await a.next('click'), { t: 'click' }); // the only answer: none of the junk was taken
+  assert.equal(a.inbox.some((m) => m.t === 'click'), false);
+  const at = Date.now() + 400;
+  a.send({ t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 } });
+  const want = { t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 }, id: ids[0] };
+  assert.deepEqual(await a.next('play'), want);
+  c.send({ t: 'voice', joined: true, channel: jv }); // a latecomer: the click (none), then the song playing for everyone
+  assert.deepEqual(await c.next('click'), { t: 'click' });
+  assert.deepEqual(await c.next('play'), want);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(b.inbox.some((m) => m.t === 'play'), false); // Lounge never hears of it
+  c.send({ t: 'play' }); // stopped: a later latecomer gets none
+  assert.equal((await a.next('play')).song, undefined);
+  await c.next('play');
+  b.send({ t: 'voice', joined: true, channel: jv });
+  await b.next('click');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(b.inbox.some((m) => m.t === 'play'), false);
+  const d = client();
+  await d.join('dee', 'pw');
+  assert.deepEqual((await d.next('welcome')).voiceChannels, ['lounge']); // never stored as a channel
+  a.send({ t: 'play', song: s, from: 0, at: Date.now() + 400 });
+  await Promise.all([a, b, c].map((x) => x.next('play')));
+  a.send({ t: 'jam', do: 'delsong', song: s }); // its jam voice goes: everyone in it is out of voice
+  await until(d, 'jamSong', (m) => m.song.deleted);
+  await voiceIs(d, [false, false, false]);
+  a.send({ t: 'voice', joined: true, channel: jv }); // gone: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' }); // the kept play went with it: none here
+  await voiceIs(d, ['lounge', false, false]);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(a.inbox.some((m) => m.t === 'play'), false);
+  [a, b, c, d].forEach((x) => x.ws.close());
+  await host.close();
+});
+
 test('seamless reconnect: the same id back for its secret (also over a socket not closed yet), never for a wrong one or junk; a rejoin\'s click', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;

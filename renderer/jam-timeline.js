@@ -87,7 +87,7 @@ const recOn = (id) => (myLock()?.rec === jam.openId && myLock().recTracks?.inclu
 function paintLock() {
   const names = (ids) => ids.map((id) => `“${jam.song?.tracks.find((t) => t.id === id)?.name ?? 'a track'}”`).join(' and ');
   $('jam-lock').textContent = recorders().map((m) => {
-    if (m.id === state.me) return `You are recording${state.muted ? ': muted in voice while recording' : ''}. ${m.recTracks?.length ? `${names(m.recTracks)}, the` : 'The'} tempo and the meter wait for your take; the rest stays open.`;
+    if (m.id === state.me) return `You are recording${state.muted ? ': muted in voice while recording' : state.voice === `jam:${jam.openId}` ? ': the jam voice hears it live' : ''}. ${m.recTracks?.length ? `${names(m.recTracks)}, the` : 'The'} tempo and the meter wait for your take; the rest stays open.`;
     if (m.rec !== jam.openId) return `${m.name} is recording in “${jam.list.find((x) => x.id === m.rec)?.name ?? 'another song'}”.`;
     if (!m.recTracks) return `${m.name} is recording. Nothing in this song can change until they stop; you'll hear the take when it lands.`; // an older app
     return `${m.name} is recording${m.recTracks.length ? ` on ${names(m.recTracks)}` : ''}: ${m.recTracks.length ? `${m.recTracks.length > 1 ? 'those tracks' : 'that track'}, ` : ''}the tempo and the meter wait for the take; you'll hear it when it lands.`;

@@ -1139,28 +1139,31 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
   // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
-  // a profile, the record lock (a track lock on all 16 tracks) and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
-  const name = '𝄞'.repeat(32), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
+  // a profile, the record lock (a track lock on all 16 tracks), the channel's click and a jam voice's play (playing together; a jam voice's name is longer than a channel's); tickets are in room storage, so 32 lanes add nothing here
+  const name = '𝄞'.repeat(32), voice = `jam:${crypto.randomUUID()}`, ip = '2001:db8:1:2::';
   const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
-    profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true };
+    profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 },
+    play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true };
   assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
   const w = client('jamworst', { ip: '2001:db8:1:2:3:4:5:6' });
   await w.send({ t: 'join', name: '𝄞'.repeat(40), password: 'pw', ownerKey: 'k'.repeat(64) });
   await w.next('welcome');
-  w.send({ t: 'admin', do: 'newvoice', name: voice });
-  await w.next('voiceChannels');
-  w.send({ t: 'voice', joined: true, channel: voice });
   w.send({ t: 'profile', profile: { color: 'red', font: 'mono', about: 'x'.repeat(190) } });
   await w.next('profile');
   w.send({ t: 'jam', do: 'new', name: 'Worst' });
   const s = (await until(w, 'jamSong', (m) => m.song.name === 'Worst')).song.id;
+  w.send({ t: 'voice', joined: true, channel: `jam:${s}` });
+  await w.next('click');
+  w.send({ t: 'click', bpm: 299.5, beats: 12, at: Date.now() + 400 });
+  w.send({ t: 'play', song: s, from: 2 ** 40 - 1, at: Date.now() + 400, loop: { from: 9998.5, to: 9999 } });
+  await w.next('play');
   w.send({ t: 'clip', on: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
   w.send({ t: 'jam', do: 'lock', song: s, tracks: ids, takes: 16 });
-  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === voice && m.members[0].clip);
+  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip);
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
   const size = 2 ** 20 + 10; // two rows
@@ -1276,6 +1279,52 @@ test('playing together: the room clock answers (rate limited per member), click 
   for (let i = 0; i < 10; i++) a.send({ t: 'click' }); // alice used 2 of 10 per 10 s (the refused one isn't counted)
   assert.match(await noticeLike(a, /Slow down/), /playing together/);
   [a, b, c].forEach((x) => x.ws.close());
+});
+
+test('jam voice: jam:<song> only for a song in the room (never stored), its play kept for a latecomer, the song deleted drops its members out of voice', async () => {
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const [a, b, c] = [client('jamvoice'), client('jamvoice'), client('jamvoice')];
+  const ids = [];
+  for (const [x, n] of [[a, 'alice'], [b, 'bob'], [c, 'cy']]) { await x.join(n, 'pw'); ids.push((await x.next('welcome')).id); }
+  const voiceIs = (x, want) => until(x, 'members', (m) => ids.every((id, i) => m.members.find((y) => y.id === id)?.voice === want[i]));
+  a.send({ t: 'jam', do: 'new', name: 'Riff' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Riff')).song.id, jv = `jam:${s}`;
+  for (const channel of ['jam:', 'jam:nope', `jam:${s}x`, `JAM:${s}`, 42, { s }]) a.send({ t: 'voice', joined: true, channel }); // ignored: no roster
+  a.send({ t: 'voice', joined: true, channel: jv });
+  b.send({ t: 'voice', joined: true, channel: 'lounge' });
+  await voiceIs(c, [jv, 'lounge', false]);
+  assert.deepEqual(await a.next('click'), { t: 'click' }); // the only answer: none of the junk was taken
+  assert.equal(a.inbox.some((m) => m.t === 'click'), false);
+  const at = Date.now() + 400;
+  a.send({ t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 } });
+  const want = { t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 }, id: ids[0] };
+  assert.deepEqual(await a.next('play'), want);
+  c.send({ t: 'voice', joined: true, channel: jv }); // a latecomer: the click (none), then the song playing for everyone
+  assert.deepEqual(await c.next('click'), { t: 'click' });
+  assert.deepEqual(await c.next('play'), want);
+  await sleep(300);
+  assert.equal(b.inbox.some((m) => m.t === 'play'), false); // Lounge never hears of it
+  c.send({ t: 'play' }); // stopped: a later latecomer gets none
+  assert.equal((await a.next('play')).song, undefined);
+  await c.next('play');
+  b.send({ t: 'voice', joined: true, channel: jv });
+  await b.next('click');
+  await sleep(300);
+  assert.equal(b.inbox.some((m) => m.t === 'play'), false);
+  const d = client('jamvoice');
+  await d.join('dee', 'pw');
+  assert.deepEqual((await d.next('welcome')).voiceChannels, ['lounge']); // never stored as a channel
+  a.send({ t: 'play', song: s, from: 0, at: Date.now() + 400 });
+  await Promise.all([a, b, c].map((x) => x.next('play')));
+  a.send({ t: 'jam', do: 'delsong', song: s }); // its jam voice goes: everyone in it is out of voice
+  await until(d, 'jamSong', (m) => m.song.deleted);
+  await voiceIs(d, [false, false, false]);
+  a.send({ t: 'voice', joined: true, channel: jv }); // gone: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' }); // the kept play went with it: none here
+  await voiceIs(d, ['lounge', false, false]);
+  await sleep(300);
+  assert.equal(a.inbox.some((m) => m.t === 'play'), false);
+  [a, b, c, d].forEach((x) => x.ws.close());
 });
 
 test('seamless reconnect: the same id back for its secret (resumed), over a socket not closed yet (voice, click and clip handed over) and after the room restarts (sockets gone, storage kept); never for an id in use, a wrong secret, junk or a kicked id; ids go on past it; a rejoin\'s click; a leave after it', { timeout: 120000 }, async () => {

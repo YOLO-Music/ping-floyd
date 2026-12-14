@@ -1,4 +1,4 @@
-/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, nativeState, ownerKey, applyMicState */
+/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, nativeState, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -86,6 +86,7 @@ function gotJams(list, key) {
   jam.list = list;
   if (key !== undefined) jam.key = key;
   renderJams();
+  if (jamVoiceSong(state.voice) === null) { $('leave-btn').click(); notice('The song was deleted, so you left its jam voice.'); } // the room has us out of voice too
 }
 function renderJams() {
   const seen = seenAll(), recs = recorders();
@@ -99,8 +100,9 @@ function renderJams() {
     b.classList.toggle('unread', (seen[s.id] ?? 0) < s.changed);
     b.setAttribute('aria-current', s.id === jam.openId);
     b.onclick = () => openSong(s.id);
-    return el('li', {}, b);
+    return el('li', {}, b, ...jamVoiceItem(s));
   }));
+  paintJamVoice();
   if (!jam.list.length) { // a muted row; desktop: a ghost New song (the heading's + is easy to miss)
     const li = el('li', { className: 'jam-empty' }, 'No songs yet.');
     if (desktop) li.append(el('button', { type: 'button', className: 'btn-ghost jam-new', title: 'Start a new song', onclick: () => $('add-jam').click() }, iconOf('plus'), 'New song'));
@@ -108,6 +110,24 @@ function renderJams() {
   }
 }
 $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 120 });
+// A song's jam voice (voice.js jamVoiceSong) under it in the list while anyone is in it: who (ours: the call's own rows)
+function jamVoiceItem(s) {
+  const jv = `jam:${s.id}`, who = state.members.filter((m) => m.voice === jv);
+  if (!who.length && state.voice !== jv) return [];
+  const b = el('button', { type: 'button', className: 'channel voice-channel jam-voice-item', title: `${s.name}'s jam voice: open the song`, onclick: () => openSong(s.id) },
+    iconOf('volume-2'), 'Jam voice');
+  b.classList.toggle('mine', state.voice === jv);
+  return [b, state.voice === jv ? voiceMembers : el('ul', { className: 'voice-members' }, ...who.map((m) => el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)), m.name)))];
+}
+// The song header's Join / Leave jam voice, with how many are in it
+function paintJamVoice() {
+  if (!jam.openId) return;
+  const jv = `jam:${jam.openId}`, n = state.members.filter((m) => m.voice === jv).length, mine = state.voice === jv;
+  $('jam-voice').setAttribute('aria-pressed', mine);
+  $('jam-voice-text').textContent = mine ? 'Leave jam voice' : `Join jam voice${n ? ` · ${n} here` : ''}`;
+  $('jam-voice').title = mine ? 'Back to the voice channel you came from' : 'A voice channel inside this song: Play is everyone\'s, a latecomer joins the song where it is, and friends hear your takes live';
+}
+$('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVoice() : joinVoice(`jam:${jam.openId}`));
 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {

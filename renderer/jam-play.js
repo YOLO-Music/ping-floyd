@@ -21,20 +21,22 @@ function togglePlay() {
   if (jam.rec) return stopRecording();
   if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
+  if (desktop && state.voice === `jam:${jam.openId}`) return $('jam-together').click(); // the song's jam voice: Play is everyone's
   play();
 }
 // at: a room time (playing for everyone, together.js): every app starts there; one that starts late begins further in
 async function play(from = nowPos(), at = 0) {
+  const shared = at && together.play; // playing for everyone: this one (a latecomer's at is its own)
   if (engineOn()) {
     return eng(async () => {
       if (!(await engineSync())) return;
-      if (at && together.play?.at !== at) return; // stopped for everyone while the song loaded
+      if (at && together.play !== shared) return; // stopped for everyone while the song loaded
       await syncTempo(true); // no count-in for playing
       await syncLoop(); // a song already loaded keeps pf-host's old loop otherwise (a shared play may set it)
       engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (at) { // shortcut: pf-host starts when jam.play lands (IPC and a block: a few ms late); a start sample in pf-host would be exact
         await new Promise((r) => setTimeout(r, at - roomNow()));
-        if (together.play?.at !== at) return; // stopped meanwhile: never start it (it would play into the call once the Send is back)
+        if (together.play !== shared) return; // stopped meanwhile: never start it (it would play into the call once the Send is back)
         const late = roomNow() - at;
         if (late > 20) engState(await ncall('jam.seek', { pos: Math.round(from + (late * RATE) / 1000) }));
       }
@@ -129,11 +131,11 @@ function paintHead() {
   $('jam-time').textContent = jamClock(pos / RATE);
   $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
 }
-// A take mutes you in voice (owner: friends shouldn't hear it) the way the master Mute does: the whole call track, so the
-// guitar and the song on pf-host's track bus too; the take and Hear yourself are untouched. Every jam.rec change repaints here.
+// A take mutes you in a voice channel (owner: friends shouldn't hear it; in the song's jam voice they do, live) the way the
+// master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear yourself are untouched. Every jam.rec change repaints here.
 // Rule: the end unmutes only if the take muted you (already muted stays muted; an Unmute meanwhile stands); saveRetry skips it.
 function recMute() {
-  if (jam.rec && jam.muteFor !== jam.rec) {
+  if (jam.rec && jam.muteFor !== jam.rec && state.voice !== `jam:${jam.openId}`) { // the song's jam voice hears takes live (owner)
     jam.muteFor = jam.rec;
     if (!state.muted) { jam.recMuted = state.muted = true; applyMicState(); }
   } else if (!jam.rec && jam.recMuted) {
