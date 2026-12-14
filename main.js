@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, nativeImage, powerMonitor, dialog, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -24,7 +24,7 @@ let picked = null; // { id, name } chosen in our share picker
 
 // ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
 let win = null, tray = null, quitting = false;
-let trayMic = {}; // { muted, deafened } as the page's buttons show them (applyMicState)
+let trayMic = {}; // { muted, deafened, inVoice } as the page shows them (applyMicState, join/leave voice)
 const prefsFile = () => path.join(app.getPath('userData'), 'tray.json');
 let prefs = {}; // { closeQuits, hinted }
 try { prefs = JSON.parse(fs.readFileSync(prefsFile(), 'utf8')); } catch {} // none yet
@@ -40,6 +40,7 @@ function trayMenu() {
     { label: 'Open Ping Floyd', click: showWindow },
     { label: trayMic.muted ? 'Unmute' : 'Mute', click: () => win?.webContents.send('tray', 'mute') },
     { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
+    ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
     { type: 'separator' },
     { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
     { type: 'separator' },
@@ -76,13 +77,17 @@ function createWindow() {
   win.on('close', (e) => {
     if (quitting || prefs.closeQuits) return;
     e.preventDefault();
+    // an update only installs on a real quit, and a tray app rarely gets one: out of voice, X restarts into it
+    if (update.state === 'ready' && !trayMic.inVoice) return restartToUpdate();
+    // Linux: no reliable tray (stock GNOME has no AppIndicator, Electron can't tell), so stay on the taskbar
+    if (process.platform === 'linux') return win.minimize();
+    for (const w of BrowserWindow.getAllWindows()) if (w !== win) w.close(); // a popped-out window isn't left floating
     win.hide();
     if (process.platform === 'win32' && !prefs.hinted) {
       tray?.displayBalloon({ title: 'Ping Floyd is still running in the tray', content: 'Right-click its icon to quit.' });
       savePrefs({ hinted: true });
     }
   });
-  win.on('session-end', () => { quitting = true; }); // Windows shutdown or sign-out
   win.webContents.on('did-start-loading', () => { // page reloads on disconnect
     trayMic = {}; // the new page starts unmuted until it says otherwise
     trayMenu();
@@ -105,7 +110,6 @@ function createWindow() {
 
 app.whenReady().then(() => {
   if (second) return; // quitting: the running copy shows its window
-  powerMonitor.on('shutdown', () => { quitting = true; app.quit(); }); // Linux and mac
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
   // Win/Linux hide the menu bar but its shortcuts still fire (Ctrl+R reload drops the call). Mac keeps it for Cmd+C/V.
   else Menu.setApplicationMenu(null);
@@ -188,13 +192,10 @@ app.whenReady().then(() => {
   // ours, never the page's.
   ipcMain.handle('install-update', () => {
     if (update.url) return shell.openExternal(update.url);
-    if (update.state !== 'ready') return;
-    if (process.platform !== 'darwin') return autoUpdater.quitAndInstall(true, true);
-    macRestart = true; // will-quit starts the swap
-    app.quit();
+    if (update.state === 'ready') restartToUpdate();
   });
 
-  ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened }; trayMenu(); });
+  ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened, inVoice: !!s?.inVoice }; trayMenu(); });
   ipcMain.on('show-window', showWindow); // a chat notification clicked while in the tray
 
   createWindow();
@@ -245,6 +246,13 @@ let update = { current: app.getVersion() };
 function setUpdate(changes) {
   update = { ...update, ...changes };
   BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));
+  trayMenu(); // Restart to update
+}
+// Restart to update (footer button, tray, or X out of voice): silent install, then relaunch
+function restartToUpdate() {
+  if (process.platform !== 'darwin') return autoUpdater.quitAndInstall(true, true);
+  macRestart = true; // will-quit starts the swap
+  app.quit();
 }
 autoUpdater.on('update-available', (info) => setUpdate({ state: 'downloading', next: info.version, percent: 0 }));
 autoUpdater.on('download-progress', (p) => setUpdate({ percent: Math.floor(p.percent) }));

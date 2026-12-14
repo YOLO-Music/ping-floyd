@@ -1949,6 +1949,7 @@ async function joinVoice(channel) {
     return notice('That voice channel was deleted.');
   }
   state.inVoice = true;
+  trayState();
   state.voice = channel;
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
@@ -1970,6 +1971,7 @@ $('leave-btn').onclick = () => {
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
+  trayState();
   state.voice = false;
   document.body.classList.remove('in-voice');
   wakeLock?.release();
@@ -2052,7 +2054,11 @@ function applyMicState() {
   setToggle($('deafen-btn'), state.deafened, ['headphone-off', 'Undeafen'], ['headphones', 'Deafen']);
   setPressed($('master-mute'), state.muted || state.deafened);
   state.media.forEach(applyVolume);
-  window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened });
+  trayState();
+}
+// main's tray: Mute/Deafen labels, and whether X may restart into a ready update (not in voice)
+function trayState() {
+  window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened, inVoice: state.inVoice });
 }
 window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute/Deafen: the buttons' own handlers
 
