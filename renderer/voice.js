@@ -636,6 +636,12 @@ $('share-start').onclick = async () => {
     addTile('local-share', stream, 'Your screen', state.me, { local: true });
     setToggle($('share-btn'), true, ['screen-share-off', 'Stop sharing'], []);
     $('share-dialog').close();
+    // macOS refuses computer sound without permission and says nothing: it arrives ended (dropped in startShare) or ends at once
+    if ($('share-sound').checked && desktop && /Mac/.test(navigator.platform)) setTimeout(() => {
+      if (rtc.share?.stream === stream && !stream.getAudioTracks().some((t) => t.readyState === 'live')) {
+        notice("macOS didn't let Ping Floyd record your computer's sound. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then share again.");
+      }
+    }, 1000);
   } catch (e) {
     $('share-error').textContent = `Could not start sharing: ${e.message}`;
     $('share-start').disabled = false;
