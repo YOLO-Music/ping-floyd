@@ -1,0 +1,10 @@
+// Joins the last room at launch (or resumes a reconnect). Loaded last, so every script is in place before a welcome.
+// A classic script sharing app.js's globals.
+if (sessionStorage.removed) { showConnectError(sessionStorage.removed); delete sessionStorage.removed; sessionStorage.left = 1; }
+// Launch straight into the last room (saved, so its password worked) through the retry path: a server that's down is
+// retried, a rejection shows the join screen. Not after you left (Leave, Cancel, removed) until this app/tab closes.
+// only named rooms: a friend's hosted IP is often off, and would sit retrying every launch
+const last = !sessionStorage.left && localStorage.name && isRoom(localStorage.address ?? '') && savedRoom(localStorage.address ?? '');
+const resume = sessionStorage.retry ? JSON.parse(sessionStorage.retry) : last && { address: last.address, password: last.password, n: 0 };
+$('connect').classList.toggle('joining', !!resume);
+if (resume) { sessionStorage.retry = JSON.stringify(resume); $('password').value = resume.password; connect(resume.address); }

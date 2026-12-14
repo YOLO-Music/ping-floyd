@@ -269,16 +269,28 @@ function doEdit(e) {
   jam.undo.push(e);
   if (jam.undo.length > 100) jam.undo.shift();
   jam.redo = [];
+  sendStep(e, msg);
+}
+// one edit on its way: undo waits for the room's answer (the next step checks the song as it comes back)
+function sendStep(e, msg) {
+  jam.editWait = true;
+  jam.remap = stepSent(e, msg) ?? jam.remap;
   send({ t: 'jam', song: jam.song.id, ...msg });
 }
 function undoRedo(dir) {
+  if (jam.editWait) return; // a second Ctrl+Z before the first came back
   const [from, to] = dir === 'undo' ? [jam.undo, jam.redo] : [jam.redo, jam.undo], e = from.pop();
   if (!e) return jamStatus(`Nothing to ${dir}.`);
   const msg = editStep(jam.song, e, dir);
   if (!msg) return jamStatus(`That take was changed by someone else since: can't ${dir} it.`);
   to.push(e);
   jamStatus('');
-  send({ t: 'jam', song: jam.song.id, ...msg });
+  sendStep(e, msg);
+}
+// the room answered (a song, or a refusal: refused): a part a split brought back gets its new id in every entry
+function editDone(refused) {
+  jam.editWait = false;
+  if (jam.remap && (refused || remapPart(jam.song, jam.remap, [jam.undo, jam.redo]))) jam.remap = null;
 }
 const splitAt = (t, c, at) => doEdit({ kind: 'split', track: t.id, clip: c.id, at, whole: { start: c.start, length: c.length } });
 // a part split off this take, right after it (the same file, on the timeline and in the file) and at its gain: Join
@@ -390,6 +402,7 @@ $('jam-dialog').addEventListener('keydown', (e) => {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (k === 's') {
+    if (e.repeat) return e.preventDefault(); // held down: one split
     const at = Math.round(nowPos()), all = targets().filter(([, c]) => at > c.start && at < c.start + c.length);
     if (!all.length) return;
     e.preventDefault();

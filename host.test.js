@@ -595,7 +595,7 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
 });
 
 test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark theme (4.5:1)", () => {
-  const app = fs.readFileSync(path.join(__dirname, 'renderer/app.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, 'renderer/people.js'), 'utf8');
   const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
   const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(colors), NAME_COLORS);
@@ -1221,6 +1221,46 @@ test('jam editing: trims stay inside what was recorded; undo and redo (as the ro
   apply({ do: 'clip', track: 't', clip: 1, start: 0 });
   apply({ do: 'clip', track: 't', clip: 1, start: 9600 }); // someone else's
   assert.equal(editStep(songs[0], moved, 'undo'), null);
+});
+
+test('jam editing: undo restores a trimmed comp; a split undone and redone keeps edits on its second part (new id); never joins over a seam fade', () => {
+  const { clipEdit, editStep, stepSent, remapPart } = require('./renderer/jam-pass');
+  const { jamChange } = require('./rules');
+  const me = { id: 1, name: 'ann', byKey: 'k' };
+  const lanes = [{ start: 0, in: 0, length: 96000 }, { start: 0, in: 96000, length: 96000 }];
+  const take = { id: 1, blob: 'b', ext: 'flac', by: 'ann', size: 1, start: 0, in: 96000, length: 96000, lanes, lane: 1, comp: [{ lane: 1, from: 0 }, { lane: 0, from: 48000 }] };
+  let song = { id: 's', name: 'S', bpm: 120, beats: 4, by: 'ann', byKey: 'k', ts: 0, changed: 0, next: 5, tracks: [{ id: 't', name: 'T', by: 'ann', gain: 1, pan: 0, stereo: true, mute: false, clips: [take] }] };
+  const undo = [], redo = [];
+  let remap = null;
+  const send = (e, msg) => { assert.ok(msg, 'a step'); remap = stepSent(e, msg) ?? remap; const r = jamChange([song], { song: 's', ...msg }, me); assert.ok(!r.error, r.error); song = r.song; if (remap && remapPart(song, remap, [undo, redo])) remap = null; };
+  const step = (dir) => { const [from, to] = dir === 'undo' ? [undo, redo] : [redo, undo], e = from.pop(); to.push(e); send(e, editStep(song, e, dir)); };
+  const clips = () => song.tracks[0].clips;
+  const t = song.tracks[0];
+  // a trim that cuts the comp to one piece; undo puts both pieces back
+  const trim = clipEdit(t, take, { start: 0, in: 96000, length: 24000 });
+  undo.push(trim); send(trim, { do: 'clip', track: 't', clip: 1, ...trim.after });
+  assert.deepEqual(clips()[0].comp, [{ lane: 1, from: 0 }]);
+  step('undo');
+  assert.deepEqual([clips()[0].length, clips()[0].comp], [96000, take.comp]);
+  step('redo');
+  step('undo');
+  // split, then a gain on the second part; undo both, redo both: the gain lands on the part the redo made (a new id)
+  redo.length = 0;
+  const split = { kind: 'split', track: 't', clip: 1, at: 48000, whole: { start: 0, length: 96000 } };
+  undo.push(split); send(split, editStep(song, split, 'redo'));
+  const b = clips()[1];
+  const gain = clipEdit(t, b, { gain: 0.5 });
+  undo.push(gain); send(gain, { do: 'clip', track: 't', clip: b.id, ...gain.after });
+  step('undo'); step('undo');
+  assert.equal(clips().length, 1);
+  step('redo'); step('redo');
+  assert.deepEqual(clips().map((c) => [c.start, c.length, c.gain ?? 1]), [[0, 48000, 1], [48000, 48000, 0.5]]);
+  assert.notEqual(clips()[1].id, b.id, 'the room gave the part a new id');
+  // someone fades the seam in: undoing the split would drop it, so it isn't
+  step('undo'); // the gain
+  assert.ok(editStep(song, split, 'undo'), 'joinable');
+  song = jamChange([song], { song: 's', do: 'clip', track: 't', clip: clips()[1].id, fadeIn: 4800 }, me).song;
+  assert.equal(editStep(song, split, 'undo'), null);
 });
 
 test('jam: playable() gives pf-host and Web Audio plain clips; a comp is a sub-clip per segment with constant-sum 5 ms crossfades', () => {

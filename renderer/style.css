@@ -84,7 +84,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .muted-badge .icon { width: 14px; height: 14px; }
 
 /* The call, like Discord: screen shares big (#stage), and one tile per person in voice (camera, or a colored initial;
-   green ring while they talk). No share: the tiles fill the space (fitGrid in app.js picks the columns). While someone
+   green ring while they talk). No share: the tiles fill the space (fitGrid in voice.js picks the columns). While someone
    shares: the tiles are a strip under it. Computers: the call or the chat fills the main column (body[data-view]). */
 .call { position: relative; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px; background: #000; --strip: 90px; }
 /* max-content rows: the tiles clip (overflow: hidden), so "auto" rows could shrink under them and tiles overlapped */
@@ -187,10 +187,10 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .messages:empty::before { content: "No messages yet. Say hi!"; display: block; padding: 24px 16px; color: var(--muted); text-align: center; }
 /* a message that just arrived (app.js .arrive, never the history) rises in */
 .messages li.arrive { animation: pf-rise var(--t-3) var(--ease); }
-/* a file dragged over the window (app.js dropping): where it will go; it never takes the pointer */
+/* a file dragged over the window (files.js dropping): where it will go; it never takes the pointer */
 .dropping .main::after { content: "Drop to send it in " attr(data-drop); position: absolute; z-index: 30; inset: 8px; display: grid; place-items: center; padding: 24px; text-align: center;
   border: 2px dashed var(--accent); border-radius: var(--r-4); background: rgba(30, 31, 34, .9); color: var(--text); font-size: 18px; font-weight: 600; pointer-events: none; animation: pf-fade var(--t-2) var(--ease); }
-/* scrolled up: a pill above the message box back to the newest (app.js paintJump); it rises in as it appears */
+/* scrolled up: a pill above the message box back to the newest (chat.js paintJump); it rises in as it appears */
 .jump-pill { position: absolute; z-index: 4; right: 24px; bottom: 100%; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 6px 14px 6px 10px; border-radius: var(--r-pill); font-size: 13px; font-weight: 600; box-shadow: var(--e-2); animation: pf-rise var(--t-2) var(--ease); }
 .jump-pill .icon { width: 16px; height: 16px; margin: 0; }
 /* / command suggestions, above the message box */
@@ -300,10 +300,10 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 .drawer { display: contents; } /* computers: the sidebar as it is; phones: a side drawer */
 /* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
    The sidebar, main column and voice panel become "display: contents", so their parts line up in one column
-   (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js. */
+   (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js and voice.js. */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   body, .connect { height: 100dvh; } /* the visible height, between the phone's browser bars */
-  /* the keyboard is up (app.js typing-open): Android shrinks the page to above it (interactive-widget in index.html) */
+  /* the keyboard is up (chat.js typing-open): Android shrinks the page to above it (interactive-widget in index.html) */
   body.typing-open .tabs, body.typing-open .voice-bar { display: none; }
   :where(body:not(.mixer-window)) :is(input, select) { font-size: 16px; } /* smaller text makes iPhones zoom in on focus (not the narrow mixer window) */
   #connect-form { width: min(400px, calc(100vw - 24px)); padding: 24px 20px; }
@@ -365,7 +365,7 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 }
 
 /* Computers, like Discord: in voice, your voice channel shows the call and a text channel shows its chat, one at a time, each filling
-   the main column (body[data-view] from app.js; phones have their tabs instead). The query is the phone one, negated. */
+   the main column (body[data-view] from voice.js; phones have their tabs instead). The query is the phone one, negated. */
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
   body[data-view="call"] :is(#channel-title, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
@@ -1059,7 +1059,7 @@ body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { disp
   .jam-count-long { display: inline; font-size: 11px; color: var(--muted); }
 }
 
-/* Beth is gay (bethParty in app.js): a rainbow on the message; confetti and a banner over everything for 3 s, then removed */
+/* Beth is gay (bethParty in soundboard.js): a rainbow on the message; confetti and a banner over everything for 3 s, then removed */
 .messages li.beth { background: linear-gradient(90deg, #e4030333, #ff8c0033, #ffed0033, #00802633, #004dff33, #75078733); }
 .beth-party { position: fixed; inset: 0; z-index: 1000; overflow: hidden; pointer-events: none; }
 .beth-party i { position: absolute; top: -16px; width: 8px; height: 14px; border-radius: 2px; animation: beth-fall 2.5s cubic-bezier(.3, .5, .6, 1) both; }
