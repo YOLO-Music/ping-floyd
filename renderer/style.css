@@ -224,11 +224,11 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .call-btn { padding: 7px 4px; background: none; color: var(--text); border-radius: var(--r-2); }
 .call-btn:hover { background: var(--hover); filter: none; }
 :is(.voice-head, .me-row) .call-btn { width: var(--btn-icon); height: var(--btn-icon); padding: 0; flex: none; }
-.call-dock { position: absolute; z-index: 2; left: 0; right: 0; bottom: 12px; width: max-content; max-width: calc(100% - 16px); margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 6px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-rise var(--t-3) var(--ease); }
+/* in the call's column under the grid (or the share strip), never over it: narrow, it wraps and the grid refits above it */
+.call-dock { align-self: center; flex: none; max-width: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 6px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-rise var(--t-3) var(--ease); }
 .call-dock .call-btn { width: 44px; height: 44px; padding: 0; border-radius: 50%; background: var(--raised); }
-.call-dock .call-btn:hover { background: var(--raised-hover); }
+.call-dock .call-btn:not([aria-pressed="true"]):hover { background: var(--raised-hover); }
 .call-dock #leave-btn { margin-left: 8px; } /* apart from the toggles, like Discord */
-.call:has(> .call-dock) { padding-bottom: 76px; } /* the tiles fit above it (fitGrid measures the grid) */
 .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
 :is(#share-btn, #camera-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live, not a warning */
 #leave-btn { background: var(--red); color: #fff; }
@@ -310,7 +310,6 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .members li.tappable { cursor: pointer; border-radius: 4px; }
 .members li.tappable:hover { background: var(--bg-3); }
 h2.with-action { display: flex; justify-content: space-between; align-items: center; }
-h2.with-action .link { font-size: 18px; line-height: 1; }
 .file-get { margin-left: 8px; padding: 3px 10px; font-size: 13px; }
 .file-note { margin-left: 8px; font-size: 12px; color: var(--muted); }
 /* a riff or an audio file in chat (riff.js): play, waveform (played part in --played), time */
@@ -450,7 +449,7 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
   .drawer-open .scrim { opacity: 1; pointer-events: auto; }
   .server-name { min-height: calc(52px + env(safe-area-inset-top)); padding: calc(6px + env(safe-area-inset-top)) 8px 6px 16px; }
   .drawer .channel { padding: 10px 8px; }
-  .drawer :is(h2 .link, .settings-btn, .dm-row .link) { min-width: 40px; min-height: 40px; }
+  .drawer .settings-btn { min-width: 40px; min-height: 40px; }
   .drawer .voice-members li { min-height: 40px; }
   /* Voice tab, not in a call: a hint and a button that opens the drawer (the voice channels are there) */
   body[data-tab="voice"]:not(.in-voice) .voice-hint { order: 2; flex: 1; display: grid; place-content: center; justify-items: center; gap: 4px; padding: 24px; color: var(--muted); text-align: center; }
@@ -516,7 +515,6 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .latency { float: right; margin-right: 8px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
 
 /* soundboard: Board (tiles) and Add sounds (MyInstants search) as two tabs */
-.voice-bar .sound-btn { background: #3a3c42; }
 #sound-dialog { width: min(520px, 94vw); padding: 20px; }
 .sb-head { display: flex; align-items: flex-start; gap: 12px; }
 .sb-head > div { flex: 1; min-width: 0; }
@@ -568,7 +566,6 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .sb-error { margin-top: 8px; font-size: 13px; }
 
 /* ---------- mixer: channel strips in a lane, the master pinned right, a card per input under it ---------- */
-.voice-bar .mixer-btn { background: #3a3c42; }
 /* lamp colors, shared with the jam room's transport; --fh: the meter and fader height, --th: the fader cap's height */
 .mixer, .jam { --fh: 200px; --th: 14px; }
 .mixer { padding: 0; border: 0; background: var(--panel); color: var(--text); }
@@ -1002,9 +999,7 @@ kbd { background: var(--bg-3); border-radius: 4px; padding: 1px 6px; font: inher
 /* ---------- jam room (jam.js, jam-timeline.js, jam-play.js): the song list in the sidebar, and a song's timeline filling the
    window, in the mixer's tokens and lamps: a control bar with an LCD on --well, a ruler with the cycle brace, track headers
    with lamps (M amber, S green, R red), regions in the track's color with a darker waveform */
-.jam-badge { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 9px; letter-spacing: .06em; background: color-mix(in srgb, #f0b232 22%, transparent); color: #f0b232; vertical-align: middle; }
 #jams-head { justify-content: flex-start; }
-#jams-head .link { margin-left: auto; }
 .jam-song { display: flex; align-items: center; gap: 6px; }
 .jam-song-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jam-song.unread { color: var(--text); font-weight: 700; }
@@ -1285,4 +1280,4 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .together-pop { position-area: top span-right; margin: 0 0 6px; }
 .together-title { margin: 0 0 10px; font-weight: 600; }
 #clip-pop .jam-pill { margin: 0 6px 10px 0; }
-.voice-bar .buttons #together-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green, #23a55a) 18%, transparent); color: var(--text); }
+#together-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green, #23a55a) 18%, transparent); color: var(--text); }

@@ -953,6 +953,22 @@ const shot = async (t, name) => {
         above: [...$('call-grid').children].every((t) => box(t).bottom <= box(btns[0]).top), panel: ${ids("$('voice-bar')")}.join(), title: $('call-title').textContent }`) };
     const sh = (await B.run(`return $('share-btn').hidden`)) ? '' : 'share-btn,'; // not where the browser can't share
     await shot(B, 'web-3c-call-dock-computer.png');
+    // the app at 150% zoom (a 1280 px window is 853 CSS px: a 301 px main column): the dock wraps under the tiles, never over them;
+    // with a share up too (a stand-in tile on #stage), the share, then the strip of tiles, then the dock
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 853, height: 533, deviceScaleFactor: 1, mobile: false });
+    const FLOW = `const box = (e) => e.getBoundingClientRect(), d = box(document.querySelector('#call .call-dock')), g = box($('call-grid')), c = box($('call'));
+      const apart = (a, b) => a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5 || a.right <= b.left + 0.5 || b.right <= a.left + 0.5;
+      return { below: d.top >= g.bottom - 0.5, clear: [...$('call-grid').children].every((t) => apart(box(t), d)), inside: d.bottom <= c.bottom + 0.5 && d.left >= c.left - 0.5 && d.right <= c.right + 0.5,
+        rows: new Set([...document.querySelectorAll('#call .call-dock button')].filter((b) => b.checkVisibility()).map((b) => Math.round(box(b).top))).size,
+        stage: $('stage').hidden ? null : box($('stage')).bottom <= g.top + 0.5 }`;
+    dock.narrow = await B.run(`await new Promise((r) => setTimeout(r, 400)); ${FLOW}`);
+    await shot(B, 'web-3e-call-dock-narrow.png');
+    dock.sharing = await B.run(`const fig = el('figure', { className: 'tile' }, el('video')); $('stage').append(fig); $('stage').hidden = false; showCall();
+      await new Promise((r) => setTimeout(r, 400)); const r = (() => { ${FLOW} })(); fig.remove(); $('stage').hidden = true; showCall(); return r`);
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    check('the dock at 150% zoom (a 301 px call): it wraps under the tiles, none covered; sharing: the share, the strip, then the dock',
+      dock.narrow.below && dock.narrow.clear && dock.narrow.inside && dock.narrow.rows >= 2 && dock.narrow.stage === null
+        && dock.sharing.below && dock.sharing.clear && dock.sharing.inside && dock.sharing.stage === true, JSON.stringify({ narrow: dock.narrow, sharing: dock.sharing }));
     dock.chat = await B.run(`setView('chat'); await new Promise((r) => setTimeout(r, 300));
       return { me: ${ids("$('me-settings').parentNode")}.join(), head: ${ids("$('voice-head')")}.join(), row: ${ids("$('voice-bar').querySelector('.buttons')")}.join(),
         dock: !!document.querySelector('.call-dock'), status: $('me-status').textContent }`);
