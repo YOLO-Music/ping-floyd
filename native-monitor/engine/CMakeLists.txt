@@ -30,4 +30,19 @@ target_compile_definitions(pf-host PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
   JUCE_APPLICATION_NAME_STRING="pf-host" JUCE_APPLICATION_VERSION_STRING="0.2.0")
 target_link_libraries(pf-host PRIVATE juce::juce_audio_utils juce::juce_audio_processors
-  PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+  PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+# Link-time optimization as JUCE's juce_recommended_lto_flags, but incremental: its full LTO spent ~90% of a rebuild
+# re-optimizing all of JUCE in the link (CI: 145 s of 155 on Windows, 125 s of 140 for both mac arches). MSVC keeps
+# the last link's state (pf-host.iobj) and redoes only what changed; clang's ThinLTO runs in parallel and caches each
+# module's code (build/out/lto-cache).
+if(MSVC)
+  target_compile_options(pf-host PRIVATE $<$<CONFIG:Release>:/GL>)
+  target_link_options(pf-host PRIVATE $<$<CONFIG:Release>:/LTCG:INCREMENTAL>)
+elseif(APPLE)
+  target_compile_options(pf-host PRIVATE $<$<CONFIG:Release>:-flto=thin>)
+  # -weak_reference_mismatches: JUCE's workaround for an Xcode 15 linker bug, kept
+  target_link_options(pf-host PRIVATE $<$<CONFIG:Release>:-flto=thin LINKER:-cache_path_lto,${CMAKE_BINARY_DIR}/lto-cache
+    LINKER:-weak_reference_mismatches,weak>)
+else()
+  target_link_libraries(pf-host PUBLIC juce::juce_recommended_lto_flags)
+endif()

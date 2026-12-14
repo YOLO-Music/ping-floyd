@@ -1,0 +1,39 @@
+# TEMPORARY (ci-speed): times pf-host's build with JUCE's full LTO (main's CMakeLists) vs the incremental LTO on this
+# branch, on the release runners: a cold build of v0.2.40's pf-host.cpp, then main's (the real 0.2.40 -> 0.2.41 diff).
+name: tmp LTO bench
+on:
+  push:
+    branches: [ci-speed]
+    paths: ['.github/workflows/tmp-lto-bench.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+        lto: [full, incremental]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: bench
+        shell: bash
+        run: |
+          e=native-monitor/engine
+          [ "${{ matrix.lto }}" = full ] && git show origin/main:$e/CMakeLists.txt > $e/CMakeLists.txt
+          git show v0.2.40:$e/pf-host.cpp > $e/pf-host.cpp
+          t() { s=$(date +%s); npm run native:build > "$RUNNER_TEMP/$2.log" 2>&1 || { tail -50 "$RUNNER_TEMP/$2.log"; exit 1; }; echo "::notice::${{ matrix.os }} ${{ matrix.lto }} $1: $(( $(date +%s) - s ))s"; }
+          t "cold (v0.2.40 pf-host.cpp)" cold
+          git show origin/main:$e/pf-host.cpp > $e/pf-host.cpp; t "v0.2.40 -> main" a
+          git show v0.2.40:$e/pf-host.cpp > $e/pf-host.cpp; t "main -> v0.2.40" b
+          git show origin/main:$e/pf-host.cpp > $e/pf-host.cpp; t "v0.2.40 -> main again" c
+          grep -E 'Linking|Building CXX object CMakeFiles/pf-host.dir/pf-host' "$RUNNER_TEMP/c.log" || true
+          ls -l $e/build/out/pf-host_artefacts/Release/ $e/build/out/lto-cache 2>/dev/null | head; du -sh $e/build/out
