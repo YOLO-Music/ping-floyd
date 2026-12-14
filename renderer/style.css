@@ -148,22 +148,39 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .ptile figcaption > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .ptile .flip { position: absolute; right: 6px; bottom: 6px; padding: 6px 8px; background: rgba(0,0,0,.7); }
 
-/* one person's volume (tap their tile or name) */
-.person-dialog { width: min(360px, 92vw); }
+/* one person's card (tap their tile or name): a band in their color (static), the picture over its edge, name and delay;
+   what you hear of them; one row of actions, the admin's in a ⋯ menu */
+.person-dialog { width: min(400px, 94vw); }
 .person-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .person-head .avatar { width: 48px; font-size: 20px; }
-.person-head h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
-.person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: 13px; font-weight: 600; }
-.person-volume input { grid-column: 1 / -1; padding: 0; height: 28px; background: none; accent-color: var(--accent); }
+.person-head h3 { margin: 0; font-size: var(--fs-lg); overflow-wrap: anywhere; }
+.person-card { display: grid; grid-template: "av . x" "id id id" / auto 1fr auto; align-items: start; margin: -24px -24px 12px; padding: 0 12px 0 24px;
+  border-radius: var(--r-lg) var(--r-lg) 0 0; background: linear-gradient(color-mix(in srgb, var(--band, var(--accent)) 25%, var(--bg)) 0 56px, transparent 0); }
+.person-card .avatar { grid-area: av; width: 64px; margin-top: 20px; font-size: 26px; box-shadow: 0 0 0 4px var(--bg); }
+.person-card .person-id { grid-area: id; min-width: 0; padding-top: 8px; }
+.person-card .hint { margin: 0; }
+.person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
+.person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: var(--fs-md); font-weight: 600; }
+.person-volume input { grid-column: 1 / -1; height: 24px; }
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
 .person-guitar { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
 .person-guitar label { flex: 1; }
-.person-guitar button { padding: 6px; }
-.person-guitar button[aria-pressed="true"] { color: var(--red); }
+.person-guitar button { width: var(--btn-icon); height: var(--btn-icon); padding: 0; }
+.person-guitar button[aria-pressed="true"] { color: var(--danger-text); }
+.person-admin { margin-right: auto; }
+.person-admin .icon { width: 18px; height: 18px; }
+/* the admin menu: a popover above its ⋯ (anchored by popovertarget) */
+.person-menu { inset: auto; margin: 0 0 6px; position-area: top span-right; position-try-fallbacks: flip-block; min-width: 160px; padding: 4px;
+  border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--panel); color: var(--text); box-shadow: var(--e-3); }
+.person-menu:popover-open { display: grid; }
+.person-menu button { padding: 8px 10px; border-radius: var(--r-sm); background: none; color: var(--text); text-align: left; }
+.person-menu button:is(:hover, :focus-visible) { background: var(--accent); color: #fff; filter: none; }
+.person-menu .menu-danger { color: var(--danger-text); }
+.person-menu .menu-danger:is(:hover, :focus-visible) { background: var(--red); color: #fff; }
 .person-graph { margin: 4px 0 12px; }
 .person-graph svg { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
 .person-graph polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.person-graph .axis { stroke: #4e5058; stroke-width: 1; }
+.person-graph .axis { stroke: var(--secondary); stroke-width: 1; }
 .person-graph circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
 .person-graph figcaption { font-variant-numeric: tabular-nums; }
 
@@ -426,77 +443,82 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
   .call.sharing .call-grid { grid-auto-flow: row; grid-template-columns: max-content; overflow: hidden auto; }
 }
 
-/* share dialog */
+/* ---------- dialogs: one system (.dlg on each card dialog but the mixer's and the jam room's). A header row (.dialog-head: the
+   title, then .dialog-x), 24 px padding, --r-lg corners; buttons right-aligned, the primary (accent) last, Cancel secondary,
+   a destructive one .danger. Escape closes (the native dialog); focus goes to the first control (the x) and back to the opener on close */
 dialog::backdrop { background: rgba(0,0,0,.7); }
+.card.dlg { padding: 24px; border-radius: var(--r-lg); max-height: calc(100dvh - 32px); overflow-y: auto; }
+.dialog-head { display: flex; align-items: center; gap: 12px; margin: -6px -8px 16px 0; }
+.dialog-head h2 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.dialog-head:has(.dialog-sub) { align-items: flex-start; }
+.dialog-sub { margin: 2px 0 0; font-size: var(--fs-md); color: var(--muted); }
+.dlg .dialog-buttons { flex-wrap: wrap; margin-top: 20px; }
+.dlg .error:empty { min-height: 0; } /* no empty line held for an error that may never come */
+/* a search box with its icon inside (GIFs, search, the soundboard) */
+.search-field { position: relative; }
+.search-field .icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
+.search-field input, #gif-dialog .search-field input { padding-left: 36px; border-radius: var(--r-md); }
+
+/* share and camera */
 #share-dialog { width: min(900px, 90vw); }
 #camera-dialog { width: min(560px, 94vw); }
-.camera-preview { width: 100%; max-height: 50vh; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: 6px; transform: scaleX(-1); }
+.camera-preview { width: 100%; max-height: 50vh; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: var(--r-md); transform: scaleX(-1); }
 .camera-preview.back { transform: none; }
-:is(#share-dialog, #camera-dialog) h2 { margin: 0 0 16px; }
 .sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; max-height: 50vh; overflow: auto; min-height: 100px; }
-.source { background: var(--bg-2); padding: 8px; display: grid; gap: 6px; text-align: left; border: 2px solid transparent; }
+.source { background: var(--surface); padding: 8px; display: grid; gap: 6px; text-align: left; border: 2px solid transparent; border-radius: var(--r-md); }
+.source:hover { background: var(--raised-hover); filter: none; }
 .source[aria-selected="true"] { border-color: var(--accent); }
-.source img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: 4px; }
-.source span { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.share-options { display: flex; gap: 12px; margin: 16px 0 8px; }
-.share-options label { flex: 1; display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.source img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: var(--r-sm); }
+.source span { font-size: var(--fs-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.share-options { display: flex; gap: 12px; margin: 16px 0 12px; }
+.share-options label { flex: 1; display: grid; gap: 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
 .share-sound { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .share-sound input { width: auto; margin: 0; }
-.hint { font-size: 12px; color: var(--muted); margin: 4px 0 8px; }
+.hint { font-size: var(--fs-sm); color: var(--muted); margin: 4px 0 8px; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-.latency { float: right; margin-right: 8px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.latency { float: right; margin-right: 8px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--muted); }
 
 /* soundboard: Board (tiles) and Add sounds (MyInstants search) as two tabs */
 .voice-bar .sound-btn { background: #3a3c42; }
-#sound-dialog { width: min(520px, 94vw); padding: 20px; }
-.sb-head { display: flex; align-items: flex-start; gap: 12px; }
-.sb-head > div { flex: 1; min-width: 0; }
-#sound-dialog h2 { margin: 0; }
-.sb-sub { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
-.sb-close { background: none; color: var(--muted); font-size: 22px; line-height: 1; padding: 2px 8px; border-radius: 6px; }
-.sb-close:hover { color: var(--text); background: var(--bg-2); }
-.sb-tabs { display: flex; gap: 2px; margin: 14px 0 12px; padding: 3px; background: var(--bg-3); border-radius: 10px; }
-.sb-tabs button { flex: 1; background: none; color: var(--muted); padding: 7px 12px; border-radius: 8px; font-size: 14px; font-weight: 600; }
-.sb-tabs button[aria-selected="true"] { background: #404249; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+#sound-dialog { width: min(520px, 94vw); }
+.sb-tabs { display: flex; gap: 2px; margin: 0 0 12px; padding: 3px; background: var(--panel); border-radius: var(--r-md); }
+.sb-tabs button { flex: 1; background: none; color: var(--muted); padding: 7px 12px; border-radius: var(--r-2); font-size: 14px; font-weight: 600; }
+.sb-tabs button:hover { color: var(--text); filter: none; }
+.sb-tabs button[aria-selected="true"] { background: var(--hover); color: var(--text); box-shadow: var(--e-1); }
 .sb-view { display: flex; flex-direction: column; height: min(360px, 52dvh); }
 .sound-grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); grid-auto-rows: 64px; gap: 8px; overflow-y: auto; padding: 8px; align-content: start; } /* room for Edit's × (6 px out) inside the scroll box */
 .sound { position: relative; min-width: 0; }
-.sound-play { --c: var(--accent); width: 100%; height: 100%; padding: 6px 10px; border-radius: 12px; font-size: 14px; font-weight: 600; line-height: 1.25;
-  color: var(--text); background: color-mix(in srgb, var(--c) 22%, var(--bg-2)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+.sound-play { --c: var(--accent); width: 100%; height: 100%; padding: 6px 10px; border-radius: var(--r-md); font-size: 14px; font-weight: 600; line-height: 1.25;
+  color: var(--text); background: color-mix(in srgb, var(--c) 22%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-align: center;
   transition: transform .08s, background .15s, box-shadow .15s; }
-.sound-play:hover { filter: none; background: color-mix(in srgb, var(--c) 34%, var(--bg-2)); }
+.sound-play:hover { filter: none; background: color-mix(in srgb, var(--c) 34%, var(--surface)); }
 .sound-play:active { transform: scale(.96); }
-.sound-play.playing { background: color-mix(in srgb, var(--c) 55%, var(--bg-2)); box-shadow: 0 0 0 2px var(--c); animation: sb-pulse 1s ease-in-out infinite; }
+.sound-play.playing { background: color-mix(in srgb, var(--c) 55%, var(--surface)); box-shadow: 0 0 0 2px var(--c); animation: sb-pulse 1s ease-in-out infinite; }
 @keyframes sb-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 40%, transparent); } }
 .sound-remove { display: none; position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; padding: 0; border-radius: 50%;
-  background: var(--red); color: #fff; font-size: 16px; line-height: 24px; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+  background: var(--red); color: #fff; font-size: 16px; line-height: 24px; box-shadow: var(--e-1); }
 .sound-grid.editing .sound-remove { display: block; }
 .sound-grid.editing .sound-play { cursor: default; opacity: .75; }
 .sb-empty { grid-column: 1 / -1; display: grid; justify-items: center; gap: 10px; padding: 40px 0; color: var(--muted); }
 .sb-empty p { margin: 0; }
-.sb-foot { display: flex; align-items: center; gap: 8px; padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--bg-3); }
+.sb-foot { display: flex; align-items: center; gap: 8px; padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--line); }
 .sound-volume { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .sound-volume .icon { margin: 0; flex: none; }
-.sound-volume input { padding: 0; height: 28px; background: none; accent-color: var(--accent); }
-.sb-pill { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #4e5058; }
-.sb-pill[aria-pressed="true"] { background: var(--accent); }
-.sb-pill.stop { background: var(--red); }
-.sb-search { position: relative; }
-.sb-search .icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); }
-.sb-search input { padding-left: 36px; border-radius: 8px; }
+.sound-volume input { height: 24px; }
+#sound-edit[aria-pressed="true"] { background: var(--accent); }
 .sound-results { flex: 1; overflow-y: auto; margin: 8px 0 4px; }
-.sound-results li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; }
-.sound-results li:hover { background: var(--bg-2); }
+.sound-results li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--r-md); }
+.sound-results li:hover { background: var(--surface); }
 .sound-results li.hint { justify-content: center; padding: 24px 0; }
 .sound-results span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sb-preview { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: #4e5058; font-size: 12px; }
+.sb-preview { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: var(--secondary); font-size: var(--fs-sm); }
 .sb-preview.playing { background: var(--accent); }
-.sb-add { flex: none; padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+.sb-add { flex: none; padding: 5px 12px; font-size: var(--fs-md); font-weight: 600; }
 .sb-add.added, .sb-add:disabled { background: none; color: var(--green); opacity: 1; }
 #sound-dialog .powered { margin: 0; text-align: center; }
 .sb-error:empty { display: none; }
-.sb-error { margin-top: 8px; font-size: 13px; }
+.sb-error { margin-top: 8px; font-size: var(--fs-md); }
 
 /* ---------- mixer: channel strips in a lane, the master pinned right, a card per input under it ---------- */
 .voice-bar .mixer-btn { background: #3a3c42; }
@@ -789,25 +811,24 @@ button.me-mixer[aria-pressed="true"] { color: var(--red); } /* Do Not Disturb on
 .messages strong[role="button"] { cursor: pointer; }
 .messages strong[role="button"]:hover { text-decoration: underline; }
 .person-about { margin: -4px 0 12px; font-size: 14px; overflow-wrap: anywhere; }
-.profile-dialog { width: min(400px, 94vw); padding: 24px; }
-#profile-title { margin: 0 0 16px; }
-.profile-dialog .person-head h3 { margin-bottom: 2px; }
-.profile-dialog .person-head button.avatar { width: 56px; font-size: 22px; flex: none; }
-.profile-dialog label, .profile-dialog legend { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 12px; }
-.profile-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.profile-dialog legend { padding: 0; margin-bottom: 6px; }
-.profile-dialog textarea { background: var(--bg-3); border: 0; border-radius: 4px; padding: 10px; width: 100%; font: inherit; color: var(--text); resize: vertical; }
+/* the profile dialog: a settings dialog of two .set-section cards (Everyone sees, Only for you). Their parts are styled by the
+   section and their own ids, not the dialog, so the sections look the same moved into another dialog */
+.profile-dialog { width: min(440px, 94vw); }
+.set-section .person-head .profile-preview { margin: 0 0 2px; }
+.set-section .person-head button.avatar { width: 56px; font-size: 22px; flex: none; }
+.set-section fieldset { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
+.set-section textarea { background: var(--panel); border: 0; border-radius: var(--r-sm); padding: 10px; width: 100%; font: inherit; color: var(--text); resize: vertical; }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.profile-dialog .swatch { display: block; width: 28px; height: 28px; margin: 0; border-radius: 50%; background: var(--swatch); }
+#profile-colors .swatch { display: block; width: 28px; height: 28px; margin: 0; border-radius: 50%; background: var(--swatch); }
 .swatch input { appearance: none; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
 .swatch input:checked { outline: 2px solid #fff; outline-offset: 2px; }
-.swatch input:focus-visible { outline-color: #00a8fc; }
+.swatch input:focus-visible { outline-color: var(--focus); }
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .messages li { padding-left: 12px; padding-right: 12px; }
   .messages li:has(> .msg-avatar) { padding-left: 54px; }
   .messages li.cont > time { width: 54px; }
   .msg-avatar { left: 12px; width: 32px; font-size: 13px; }
-  .profile-dialog textarea { font-size: 16px; } /* iPhones zoom in on smaller text */
+  .set-section textarea { font-size: 16px; } /* iPhones zoom in on smaller text */
 }
 
 /* ---------- chat extras: formatting, mentions, unread, typing, search ---------- */
@@ -867,34 +888,57 @@ button.me-mixer[aria-pressed="true"] { color: var(--red); } /* Do Not Disturb on
 /* ---------- room settings (admins: the gear by the room name) ---------- */
 .settings-btn { margin-left: auto; padding: 2px; color: var(--muted); }
 .settings-btn:hover { color: var(--text); }
-.settings-dialog { width: min(480px, 94vw); max-height: 88vh; max-height: 88dvh; overflow-y: auto; padding: 0 20px 20px; }
-.settings-head { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-top: 16px; }
-.settings-top { display: flex; justify-content: space-between; align-items: center; }
-.settings-top h2 { margin: 0; }
-.settings-top .link { font-size: 24px; line-height: 1; color: var(--muted); }
-#settings-status { min-height: 1.4em; margin: 4px 0; color: var(--text); }
-.settings-dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 6px; }
-.set-list li { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.settings-dialog { width: min(480px, 94vw); max-height: 88vh; max-height: 88dvh; overflow-y: auto; }
+.dlg.settings-dialog { padding: 0 24px 24px; } /* the header sticks to the top while the sections scroll under it */
+.settings-head { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-top: 20px; }
+.settings-head .dialog-head { margin-bottom: 4px; }
+#settings-status, #keys-status { min-height: 1.4em; margin: 0 0 4px; color: var(--text); }
+/* a settings section: a card with its heading; rows of .set-list get a hover band. Styled without the dialog's class (the
+   profile's and the keybinds' sections may move into another dialog) */
+.set-section { margin-top: 12px; padding: 12px 16px 14px; border-radius: var(--r-md); background: var(--surface); }
+.set-section > h3 { font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+.set-section > label:not(.share-sound), .set-section legend { display: grid; gap: 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); margin-bottom: 12px; }
+.set-section legend { padding: 0; margin-bottom: 6px; }
+.set-section > .share-sound { margin-bottom: 10px; }
+.set-section > :last-child, .set-section > label:last-child:not(.share-sound) { margin-bottom: 0; }
+.set-section .hint { margin: 6px 0 0; }
+.set-list li { display: flex; align-items: center; gap: 6px; min-height: 36px; margin: 0 -8px; padding: 2px 8px; border-radius: var(--r-sm); }
+.set-list li:hover { background: var(--line); }
 .set-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.set-list button { padding: 5px 10px; font-size: 13px; }
-.set-list .set-del { padding: 4px; color: var(--muted); }
-.set-list .set-del:hover { color: var(--red); }
+.set-list button { padding: 4px 10px; font-size: var(--fs-md); }
+.set-list .set-del { width: 28px; height: 28px; padding: 0; background: none; color: var(--muted); }
+.set-list .set-del:hover { color: var(--danger-text); background: var(--line); filter: none; }
 .set-del .icon { width: 18px; height: 18px; }
-.set-add, .set-password { display: flex; gap: 6px; margin-top: 6px; }
+.set-add, .set-password { display: flex; gap: 6px; margin-top: 8px; }
 .set-password { flex-wrap: wrap; }
 .set-add input, .set-password input { flex: 1 1 140px; min-width: 0; padding: 8px 10px; }
-.settings-dialog .hint { margin: 4px 0 0; }
-.confirm-dialog { width: min(380px, 92vw); }
-.confirm-dialog p { margin: 0 0 12px; overflow-wrap: anywhere; }
+.confirm-dialog { width: min(400px, 92vw); }
+.confirm-dialog p { margin: 0; overflow-wrap: anywhere; }
 /* ---------- keybinds (shortcuts.js): the shortcuts dialog (the room settings' look) and the quick switcher (the / list's items) */
 .keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0; align-items: center; }
 .keys-list dd { margin: 0; }
-kbd { background: var(--bg-3); border-radius: 4px; padding: 1px 6px; font: inherit; font-size: 13px; }
-#keys-status { min-height: 1.4em; margin: 4px 0; color: var(--text); }
-.switcher { width: min(520px, 92vw); padding: 16px; margin-top: 15vh; }
-.switcher input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px; }
+kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; font: inherit; font-size: var(--fs-md); }
+.switcher { width: min(520px, 92vw); padding: 16px; margin-top: 15vh; border-radius: var(--r-lg); }
+.switcher input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px; border-radius: var(--r-md); }
 .switcher ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow-y: auto; }
 .switcher .hint { margin: 8px 0 0; }
+/* the chat's dialogs (their lists are styled with the chat): the frame of the GIF picker, search and pins, and the picture's × */
+#gif-dialog .gif-results { margin: 4px 0 8px; }
+#gif-dialog .gif-pick { background: var(--raised); } /* a tile still loading: a quiet raised square (static, no shimmer) */
+#gif-dialog .powered { margin: 0; text-align: right; }
+.dlg :is(.search-results, .pins-list) li:hover, .dlg .pin-item:hover { background: var(--raised-hover); filter: none; }
+.viewer-x { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; width: 40px; height: 40px; background: rgba(0, 0, 0, .5); color: var(--text); border-radius: 50%; }
+.viewer-x:hover { background: rgba(0, 0, 0, .7); }
+/* phones: dialogs a little tighter, 40 px close and menu targets */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .card.dlg { padding: 20px 16px; }
+  .dlg.settings-dialog { padding: 0 16px 16px; }
+  .settings-head { padding-top: 16px; }
+  .person-card { margin: -20px -16px 12px; padding-left: 16px; }
+  .set-section { padding: 12px; }
+  .dialog-x { width: 40px; height: 40px; }
+  .person-menu button { padding: 12px; }
+}
 /* ---------- jam room (jam.js, jam-timeline.js, jam-play.js): the song list in the sidebar, and a song's timeline filling the
    window, in the mixer's tokens and lamps: a control bar with an LCD on --well, a ruler with the cycle brace, track headers
    with lamps (M amber, S green, R red), regions in the track's color with a darker waveform */

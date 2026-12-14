@@ -308,6 +308,9 @@ const shot = async (t, name) => {
     check('phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
       setA.closed && setA.drawer && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
     check('a member who is not admin sees no gear', await B.run(`return $('settings-btn').hidden`));
+    // Room settings on the phone (sections as cards), and its × closes it
+    await A.run(`$('settings-btn').click()`); await shot(A, 'web-11-room-settings-phone.png');
+    check('Room settings: its × closes it', await A.run(`$('settings-close').click(); return !$('settings-dialog').open`));
 
     // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
     const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
@@ -785,7 +788,14 @@ const shot = async (t, name) => {
       $('person-mute').click(); $('person-volume').value = 100; $('person-volume').dispatchEvent(new Event('input'));
       r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob; return r`);
     await shot(A, 'web-3b-person-dialog.png');
+    // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
+    const menu = await A.run(`const r = { shown: !$('person-admin').hidden }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
+      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); return r`);
+    await shot(A, 'web-3c-person-admin-menu-phone.png');
     await A.run(`$('person-dialog').close()`);
+    await sleep(100); // the close event comes in a task of its own
+    menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
+    check('the person card: an admin\'s ⋯ menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their volume, only for you',
       grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob'
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1, JSON.stringify(grid));
@@ -906,8 +916,25 @@ const shot = async (t, name) => {
         window.unfake = () => { delete window.pingFloyd; rtc.inputs.pop(); rtc.part = was.part; rtc.nativeOk = false; for (const k in nativeState) delete nativeState[k]; Object.assign(nativeState, was.ns); };`);
       await sleep(300); await shot(B, 'web-5d-mixer-low-latency-computer.png');
       await B.run(`unfake(); $('mixer').close()`);
+      // the dialogs at a computer's size: a person's card, the soundboard, your profile, keyboard shortcuts, the quick switcher
+      for (const [open, name, close] of [
+        [`openPerson(state.members.find((m) => m.name === 'ann').id)`, 'web-12a-person-card-computer.png', 'person-dialog'],
+        [`$('sound-btn').click()`, 'web-12b-soundboard-computer.png', 'sound-dialog'],
+        [`$('me-pic').click()`, 'web-12c-profile-computer.png', 'profile-dialog'],
+        [`openKeys()`, 'web-12d-keyboard-shortcuts-computer.png', 'keys-dialog'],
+        [`openSwitcher(); $('switcher-input').value = 'r'; renderSwitcher()`, 'web-12e-switcher-computer.png', 'switcher']]) {
+        await B.run(open); await sleep(300); await shot(B, name); await B.run(`$('${close}').close()`);
+      }
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }
+    // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
+    // closes it and focus goes back to the button; the × closes it too
+    const keyB = async (key, code, vk) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) }); };
+    await B.run(`$('me-pic').focus()`); await keyB('Enter', 'Enter', 13); await sleep(300);
+    const dk = await B.run(`return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x') }`);
+    await keyB('Escape', 'Escape', 27); await sleep(200);
+    Object.assign(dk, await B.run(`const r = { closed: !$('profile-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('profile-dialog').querySelector('.dialog-x').click(); r.x = !$('profile-dialog').open; return r`));
+    check('dialogs: Enter opens with focus on the ×, Escape closes and focus goes back to the opener, the × closes', dk.open && dk.first && dk.closed && dk.back === 'me-pic' && dk.x, JSON.stringify(dk));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;
