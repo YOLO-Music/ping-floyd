@@ -104,7 +104,7 @@ function appendMessage(m) {
       img.onerror = () => { // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
         img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
         [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
-        if (!text.isConnected) wrap.before(text);
+        if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
         if (stuck) box.scrollTop = box.scrollHeight; // it grew
       };
       img.onclick = () => viewImage(pic);
@@ -637,12 +637,19 @@ function messageTools(li, m) {
 }
 
 // Touch screens: a long press on a message opens its tools, like Discord's app (its ⋯ shows only while they're open, or
-// focused from a keyboard). One listener for the list; the timer runs only while a finger is down.
+// focused from a keyboard). One listener for the list; the timer runs only while a finger is down. 350 ms: Android starts
+// its text selection at ~400 ms and may cancel the touch; its touch contextmenu (a long press) opens them too.
 let pressTimer = 0;
+const pressed = (e) => !e.target.closest('button, a, canvas, textarea, .spoiler') && e.target.closest('li[data-id]');
+const openTools = (li) => li.classList.contains('tools-open') || li.querySelector(':scope > .tools-toggle')?.click();
 $('messages').addEventListener('pointerdown', (e) => {
   clearTimeout(pressTimer);
-  const li = e.pointerType === 'touch' && !e.target.closest('button, a, canvas, textarea, .spoiler') && e.target.closest('li[data-id]');
-  if (li) pressTimer = setTimeout(() => li.classList.contains('tools-open') || li.querySelector(':scope > .tools-toggle')?.click(), 500);
+  const li = e.pointerType === 'touch' && pressed(e);
+  if (li) pressTimer = setTimeout(() => openTools(li), 350);
+});
+$('messages').addEventListener('contextmenu', (e) => {
+  const li = e.pointerType === 'touch' && pressed(e); // a right-click keeps the browser's menu
+  if (li) { e.preventDefault(); clearTimeout(pressTimer); openTools(li); }
 });
 for (const t of ['pointerup', 'pointercancel', 'pointerleave']) $('messages').addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
 

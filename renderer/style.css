@@ -308,12 +308,12 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 .tools-toggle { position: absolute; top: 2px; right: 8px; width: 32px; height: 28px; padding: 0; background: none; color: var(--muted); opacity: 0; pointer-events: none; }
 .tools-toggle .icon { width: 18px; height: 18px; }
 .tools-toggle:focus-visible { opacity: 1; pointer-events: auto; }
-/* touch screens: a long press opens the tools (chat.js); the ⋯ shows while they're open, to close them */
+/* a long press opens the tools (chat.js, any touch screen, a touch laptop's too); the ⋯ shows while they're open, to close them */
+.messages li.tools-open > .tools-toggle { opacity: 1; pointer-events: auto; background: var(--msg-hover); }
 @media (hover: none) {
   .msg-tools button { width: 40px; height: 40px; } /* finger-sized */
-  .messages li.tools-open > .tools-toggle { opacity: 1; pointer-events: auto; background: var(--msg-hover); }
   .messages li:is(:hover, :focus-within) > .msg-tools { display: none; } /* a tap leaves :hover stuck */
-  .messages li.tools-open > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; right: 8px; max-width: calc(100% - 16px); }
+  .messages li.tools-open > .msg-tools, .messages li.divider + li.tools-open > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; right: 8px; max-width: calc(100% - 16px); }
   .tools-sep { display: none; }
 }
 .reply-quote { display: block; max-width: 100%; margin-bottom: 2px; padding: 0 0 0 16px; position: relative; background: none; color: var(--muted); font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -520,20 +520,21 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer, .jam { --fh: 200px; --th: 14px; }
 .mixer { padding: 0; border: 0; background: var(--panel); color: var(--text); }
 .mixer:modal { width: min(820px, 94vw); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, .6); } /* its own window has none */
+/* it fits its window or the screen: the console takes the height left and each strip's processing zone gives way (it scrolls inside) */
+.mixer[open] { display: flex; flex-direction: column; }
+.mixer > .console { flex: 1 1 auto; min-height: 0; }
 .mixer :is(button, input, select, .lamp) { transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out, opacity .12s ease-out; }
-.mixer-head { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--line); }
-.mixer-head > div { flex: 1; min-width: 0; }
-.mixer-head h2 { margin: 0; font-size: 15px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
-.mixer-head p { margin: 1px 0 0; color: var(--muted); font-size: 12px; }
+.mixer-head { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--line); }
+.mixer-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
 .mixer-close { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 20px; line-height: 1; }
 .mixer-close:hover { background: var(--line-2); color: var(--text); filter: none; }
 
 .console { display: flex; align-items: stretch; }
-.strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto hidden; padding: 16px; border-right: 1px solid var(--line-2); }
+.strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto; padding: 16px; border-right: 1px solid var(--line-2); }
 
 /* a strip: a card, its color a bar on top; top to bottom: name, source, Low latency, (the rack), dB, meter + fader, lamps */
 .strip {
-  position: relative; flex: 0 0 136px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 10px 10px; border-radius: 10px;
+  position: relative; flex: 0 0 144px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 10px 10px; border-radius: 10px;
   background: var(--surface); border: 1px solid var(--line); box-shadow: inset 0 3px var(--strip-color, transparent);
 }
 .strip:is(:hover, :focus-within) { border-color: var(--line-2); }
@@ -567,8 +568,8 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-body { display: flex; justify-content: center; gap: 12px; height: var(--fh); margin-top: auto; }
 .db { margin-top: auto; align-self: center; min-width: 60px; padding: 2px 8px; border-radius: 999px; background: var(--well); color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
 .db + .strip-body { margin-top: 0; }
-.direct, .strip-error { width: 64px; margin: 0; align-self: center; font-size: 11px; line-height: 1.35; color: var(--muted); }
-.strip-error { color: #fa777c; }
+.strip-error { margin: 0; font-size: 11px; line-height: 1.35; color: #fa777c; }
+.db.direct { margin-bottom: 0; cursor: help; } /* a lone input's state (its title says it) where the fader's readout would be */
 
 /* meter: a smooth scale, a cover (b) hiding the unlit part and the peak line (u) moved by drawMeters' transforms; the clip LED is the dot on top */
 .meter { position: relative; flex: none; width: 6px; overflow: hidden; } /* hides the parked peak line below */
@@ -641,19 +642,60 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .strip.add:hover { border-color: var(--muted); color: var(--text); background: rgba(255, 255, 255, .02); filter: none; }
 
 /* the master: pinned right of the lane behind its divider; its title on top, Stereo and Mute stacked as tall as the lamps */
-.console > .master { flex: 0 0 112px; margin: 16px; }
+.console > .master { flex: 0 0 144px; margin: 16px 16px calc(16px + var(--sb, 0px)); } /* --sb: the lane's scrollbar, so its bottom lines up (mixer.js fitFaders) */
 .master .lamp { flex: none; }
+.master .lamps { grid-template-columns: 1fr; } /* Mute, then Guitars off: as tall as a strip's lamps */
+.mixer .lamp#mixer-guitars-off[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); } /* a lamp here, not the old red button */
+/* the master's notes take the zone the strips' processing has; only a warning when there is one */
+.master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 4px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
+.mixer-hint { margin: 0; padding-left: 8px; border-left: 2px solid var(--led-amber); color: #ffc966; font-size: 11px; font-weight: 600; line-height: 1.35; }
+.mixer-hint[hidden] { display: none; }
+.master-notes > .hint { margin: 0 2px; font-size: 11px; line-height: 1.35; } /* what Send does, where phones see it too */
+.db.ghost { visibility: hidden; } /* holds the dB pill's place (the CSP drops inline styles) */
 
-/* a card per input under the console (mixer.js renderNoise, native-strip.js nativeRow) */
-.noise { display: grid; gap: 8px; padding: 0 16px 16px; }
-.noise .hint { margin: 0; }
-.noise-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
-.noise-name { color: var(--text); font-weight: 600; min-width: 52px; }
-.noise-row label { display: flex; align-items: center; gap: 6px; }
-.mixer :is(.noise-row, .strip-top, .mixer-foot) select { width: auto; padding: 6px 8px; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; background-color: var(--well); }
+/* a strip's settings (mixer.js stripPop): slots on the strip, an LED and a value, that open a popover anchored to it */
+.set-slot { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; height: 28px; padding: 0 6px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line); color: var(--text); font-size: 12px; font-weight: 600; text-align: left; }
+.set-slot:hover { border-color: var(--line-2); filter: none; }
+.set-slot[aria-expanded="true"] { border-color: var(--accent); }
+.set-slot .led { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #4e5058; }
+.set-slot .led.on { background: var(--led-green); }
+.set-slot.warn .led { background: var(--led-amber); }
+.set-slot.err .led { background: var(--led-red); }
+.set-slot span { flex: none; white-space: nowrap; } /* the name stays whole; the value gives way */
+.set-slot small { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: #b5bac1; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+/* the processing zone: every strip has one, taking the height left (so the faders line up), scrolling inside when short */
+.strips .strip-top { flex: 1 1 auto; min-height: 64px; overflow: hidden auto; grid-auto-rows: max-content; } /* its parts never squeeze: it scrolls */
+.strip-top:not(:has(.inserts)) { gap: 4px; padding: 4px; } /* a mic's Noise and Gate */
+/* a mic's or app's well is mostly room for the zones to line up: an outline, not a dark block */
+.strips .strip-top:not(:has(.inserts)) { background: none; box-shadow: inset 0 0 0 1px var(--line); }
+.strip-top > .hint { margin: 2px 4px; line-height: 1.4; } /* an app's tip */
+.low-row:empty { height: 28px; } /* an app strip's: its place kept */
+/* what needs doing, on the strip: a red bar and up to 3 lines; the popover has all of it */
+.strip-alert { width: 100%; padding: 2px 0 2px 8px; border: 0; border-left: 2px solid var(--red); border-radius: 0; background: none; color: #fa777c; font-size: 11px; font-weight: 600; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
+button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; } /* clamped only where a click opens the whole (a mic's or app's error shows in full) */
+.strip-alert:hover { color: #ffa3a6; filter: none; }
+.strip-pop { position: fixed; inset: auto; box-sizing: border-box; width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); margin: 0; padding: 12px; overflow: auto;
+  border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg-3); color: var(--text); font-size: 13px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); transition: opacity .1s ease-out, transform .1s ease-out; }
+@starting-style { .strip-pop:popover-open { opacity: 0; transform: translateY(2px); } }
+.strip-pop:popover-open { display: grid; gap: 10px; align-content: start; }
+.strip-pop.no-popover:not([hidden]) { display: grid; gap: 10px; align-content: start; z-index: 10; } /* no Popover API: shown by mixer.js */
+.pop-head { display: flex; align-items: center; gap: 8px; }
+.pop-title { flex: 1; min-width: 0; margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-close { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 17px; line-height: 1; }
+.pop-close:hover { background: var(--line-2); color: var(--text); filter: none; }
+.pop-body { display: grid; gap: 10px; color: var(--muted); }
+.pop-body .hint { margin: 0; line-height: 1.4; }
+.pop-body > label { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text); }
+.pop-body > label > select { flex: 0 1 60%; min-width: 0; }
+.pop-body > label.gate-toggle { justify-content: flex-start; gap: 8px; }
+.pop-body > p:empty { display: none; } /* a readout with nothing to say yet */
+.pop-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pop-body > .file-btn { justify-self: start; }
+.mixer :is(.strip-pop, .strip-top) select { width: auto; padding: 6px 8px; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; background-color: var(--well); }
+.gate-toggle { color: var(--text); }
 .gate-toggle input { width: auto; margin: 0; accent-color: var(--accent); }
-.gate { display: flex; align-items: center; gap: 8px; flex: 1 1 220px; }
-.gate output { font-variant-numeric: tabular-nums; min-width: 48px; }
+.gate { display: flex; align-items: center; gap: 8px; }
+.gate output { font-variant-numeric: tabular-nums; min-width: 48px; text-align: right; }
 /* the live level under the slider; the thumb is the threshold mark, the level turns green above it */
 .gate-level { position: relative; flex: 1; height: 24px; border-radius: 4px; background: var(--well); overflow: hidden; }
 .gate-level i { position: absolute; inset: 0; background: var(--led-amber); opacity: .55; }
@@ -664,7 +706,7 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .gate-level input::-webkit-slider-thumb { appearance: none; width: 4px; height: 24px; background: var(--text); border-radius: 2px; box-shadow: 0 0 0 1px #000; }
 .gate-level:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; } /* its own ring is clipped by the bar */
 
-/* the Low latency row (native-strip.js nativeRow) */
+/* the Low latency settings (native-strip.js nativeRow) */
 .file-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; background: var(--raised); color: var(--text); border: 1px solid var(--line); }
 .file-btn:hover { background: #3f4147; filter: none; }
 a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
@@ -672,14 +714,12 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .file-btn.primary:hover { background: #4752c4; }
 .file-btn:disabled { opacity: .6; cursor: default; }
 .file-btn.big { height: 36px; padding: 0 16px; font-size: 14px; }
-.guitar-row .strip-error, .guitar-row .hint { flex-basis: 100%; width: auto; margin: 0; }
-.noise-row :is(.strip-error, .cpu-warn), .muted-line { padding-left: 8px; border-left: 2px solid var(--red); } /* errors: a red bar, not only red text */
-.noise-row .strip-error { font-size: 12px; }
-.cpu-warn { flex-basis: 100%; margin: 0; font-size: 12px; line-height: 1.35; color: #fa777c; }
+.pop-body .strip-error { width: auto; margin: 0; font-size: 12px; }
+.pop-body :is(.strip-error, .cpu-warn), .muted-line { padding-left: 8px; border-left: 2px solid var(--red); } /* errors: a red bar, not only red text */
+.cpu-warn { margin: 0; font-size: 12px; line-height: 1.35; color: #fa777c; }
 .cpu-warn[hidden] { display: none; }
-.row-break { flex-basis: 100%; height: 0; }
 .guitar-row .late { font-size: 13px; color: var(--text); }
-.muted-line { flex-basis: 100%; margin: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: #fa777c; }
+.muted-line { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: #fa777c; }
 
 /* the guitar's channel strip (native-strip.js nativeTop), like a DAW strip: IN, PRE inserts, AMP, POST inserts, track, HEAR, in a well */
 .strip.native { flex-basis: 200px; }
@@ -707,6 +747,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .amp-slot .slot-name { text-align: center; font-size: 13px; font-weight: 700; }
 .amp-slot span.slot-name { color: #b5bac1; font-size: 12px; font-weight: 600; white-space: normal; line-height: 1.2; height: auto; }
 .amp-slot.none { border-color: var(--line-2); background: var(--raised); }
+.inserts > .powered { justify-self: center; margin: -2px 0 0; padding: 0 6px; background: var(--well); font-size: 10px; color: #949ba4; } /* TONE3000's attribution, under its amp */
 /* the amp's picker is an invisible select over its ▾, like the lamps' checkboxes */
 .amp-menu { position: relative; flex: none; display: grid; place-items: center; width: 24px; height: 26px; border-radius: 5px; font-size: 13px; color: var(--muted); }
 .amp-menu:hover { background: rgba(255, 255, 255, .07); }
@@ -723,12 +764,12 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .strip-track:has(> .track-controls > .slot-add) { padding: 0; background: none; }
 .track-controls > .slot-add { flex: 1; width: auto; }
 .track-name { min-width: 0; padding: 0; background: none; color: var(--text); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.track-controls { display: flex; align-items: center; gap: 4px; }
-.track-btn { width: 24px; height: 24px; padding: 0; border-radius: 5px; background: var(--well); color: var(--text); font-size: 11px; }
+.track-controls { display: flex; align-items: center; gap: 2px; }
+.track-btn { width: 22px; height: 24px; padding: 0; border-radius: 5px; background: var(--well); color: var(--text); font-size: 11px; }
 .track-btn:hover { background: #3f4147; filter: none; }
 .track-btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
 .track-btn .icon { width: 14px; height: 14px; }
-.track-time { flex: 1; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; color: #b5bac1; }
+.track-time { flex: 1; min-width: 0; white-space: nowrap; text-align: center; font-size: 10px; font-variant-numeric: tabular-nums; color: #b5bac1; }
 .track-seek { width: 100%; height: 24px; margin: 0; padding: 0; background: none; accent-color: #00a8fc; }
 .track-vol { display: flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 700; letter-spacing: .08em; color: #b5bac1; }
 .track-sync { color: var(--led-green); font-size: 12px; }
@@ -744,28 +785,22 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .fx-pick:hover { background: var(--raised); }
 .fx-pick small { color: var(--muted); }
 
-.mixer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--line); }
-.mixer-foot label { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
-.mixer .mixer-foot select { flex: 1; max-width: 340px; }
-
 /* phones: the mixer fills the screen, strips snap as they scroll, 16 px text in fields (iPhones zoom in on smaller) */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   :where(body:not(.mixer-window)) .mixer:modal { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
   :where(body:not(.mixer-window)) .mixer-head { padding: calc(6px + env(safe-area-inset-top)) 6px 6px 12px; }
-  :where(body:not(.mixer-window)) .strips { padding: 12px; scroll-snap-type: x mandatory; scroll-padding-inline: 12px; }
+  :where(body:not(.mixer-window)) .strips { padding: 12px 12px 16px; scroll-snap-type: x mandatory; scroll-padding-inline: 12px; } /* its scrollbar under the strips */
   :where(body:not(.mixer-window)) .strips > .strip { scroll-snap-align: start; }
   :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
-  :where(body:not(.mixer-window)) .console > .master { flex-basis: 104px; margin: 12px; }
-  :where(body:not(.mixer-window)) .noise { padding: 0 12px 12px; }
-  :where(body:not(.mixer-window)) .mixer-foot { padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
-  :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.noise-row, .strip-top, .mixer-foot) select) { font-size: 16px; }
+  :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(12px + env(safe-area-inset-bottom) + var(--sb, 0px)); }
+  :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.strip-pop, .strip-top) select) { font-size: 16px; }
 }
 /* touch: 40 px targets */
 @media (pointer: coarse) {
   .mixer { --th: 22px; }
   .mixer-close, .strip-remove, .strip-head .swatch, .lamp-help { width: 40px; height: 40px; }
   .strip-head { min-height: 40px; }
-  .strip-name, .tape, .mixer .strip-top select, .mixer :is(.noise-row, .mixer-foot) select, .slot, .slot-add, .file-btn, .track-btn { min-height: 40px; }
+  .strip-name, .tape, .mixer .strip-top select, .mixer .strip-pop select, .slot, .slot-add, .set-slot, .file-btn, .track-btn, .pop-close { min-height: 40px; }
   .lamp { height: 40px; }
   .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
   .slot-led, .slot-menu, .amp-menu, .track-btn { min-width: 40px; }
@@ -926,6 +961,7 @@ kbd { background: var(--bg-3); border-radius: 4px; padding: 1px 6px; font: inher
 .jam-song.unread { color: var(--text); font-weight: 700; }
 .jam-song.unread .jam-song-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
 .jam-count { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--bg-3); color: var(--muted); font-variant-numeric: tabular-nums; }
+.jam-title .jam-rec-dot { flex: none; } /* a track being recorded */
 .jam-rec-dot { font-size: 9px; font-weight: 800; letter-spacing: .06em; padding: 1px 5px; border-radius: 3px; background: var(--red); color: #fff; }
 .jam-empty { padding: 4px 16px; font-size: 13px; color: var(--muted); }
 
@@ -1093,17 +1129,17 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-clipw.has-lanes .jam-clip-name { padding-left: 64px; }
 .jam-takes { position: absolute; top: calc(100% + 5px); left: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
 .jam-take { position: relative; height: 24px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--c) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); cursor: text; touch-action: pan-y; }
-body.web .jam-take, #jam-dialog.locked .jam-take { cursor: default; }
+body.web .jam-take, .jam-row.held .jam-take { cursor: default; }
 .jam-take:focus-visible { outline: 2px solid #00a8fc; outline-offset: 1px; }
 .jam-take canvas { position: absolute; top: 0; left: 0; height: 100%; pointer-events: none; }
 .jam-comp { position: absolute; top: 0; bottom: 0; left: calc(var(--a) * var(--pps) * 1px); width: calc((var(--b) - var(--a)) * var(--pps) * 1px); background: color-mix(in srgb, var(--c) 70%, var(--panel)); pointer-events: none; }
 .jam-take-head { position: absolute; top: 4px; left: 3px; height: 16px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
-body:not(.web) #jam-dialog:not(.locked) .jam-take-head { cursor: pointer; }
-body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000; }
+body:not(.web) .jam-row:not(.held) .jam-take-head { cursor: pointer; }
+body:not(.web) .jam-row:not(.held) .jam-take-head:hover { background: #000; }
 .jam-take-del { position: absolute; top: 4px; right: 3px; width: 16px; height: 16px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 12px; line-height: 16px; text-align: center; cursor: pointer; opacity: 0; }
 .jam-take:hover .jam-take-del, .jam-take:focus-visible .jam-take-del { opacity: 1; }
 .jam-take-del:hover { background: #000; }
-#jam-dialog.locked .jam-take-del { display: none; }
+.jam-row.held .jam-take-del { display: none; }
 .jam-take[aria-pressed="true"] .jam-take-head { background: var(--c); color: var(--ink); }
 .jam-grip { cursor: grab; }
 /* a file dragged over the song (jam.js dropGhost): where it lands, its solid left edge the start; below the tracks a new one */
@@ -1118,7 +1154,7 @@ body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000;
 .jam-fade.in { left: 0; width: calc(var(--fi) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 0 100%); }
 .jam-fade.out { right: 0; width: calc(var(--fo) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 100% 100%); }
 .jam-h { position: absolute; display: none; z-index: 1; }
-body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { display: block; }
+body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: block; }
 .jam-trim { top: 16px; bottom: 0; width: 6px; cursor: ew-resize; }
 .jam-trim.l { left: 0; }
 .jam-trim.r { right: 0; }
@@ -1185,7 +1221,16 @@ body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { disp
 /* ---------- the mixer in its own window (desktop: popMixer in mixer.js; a native title bar drags it). The phone rules
    above skip body.mixer-window: a narrow mixer window isn't a phone. ---------- */
 body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
-.mixer-window .mixer { position: static; width: auto; min-height: 100vh; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+.mixer-window .mixer { position: static; width: auto; height: 100vh; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+.mixer-window .mixer-head { display: none; } /* the window's own title bar has the title and × */
+/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (480×380) it all fits */
+.mixer-window .strips { padding-block: 8px; }
+.mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
+/* fitFaders measures each strip at its own height, with the dialog as tall as it may be */
+.mixer.measuring { height: 100vh; }
+.mixer.measuring .strips { align-items: flex-start; }
+.mixer.measuring .strips .strip-top { flex: none; }
+.mixer-window .strips .strip-top { min-height: 48px; }
 
 /* playing together (together.js): the voice bar's Click for everyone popover, above its button */
 .together-pop { position-area: top span-right; margin: 0 0 6px; }
