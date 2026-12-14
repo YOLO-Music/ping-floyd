@@ -411,7 +411,6 @@ async function nativeRun(cmd, args = {}) {
   }
   if (cmd === 'close') {
     native.open = native.opened = native.master = native.track = native.aux = null; // pf-host keeps the track loaded: unloaded below; closes the aux device too
-    await Promise.all(native.strips.map((st) => nativeCmd('mix', { strip: st.id, tune: false, mute: false }).catch(() => {}))); // no tuner (or its mute) outlives the mix, nor a reloaded page
     await nativeCmd('track', { unload: true }).catch(() => {});
     nativeSend({ event: 'track', loaded: false });
     return nativeCmd('close');
@@ -471,9 +470,6 @@ async function nativeRun(cmd, args = {}) {
   if (cmd === 'mix') {
     const st = stripOf(String(args.key)), m = {};
     if (!st) throw new Error('No such interface strip.');
-    // its tuner (pf-host's pitch in its levels) and Mute while tuning: pf-host's mute, which nothing else sends. Not kept
-    // in st.mix: a crash restart or a closed device ends both (the page turns it on again after 'restarted')
-    if (typeof args.tune === 'boolean') return st.applied ? nativeCmd('mix', { strip: st.id, tune: args.tune, mute: args.tune && args.mute === true }) : {};
     if (args.gain !== undefined) {
       if (!Number.isFinite(args.gain)) throw new Error('A fader level is a number of dB.');
       m.gain = Math.min(18, Math.max(-100, args.gain));
