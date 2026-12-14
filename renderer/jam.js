@@ -10,7 +10,6 @@
 // Positions are 48 kHz samples, as in pf-host. main.js keeps the files (jamFile: by blob or take id, never a path).
 const RATE = 48000;
 const TRACKS = 16, CLIPS = 128, LANES = 32; // rules.js JAM: a song's tracks (pf-host's) and takes, a take folder's takes
-const NOTES = 4096, SONG_NOTES = 8192, PPQ = 480; // rules.js JAM: a MIDI region's and a song's notes, ticks a beat
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
 const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
 // an import with a Drive (importFile decodes it whole): WAV/FLAC/AIFF up to 500 MB (~0.7 GB of float32 for a WAV 24,

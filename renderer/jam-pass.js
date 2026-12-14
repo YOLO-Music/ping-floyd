@@ -114,10 +114,6 @@ function levelPoints(c, from) {
   return [...new Set(at)].map((s) => [s, clipLevel(c, s)]);
 }
 
-// A MIDI region's tick t (JAM.PPQ = 480 a beat, from its start) in 48 kHz samples at bpm: the page's only conversion
-// (pf-host is sent notes in samples; rules.js ticksOf is the inverse)
-const tickSamples = (bpm, t) => Math.round(t * 6000 / bpm);
-
 // A file dropped on the timeline (jam.js): x px right of where the lanes start, at pps px a second, as a 48 kHz sample;
 // with snap on the nearest beat (beat: samples), as a move snaps
 function dropStart(x, pps, beat, snap) {
@@ -212,4 +208,4 @@ function sourceAt(c, u) {
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes, tickSamples };
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

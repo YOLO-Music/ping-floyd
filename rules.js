@@ -279,8 +279,8 @@ const JAM = { FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 *
   TICKETS: 4, TICKET_MS: 5 * 60000, DRIVE_TICKET_MS: 24 * 3600000,
   // instrument tracks (MIDI): notes a region and a song hold (every edit rewrites and broadcasts the whole song, and every
   // jam message parses all of them: a region's edit stays ~100 KB, under the 256 KB message), ticks a beat, the built-in
-  // sounds (pf-host's PfSynth), a bounce's tail and pre-roll (samples), a plug-in's saved state
-  NOTES: 4096, SONG_NOTES: 8192, PPQ: 480, SOUNDS: ['keys', 'bass', 'pad', 'drums'], TAIL_MAX: 10 * 48000, PRE_MAX: 2 * 48000, STATE_MAX: 2 * 2 ** 20 };
+  // sounds (pf-host's PfSynth), a bounce's tail and pre-roll (samples)
+  NOTES: 4096, SONG_NOTES: 8192, PPQ: 480, SOUNDS: ['keys', 'bass', 'pad', 'drums'], TAIL_MAX: 10 * 48000, PRE_MAX: 2 * 48000 };
 // The app's ownerKey (in join): a random string it makes once per install; null when it isn't one. The servers keep only
 // its SHA-256 (hex), as the member's byKey.
 const ownerKeyOf = (k) => (typeof k === 'string' && /^[\w-]{22,64}$/.test(k) ? k : null);
@@ -297,11 +297,12 @@ const clipsOf = (song) => song.tracks.flatMap((t) => t.clips);
 // size, drive?), starting `in` samples (its pre-roll) before the region, playing length + tail (the decay past it), cut at
 // `end` (the file's length). v: the notes' version, bumped by every change the bounce must follow; stale: the bounce is
 // out of date (or there is none yet). Notes are in ticks so a groove follows the tempo (a BPM change rescales the regions).
+// Notes outside [0, length) are kept, hidden (a trim and its undo lose nothing), and never rendered.
 const isMidi = (c) => Array.isArray(c?.notes);
 const TICKS_MAX = HOUR * 300 / 6000; // an hour at 300 BPM
-const ticksOf = (bpm, samples) => Math.round(samples * bpm / 6000); // jam-pass.js tickSamples' inverse (48 kHz, PPQ 480)
+const ticksOf = (bpm, samples) => Math.sign(samples) * Math.round(Math.abs(samples) * bpm / 6000); // samples to ticks (48 kHz, PPQ 480), symmetric: a trim and its undo meet
 const notesWhere = (n, ok) => { const o = []; for (let i = 0; i < n.length; i += 4) if (ok(n[i])) o.push(n[i], n[i + 1], n[i + 2], n[i + 3]); return o; };
-const shiftNotes = (n, k) => notesWhere(n, (t) => t >= k).map((x, i) => (i % 4 ? x : x - k)); // from tick k on, rebased (k < 0: later)
+const rebase = (n, k) => n.map((x, i) => (i % 4 ? x : x - k)); // tick k becomes 0 (k < 0: later)
 const notesIn = (song) => clipsOf(song).reduce((n, c) => n + (c.notes?.length ?? 0) / 4, 0);
 // notes an app sent: whole numbers in range, ≤ JAM.NOTES, sorted; undefined when not
 function notesOf(v) {
@@ -309,7 +310,7 @@ function notesOf(v) {
   const n = [];
   for (let i = 0; i < v.length; i += 4) {
     const [t, dur, key, vel] = v.slice(i, i + 4);
-    if (jamInt(t, 0, TICKS_MAX) === undefined || jamInt(dur, 1, TICKS_MAX) === undefined || jamInt(key, 0, 127) === undefined || jamInt(vel, 1, 127) === undefined) return undefined;
+    if (jamInt(t, -TICKS_MAX, TICKS_MAX) === undefined || jamInt(dur, 1, TICKS_MAX) === undefined || jamInt(key, 0, 127) === undefined || jamInt(vel, 1, 127) === undefined) return undefined;
     n.push([t, dur, key, vel]);
   }
   return n.sort((a, b) => a[0] - b[0] || a[2] - b[2]).flat();
@@ -474,6 +475,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
   switch (msg.do) {
     case 'lock': { // tracks: the existing tracks the take lands on, takes: how many it records; no tracks (an older app): the whole song
+      if (Array.isArray(msg.tracks) && song.tracks.some((t) => t.sound && msg.tracks.includes(t.id))) return { error: 'An instrument track takes MIDI, not a recording: arm an audio track.' }; // an older app would record a take refused at upload
       if (msg.tracks === undefined) return busy.length ? { error: `${busy[0].name} is recording: wait for the take.` } : { lock: { song: song.id, since: now } };
       const takes = jamInt(msg.takes ?? 1, 1, JAM.TRACKS), ids = Array.isArray(msg.tracks) && msg.tracks.length <= JAM.TRACKS ? [...new Set(msg.tracks)] : null;
       if (!ids || takes === undefined) return { error: 'Bad tracks to record.' };
@@ -493,7 +495,11 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       // MIDI regions move with the beat (audio stays put: Logic without Flex); their bounces are then out of date
       const at = (s) => Math.min(HOUR, Math.round(s * song.bpm / bpm));
       const tracks = bpm === song.bpm ? song.tracks : song.tracks.map((t) => (t.clips.some(isMidi)
-        ? { ...t, clips: t.clips.map((c) => (isMidi(c) ? fitFades(restale({ ...c, start: at(c.start), length: Math.max(1, at(c.length)) })) : c)) } : t));
+        ? { ...t, clips: t.clips.map((c) => { // both ends rescaled: regions side by side stay side by side
+          if (!isMidi(c)) return c;
+          const start = at(c.start);
+          return fitFades(restale({ ...c, start, length: Math.max(1, at(c.start + c.length) - start) }));
+        }) } : t));
       return changed(tracks, { name, bpm, beats });
     }
     case 'addtrack': { // sound: an instrument track
@@ -550,7 +556,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         // its old bounce stays in place (start and in move together), its notes stay where they sound unless sent
         const p = placeOf({ start: msg.start ?? c.start, in: typeof msg.in === 'number' ? Math.max(0, msg.in) : msg.in ?? c.in, length: msg.length ?? c.length });
         if (!p) return { error: 'That region has no place on the timeline.' };
-        c = { ...c, ...p, notes: shiftNotes(c.notes, ticksOf(song.bpm, p.start - c.start)) };
+        c = { ...c, ...p, notes: rebase(c.notes, ticksOf(song.bpm, p.start - c.start)) };
       } else if (msg.in !== undefined || msg.length !== undefined) {
         const p = placeOf({ start: msg.start ?? c.start, in: msg.in ?? c.in, length: msg.length ?? c.length });
         if (!p) return { error: 'That take has no place on the timeline.' };
@@ -597,7 +603,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (clip.comp) [a.comp, b.comp] = [cutComp(clip.comp, 0, d), cutComp(clip.comp, d, b.length)];
       if (isMidi(clip)) { // notes split at the seam; the halves share the bounce, so the right one's window holds the decay
         const k = ticksOf(song.bpm, d);
-        [a.notes, b.notes] = [notesWhere(clip.notes, (t) => t < k), shiftNotes(clip.notes, k)];
+        [a.notes, b.notes] = [notesWhere(clip.notes, (t) => t < k), rebase(notesWhere(clip.notes, (t) => t >= k), k)];
+        a.v = (clip.v ?? 0) + 1; // a bounce of the whole region still on its way lands stale here (its decay holds the right half)
         delete a.tail;
       }
       return withClips(track.clips.flatMap((x) => (x === clip ? [fitFades(a), fitFades(b)] : [x])), { next: song.next + 1 });
@@ -606,23 +613,28 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       const other = track?.clips.find((x) => x.id === msg.with);
       if (!clip || !other || other === clip) return { error: 'That take is gone.' };
       const [a, b] = clip.start < other.start ? [clip, other] : [other, clip];
-      if (a.blob !== b.blob || a.start + a.length !== b.start || a.in + a.length !== b.in) return { error: 'Only takes split from one recording, side by side, can be joined.' };
+      const midi = isMidi(a) && isMidi(b); // MIDI regions side by side join whatever their bounces: it renders anew
+      if (a.start + a.length !== b.start || (!midi && (a.blob !== b.blob || a.in + a.length !== b.in))) return { error: 'Only takes split from one recording, side by side, can be joined.' };
       // one take folder: a retake recorded into one half only would lose its file (freed by nothing, then orphaned)
       if (JSON.stringify(a.lanes ?? null) !== JSON.stringify(b.lanes ?? null)) return { error: 'These parts have different takes in their folders: they can\'t be joined.' };
       if ((a.gain ?? 1) !== (b.gain ?? 1)) return { error: 'Give both parts the same gain first.' };
-      const { fadeOut, comp, ...j } = { ...a, length: a.length + b.length, end: Math.max(endOf(a), endOf(b)) };
+      const { fadeOut, comp, ...j } = { ...a, length: a.length + b.length, ...(!midi && { end: Math.max(endOf(a), endOf(b)) }) };
       if (b.fadeOut !== undefined) j.fadeOut = b.fadeOut;
       if (a.comp || b.comp) { // one comp: each part's own, or the pass it plays
         const all = [...(a.comp ?? [{ lane: a.lane, from: 0 }]), ...(b.comp ?? [{ lane: b.lane, from: 0 }]).map((s) => ({ lane: s.lane, from: s.from + a.length }))];
         j.comp = all.filter((s, i) => !i || s.lane !== all[i - 1].lane);
         if (j.comp.length > JAM.COMP) return { error: `A comp has ${JAM.COMP} pieces at most.` };
       }
-      if (isMidi(a)) {
-        j.notes = notesOf([...a.notes, ...shiftNotes(b.notes ?? [], -ticksOf(song.bpm, a.length))]);
+      if (midi) { // each part's notes within its own window (hidden ones in the seam would overlap the other part), a's bounce
+        const k = ticksOf(song.bpm, a.length);
+        j.notes = notesOf([...notesWhere(a.notes, (t) => t < k), ...rebase(notesWhere(b.notes, (t) => t >= 0), -k)]);
         if (!j.notes) return { error: NOTES_BAD };
-        if (b.tail) j.tail = b.tail;
+        const same = a.blob === b.blob && a.in + a.length === b.in; // a split's halves: b's decay is j's
+        if (same && b.tail) j.tail = b.tail;
         else delete j.tail;
-        if (a.stale || b.stale || a.v !== b.v) Object.assign(j, { v: Math.max(a.v ?? 0, b.v ?? 0) + 1, stale: true });
+        j.v = Math.max(a.v ?? 0, b.v ?? 0) + 1;
+        if (a.stale || b.stale || !same) j.stale = true;
+        return freeing(withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x))), [b]); // b's own bounce
       }
       return withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)));
     }
@@ -753,7 +765,7 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, notesOf });
+Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a

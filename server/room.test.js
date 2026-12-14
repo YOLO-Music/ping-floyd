@@ -1052,7 +1052,7 @@ test('jam: split takes share their audio (counted once, kept until the last part
   a.ws.close();
 });
 
-test('jam MIDI: a worst-case song of notes stays under 256 KB; a region refused while its track records; a bounce replaces its file and frees the old', { timeout: 30000 }, async () => {
+test('jam MIDI: a worst-case song of notes stays under 256 KB; an instrument track can\'t be armed; a bounce replaces its file and frees the old', { timeout: 30000 }, async () => {
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jammidi${p}`, init);
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
   const a = client('jammidi', { ip: '198.51.100.50' });
@@ -1078,15 +1078,9 @@ test('jam MIDI: a worst-case song of notes stays under 256 KB; a region refused 
   a.send({ t: 'jam', do: 'delclip', song: s, track, clip: full.song.tracks[0].clips[1].id });
   await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length === 1);
 
-  // bob records on that track: alice's new region and note edits there wait
+  // an older app arming it would record a take refused at upload (a region held while its track records: host.test.js)
   b.send({ t: 'jam', do: 'lock', song: s, tracks: [track], takes: 1 });
-  await until(a, 'members', (m) => m.members.some((x) => x.rec === s));
-  a.send({ t: 'jam', do: 'midi', song: s, track, start: 0, length: 10 });
-  assert.match(await noticeLike(a, /recording/), /bob is recording on “/);
-  a.send({ t: 'jam', do: 'upload', song: s, track, bounce: r.id, ext: 'flac', size: 10, pre: 0, end: 10, v: r.v, req: 1 });
-  assert.match((await until(a, 'jamTicket', (m) => m.req === 1)).error, /bob is recording/);
-  b.send({ t: 'jam', do: 'unlock' });
-  await until(a, 'members', (m) => !m.members.some((x) => x.rec));
+  assert.match(await noticeLike(b, /instrument/), /An instrument track takes MIDI/);
 
   // a bounce: its file replaces the region's; the next one frees it (its rows go)
   const post = async (req, v, n) => {
