@@ -611,7 +611,8 @@ function popOut(node, kind, title, gone) {
   for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
-  w.addEventListener('pagehide', () => w.name && gone()); // docked (dock: no name) and closing late (Linux): its window may be open again, a new one
+  // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one
+  w.addEventListener('pagehide', () => w.name && (kind === 'mixer' ? mixWin : jamWin) === w && gone());
   return w;
 }
 // a popped-out node back into this page and its window w closed
