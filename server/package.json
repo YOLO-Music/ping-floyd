@@ -1,6 +1,7 @@
 {
   "name": "ping-floyd-server",
   "private": true,
+  "license": "MIT",
   "description": "Room server for Ping Floyd on Cloudflare Workers (separate from the app, so wrangler stays out of the installers)",
   "scripts": {
     "dev": "wrangler dev",
