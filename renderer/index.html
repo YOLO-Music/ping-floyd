@@ -83,22 +83,20 @@
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>
       <p class="tagline">Is there anybody out there?</p>
-      <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
-      <div class="pic-row">
+      <div class="pic-row"><!-- your picture left of your name, like the me-panel -->
         <button id="pic-btn" type="button" class="avatar pic-btn" title="Profile picture" aria-label="Choose a profile picture"></button>
-        <span>Profile picture</span>
-        <button id="pic-remove" type="button" class="link" hidden>Remove</button>
+        <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
+        <button id="pic-remove" type="button" class="link" hidden>Remove picture</button>
         <input id="pic-file" type="file" accept="image/*" hidden>
       </div>
       <section id="recent" class="recent" aria-labelledby="recent-title" hidden>
         <h2 id="recent-title">Your rooms</h2>
         <ul id="recent-list"></ul>
       </section>
-      <label>Room password <input id="password" type="password"></label>
       <label>Room <input id="address" placeholder="your room name, or a host's IP address"></label>
-      <button type="submit">Join</button>
-      <div class="or desktop-only">or</div>
-      <button id="host-btn" type="button" class="secondary desktop-only">Host a server on this computer</button>
+      <label>Room password <input id="password" type="password"></label>
+      <button type="submit" class="join-btn">Join</button>
+      <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
       <p id="connect-error" class="error" role="alert"></p>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>

@@ -1088,6 +1088,30 @@ const shot = async (t, name) => {
     const later = await relaunch(B);
     check('Cancel while the last room opens: the join screen (focus on the room field), no retrying, and no auto-join on the next reload',
       cancelled.at?.joining && !cancelled.at.retry && cancelled.at.focus === 'address' && !cancelled.joined && cancelled.form && !later.joined && later.form && !later.retry, JSON.stringify({ cancelled, later }));
+    // the join screen's Your rooms: a row each with the rail's letter icon and an x to forget it; Room before its password
+    const recent = await B.run(`saveRooms([...savedRooms(), { address: 'movie-night-3', password: '' }, { address: 'band2', password: 'x' }]);
+      const rows = [...$('recent-list').children];
+      return { shown: !$('recent').hidden, rows: rows.map((li) => li.querySelector('.avatar').textContent + ':' + li.querySelector('.recent-name').textContent).join(),
+        forget: rows.map((li) => li.querySelector('button[aria-label^="Forget"] use')?.getAttribute('href') + ' ' + li.querySelector('button[aria-label^="Forget"]').getAttribute('aria-label')).join(),
+        fields: [...$('connect-form').querySelectorAll('input:not([type="file"])')].map((i) => i.id).join() }`);
+    await shot(B, 'web-1b-rooms-computer.png');
+    if (SHOTS) { // what only the desktop app shows: Host, an update ready; then the joining state (status and Cancel)
+      await B.run(`document.body.classList.remove('web'); renderUpdate({ current: '0.3.0', state: 'ready', next: '0.3.1' })`);
+      await shot(B, 'web-1d-join-desktop-computer.png');
+      await B.run(`$('connect').classList.add('joining'); showConnectError('Connecting…')`);
+      await shot(B, 'web-1e-joining-computer.png');
+      await B.run(`$('connect').classList.remove('joining'); showConnectError(''); document.body.classList.add('web'); renderUpdate({ current: document.querySelector('meta[name="version"]')?.content ?? 'dev' })`);
+    }
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await sleep(300);
+    recent.phone = await B.run(`return { overflow: document.documentElement.scrollWidth, row: Math.round($('recent-list').querySelector('.recent-go').getBoundingClientRect().height) }`);
+    await shot(B, 'web-1c-rooms-phone.png');
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    recent.forgot = await B.run(`$('address').value = 'band2'; $('password').value = 'x'; $('recent-list').querySelector('[aria-label="Forget band2"]').click();
+      return { rooms: savedRooms().map((r) => r.address).join(), password: $('password').value, rows: $('recent-list').children.length }`);
+    check('join screen: Your rooms as rows with the rail\'s icon and an x (forgets it and its password); Room before Room password; fits a phone with 44 px rows',
+      recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
+      && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
+      && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
