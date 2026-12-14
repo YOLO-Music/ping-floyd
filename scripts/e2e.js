@@ -408,24 +408,42 @@ async function jamChecks(A, B, hostDir) {
   check('jam: main refuses a path out of the cache, an unknown extension, an upload anywhere but Google\'s, and a clip that isn\'t cached',
     /No such clip/.test(trust.up) && /No such clip/.test(trust.ext) && /Not a Google Drive/.test(trust.drive) && /downloaded/.test(trust.load), JSON.stringify(trust));
 
+  // bob joins alice's voice channel: the take mutes her there (he hears her guitar before, nothing during, her again after)
+  const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+  const gained = async (ms = 1500) => { const e0 = await energy(); await sleep(ms); return (await energy()) - e0; };
+  await A('rtc.setGain(0, fromDb(18))'); // the null device's tone is quiet: as loud as a guitar sits with voices
+  await B(`$('voice-channel').click()`);
+  for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100);
+  await sleep(1000);
+  const before = { heard: await gained(), muted: await A('return state.muted') };
   // a loop over bar 1 (2.4 s at 100 BPM), a bar of count-in, about two and a half passes
   const started = await A(`${WAITJ} $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); $('jam-loop').click();
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(500);
-    return { state: jam.rec?.state, mine: lockOf()?.id === state.me, counting: $('jam-bar').textContent, banner: $('jam-lock').textContent, label: $('jam-rec').textContent }`);
+    const r = { state: jam.rec?.state, mine: lockOf()?.id === state.me, counting: $('jam-bar').textContent, banner: $('jam-lock').textContent, label: $('jam-rec').textContent,
+      muted: state.muted, button: $('mute-btn').getAttribute('aria-label') };
+    const old = sessionStorage.retry; saveRetry(state.address); r.saved = JSON.parse(sessionStorage.retry).muted; // a reconnect now: not saved as her own mute
+    if (old === undefined) sessionStorage.removeItem('retry'); else sessionStorage.retry = old;
+    return r`);
   const locked = await B(`${WAITJ} await until(() => $('jam-lock').textContent); const r = { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent,
       ro: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-add-track').disabled && [...document.querySelectorAll('#jam-rows .jam-vol, #jam-rows .jam-tog.m')].every((e) => e.disabled), recBtn: $('jam-rec').disabled };
     send({ t: 'jam', do: 'edit', song: jam.song.id, bpm: 90 }); await until(() => /is recording/.test($('jam-status').textContent), 3000); r.refused = $('jam-status').textContent; return r`);
   check('jam: alice records (the lock is hers, a bar of count-in first); bob sees "alice is recording" and REC, can change nothing (the server refuses too)',
     started.state === 'recording' && started.mine && started.counting === 'count-in' && /You are recording/.test(started.banner) && started.label === 'Stop'
       && /^alice is recording/.test(locked.banner) && locked.rec === 'REC' && locked.ro && locked.recBtn && /alice is recording/.test(locked.refused), JSON.stringify({ started, locked }));
-  await sleep(2400 + 2400 * 2.5 - 500);
+  const during = await gained(2400 + 2400 * 2.5 - 500); // the rest of the take: the song and her guitar both play
   const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
-    r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; return r`);
+    r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; r.muted = state.muted; r.button = $('mute-btn').getAttribute('aria-label'); return r`);
   check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
     take.by === 'alice' && take.ext === 'flac' && take.lanes >= 2 && take.lane >= take.lanes - 2 && take.start >= 0 && take.start < 4800 && Math.abs(take.length - 115200) < 4800
       && !take.rec && take.banner === '' && take.cached === 1 && take.status === '', JSON.stringify(take));
+  const after = await gained();
+  await B(`$('leave-btn').click()`);
+  await A('rtc.setGain(0, 1)');
+  check('jam: a take mutes alice in voice from Record (count-in too): bob hears nothing of her guitar or the song, her Mute shows it, a reconnect wouldn\'t keep it; the take unmutes her and bob hears her again',
+    !before.muted && before.heard > 0.005 && started.muted && started.button === 'Unmute' && /muted in voice while recording/.test(started.banner) && started.saved === false
+      && during < 0.001 && !take.muted && take.button === 'Mute' && after > 0.005, JSON.stringify({ before, started, during, take, after }));
   const lanes = await B(`${WAITJ} await until(() => jam.song.tracks[1]?.clips.length && !$('jam-lock').textContent && document.querySelector('#jam-rows .jam-lanes'), 10000);
     const box = document.querySelectorAll('#jam-rows .jam-row')[1], passes = [...box.querySelectorAll('.jam-lanes button')];
     const r = { passes: passes.length, lit: passes.findIndex((b) => b.getAttribute('aria-pressed') === 'true'), banner: $('jam-lock').textContent, status: $('jam-status').textContent, rec: !!document.querySelector('#jams .jam-rec-dot') };
