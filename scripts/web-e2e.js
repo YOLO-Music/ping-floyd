@@ -282,13 +282,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       window.setTimeout = (f, ms, ...a) => (ms === 30000 ? (timers.push(f), 0) : ST(f, ms, ...a));
       sharedFiles.set('fx', { name: 'x.bin', size: 0, type: '', slice: () => new Blob([]) });
       try {
-        const base = serving.size; let pcs = [];
+        serving.forEach((p) => p.close()); serving.clear();
         for (let i = 0; i < 7; i++) await serveFile(1, { want: 'fx', xfer: 'a' + i, description: {} });
-        const mine = [...serving].slice(base);
+        const mine = [...serving];
         const open = mine[0]; open.ondatachannel({ channel: { readyState: 'open', send() {}, onclose: null } }); // one real transfer
         await new Promise((r) => ST(r, 50));
         timers.forEach((f) => f());
-        return { held: mine.length, left: [...serving].filter((p) => mine.includes(p)).length, openLeft: serving.has(open), closed: mine.slice(1).every((p) => p.closed) };
+        return { held: mine.length, left: serving.size, openLeft: serving.has(open), closed: mine.slice(1).every((p) => p.closed) };
       } finally { window.RTCPeerConnection = SP; window.setTimeout = ST; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fx'); }`);
     check('files: a transfer whose data channel never opens frees its slot at the 30 s timer; one that opened is kept',
       serve.held === 7 && serve.left === 1 && serve.openLeft && serve.closed, JSON.stringify(serve));

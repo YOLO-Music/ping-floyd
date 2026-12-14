@@ -666,13 +666,16 @@ function messageUpdate(m) {
   if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
   const h = state.history[m.channel] ?? [];
   const i = h.findIndex((x) => x.id === m.id);
-  if (i < 0) return; // not loaded here
+  if (i < 0) return m.channel === state.channel && !state.dm && redraw(m); // not in the list (past the cap), maybe still drawn
   const was = h[i];
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1); else h[i] = m;
   if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) { recount(m.channel); renderChannels(); paintUnread(); } // a mention deleted or edited out
   if (m.channel !== state.channel) return;
+  const next = m.deleted && $('messages').querySelector(`li[data-id="${m.id}"]`)?.nextElementSibling; // the one below regroups under what is now above it
   redraw(m);
+  const below = next?.dataset.id && h.find((x) => String(x.id) === next.dataset.id);
+  if (below) redraw(below);
   h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
 }
 

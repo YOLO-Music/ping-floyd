@@ -813,12 +813,12 @@ async function importFile(file, track, start = 0) {
   jamStatus('Checking the file…');
   const bytes = new Uint8Array(await file.arrayBuffer());
   const buf = await ctxOf().decodeAudioData(bytes.slice().buffer).catch(() => { throw new Error(`${file.name} doesn't play here.`); });
-  const moved = () => jam.song?.id !== song && (jamStatus(`The song changed while ${file.name} was loading, so it wasn't imported.`), true);
-  if (moved()) return;
+  const check = () => { if (jam.song?.id !== song) throw new Error(`The song changed while ${file.name} was loading, so it wasn't imported.`); }; // also stops a multi-file drop
+  check();
   jamStatus('Uploading…');
   const tmp = `import-${crypto.randomUUID()}`; // in the cache under a local name until the room names it
   await jamFile('put', { blob: tmp, ext, bytes });
-  if (moved()) return jamFile('forget', { clips: [{ blob: tmp, ext }] }).catch(() => {});
+  try { check(); } catch (e) { jamFile('forget', { clips: [{ blob: tmp, ext }] }).catch(() => {}); throw e; }
   const blob = await upload(song, { track, name: file.name.replace(/\.[^.]+$/, ''), ext, size: bytes.byteLength, start, in: 0, length: buf.length }, { file: { blob: tmp, ext }, bytes })
     .catch((e) => { jamFile('forget', { clips: [{ blob: tmp, ext }] }).catch(() => {}); throw e; });
   await jamFile('move', { blob: tmp, ext, to: blob });
