@@ -17,18 +17,19 @@ function renderSong() {
   if (!s) return;
   const ro = !canEdit(), focused = jview().document.activeElement;
   for (const [id, v] of [['jam-name', s.name], ['jam-bpm', s.bpm], ['jam-beats', s.beats]]) if (focused !== $(id)) $(id).value = v;
-  for (const id of ['jam-name', 'jam-bpm', 'jam-beats']) $(id).readOnly = ro;
+  $('jam-name').readOnly = ro;
+  $('jam-bpm').readOnly = $('jam-beats').readOnly = ro || songBusy() || !!jam.rec; // the grid under a take
   $('jam-add-track').disabled = $('jam-import').disabled = ro;
   $('jam-delete').hidden = !mine(s);
-  $('jam-delete').disabled = ro;
+  $('jam-delete').disabled = ro || songBusy();
   paintLock();
   layout();
   paintLoop();
   const rows = s.tracks.map((t, i) => {
-    const key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
+    const rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
-    const row = trackRow(t, i, ro);
+    const row = trackRow(t, i, ro, rec);
     jam.rows.set(t.id, { key, row });
     return row;
   });
@@ -80,13 +81,19 @@ function paintRuler() {
     if (bt >= 8) for (let k = 1; k < beats; k++) { g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(Math.round(i * b + k * bt - x0), h - 5, 1, 5); }
   }
 }
+// Who records on a track: your own take ('You'), someone else's lock (their name), or '' (open)
+const recOn = (id) => (myLock()?.rec === jam.openId && myLock().recTracks?.includes(id) ? 'You' : heldBy(id)?.name ?? '');
+// The banner: a line per recorder (who, where, and what waits for their take: rules.js jamChange); the rest stays open
 function paintLock() {
-  const l = lockOf(), song = l && jam.list.find((x) => x.id === l.rec);
-  const where = l && l.rec !== jam.openId ? ` in “${song?.name ?? 'another song'}”` : '';
-  $('jam-lock').textContent = !l ? '' : l.id === state.me ? `You are recording${state.muted ? ': muted in voice while recording' : ''}. Nothing can change until you stop.`
-    : `${l.name} is recording${where}. Nothing can change until they stop; you'll hear the take when it lands.`;
-  $('jam-dialog').classList.toggle('locked', !!l);
-  if (!l && /is recording: wait/.test($('jam-status').textContent)) jamStatus(''); // a refusal from while it was locked
+  const names = (ids) => ids.map((id) => `“${jam.song?.tracks.find((t) => t.id === id)?.name ?? 'a track'}”`).join(' and ');
+  $('jam-lock').textContent = recorders().map((m) => {
+    if (m.id === state.me) return `You are recording${state.muted ? ': muted in voice while recording' : ''}. ${m.recTracks?.length ? `${names(m.recTracks)}, the` : 'The'} tempo and the meter wait for your take; the rest stays open.`;
+    if (m.rec !== jam.openId) return `${m.name} is recording in “${jam.list.find((x) => x.id === m.rec)?.name ?? 'another song'}”.`;
+    if (!m.recTracks) return `${m.name} is recording. Nothing in this song can change until they stop; you'll hear the take when it lands.`; // an older app
+    return `${m.name} is recording${m.recTracks.length ? ` on ${names(m.recTracks)}` : ''}: ${m.recTracks.length ? `${m.recTracks.length > 1 ? 'those tracks' : 'that track'}, ` : ''}the tempo and the meter wait for the take; you'll hear it when it lands.`;
+  }).join(' ');
+  $('jam-dialog').classList.toggle('locked', recorders().some((m) => m.rec === jam.openId)); // the red playhead
+  if (!songBusy() && / is recording/.test($('jam-status').textContent)) jamStatus(''); // a refusal from while it was locked
 }
 // An empty song: what to do first, in plain words
 function emptyCard() {
@@ -109,8 +116,10 @@ function toggle(cls, text, title, label, pressed, onclick, disabled) {
   b.onclick = onclick;
   return b;
 }
-// A track's header: color chip, name (× on hover), M S R lamps and volume; who made it, or pan and mono on hover/focus
-function trackRow(t, i, ro) {
+// A track's header: color chip, name (× on hover), M S R lamps and volume; who made it, or pan and mono on hover/focus.
+// rec: who records on it ('You' or a name: REC on the header; its takes, R and × wait; its mix and name don't)
+function trackRow(t, i, ro, rec) {
+  const held = ro || !!rec;
   const color = trackColor(t), name = t.name;
   const label = el('input', { className: 'jam-label', value: name, maxLength: 40, readOnly: ro, autocomplete: 'off' });
   label.setAttribute('aria-label', `Name of track ${i + 1}`);
@@ -130,10 +139,11 @@ function trackRow(t, i, ro) {
   const ctl = el('div', { className: 'jam-ctl' },
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
     toggle('s', 'S', 'Solo (only for you)', `Solo ${name}`, jam.solo.has(t.id), () => { jam.solo.has(t.id) ? jam.solo.delete(t.id) : jam.solo.add(t.id); applyMix(); renderSong(); }));
-  if (desktop) ctl.append(toggle('r', 'R', 'Record your next take onto this track (else a new track)', `Record onto ${name}`, jam.armed === t.id, () => { jam.armed = jam.armed === t.id ? null : t.id; renderSong(); paintHow(); }, ro));
+  if (desktop) ctl.append(toggle('r', 'R', 'Record your next take onto this track (else a new track)', `Record onto ${name}`, jam.armed === t.id, () => { jam.armed = jam.armed === t.id ? null : t.id; renderSong(); paintHow(); paintTransport(); }, held && jam.armed !== t.id));
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
+  if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
-    const del = el('button', { type: 'button', className: 'jam-del', textContent: '×', title: 'Delete this track', disabled: ro });
+    const del = el('button', { type: 'button', className: 'jam-del', textContent: '×', title: 'Delete this track', disabled: held });
     del.setAttribute('aria-label', `Delete ${name}`);
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
@@ -143,10 +153,10 @@ function trackRow(t, i, ro) {
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.by }), more));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
-  for (const c of t.clips) lane.append(clipBox(t, c, color, ro, lane));
+  for (const c of t.clips) lane.append(clipBox(t, c, color, held, lane));
   const takes = Math.max(0, ...t.clips.filter((c) => c.lanes && jam.folds.has(c.id)).map((c) => c.lanes.length));
   if (takes) lane.style.setProperty('--takes', takes); // an open take folder: the row grows to show its lanes
-  const row = el('div', { className: `jam-row${t.mute ? ' muted' : ''}` }, cell, lane);
+  const row = el('div', { className: `jam-row${t.mute ? ' muted' : ''}${held ? ' held' : ''}` }, cell, lane);
   row.dataset.id = t.id;
   row.style.setProperty('--c', color);
   row.style.setProperty('--ink', inkOn(color));
@@ -381,7 +391,7 @@ function fitted(c, p) {
 function doEdit(e) {
   // a clip edit as sent (a nudge has moved the region here already); a split or join as the song is now
   const msg = e.kind === 'clip' ? { do: 'clip', track: e.track, clip: e.clip, ...e.after } : editStep(jam.song, e, 'redo');
-  if (!msg || !canEdit()) return;
+  if (!msg || !canEdit() || recOn(msg.track)) return;
   jam.undo.push(e);
   if (jam.undo.length > 100) jam.undo.shift();
   jam.redo = [];
@@ -434,7 +444,7 @@ function editHandles(box, w, t, c) {
     h.setAttribute('aria-hidden', 'true');
     box.append(h);
     h.onpointerdown = (e) => {
-      if (e.button !== 0 || !canEdit()) return;
+      if (e.button !== 0 || !canEdit() || recOn(t.id)) return;
       e.stopPropagation(); // not a move
       if (!jam.sel.has(c.id)) select(c, false);
       try { h.setPointerCapture(e.pointerId); } catch {}
@@ -506,7 +516,7 @@ function openEdit(anchor, t, c, first) {
 // The selected regions, or the focused one when it isn't selected
 function targets() {
   const f = jview().document.activeElement?.closest?.('.jam-clip')?.wave?.c, ids = f && !jam.sel.has(f.id) ? [f.id] : [...jam.sel];
-  return (jam.song?.tracks ?? []).flatMap((t) => t.clips.filter((c) => ids.includes(c.id)).map((c) => [t, c]));
+  return (jam.song?.tracks ?? []).filter((t) => !recOn(t.id)).flatMap((t) => t.clips.filter((c) => ids.includes(c.id)).map((c) => [t, c])); // not on a track being recorded
 }
 // S splits at the playhead, Delete deletes (yours: asks), Ctrl/⌘ + Z undoes, Ctrl/⌘ + Shift + Z (Windows: Ctrl + Y too) redoes; not in text fields
 $('jam-dialog').addEventListener('keydown', (e) => {

@@ -875,6 +875,7 @@ kbd { background: var(--bg-3); border-radius: 4px; padding: 1px 6px; font: inher
 .jam-song.unread { color: var(--text); font-weight: 700; }
 .jam-song.unread .jam-song-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
 .jam-count { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--bg-3); color: var(--muted); font-variant-numeric: tabular-nums; }
+.jam-title .jam-rec-dot { flex: none; } /* a track being recorded */
 .jam-rec-dot { font-size: 9px; font-weight: 800; letter-spacing: .06em; padding: 1px 5px; border-radius: 3px; background: var(--red); color: #fff; }
 .jam-empty { padding: 4px 16px; font-size: 13px; color: var(--muted); }
 
@@ -1042,17 +1043,17 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-clipw.has-lanes .jam-clip-name { padding-left: 64px; }
 .jam-takes { position: absolute; top: calc(100% + 5px); left: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
 .jam-take { position: relative; height: 24px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--c) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); cursor: text; touch-action: pan-y; }
-body.web .jam-take, #jam-dialog.locked .jam-take { cursor: default; }
+body.web .jam-take, .jam-row.held .jam-take { cursor: default; }
 .jam-take:focus-visible { outline: 2px solid #00a8fc; outline-offset: 1px; }
 .jam-take canvas { position: absolute; top: 0; left: 0; height: 100%; pointer-events: none; }
 .jam-comp { position: absolute; top: 0; bottom: 0; left: calc(var(--a) * var(--pps) * 1px); width: calc((var(--b) - var(--a)) * var(--pps) * 1px); background: color-mix(in srgb, var(--c) 70%, var(--panel)); pointer-events: none; }
 .jam-take-head { position: absolute; top: 4px; left: 3px; height: 16px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
-body:not(.web) #jam-dialog:not(.locked) .jam-take-head { cursor: pointer; }
-body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000; }
+body:not(.web) .jam-row:not(.held) .jam-take-head { cursor: pointer; }
+body:not(.web) .jam-row:not(.held) .jam-take-head:hover { background: #000; }
 .jam-take-del { position: absolute; top: 4px; right: 3px; width: 16px; height: 16px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 12px; line-height: 16px; text-align: center; cursor: pointer; opacity: 0; }
 .jam-take:hover .jam-take-del, .jam-take:focus-visible .jam-take-del { opacity: 1; }
 .jam-take-del:hover { background: #000; }
-#jam-dialog.locked .jam-take-del { display: none; }
+.jam-row.held .jam-take-del { display: none; }
 .jam-take[aria-pressed="true"] .jam-take-head { background: var(--c); color: var(--ink); }
 .jam-grip { cursor: grab; }
 /* a file dragged over the song (jam.js dropGhost): where it lands, its solid left edge the start; below the tracks a new one */
@@ -1067,7 +1068,7 @@ body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000;
 .jam-fade.in { left: 0; width: calc(var(--fi) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 0 100%); }
 .jam-fade.out { right: 0; width: calc(var(--fo) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 100% 100%); }
 .jam-h { position: absolute; display: none; z-index: 1; }
-body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { display: block; }
+body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: block; }
 .jam-trim { top: 16px; bottom: 0; width: 6px; cursor: ew-resize; }
 .jam-trim.l { left: 0; }
 .jam-trim.r { right: 0; }

@@ -155,8 +155,10 @@ function paintTransport() {
   const recBtn = $('jam-rec');
   recBtn.setAttribute('aria-pressed', !!jam.rec);
   recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
-  recBtn.disabled = !jam.rec && (!armedStrips().length || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
-  const why = jam.rec || !desktop ? '' : !rtc.inputs.length ? 'Needs an input (Mixer: Add input)' : !armedStrips().length ? 'Its Low latency input isn\'t open yet' : lockedOut() ? `${lockOf().name} is recording` : '';
+  const block = recBlock();
+  recBtn.disabled = !jam.rec && (!armedStrips().length || !!block || !jam.song) || jam.rec?.state === 'stopping';
+  const why = jam.rec || !desktop ? '' : !rtc.inputs.length ? 'Needs an input (Mixer: Add input)' : !armedStrips().length ? 'Its Low latency input isn\'t open yet'
+    : block ? `${block.name} is recording ${block.recTracks ? 'on the track you armed: disarm it to record onto a new track' : 'in this song'}` : '';
   $('jam-rec-why').textContent = why;
   paintArms();
   recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your inputs');
@@ -214,6 +216,7 @@ async function engineSync() {
   const s = jam.song;
   if (!engineOn() || !s) return false;
   const play = playable(s), key = JSON.stringify([s.id, play]);
+  if (jam.eng?.key !== key && jam.rec?.started) { jam.stale = true; await applyEngineMix(); return true; } // pf-host refuses jam.load mid-take: takeEnded
   if (jam.eng?.key !== key) {
     const all = songFiles(), slow = setTimeout(() => jamStatus('Downloading takes…'), 300); // a take folder's retakes too
     const got = await Promise.allSettled(all.map(cacheOf)); // done already, except for Play's first load
@@ -225,15 +228,22 @@ async function engineSync() {
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
     const have = new Set([...ok].map((c) => c.blob));
     engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
-    jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id }; // null: tried again on the next change or play
+    jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
     await syncLoop();
     if (was !== null) { engState(await ncall('jam.seek', { pos: Math.round(was) })); engState(await ncall('jam.play')); } // someone changed the song: play on
   } else await applyEngineMix();
   return true;
 }
-async function applyEngineMix() {
-  for (const [i, t] of jam.song.tracks.entries()) await ncall('jam.mix', { track: i, ...mixOf(t) });
+async function applyEngineMix() { // jam.mix is by index: only tracks pf-host has in the same place (one added or deleted mid-take: loaded after it)
+  for (const [i, t] of jam.song.tracks.entries()) if (jam.eng?.ids?.[i] === t.id) await ncall('jam.mix', { track: i, ...mixOf(t) });
+}
+// Your take ended (or never began): what others changed meanwhile (gotJamSong left the players alone) reaches them now
+function takeEnded() {
+  if (!jam.stale || !jam.song) return;
+  jam.stale = false;
+  if (engHas()) cacheAll().then(() => eng(async () => { await syncTempo(true); await syncLoop(); await engineSync(); })).catch(engError);
+  else if (jam.playing) browserPlay(nowPos());
 }
 // The room's tempo and meter, your click and count-in (pf-host's metronome: your monitor only, never the call or a take)
 async function syncTempo(now, countIn = 0) { // countIn: only for a take (Play never counts in)
@@ -255,6 +265,7 @@ function gotJamEngine(ev) {
       const rec = jam.rec;
       jam.rec = null;
       unlock();
+      takeEnded();
       jamStatus('The low latency engine stopped while you recorded: the take so far is kept on this computer.');
       if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
