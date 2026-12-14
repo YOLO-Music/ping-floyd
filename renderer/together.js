@@ -1,10 +1,10 @@
-/* global nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom */
+/* global el, nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom */
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
 const together = {
   clock: null, round: [], synced: false, syncedAt: 0, // { offset (ms to add to localNow), rtt }: clock.js, the quickest of a round
   click: null, beat: 0, timer: 0, heard: [], // the channel's click { id, bpm, beats, at }, its next beat, what was scheduled (tests)
-  play: null, forced: false, sendWas: undefined, // a song playing for everyone; our track Send held off meanwhile, and what it was
+  play: null, joined: false, forced: false, sendWas: undefined, // a song playing for everyone, ours playing it; our track Send held off meanwhile, and what it was
 };
 const ROUNDS = 8;
 const localNow = () => performance.timeOrigin + performance.now(); // never jumps, unlike Date.now()
@@ -43,8 +43,8 @@ function gotClick(msg) {
 function clickTick() {
   const k = together.click;
   if (!k || !state.inVoice) return gotClick({});
-  const ctx = ctxOf(), period = 60000 / k.bpm, now = roomNow();
-  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  const ctx = together.ctx = ctxOf(), period = 60000 / k.bpm, now = roomNow(); // together.ctx: the e2e checks it isn't rtc.actx (the call's)
+  if (ctx.state !== 'running') { ctx.resume().catch(() => {}); return; } // beats piled on a stopped clock would all play at once
   for (let t; (t = k.at + together.beat * period) < now + 200; together.beat++) {
     if (t < now - 5 || state.deafened) continue; // missed (a busy page) or deafened: the grid goes on
     const at = ctxAt(ctx, t), src = new AudioBufferSourceNode(ctx, { buffer: jam.clicks[together.beat % k.beats ? 1 : 0] });
@@ -76,25 +76,39 @@ $('jam-together').onclick = () => {
 };
 async function gotPlay(msg) {
   if (!msg.song) return endTogether();
-  if (jam.rec || !state.inVoice) return;
+  const song = jam.list.find((s) => s.id === msg.song);
+  if (!song || jam.rec || !state.inVoice) return; // a song this room doesn't have: ignored
+  if (together.joined) endTogether(); // another one replaces it
   together.play = msg;
   paintTogether();
+  // in the middle of editing another song (its undo history, an edit on its way, a selection): never switched under you
+  const busy = $('jam-dialog').open && jam.openId && jam.openId !== msg.song && (jam.undo.length || jam.editWait || jam.sel.size);
+  if (!busy) return joinPlay(msg);
+  jamStatus(`${msg.id === state.me ? 'You are' : `${nameOf(msg.id)} is`} playing ${song.name} for everyone. `);
+  $('jam-status').append(el('button', { type: 'button', className: 'link', textContent: 'Join', onclick: () => joinPlay(msg) }));
+}
+async function joinPlay(msg) {
+  if (together.play !== msg) return jamStatus('That song stopped playing for everyone.');
   if (jam.openId !== msg.song) openSong(msg.song);
   for (let i = 0; i < 100 && jam.song?.id !== msg.song; i++) await new Promise((r) => setTimeout(r, 100)); // its doc comes from the room
   if (together.play !== msg || jam.song?.id !== msg.song) return;
+  together.joined = true;
   if (!together.forced) { together.forced = true; together.sendWas = rtc.trackSend; }
   rtc.setTrackSend(false);
   jam.loop.on = !!msg.loop; // the starter's loop: everyone wraps at the same bar
   if (msg.loop) Object.assign(jam.loop, msg.loop);
   paintLoop();
-  play(msg.from, msg.at);
+  play(msg.from, msg.at); // a late join (Join pressed later) starts where everyone is by now
   jamStatus(`${msg.id === state.me ? 'You' : nameOf(msg.id)} started this for everyone in your voice channel: each of you plays your own copy. Stop stops it for all.`);
 }
 function endTogether() {
   if (!together.play) return;
   together.play = null;
-  if (jam.song) stopPlayback();
-  if (together.forced) { together.forced = false; rtc.setTrackSend(together.sendWas); }
+  if (together.joined) stopPlayback(); // not joined: what you play yourself goes on
+  together.joined = false;
+  // put the Send back unless you changed it meanwhile
+  if (together.forced && rtc.trackSend === false) rtc.setTrackSend(together.sendWas);
+  together.forced = false;
   paintTogether();
 }
 $('leave-btn').addEventListener('click', endTogether);

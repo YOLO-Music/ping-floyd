@@ -216,6 +216,7 @@ function renderVoiceChannels() {
 }
 // Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
 function switchVoice(channel) {
+  endTogether(); // a song played for everyone in the old channel (together.js)
   rtc.syncPeers([]);
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });

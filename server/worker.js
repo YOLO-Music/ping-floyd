@@ -312,7 +312,7 @@ export class Room extends DurableObject {
   // Playing together (rules.js togetherOf): to the sender's voice channel only (the sender too: every app starts from the
   // same message), never stored; a click stays in those members' attachments, so a latecomer gets it after a sleep
   together(ws, me, msg) {
-    const out = me.voice && togetherOf(msg);
+    const out = me.voice && togetherOf(msg, Date.now());
     if (!out) return;
     const error = limited(this.togetherTimes ??= new Map(), me.ip, LIMITS.together);
     if (error) return this.send(ws, { t: 'notice', text: error });

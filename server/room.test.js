@@ -1033,13 +1033,16 @@ test('playing together: the room clock answers (rate limited per member), click 
   await b.next('click');
   c.send({ t: 'voice', joined: true, channel: 'other' });
   await c.next('click');
-  a.send({ t: 'click', bpm: 96, beats: 3, at: 1.7e12 });
-  const want = { t: 'click', bpm: 96, beats: 3, at: 1.7e12, id: wa.id };
+  const at = Date.now() + 400;
+  a.send({ t: 'click', bpm: 96, beats: 3, at });
+  const want = { t: 'click', bpm: 96, beats: 3, at, id: wa.id };
   assert.deepEqual(await a.next('click'), want); // the sender too: every app starts from the same message
   assert.deepEqual(await b.next('click'), want);
-  a.send({ t: 'click', bpm: 96, beats: 13, at: 1 }); // refused: 1–12 beats
-  a.send({ t: 'play', song: 'abc-123', from: 96000, at: 1.7e12 });
-  assert.deepEqual(await b.next('play'), { t: 'play', song: 'abc-123', from: 96000, at: 1.7e12, id: wa.id });
+  a.send({ t: 'click', bpm: 96, beats: 13, at }); // refused: 1–12 beats
+  a.send({ t: 'click', bpm: 96, beats: 3, at: Date.now() - 60000 }); // refused: a minute off the room's clock
+  a.send({ t: 'play', song: 'abc-123', from: 96000, at });
+  assert.deepEqual(await b.next('play'), { t: 'play', song: 'abc-123', from: 96000, at, id: wa.id });
+  assert.equal(b.inbox.some((m) => m.t === 'click'), false); // neither refused click was relayed
   assert.equal((await a.next('play')).song, 'abc-123');
   b.send({ t: 'play' }); // anyone stops it
   const stop = await b.next('play');

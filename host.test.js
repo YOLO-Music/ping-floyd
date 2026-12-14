@@ -1646,14 +1646,17 @@ test('playing together: time answered (rate limited), click and play relayed to 
   assert.deepEqual(await a.next('click'), { t: 'click' }); // none running there
   await b.next('click');
   const wa = (await a.next('members')).members.find((m) => m.name === 'alice');
-  a.send({ t: 'click', bpm: 120, beats: 4, at: 1e12 });
-  const want = { t: 'click', bpm: 120, beats: 4, at: 1e12, id: wa.id };
+  const at = Date.now() + 400;
+  a.send({ t: 'click', bpm: 120, beats: 4, at });
+  const want = { t: 'click', bpm: 120, beats: 4, at, id: wa.id };
   assert.deepEqual(await a.next('click'), want); // the sender too: everyone starts from the same message
   assert.deepEqual(await b.next('click'), want);
-  a.send({ t: 'click', bpm: 1000, beats: 4, at: 1 }); // refused
-  a.send({ t: 'play', song: 's-1', from: 48000, at: 1e12, loop: { from: 1, to: 3 } });
-  assert.deepEqual(await b.next('play'), { t: 'play', song: 's-1', from: 48000, at: 1e12, loop: { from: 1, to: 3 }, id: wa.id });
-  c.send({ t: 'click', bpm: 90, beats: 3, at: 1 }); // not in voice: nothing
+  a.send({ t: 'click', bpm: 1000, beats: 4, at }); // refused
+  a.send({ t: 'click', bpm: 120, beats: 4, at: Date.now() + 60000 }); // refused: a minute away from the room's clock
+  a.send({ t: 'play', song: 's-1', from: 48000, at, loop: { from: 1, to: 3 } });
+  assert.deepEqual(await b.next('play'), { t: 'play', song: 's-1', from: 48000, at, loop: { from: 1, to: 3 }, id: wa.id });
+  assert.equal(b.inbox.some((m) => m.t === 'click'), false); // neither refused click was relayed
+  c.send({ t: 'click', bpm: 90, beats: 3, at }); // not in voice: nothing
   c.send({ t: 'voice', joined: true, channel: 'lounge' }); // a latecomer gets the running click
   assert.deepEqual(await c.next('click'), want);
   assert.equal(c.inbox.some((m) => m.t === 'play'), false);

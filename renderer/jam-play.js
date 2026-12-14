@@ -19,7 +19,7 @@ function nowPos() {
 const jamPlaying = () => !!jam.playing || engPlaying();
 function togglePlay() {
   if (jam.rec) return stopRecording();
-  if (together.play) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
+  if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
   play();
 }
@@ -28,10 +28,13 @@ async function play(from = nowPos(), at = 0) {
   if (engineOn()) {
     return eng(async () => {
       if (!(await engineSync())) return;
+      if (at && together.play?.at !== at) return; // stopped for everyone while the song loaded
       await syncTempo(true); // no count-in for playing
+      await syncLoop(); // a song already loaded keeps pf-host's old loop otherwise (a shared play may set it)
       engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (at) { // shortcut: pf-host starts when jam.play lands (IPC and a block: a few ms late); a start sample in pf-host would be exact
         await new Promise((r) => setTimeout(r, at - roomNow()));
+        if (together.play?.at !== at) return; // stopped meanwhile: never start it (it would play into the call once the Send is back)
         const late = roomNow() - at;
         if (late > 20) engState(await ncall('jam.seek', { pos: Math.round(from + (late * RATE) / 1000) }));
       }

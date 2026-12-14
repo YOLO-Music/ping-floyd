@@ -581,10 +581,11 @@ Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jam
 // clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and
 // { t: 'play', song, from (samples), at, loop?: { from, to } (bars) } start; without bpm or song they stop. togetherOf
 // gives what to relay to the sender's voice channel ({ ...it, id }), or null; never stored (the click stays in that
-// channel's members' memory or attachments, for latecomers).
+// channel's members' memory or attachments, for latecomers). `at` must be within 10 s of `now`, the server's Date.now()
+// (an app whose clock isn't synced yet, or junk, would start everyone's beat grid far off).
 const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi; // NaN fails both
-function togetherOf(msg) {
-  const at = within(msg.at, 0, 1e14);
+function togetherOf(msg, now) {
+  const at = within(msg.at, now - 10000, now + 10000);
   if (msg.t === 'click') {
     if (msg.bpm === undefined) return { t: 'click' };
     return within(msg.bpm, 20, 300) && Number.isInteger(msg.beats) && within(msg.beats, 1, 12) && at ? { t: 'click', bpm: msg.bpm, beats: msg.beats, at: msg.at } : null;

@@ -248,7 +248,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'time') { // the room clock
         if (typeof msg.c === 'number' && !limited(timeTimes, id, LIMITS.time)) send(ws, { t: 'time', c: msg.c, s: Date.now() });
       } else if (msg.t === 'click' || msg.t === 'play') { // playing together: to the sender's voice channel (the sender too), never stored
-        const out = me.voice && togetherOf(msg);
+        const out = me.voice && togetherOf(msg, Date.now());
         if (!out) return;
         const error = limited(togetherTimes, ip, LIMITS.together);
         if (error) return notice(ws, error);

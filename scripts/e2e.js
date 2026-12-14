@@ -792,25 +792,28 @@ async function jamChecks(A, B, hostDir) {
 
 // Playing together (together.js), A and B in one voice channel: A starts the click from the voice bar's popover; B's app
 // schedules each beat at the same room time (on this one computer: the same moment, within a few ms); the click plays on
-// the jam room's own context (never rtc.actx, which feeds the call), so B's received energy doesn't change with it
+// the jam room's own context (never rtc.actx, which feeds the call): with A's input silent, B receives silence with the
+// click running (the fake mic's beeps made a with/without energy comparison flaky)
 async function togetherChecks(A, B) {
   const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
   const UNTIL = `${WAIT} const until = async (f, ms = 5000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };`;
-  const before = await gained();
+  await A(`${WAIT} window.realOpenT = rtc.openInput; rtc.openInput = async () => rtc.actx.createMediaStreamDestination().stream; ${REOPEN} await rtc.restartMic(); await wait(500)`);
+  const before = await gained(); // the receiver's packet-loss filler alone reads ~0.001-0.004
   const a = await A(`${UNTIL} await until(() => together.synced); $('together-btn').click(); const r = { open: $('together-pop').matches(':popover-open') };
     $('together-bpm').value = 140; $('together-beats').value = 4; $('together-go').click();
     await until(() => together.heard.length >= 2); $('together-pop').hidePopover();
-    return { ...r, click: together.click, heard: together.heard.slice(0, 2), rtt: together.clock.rtt, ownCtx: jam.ctx !== rtc.actx, pressed: $('together-btn').getAttribute('aria-pressed') }`);
+    return { ...r, click: together.click, heard: together.heard.slice(0, 2), rtt: together.clock.rtt, ownCtx: !!together.ctx && together.ctx !== rtc.actx, pressed: $('together-btn').getAttribute('aria-pressed') }`);
   const b = await B(`${UNTIL} await until(() => together.heard.length >= 2); return { click: together.click, heard: together.heard.slice(0, 2), status: $('together-status').textContent }`);
   const during = await gained();
   const inTime = b.heard.every((h) => { const o = a.heard.find((x) => x.beat === h.beat); return o && o.room === h.room && Math.abs(o.local - h.local) < 5 && h.ahead > 0; });
   check('click for everyone: A starts it from the voice bar; B schedules its first beats at the same room time (± a few ms), ahead of time',
     a.open && a.pressed === 'true' && a.click?.bpm === 140 && b.click?.at === a.click.at && b.heard[0].room === b.click.at && inTime && /alice's click: 140 BPM/.test(b.status), JSON.stringify({ a, b }));
-  check('click for everyone: never in the call (its own context; B\'s received energy the same with it running)',
-    a.ownCtx && Math.abs(during - before) < Math.max(0.01, before * 0.3), `energy +${before.toFixed(4)} without, +${during.toFixed(4)} with`);
+  check('click for everyone: never in the call (made on its own context, not rtc.actx; A silent: B hears silence with it running)',
+    a.ownCtx && before < 0.01 && during < 0.01, `energy +${before.toFixed(4)} without, +${during.toFixed(4)} with`);
   await B(`$('together-btn').click(); $('together-go').click(); $('together-pop').hidePopover()`); // anyone stops it
   check('click for everyone: anyone stops it for all', !!(await A(`${UNTIL} return until(() => !together.click)`)));
+  await A(`${WAIT} rtc.openInput = window.realOpenT; ${REOPEN} await rtc.restartMic(); await wait(300)`);
 }
 
 // The mixer without voice (desktop): A opens it from the footer while out of voice and its mix runs: Listen is heard, and
