@@ -60,8 +60,8 @@ export default {
     const { pathname, hostname } = new URL(req.url);
     // workers.dev is only the deploy's door to /busy (Cloudflare's bot check 403s GitHub's runners on our domain)
     if (hostname.endsWith('.workers.dev') && pathname !== '/busy') return new Response('Not here.', { status: 404 });
-    // How many people are in voice right now, in all rooms: the release waits for 0 before deploying, because a deploy
-    // restarts every room and drops calls. A number, no names.
+    // How many people are in voice right now, in all rooms: a manual Deploy run with deploy_now off waits for 0 (a
+    // deploy restarts every room; releases deploy right away, seamless reconnect keeps calls up). A number, no names.
     // shortcut: open to anyone and asks each known room; put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
     if (pathname === '/oauth/google') return oauthCallback(req, env); // drive: an admin linking Google Drive comes back here
