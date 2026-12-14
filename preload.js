@@ -33,7 +33,8 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   alertTest: () => ipcRenderer.invoke('alert-test'),
   focusPop: (name) => ipcRenderer.send('focus-pop', name), // the mixer's or the song's own window ('pf-mixer', 'pf-jam') to the front (app.js popOut)
   // The native guitar engine (native-host.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
-  // restarts and errors; pcm(key) has main post a MessagePort for the call bus (float32 stereo 48 kHz) as { pcmPort: key }.
+  // restarts and errors; pcm(key, bus) has main post a MessagePort for a call bus (float32 stereo 48 kHz; bus 0 the guitar
+  // track's, 1 the voice's) as { pcmPort: key }.
   native: {
     available: () => ipcRenderer.invoke('native-available'),
     call: (cmd, args) => call('native-call', cmd, args),
@@ -45,7 +46,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
       return call('fx-install').finally(() => ipcRenderer.removeListener('fx-progress', listener));
     },
     onEvent: (cb) => ipcRenderer.on('native-event', (_e, ev) => cb(ev)),
-    pcm: (key) => call('native-pcm', key),
+    pcm: (key, bus) => call('native-pcm', key, bus),
   },
   // The jam room's files on disk (jam-files.js jamFiles: has, get, put, take, keep, drop, export…), by blob or take id, never a
   // path. pf-host's jam commands go through native.call('jam.<cmd>'). progress(0..1): an MP3 export's encoding.
