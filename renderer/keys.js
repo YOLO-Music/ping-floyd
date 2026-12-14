@@ -30,6 +30,17 @@ function globalOk(acc) {
   const parts = acc.split('+'), key = parts.pop();
   return KEYS.has(key) && parts.every((m, i) => MODS.includes(m) && parts.indexOf(m) === i) && (parts.some((m) => m !== 'Shift') || /^F(1[3-9]|2[0-4])$/.test(key));
 }
+// macOS's own combos (on by default) and every Mac app's: globalShortcut.register still returns true for them, but the key
+// goes to Spotlight, the screenshot tool… or the press is taken from every app. In comboOf's order (⌘, ⌃, ⌥, ⇧). main.js
+// answers these as taken on darwin.
+// shortcut: a fixed list, not the owner's com.apple.symbolichotkeys (a combo they turned off still counts, one they added
+// doesn't); read that plist if friends hit it.
+const MAC_TAKEN = new Set(['CommandOrControl+Space', 'CommandOrControl+Alt+Space', 'CommandOrControl+Control+Space', 'Control+Space',
+  'Control+Alt+Space', 'CommandOrControl+Tab', 'CommandOrControl+Shift+Tab', 'CommandOrControl+`', 'CommandOrControl+Shift+3',
+  'CommandOrControl+Shift+4', 'CommandOrControl+Shift+5', 'CommandOrControl+Control+Shift+3', 'CommandOrControl+Control+Shift+4',
+  'CommandOrControl+Q', 'CommandOrControl+Shift+Q', 'CommandOrControl+H', 'CommandOrControl+Alt+H', 'CommandOrControl+M',
+  'CommandOrControl+Control+Q', 'CommandOrControl+Control+F', 'CommandOrControl+Alt+D', 'CommandOrControl+Shift+/', 'CommandOrControl+F5',
+  'Control+Up', 'Control+Down', 'Control+Left', 'Control+Right']);
 // as people read it: "Ctrl+Shift+M", on a Mac "⌘⇧M"
 function comboText(acc, mac) {
   if (!acc) return 'None';
@@ -79,4 +90,4 @@ function midiText(id) {
   return `${id[0] === 'n' ? 'Note' : 'CC'} ${n}${ch === '0' ? '' : ` (channel ${Number(ch) + 1})`}`;
 }
 
-if (typeof module !== 'undefined') module.exports = { comboOf, globalOk, comboText, fuzzy, rank, midiEvent, midiAction, midiText };
+if (typeof module !== 'undefined') module.exports = { comboOf, globalOk, MAC_TAKEN, comboText, fuzzy, rank, midiEvent, midiAction, midiText };

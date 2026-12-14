@@ -1,8 +1,8 @@
 # Builds the native guitar engine (pf-host) with npm run native:build: Windows x64 (MSVC, Ninja), macOS universal.
 # The finished binary is cached by its sources, so a release that doesn't touch the engine skips the build (2–6.5 min).
-# Otherwise the CMake build dir (JUCE's checkout and its compiled modules included) is restored, so a rebuild compiles
-# pf-host.cpp and links. Used by release.yml and native-mac.yml (they share both caches); run it after actions/checkout
-# and npm ci.
+# Otherwise the CMake build dir (JUCE's checkout, its compiled modules and the incremental LTO state included) is
+# restored, so a rebuild compiles pf-host.cpp and re-optimizes only what changed (CMakeLists.txt) in the link. Used by
+# release.yml and native-mac.yml (they share both caches); run it after actions/checkout and npm ci.
 name: pf-host
 description: Build pf-host (Windows or macOS), or restore it when its sources are unchanged
 runs:
@@ -12,7 +12,10 @@ runs:
     - id: bin
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: native-monitor/engine/build/out/pf-host_artefacts/Release
+        # the binary only: MSVC's incremental link state beside it (pf-host.iobj/.ipdb, ~150 MB) goes in the build dir's cache
+        path: |
+          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
+          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe
         key: pf-host-bin-${{ runner.os }}-${{ hashFiles('native-monitor/engine/*') }}
     - if: runner.os == 'Windows' && steps.bin.outputs.cache-hit != 'true'
       uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0: cl, link and VS's CMake and Ninja on PATH; build.cmd then skips vcvars64
