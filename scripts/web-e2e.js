@@ -1184,7 +1184,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: mic.deviceId, gain: 0.5, muted: false, send: false, name: 'Vox', color: 'teal', trim: 4, ns: 'off', gate: true, threshold: -42, agc: false },
         { id: '', gain: 1.5, muted: true, name: 'Room' }));
       const want = JSON.stringify(sceneInputs(rtc.inputs));
-      $('scenes-open').click(); $('scene-name').value = 'Gig'; $('scene-save').click(); await until(() => savedScenes().length);
+      $('scenes-open').click(); $('scene-name').value = 'Gig'; $('scene-save').click(); await until(() => /Saved/.test($('scenes-status').textContent));
       Object.assign(r, { open: $('scenes-dialog').open, saved: savedScenes().map((x) => x.name).join(), listed: $('scene-list').textContent.includes('Gig') });
       await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false, ns: 'strong' })); $('protect').click();
       let builds = 0; const real = rtc.restartMic; rtc.restartMic = function (...a) { builds++; return real.apply(this, a); };

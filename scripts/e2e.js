@@ -421,7 +421,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     // into userData/presets/<id>.json; the effect removed, then the scene loaded: a new strip key whose rack has the
     // effect back from that copy, the old key's rack file gone (written, not run in the session that made it)
     const scene = await X(`${WAIT} localStorage.scenes = '[]'; const key0 = rtc.inputs[0].key, until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); return f(); };
-      $('scenes-open').click(); $('scene-name').value = 'Rig'; $('scene-save').click(); await until(() => savedScenes().length);
+      $('scenes-open').click(); $('scene-name').value = 'Rig'; $('scene-save').click(); await until(() => /Saved/.test($('scenes-status').textContent));
       const id = savedScenes()[0]?.id; $('scenes-dialog').close();
       await rackDo(rtc.inputs[0], 'remove', { slot: rtc.part(rtc.inputs[0]).native.rack.pre[0]?.slot }); renderMixer();
       const removed = rtc.part(rtc.inputs[0]).native.rack.pre.length;
