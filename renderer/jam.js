@@ -542,9 +542,11 @@ $('jam-dialog').addEventListener('drop', async (e) => {
   if (!draggingFiles(e)) return;
   e.preventDefault();
   e.stopPropagation();
-  const place = jam.song && dropPlace(e), files = [...e.dataTransfer.files];
+  const place = jam.song && dropPlace(e), all = [...e.dataTransfer.files];
+  const files = all.filter((f) => !jam.out.has(`${f.name}|${f.size}`)); // not a region dragged out of here and let go over it
   dropGhost();
-  if (!place || !files.length) return;
+  if (!place || !all.length) return;
+  if (!files.length) return jamStatus("That's this song's own region.");
   if (!canEdit()) return jamStatus(desktop ? "Wait for the take: nothing can change while someone records." : 'Import files in the desktop app.');
   const audio = files.filter((f) => JAM_EXTS.includes(f.name.split('.').pop().toLowerCase()));
   if (!audio.length) return jamStatus(files.every((f) => f.type.startsWith('image/')) ? 'Pictures go in chat: drop them there.' : 'WAV, AIFF, FLAC, Ogg or MP3 only.');
