@@ -756,6 +756,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const bytes = new Uint8Array(wav.buffer);
       const blob = await upload(jam.song.id, { name: 'Drone', ext: 'wav', size: bytes.length, start: 0, in: 0, length: n }, { bytes });
       for (let i = 0; i < 40 && !jam.song.tracks.length; i++) await new Promise((r) => setTimeout(r, 100));
+      send({ t: 'jam', do: 'edit', song: jam.song.id, text: 'Verse: Am F\\nChorus: C G' }); // song notes (the phone reads them)
       return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), pop: $('jam-popout').checkVisibility(),
         punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
     await shot(B, 'web-10-jam-computer.png');
@@ -770,7 +771,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
-      Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-beats').readOnly,
+      Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-beats').readOnly && $('jam-notes').readOnly, notes: $('jam-notes').value,
         dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('record in the desktop app'),
         noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-tog.late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
         controls: shown.map((e) => e.getAttribute('aria-label') ?? e.textContent).join(), mixLocked: shown.filter((e) => /^(Volume|Pan|Mono|Mute) /.test(e.getAttribute('aria-label'))).every((e) => e.disabled) });
@@ -787,9 +788,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       return { len: all[0].length, end: songEnd(), all: err(all, 0), part: [part[0].length, err(part, 24000)], none: peakOf(none) }`);
     check('jam export: the offline mixdown plays the song as Web Audio does (sample-exact over the song and a window), a stem only its track',
       mixed.len === 96000 && mixed.end === 96000 && mixed.all < 1e-4 && mixed.part[0] === 24000 && mixed.part[1] < 1e-4 && mixed.none === 0, JSON.stringify(mixed));
+    const norm = await A.run(`const ch = await mixdown({ from: 0, to: songEnd() }), was = normalize(ch); return { was, db: 20 * Math.log10(peakOf(ch)), quiet: normalize([new Float32Array(8)]) }`);
+    check('jam export: Normalize puts the mixdown\'s peak at −1 dBFS (silence stays silence)', norm.was > 0 && Math.abs(norm.db + 1) < 1e-4 && norm.quiet === 0, JSON.stringify(norm));
     const paused = await A.run(`$('jam-play').click(); const r = { stopped: !jam.playing, at: jam.pos }; $('jam-close').click(); r.closed = !$('jam-dialog').open; return r`);
-    check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked, no track R or input routing), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
-      jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
+    check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked, no track R or input routing; its notes in ⚙, line breaks kept), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
+      jamA.notes === 'Verse: Am F\nChorus: C G' && jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
         && !/Record|Delete|Import|\+ Track/.test(jamA.controls) && jamA.noArm && jamA.mixLocked && jamA.fits && jamA.playing && jamA.label === 'Stop' && paused.stopped && paused.at > 0.3 * 48000 && paused.closed, JSON.stringify({ jamA, paused }));
     // markers (rules.js 'marker', through the room server; the web app only views them): drawn under the ruler at their
     // beat, junk refused; a click jumps there and its Share in chat posts a link that opens the song at that bar for ann

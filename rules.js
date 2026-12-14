@@ -289,6 +289,7 @@ const byKeyOf = (me) => (me.byKey ? { byKey: me.byKey } : {});
 const ownerKeysOf = (a) => (Array.isArray(a) ? [...new Set(a.map(ownerKeyOf).filter(Boolean))].slice(0, 2) : []);
 const myKey = (x, me) => x.byKey === me.byKey || !!me.byKeys?.includes(x.byKey);
 const HOUR = JAM.RATE * 3600; // the timeline's end
+const SONG_TEXT = 4000; // a song's notes, in characters (index.html's #jam-notes maxlength)
 const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
 const jamInt = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
@@ -299,7 +300,7 @@ const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob)
 // every file the room's songs play (the servers: orphaned rows, Drive files the room may stream)
 const jamFiles = (songs) => songs.flatMap(clipsOf).flatMap(filesOf);
 // what deleting these files (filesOf the deleted clips, or a lane) frees, given the room's songs after the change: blobs
-// no clip or lane left plays (split clips share one; a blob is in one song, but every song is looked at), each once; the
+// no clip or lane left in any song plays (split clips and a duplicated song's share one), each once; the
 // server deletes the stored ones (freed) and trashes the Drive files (trash)
 function freedOf(gone, songs) {
   const used = new Set(jamFiles(songs).map((f) => f.blob));
@@ -460,8 +461,17 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (!name) return { error: 'A song needs a name.' };
       if (!bpm) return { error: 'The tempo goes from 30 to 300 BPM.' };
       if (!beats) return { error: 'A bar has 1 to 12 beats.' };
+      // notes (lyrics, chords, structure): plain text with its line breaks, anyone, even during a take; '' clears them
+      const text = msg.text === undefined ? song.text : typeof msg.text === 'string' && [...msg.text].length <= SONG_TEXT
+        ? msg.text.replace(/\r\n?/g, '\n').replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ').trimEnd() || undefined : null;
+      if (text === null) return { error: `Song notes are text up to ${SONG_TEXT} characters.` };
       if (busy.length && (bpm !== song.bpm || beats !== song.beats)) return { error: `${busy[0].name} is recording: the tempo and meter wait for the take.` };
-      return changed(song.tracks, { name, bpm, beats });
+      return changed(song.tracks, { name, bpm, beats, text });
+    }
+    case 'dupsong': { // anyone: a copy to try an idea on, theirs; its clips play the same blobs (counted once, freed with the last song playing them)
+      if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
+      const { byKey, ...copy } = song;
+      return { song: { ...copy, id: crypto.randomUUID(), name: `${plain(song.name, 35)} copy`, by: me.name, ...byKeyOf(me), ts: now, changed: now } };
     }
     case 'addtrack':
       if (tracksFull()) return tracksFull();
@@ -642,7 +652,8 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   return { song: { ...song, next, changed: now, tracks } };
 }
 // A move's bytes are on the Drive as file (jamChange's move upload): { song } with every clip and lane that plays the
-// stored blob (a split's parts, a take folder's retake) swapped to the file (drive: true, places kept) and freed: [the stored blob], or
+// stored blob (a split's parts, a take folder's retake) swapped to the file (drive: true, places kept) and freed: [the stored blob]
+// unless a duplicated song still plays it, or
 // { error } (the take went, was moved meanwhile, or someone else is recording on its track). The song's changed time
 // stays: where the bytes live is no musical change.
 function jamMove(songs, up, file, { locks = [] } = {}) {
@@ -655,7 +666,8 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
   if (!f || f.drive) return { error: 'That take is gone, or was moved already.' };
   const swap = (x) => (x.blob === up.blob ? { ...x, blob: file, drive: true } : x);
   const tracks = song.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...swap(c), ...(c.lanes && { lanes: c.lanes.map(swap) }) })) }));
-  return { song: { ...song, tracks }, freed: [up.blob] };
+  const n = { ...song, tracks };
+  return { song: n, ...freedOf([f], songs.map((x) => (x === song ? n : x))) };
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address

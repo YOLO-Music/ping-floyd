@@ -786,9 +786,11 @@
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
         <label class="jam-pop-row"><span>Range</span><select id="jam-export-range" aria-label="Export range"><option value="song">Song</option><option value="cycle">Cycle</option></select></label>
+        <label class="jam-pop-row" title="Each file turned up or down so its loudest sample is at −1 dBFS"><span>Normalize to −1 dBFS</span><input id="jam-export-norm" type="checkbox"></label>
         <label class="jam-pop-row"><span>Format</span><select id="jam-export-format" aria-label="Export format"><option value="wav24">WAV 24-bit</option><option value="wav16">WAV 16-bit</option><option value="mp3-320">MP3 320</option><option value="mp3-192">MP3 192</option></select></label>
         <button id="jam-export-go" type="button" class="jam-pill"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Export</button>
       </div>
+      <button id="jam-dup" type="button" class="btn-ghost btn-icon jam-icon desktop-only" title="Duplicate song: a copy of your own to try an idea on (its takes are shared, not stored twice)" aria-label="Duplicate song"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
       <button id="jam-delete" type="button" class="btn-ghost btn-icon jam-icon desktop-only" title="Delete song" aria-label="Delete song"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
       <button id="jam-popout" type="button" class="btn-ghost btn-icon jam-icon jam-popout desktop-only" title="Open in its own window" aria-label="Open in its own window"><svg class="icon" aria-hidden="true"><use href="#i-external-link"/></svg></button>
       <button id="jam-close" type="button" class="btn-ghost btn-icon jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -818,6 +820,7 @@
         </span>
         <button id="jam-settings" type="button" class="btn-ghost btn-icon jam-icon" popovertarget="jam-settings-pop" title="Settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         <div id="jam-settings-pop" class="jam-pop jam-settings" popover>
+          <label class="jam-notes"><span>Notes</span><textarea id="jam-notes" rows="6" maxlength="4000" aria-label="Song notes (for everyone)"></textarea></label>
           <div class="jam-pop-row"><span>Loop bars</span><input id="jam-loop-from" type="number" min="1" max="999" step="1" value="1" aria-label="Loop from bar"><span>to</span><input id="jam-loop-to" type="number" min="1" max="999" step="1" value="4" aria-label="Loop through bar (included)"></div>
           <div class="jam-pop-row desktop-only"><span>Punch bars</span><input id="jam-punch-from" type="number" min="1" max="999" step="any" value="2" aria-label="Punch in at bar"><span>out at</span><input id="jam-punch-to" type="number" min="1" max="1000" step="any" value="3" aria-label="Punch out at bar"></div>
           <label class="jam-pop-row desktop-only" title="Bars of clicks before a take"><span>Count-in</span><select id="jam-countin" aria-label="Count-in"><option value="0">Off</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>

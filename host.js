@@ -154,7 +154,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         : jamChange(jams, msg, me, { locks: jamLocksOf([...members.values()]), ...(upload && { riffs: riffs() }) });
     if (change.error) return send(ws, upload ? { t: 'jamTicket', req, error: change.error } : { t: 'notice', text: change.error });
     if (change.lock || change.unlock) { me.jamLock = change.lock; return pushRoster(); } // the record lock: rec in the roster
-    if (!upload) return jamDone(change, me, msg.do === 'new');
+    if (!upload) return jamDone(change, me, msg.do === 'new' || msg.do === 'dupsong'); // created: the maker's app opens it
     const now = Date.now();
     for (const [k, t] of jamTickets) if (now > t.until) jamTickets.delete(k);
     if ([...jamTickets.values()].filter((t) => t.id === me.id).length >= JAM.TICKETS) return send(ws, { t: 'jamTicket', req, error: `You have ${JAM.TICKETS} uploads going: wait for one to finish.` });

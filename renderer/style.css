@@ -1246,12 +1246,15 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-pop-row > span:first-child { flex: 1; }
 .jam-pop-row :is(input, select) { width: 64px; padding: 5px 6px; font-variant-numeric: tabular-nums; }
 .jam-pop-row select { width: auto; }
+.jam-pop-row input[type=checkbox] { width: auto; margin: 0; accent-color: var(--accent); }
 .jam-pop .hint { margin: -4px 0 10px; }
 /* ⚙: a label column, then the fields at one width, the words between them muted and lined up */
 .jam-settings { width: 320px; }
 .jam-settings .jam-pop-row > span:first-child { flex: 0 0 116px; }
 .jam-settings .jam-pop-row > span:not(:first-child) { flex: none; min-width: 3.2em; text-align: center; }
 .jam-settings .jam-pop-row input { width: 7ch; }
+.jam-notes { display: grid; gap: 4px; margin-bottom: 10px; font-size: var(--fs-md); color: var(--muted); }
+.jam-notes textarea { width: 100%; padding: 6px 8px; font: inherit; color: var(--text); background: var(--bg-3); border: 0; border-radius: var(--r-sm); resize: vertical; white-space: pre-wrap; }
 .jam-how:empty { display: none; }
 .jam-how { margin: 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--muted); }
 .jam-pending { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: var(--fs-md); color: var(--led-amber); }
@@ -1316,6 +1319,10 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 /* a track's header: chip + name (× on hover) and M S R on the right; the volume (the track's color, its dB in the title);
    then who made it (pan and mono on hover or focus) */
 .jam-title { grid-area: title; display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* the armed track's input meter (desktop): what the next take records, so a silent input shows before the take */
+.jam-in-meter { position: absolute; left: 12px; right: 10px; bottom: 3px; height: 3px; border-radius: 2px; pointer-events: none;
+  background: linear-gradient(90deg, var(--led-green) calc(var(--lv, 0) * 100%), var(--line) 0); }
+.jam-in-meter.hot { background: linear-gradient(90deg, var(--led-red) calc(var(--lv, 0) * 100%), var(--line) 0); }
 .jam-chip { flex: none; width: 14px; height: 14px; padding: 0; border-radius: var(--r-1); background: var(--c); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
 button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--line-2); }
 /* the track's name reads as text until hovered or focused */

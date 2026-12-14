@@ -569,9 +569,9 @@ async function multiChecks(X, Y, xPid) {
 // refuses channels of two lengths.
 async function exportChecks(A) {
   const dir = process.env.PF_EXPORT_DIR, n = 48000 * 4;
-  const ex = (what, format) => A(`${WAIT} const until = async (f, ms = 20000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+  const ex = (what, format, norm = false) => A(`${WAIT} const until = async (f, ms = 20000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
     $('jam-export').click(); const pop = $('jam-export-pop').matches(':popover-open');
-    $('jam-export-what').value = '${what}'; $('jam-export-range').value = 'song'; $('jam-export-format').value = '${format}'; $('jam-export-go').click();
+    $('jam-export-what').value = '${what}'; $('jam-export-range').value = 'song'; $('jam-export-format').value = '${format}'; $('jam-export-norm').checked = ${norm}; $('jam-export-go').click();
     await until(() => /Saved|failed|Nothing/.test($('jam-status').textContent)); const r = { pop, status: $('jam-status').textContent, closed: !$('jam-export-pop').matches(':popover-open') }; jamStatus(''); return r`);
   const wavOf = (file) => { // 24-bit PCM: header fields and the left channel
     const b = fs.readFileSync(path.join(dir, file)), ch = b.readUInt16LE(22), frames = b.readUInt32LE(40) / (ch * 3);
@@ -598,6 +598,10 @@ async function exportChecks(A) {
   check('jam export: stems, a file per track with audio (the empty track has none), 16-bit',
     stems === 2 && /^Saved “E2E song - Backing\.wav”/.test(st.status) && JSON.stringify(files) === JSON.stringify(['E2E song - Backing.wav', 'E2E song.mp3', 'E2E song.wav']) && stem.readUInt16LE(34) === 16 && Math.abs(stem.readUInt32LE(40) / 4 - n) <= 1,
     JSON.stringify({ stems, st, files }));
+  const norm = await ex('mix', 'wav24', true), nw = fs.existsSync(path.join(dir, 'E2E song (2).wav')) && wavOf('E2E song (2).wav');
+  const npeak = nw ? nw.left.reduce((m, v) => Math.max(m, Math.abs(v)), 0) : 0;
+  check('jam export: Normalize to −1 dBFS (a new file beside the first): its peak at −1 dBFS within 0.01 dB',
+    /^Saved “E2E song \(2\)\.wav”/.test(norm.status) && Math.abs(20 * Math.log10(npeak) + 1) < 0.01, JSON.stringify({ norm, npeak }));
   const bad = await A(`try { await window.pingFloyd.jamFile('export', { name: 'x', format: 'wav24', channels: [new Float32Array(3), new Float32Array(4)] }); return 'accepted'; } catch (e) { return e.message; }`);
   check('jam export: main refuses channels of two lengths', /channels differ/.test(bad), bad);
 }

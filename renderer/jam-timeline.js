@@ -13,8 +13,10 @@ function renderSong() {
   const s = jam.song;
   if (!s) return;
   const ro = !canEdit(), focused = jview().document.activeElement;
-  for (const [id, v] of [['jam-name', s.name], ['jam-bpm', s.bpm], ['jam-beats', s.beats]]) if (focused !== $(id)) $(id).value = v;
-  $('jam-name').readOnly = ro;
+  for (const [id, v] of [['jam-name', s.name], ['jam-bpm', s.bpm], ['jam-beats', s.beats], ['jam-notes', s.text ?? '']]) if (focused !== $(id)) $(id).value = v;
+  $('jam-name').readOnly = $('jam-notes').readOnly = ro;
+  $('jam-notes').placeholder = ro ? 'No notes yet.' : 'Lyrics, chords, structure… (for everyone)';
+  $('jam-dup').disabled = ro;
   $('jam-bpm').readOnly = $('jam-beats').readOnly = ro || songBusy() || !!jam.rec; // the grid under a take
   $('jam-add-track').disabled = $('jam-import').disabled = $('jam-new-track').disabled = ro;
   $('jam-delete').hidden = !mine(s);
@@ -46,6 +48,18 @@ function renderSong() {
   paintView();
   paintHead();
   paintMove();
+  if (!jam.meter && $('jam-rows').querySelector('.jam-in-meter')) jam.meter = setInterval(inMeter, 50);
+}
+// A routed track's input meter (desktop): the peak of the strip that records onto it (routedHere), from pf-host's levels
+// or the browser part's analyser (rtc.js level()); empty while the mix isn't running. Stops when no header has one.
+function inMeter() {
+  const ms = $('jam-rows').querySelectorAll('.jam-in-meter');
+  if (!ms.length || !$('jam-dialog').open) { clearInterval(jam.meter); jam.meter = 0; return; }
+  for (const m of ms) {
+    const db = rtc.part(m.input)?.level().peak ?? -100;
+    m.style.setProperty('--lv', Math.min(1, Math.max(0, (db + 60) / 60))); // −60…0 dBFS
+    m.classList.toggle('hot', db > -1);
+  }
 }
 // The lanes' length, the zoom and the grid, as CSS variables: regions sit at calc(--x × --pps), so zooming moves no node
 function layout() {
@@ -243,6 +257,7 @@ function trackRow(t, i, ro, rec) {
     sub.append(chip);
   }
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, sub);
+  if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
   for (const c of t.clips) lane.append(clipBox(t, c, color, held, lane));
