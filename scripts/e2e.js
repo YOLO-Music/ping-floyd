@@ -452,8 +452,11 @@ async function nativeChecks(X, Y, xPid, dir) {
   const off = await X(`${WAIT} const q = (l) => $('strips').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
     $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; await wait(300);
-    const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') }; $('mixer').close(); return r`);
+    const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') };
+    r.guitar = [...rtc.peers.values()].map((p) => [!!p.guitarSender, p.guitarSender?.track?.enabled, p.guitarSender?.getParameters().encodings[0]?.active].join()); $('mixer').close(); return r`);
   check('native guitar: Voice again closes the device', off.users === 0 && off.stats.open === false, JSON.stringify({ users: off.users, open: off.stats.open }));
+  check('native guitar: with no Low latency strip left the guitar track stays (no renegotiation) but sends nothing (disabled, its encoding inactive)',
+    off.guitar.length > 0 && off.guitar.every((g) => g === 'true,false,false'), JSON.stringify(off.guitar));
 }
 
 // Several guitar strips on X's one interface (the null device: In 1-2 test tones of 110 and 220 Hz, In 3-4 outputs 1-2
