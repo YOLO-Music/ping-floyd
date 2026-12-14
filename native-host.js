@@ -575,8 +575,8 @@ function takeDone(m) {
   return { ...rest, ...done[0], takes: done };
 }
 // A take with no take.done (pf-host or the app stopped mid-take): its WAV is all but ~the last second (pf-host rewrites
-// the header every second). Pending as { take, ext, crashed: true }; nothing on disk, or a header only (armed, never
-// recorded: under 4 KB): forgotten. Never throws: nativeExit calls it before it restarts pf-host.
+// the header every second). Pending as { take, ext, crashed: true }; nothing on disk, or a WAV header only (armed, never
+// recorded: under 4 KB; a FLAC is kept at any size: ~20 s of silence fits in 4 KB): forgotten. Never throws: nativeExit calls it before it restarts pf-host.
 const TAKE_EMPTY = 4096;
 function strand(take) {
   const flac = takeFile(take), wav = takeFile(take, 'wav');
@@ -585,7 +585,7 @@ function strand(take) {
   for (const ext of ['flac', 'wav']) {
     let size;
     try { size = fs.statSync(takeFile(take, ext)).size; } catch { continue; } // none
-    if (size >= TAKE_EMPTY) return void native.takes.set(take, { take, ext, size, crashed: true });
+    if (size >= TAKE_EMPTY || ext === 'flac') return void native.takes.set(take, { take, ext, size, crashed: true });
     try { fs.rmSync(takeFile(take, ext), { force: true }); } catch {}
   }
   native.takes.delete(take);

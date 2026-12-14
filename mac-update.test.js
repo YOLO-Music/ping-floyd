@@ -71,6 +71,7 @@ test('download: redirects, size and sha512 checked; prepare cleans up', async (t
   await assert.rejects(download(`${base}/big.dmg`, file, item), /bigger/);
   await assert.rejects(download(`${base}/short.dmg`, file, item), /smaller|checksum/);
   await assert.rejects(download(`${base}/gone.dmg`, file, item), /HTTP 404/);
+  await assert.rejects(download(`${base}/ok.dmg`, file, { size: item.size }), /size and hash required/); // never fails open
 
   // a refused download leaves neither the work folder nor a staged app behind
   const app = path.join(dir, 'Apps', 'Ping Floyd.app'), work = path.join(dir, 'work');

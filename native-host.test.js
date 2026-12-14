@@ -11,17 +11,18 @@ require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net
 const { native, strand, writeJson } = require('./native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
-test('strand: a take cut short is offered; an armed, never recorded take (a header only) or none is forgotten', () => {
+test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
   const dir = path.join(userData, 'takes');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'real.flac.wav'), Buffer.alloc(50000)); // pf-host's FLAC conversion never ran: the WAV is the take
   fs.writeFileSync(path.join(dir, 'empty.flac.wav'), Buffer.alloc(80)); // a WAV header
-  fs.writeFileSync(path.join(dir, 'emptyf.flac'), Buffer.alloc(200));
-  for (const t of ['real', 'empty', 'emptyf', 'none']) native.takes.set(t, null);
-  for (const t of ['real', 'empty', 'emptyf', 'none']) strand(t);
+  fs.writeFileSync(path.join(dir, 'quiet.flac'), Buffer.alloc(200)); // a finished FLAC of silence: ~180 bytes a second
+  for (const t of ['real', 'empty', 'quiet', 'none']) native.takes.set(t, null);
+  for (const t of ['real', 'empty', 'quiet', 'none']) strand(t);
   assert.deepStrictEqual(native.takes.get('real'), { take: 'real', ext: 'wav', size: 50000, crashed: true });
-  assert.deepStrictEqual(['empty', 'emptyf', 'none'].map((t) => native.takes.has(t)), [false, false, false]);
-  assert.deepStrictEqual(fs.readdirSync(dir), ['real.wav']);
+  assert.deepStrictEqual(native.takes.get('quiet'), { take: 'quiet', ext: 'flac', size: 200, crashed: true });
+  assert.deepStrictEqual(['empty', 'none'].map((t) => native.takes.has(t)), [false, false]);
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quiet.flac', 'real.wav']);
 });
 
 test('writeJson: an unchanged value is not written again', (t) => {
