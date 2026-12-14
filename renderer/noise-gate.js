@@ -16,7 +16,7 @@ class NoiseGate extends AudioWorkletProcessor {
     this.gain = 0;
     this.hold = 0; // frames left before it starts to close
     this.done = false;
-    this.port.onmessage = () => { this.done = true; }; // 'destroy' from rtc.stopParts: let it be collected
+    this.port.onmessage = () => { this.done = true; }; // 'destroy' from a strip's close(): let it be collected
   }
 
   process([input], [output], { threshold }) {
