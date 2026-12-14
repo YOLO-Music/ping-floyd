@@ -1126,6 +1126,11 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
    track's color with a darker waveform, and an empty row under the tracks to the window's bottom */
 #jams-head { justify-content: flex-start; }
 .jam-song { display: flex; align-items: center; gap: 6px; }
+/* a song's jam voice under it in the list (jam.js jamVoiceItem), indented as its sub-channel; and its Join in the header */
+.jam-voice-item { width: calc(100% - 32px); margin-left: 24px; font-size: var(--fs-md); }
+.jam-voice-item .icon { width: 16px; height: 16px; }
+.jam-voice-item + .voice-members li { padding-left: 42px; }
+.jam-head .jam-voice { margin-right: 4px; }
 .jam-song-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jam-song.unread { color: var(--text); font-weight: 700; }
 .jam-song.unread .jam-song-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }

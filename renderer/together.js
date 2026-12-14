@@ -1,4 +1,4 @@
-/* global el, nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom */
+/* global el, nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange */
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
 const together = {
@@ -84,6 +84,8 @@ function playForEveryone() { // the transport's Play while the Song plays for Ev
 };
 async function gotPlay(msg) {
   if (!msg.song) return endTogether();
+  const was = together.play;
+  if (was && ['song', 'from', 'at', 'id'].every((k) => was[k] === msg[k])) return; // the same one again (a jam voice's kept play, after a reconnect): it plays on
   const song = jam.list.find((s) => s.id === msg.song);
   if (!song || jam.rec || !state.inVoice) return; // a song this room doesn't have: ignored
   if (together.joined) endTogether(); // another one replaces it
@@ -106,7 +108,16 @@ async function joinPlay(msg) {
   jam.loop.on = !!msg.loop; // the starter's loop: everyone wraps at the same bar
   if (msg.loop) Object.assign(jam.loop, msg.loop);
   paintLoop();
-  play(msg.from, msg.at); // a late join (Join pressed later) starts where everyone is by now
+  // a late join (Join pressed later, or a latecomer to a jam voice, whose room kept the play): where everyone is 300 ms from
+  // now, wrapped into the loop as everyone's was
+  const late = roomNow() + 300 - msg.at;
+  let from = msg.from;
+  if (late > 0) {
+    from += (late * RATE) / 1000;
+    const l = loopRange();
+    if (jam.loop.on && msg.from < l.end && from >= l.end) from = l.start + ((from - l.start) % (l.end - l.start));
+  }
+  play(Math.round(from), late > 0 ? Math.round(msg.at + late) : msg.at);
   jamStatus(`${msg.id === state.me ? 'You' : nameOf(msg.id)} started this for everyone in your voice channel: each of you plays your own copy. Stop stops it for all.`);
 }
 function endTogether() {

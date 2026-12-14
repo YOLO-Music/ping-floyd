@@ -837,9 +837,45 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('jam: the Song\'s Plays for goes back to Just me (no track send) on Leave and on joining voice', leftPick === 'me,false' && rejoinedPick === 'true,me,false', JSON.stringify({ leftPick, rejoinedPick }));
     check('jam: the Song plays for Everyone: picked in the jam bar (Into the call disabled without a Low latency input), Play starts it on a web listener (Everyone meanwhile, no track send); Stop stops it for all and the listener goes back to Just me',
       shared.options === 'me,call-,all' && shared.picked === 'all' && shared.a.joined && shared.a.playing && shared.a.playsFor === 'all' && shared.a.send === false && shared.after === 'me' && shared.b === 'all,all,false', JSON.stringify(shared));
+    // the song's jam voice (voice.js jamVoiceSong): a voice channel inside the song. ann joins it from the song's header: her
+    // call with bob (in Lounge) ends, bob's Jams list shows her under the song; bob joins: they talk in there; Leave jam voice
+    // takes ann back to Lounge (alone there); a song played for everyone in the jam voice reaches her when she comes back
+    // (the room kept it); deleting the song drops both out of voice
+    const jv = await B.run('return `jam:${jam.song.id}`');
+    const myVoice = (t) => t.run('return state.rawMembers.find((m) => m.id === state.me)?.voice');
+    const talking = (t, n) => waitFor(t, `return rtc.peers.size === ${n} && [...rtc.peers.values()].every((p) => p.pc.connectionState === 'connected')`, 15000);
+    const jvStart = { a: await myVoice(A), b: await myVoice(B) };
+    const jvLabel = await A.run(`$('jams').querySelector('.jam-song').click(); await new Promise((r) => setTimeout(r, 300)); const t = $('jam-voice').textContent; $('jam-voice').click(); return t`);
+    const annIn = await waitFor(A, `return state.rawMembers.find((m) => m.id === state.me)?.voice === '${jv}' && rtc.peers.size === 0
+      && { label: $('jam-voice').textContent, pressed: $('jam-voice').getAttribute('aria-pressed'), title: $('call-title').textContent }`);
+    const bobSees = await waitFor(B, `const i = $('jams').querySelector('.jam-voice-item'); return i && /ann/.test(i.nextElementSibling?.textContent) && rtc.peers.size === 0
+      && { item: i.textContent, who: i.nextElementSibling.textContent, label: $('jam-voice').textContent }`);
+    await B.run(`$('jam-voice').click()`);
+    const inside = (await talking(A, 1)) && (await talking(B, 1)) && (await myVoice(B)) === jv;
+    check('jam voice: ann joins the song\'s jam voice from its header (her Lounge call with bob ends), bob sees her under the song and joins: they talk only in there',
+      jvStart.a === 'lounge' && jvStart.b === 'lounge' && jvLabel === 'Join jam voice' && annIn?.label === 'Leave jam voice' && annIn.pressed === 'true' && /Web jam/.test(annIn.title)
+        && bobSees?.item === 'Jam voice' && /^Join jam voice · 1 here$/.test(bobSees.label) && inside, JSON.stringify({ jvStart, jvLabel, annIn, bobSees, inside }));
+    await A.run(`$('jam-voice').click()`); // Leave jam voice: back to Lounge, where nobody is now
+    const backOut = await waitFor(A, `return state.rawMembers.find((m) => m.id === state.me)?.voice === 'lounge' && rtc.peers.size === 0 && $('jam-voice').textContent`);
+    await B.run('send({ t: \'play\', song: jam.song.id, from: 0, at: Math.round(roomNow() + 500), loop: { from: 1, to: 3 } })'); // what the desktop\'s Play sends in a jam voice
+    await waitFor(B, 'return together.joined');
+    await sleep(1500);
+    await A.run(`$('jam-voice').click()`); // a latecomer: the room hands her the song playing, she starts where bob is
+    const late = await waitFor(A, `return together.joined && !!jam.playing && { song: together.play.song === jam.openId }`);
+    await sleep(500); // started (300 ms ahead)
+    if (late) late.pos = await A.run('return nowPos()');
+    const bobPos = await B.run('return nowPos()');
+    const backIn = (await talking(A, 1)) && (await talking(B, 1));
+    check('jam voice: Leave jam voice goes back to Lounge; a latecomer gets the song bob plays for the jam voice and joins it in step; back in there they talk',
+      /^Join jam voice/.test(backOut) && late?.song && Math.abs(late.pos - bobPos) < 0.1 * 48000 && backIn, JSON.stringify({ backOut, late, bobPos, backIn }));
+    await B.run(`send({ t: 'play' })`);
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
-      && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
+      && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li:not(.notice)')].some((li) => /jam/i.test(li.textContent))`)));
+    const dropped = { a: await waitFor(A, 'return !state.inVoice && $(\'messages\').textContent.includes(\'left its jam voice\')'), b: await waitFor(B, 'return !state.inVoice') };
+    check('jam voice: deleting the song drops everyone in its jam voice out of voice, saying why', dropped.a && dropped.b, JSON.stringify(dropped));
+    await A.run(`$('voice-channel').click()`); await B.run(`$('voice-channel').click()`);
+    check('and both are back in Lounge together', (await talking(A, 1)) && (await talking(B, 1)));
     // the timeline at a computer's size with a made-up song (no audio: made-up waveform peaks): track colors (own and by
     // name), regions (one faded in and out, one at −6 dB), a loop take's passes, a muted track, the cycle, a selection; then zoom, the brace, selection, lazy waveforms
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

@@ -158,6 +158,7 @@ function watchLevel(stream, id, analyser = null) { // a friend's stream brings i
 
 async function joinVoice(channel) {
   if (state.voice === channel) return setView('call');
+  if (jamVoiceSong(channel) && jamVoiceSong(state.voice) === undefined) state.voiceBack = state.voice; // Leave jam voice goes back there
   if (state.inVoice) return switchVoice(channel);
   if (state.joiningVoice) return; // a double tap would open a second mic that is never stopped
   rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
@@ -174,7 +175,7 @@ async function joinVoice(channel) {
   } finally {
     state.joiningVoice = false;
   }
-  if (!state.voiceChannels.includes(channel)) { // deleted while the mic was opening: the room ignores a join to it
+  if (!voiceThere(channel)) { // deleted while the mic was opening: the room ignores a join to it
     $('leave-btn').click();
     return notice('That voice channel was deleted.');
   }
@@ -185,6 +186,8 @@ async function joinVoice(channel) {
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true, channel });
   voiceChanged(); // the Song plays for Just me again (an Into the call picked out of voice never leaks into the call); redraws its pickers
+  jamVoiceTaken(channel);
+  window.recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
   if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
@@ -214,7 +217,26 @@ $('leave-btn').onclick = () => {
 };
 
 // ---------- voice channels: a room has several (state.voiceChannels, default ['lounge']); calls only within one
-const voiceTitle = (c) => c[0].toUpperCase() + c.slice(1).replace(/[-_]/g, ' '); // "movie-night" -> "Movie night"
+const voiceTitle = (c) => (jamVoiceSong(c) !== undefined ? `♪ ${jamVoiceSong(c)?.name ?? 'Jam'}`
+  : c[0].toUpperCase() + c.slice(1).replace(/[-_]/g, ' ')); // "movie-night" -> "Movie night"
+// A song's jam voice (rules.js voiceOf): `jam:<song id>`, a voice sub-channel inside the song (owner: "like a sub channel
+// inside the jam room"), joined from the song's header (jam.js paintJamVoice), shown under the song in the Jams list. There
+// while its song is: the song (null when it's gone), or undefined for a plain channel. In it the song is shared: Play is
+// everyone's (jam-play.js togglePlay), a latecomer joins the song playing (the room keeps its play), takes are heard live.
+const jamVoiceSong = (c) => (typeof c === 'string' && c.startsWith('jam:') ? jam.list.find((s) => s.id === c.slice(4)) ?? null : undefined);
+const voiceThere = (c) => state.voiceChannels.includes(c) || !!jamVoiceSong(c);
+// An older room server ignores a jam voice (voiceOf): its roster never has us there, so we go back after 5 s
+function jamVoiceTaken(channel) {
+  if (jamVoiceSong(channel)) setTimeout(() => {
+    if (state.voice !== channel || state.reconnecting || state.rawMembers?.find((m) => m.id === state.me)?.voice === channel) return;
+    leaveJamVoice();
+    notice("This room's server doesn't have jam voice yet.");
+  }, 5000);
+}
+// Leave jam voice: back to the voice channel you came from, if it's still there, else out of voice
+function leaveJamVoice() {
+  if (state.voiceBack && voiceThere(state.voiceBack)) joinVoice(state.voiceBack); else $('leave-btn').click();
+}
 const sameVoice = (m) => !!m && !!state.voice && m.voice === state.voice; // in our voice channel (us too)
 const voiceMembers = $('voice-members'); // our channel's rows (renderVoice); moved under our channel's button
 const voiceLis = new Map(); // channel -> { li, btn, names }, kept so a roster change doesn't steal focus
@@ -257,6 +279,8 @@ function switchVoice(channel) {
   rtc.syncPeers([]);
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });
+  jamVoiceTaken(channel);
+  window.recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
   renderVoice();
   setView('call');
 }
