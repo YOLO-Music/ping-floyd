@@ -2387,3 +2387,20 @@ test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, 
   p.port.onmessage({ data: 'close' }); // its bus dropped: the worklet ends
   assert.strictEqual(p.process([[]], [[new Float32Array(128)]]), false);
 });
+
+test('limited(): counts per key, and a map past LIMIT_KEYS drops its stalest keys (expired first), never the one just counted', () => {
+  const { limited, LIMIT_KEYS } = require('./rules');
+  const l = { n: 2, ms: 60000, error: 'no' };
+  const times = new Map();
+  assert.equal(limited(times, 'a', l), null);
+  assert.equal(limited(times, 'a', l), null);
+  assert.equal(limited(times, 'a', l), 'no');
+  times.clear();
+  for (let i = 0; i < LIMIT_KEYS; i++) times.set(`old${i}`, [Date.now() - 120000]); // expired
+  times.set('live', [Date.now()]);
+  assert.equal(limited(times, 'new', l), null);
+  assert.deepEqual([...times.keys()], ['live', 'new']);
+  for (let i = 0; i < LIMIT_KEYS; i++) limited(times, `k${i}`, l); // all live: cut to 80% once it passes the cap
+  assert.ok(times.size <= LIMIT_KEYS && times.size >= LIMIT_KEYS * 0.8, String(times.size));
+  assert.ok(times.has(`k${LIMIT_KEYS - 1}`));
+});
