@@ -2,7 +2,7 @@
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
-const { WASAPI, asioFor, nativeFor, outputMatch, wasapiShared, nativeTypes, openOrder, openNative, openError } = require('./renderer/native-pick');
+const { WASAPI, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError } = require('./renderer/native-pick');
 
 const ASIO = ['ASIO Stadium', 'Focusrite USB ASIO', 'NeuralDSP Quad Cortex', 'Realtek ASIO'].map((name) => ({ type: 'ASIO', name }));
 const MICS = ['Analogue 1 + 2 (Focusrite USB Audio)', 'Microphone (Logitech BRIO)', 'Microphone (Realtek(R) Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Microphone (Yeti Stereo Microphone)']
@@ -32,6 +32,42 @@ test('exclusive mode is not asked for when a browser strip or friends\' output n
   assert.strictEqual(wasapiShared(n, ['Default - Microphone (Realtek(R) Audio)'], 'Headphones (USB)'), true, 'the voice mic is the same device');
   assert.strictEqual(wasapiShared(n, [], 'Default - Speakers (Realtek(R) Audio)'), true, 'friends play through that output');
   assert.strictEqual(wasapiShared({ ...n, type: 'ASIO' }, ['Microphone (Realtek(R) Audio)'], ''), false, 'ASIO is never shared');
+  // a device that is both input and output under one name (no separate output): compared as its own output
+  const headset = { type: 'WASAPI', device: 'Headset (Jabra Evolve)' };
+  assert.strictEqual(wasapiShared(headset, [], 'Default - Headset (Jabra Evolve)'), true);
+  assert.strictEqual(wasapiShared(headset, [], 'Speakers (Realtek(R) Audio)'), false);
+  assert.strictEqual(wasapiShared({ ...n, shared: true }, [], 'Headphones (USB)'), true, 'Use shared mode is honoured');
+});
+
+test('a changed hint: reopen, wait for the jam take to end, or nothing; a rebuild during a take keeps the sent one', () => {
+  const n = { type: 'WASAPI', device: 'Mic' };
+  assert.strictEqual(hintAction(n, true, false, false), 'reopen');
+  assert.strictEqual(hintAction(n, true, false, true), 'defer');
+  assert.strictEqual(hintAction(n, false, false, false), 'none', 'unchanged');
+  assert.strictEqual(hintAction(n, true, undefined, false), 'none', 'nothing open');
+  assert.strictEqual(hintAction({ type: 'ASIO', device: 'X' }, true, false, false), 'none');
+  assert.strictEqual(hintAction(undefined, false, false, false), 'none');
+  assert.strictEqual(hintToSend(true, false, true), false, 'during a take: the open device\'s');
+  assert.strictEqual(hintToSend(true, false, false), true);
+  assert.strictEqual(hintToSend(true, undefined, true), true, 'nothing open yet');
+});
+
+test('main.js\'s open check: WASAPI only on Windows (ASIO builds), never in tests; names from the list', () => {
+  assert.deepStrictEqual(openArgs({ type: 'WASAPI', device: 'Mic', output: 'Out', buffer: 128, shared: true }, 'ASIO', false),
+    { type: 'WASAPI', device: 'Mic', buffer: 128, output: 'Out', shared: true });
+  assert.deepStrictEqual(openArgs({ type: 'WASAPI', device: 'Mic', shared: 'yes', buffer: 99 }, 'ASIO', false), { type: 'WASAPI', device: 'Mic', buffer: 64, shared: false });
+  assert.throws(() => openArgs({ type: 'WASAPI', device: 'Mic' }, 'CoreAudio', false), /No such device/, 'not on a Mac');
+  assert.throws(() => openArgs({ type: 'WASAPI', device: 'Mic' }, 'ASIO', true), /No such device/, 'not in tests');
+  assert.throws(() => openArgs({ type: 'DirectSound', device: 'Mic' }, 'ASIO', false), /No such device/);
+  assert.throws(() => openArgs({ type: WASAPI.exclusive, device: 'Mic' }, 'ASIO', false), /No such device/, 'only main picks the mode');
+  assert.deepStrictEqual(openArgs({ type: 'ASIO', device: 'Focusrite USB ASIO', output: 'Speakers', shared: true }, 'ASIO', false), { type: 'ASIO', device: 'Focusrite USB ASIO', buffer: 64 }, 'ASIO: no output, no hint');
+  assert.deepStrictEqual(openArgs({ type: 'null', device: 'Null (test tone)' }, 'ASIO', true), { type: 'null', device: 'Null (test tone)', buffer: 64 });
+  const types = [{ type: 'WASAPI', inputs: ['Mic', 'Headset'], outputs: ['Out', 'Headset'] }];
+  checkNames({ type: 'WASAPI', device: 'Mic', output: 'Out' }, types);
+  checkNames({ type: 'WASAPI', device: 'Headset' }, types); // no output: its own
+  assert.throws(() => checkNames({ type: 'WASAPI', device: 'Gone', output: 'Out' }, types), /No device Gone/);
+  assert.throws(() => checkNames({ type: 'WASAPI', device: 'Mic', output: 'Gone' }, types), /No output device Gone/);
+  assert.throws(() => checkNames({ type: 'WASAPI', device: 'Mic' }, types), /No output device Mic/);
 });
 
 test('list: the platform\'s own types, plus Windows audio once (as "WASAPI") on Windows', () => {
@@ -90,6 +126,19 @@ test('open: ASIO as is; WASAPI exclusive first, shared after a refusal or clicks
   f = fake();
   assert.strictEqual((await openNative({ ...mic, shared: true }, f.cmd, now)).path, 'WASAPI shared');
   assert.deepStrictEqual(f.calls, [`open ${WASAPI.shared}`]);
+});
+
+test('a close during the exclusive check stops the open: nothing reopens what the page closed', async () => {
+  const calls = [];
+  let current = 'open #1', stats = 0;
+  const pfHost = async (c, a = {}) => {
+    calls.push(c === 'open' ? `open ${a.type}` : c);
+    if (c === 'stats' && ++stats === 1) current = null; // the page's close lands now (main sets native.open = null)
+    return c === 'stats' ? { dropouts: 0 } : { type: a.type };
+  };
+  const mine = 'open #1';
+  await assert.rejects(openNative({ type: 'WASAPI', device: 'Mic', output: 'Out' }, guarded(pfHost, () => current === mine), now), /^Error: Closed meanwhile\.$/);
+  assert.deepStrictEqual(calls, [`open ${WASAPI.exclusive}`, 'stats'], 'no second stats, no close of its own, no shared open');
 });
 
 test('open errors: how to set 48 kHz, and what to try when nothing opens a Windows audio device', async () => {

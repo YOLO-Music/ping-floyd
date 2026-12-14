@@ -34,10 +34,16 @@ function nativeFor(label, devices, others = []) {
   const own = (l) => wasapi.find((d) => d.name === named(l, wasapi.map((x) => x.name)));
   return brandMatch([label], drivers) ?? own(label) ?? (drivers.length ? asioFor(label, drivers, others) : others.map(own).find(Boolean) ?? devices[0]);
 }
-// WASAPI exclusive takes the device over, so shared instead when a browser strip uses the same mic (it would fail or go
-// silent) or when the output is the one friends play through (the browser would lose it): JUCE has one mode for both sides
-const wasapiShared = (native, micLabels, friendsOutput) =>
-  native?.type === 'WASAPI' && (micLabels.some((l) => named(l, [native.device])) || (!!native.output && !!named(friendsOutput, [native.output])));
+// WASAPI exclusive takes the device over, so shared instead when the user chose it (Use shared mode: native.shared), when a
+// browser strip uses the same mic (it would fail or go silent) or when the output (none: the device's own) is the one friends
+// play through (the browser would lose it): JUCE has one mode for both sides
+const wasapiShared = (native, micLabels, friendsOutput) => native?.type === 'WASAPI'
+  && (native.shared === true || micLabels.some((l) => named(l, [native.device])) || !!named(friendsOutput, [native.output ?? native.device]));
+// The hint to send with an open (sent: the one the open device got, undefined when none is open): never a new one during
+// a jam take, which a reopen would cut
+const hintToSend = (shared, sent, taking) => (taking && sent !== undefined ? sent : shared);
+// What a changed hint (a default device, Play friends through, Use shared mode) does to the open device
+const hintAction = (native, shared, sent, taking) => (native?.type !== 'WASAPI' || sent === undefined || shared === sent ? 'none' : taking ? 'defer' : 'reopen');
 
 // main.js: pf-host's device types as the page sees them: the platform's own (ASIO, CoreAudio), and on Windows one
 // "WASAPI" (the same devices in every Windows audio mode; main picks the mode when it opens)
@@ -45,6 +51,25 @@ function nativeTypes(types, own) {
   const shared = own === 'ASIO' && types.find((t) => t.type === WASAPI.shared);
   return [...types.filter((t) => t.type === own), ...(shared ? [{ type: 'WASAPI', inputs: shared.inputs, outputs: shared.outputs }] : [])];
 }
+// main.js's check of the page's open: only a type its list offers (WASAPI only on Windows, where the own type is ASIO,
+// never in tests), a buffer it allows; output only for a type with separate devices, shared only for WASAPI
+function openArgs(args, own, test) {
+  const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64 };
+  const wasapi = open.type === 'WASAPI' && own === 'ASIO' && !test;
+  if (open.type !== (test ? 'null' : own) && !wasapi) throw new Error('No such device.'); // never DirectSound
+  if (args.output != null && open.type !== 'ASIO') open.output = String(args.output); // ASIO is one driver
+  if (wasapi) open.shared = args.shared === true;
+  return open;
+}
+// ...and its names, against pf-host's list (nativeTypes): a WASAPI input, and the output (none: the device's own)
+function checkNames(open, types) {
+  const t = types.find((x) => x.type === open.type);
+  if (open.type === 'WASAPI' && !t?.inputs.includes(open.device)) throw new Error(`No device ${open.device}.`);
+  if (!t?.outputs.includes(open.output ?? open.device)) throw new Error(`No output device ${open.output ?? open.device}.`);
+}
+// A cmd that refuses once `still()` is false (the page closed or reopened the device meanwhile), so an open can't reopen
+// what was closed during its exclusive check
+const guarded = (cmd, still) => (c, a) => (still() ? cmd(c, a) : Promise.reject(Object.assign(new Error('Closed meanwhile.'), { closed: true })));
 // The device types to try, in order
 const openOrder = (open) => (open.type !== 'WASAPI' ? [open.type] : open.shared ? [WASAPI.shared] : [WASAPI.exclusive, WASAPI.shared]);
 // Opens it with pf-host (cmd: main's nativeCmd), answering the open reply plus `path` (shown in the strip's row) and, after a
@@ -64,6 +89,7 @@ async function openNative(open, cmd, wait = (ms) => new Promise((r) => setTimeou
       }
       return { ...reply, path: PATHS[type] ?? type, ...(refused && { refused }) };
     } catch (e) {
+      if (e.closed) throw e; // not a refusal: stop
       error = e;
       refused ||= e.message;
     }
@@ -79,4 +105,4 @@ function openError(open, e) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { WASAPI, asioFor, nativeFor, outputMatch, wasapiShared, nativeTypes, openOrder, openNative, openError };
+if (typeof module !== 'undefined') module.exports = { WASAPI, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };

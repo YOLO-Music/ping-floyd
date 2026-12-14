@@ -1483,6 +1483,7 @@ private:
             if (! t->getDeviceNames (false).contains (out)) return "No such device: " + out;
             own.reset (t->createDevice (out, in));
             if (own == nullptr) return "can't open " + in;
+            ownType = t; ownIn = in; ownOut = out; // to notice it unplugged (changeListenerCallback)
             int size = -1; // the nearest the mode offers (shared: the mixer's period)
             for (auto s : own->getAvailableBufferSizes()) if (size < 0 || std::abs (s - buffer) < std::abs (size - buffer)) size = s;
             if (size < 0) size = buffer;
@@ -1647,6 +1648,8 @@ private:
     // The interface was unplugged or its driver stopped: say so (the app shows it and may reopen).
     void changeListenerCallback (ChangeBroadcaster*) override
     {
+        // a WASAPI device whose input or output left its type's list (unplugged): the manager doesn't know it
+        if (own != nullptr && (! ownType->getDeviceNames (true).contains (ownIn) || ! ownType->getDeviceNames (false).contains (ownOut))) { own = nullptr; return lost(); }
         if (isTimerRunning() && ! nullOpen && device() == nullptr) lost();
     }
     void lost()
@@ -1660,6 +1663,8 @@ private:
     AudioFormatManager trackFormats;
     AudioDeviceManager devices;
     std::unique_ptr<AudioIODevice> own; // a WASAPI device (open): pf-host's own, not the manager's
+    AudioIODeviceType* ownType = nullptr; // its type (the manager's) and names
+    String ownIn, ownOut;
     std::unique_ptr<Engine> engine;
     std::vector<std::unique_ptr<Strip>> strips; // the console, in order (at least one)
     bool stripsSent = false; // false: the one-strip protocol (one strip, "main", routed by route)

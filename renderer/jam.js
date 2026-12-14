@@ -538,7 +538,11 @@ $('jam-play').onclick = togglePlay;
 $('jam-start').onclick = () => !jam.rec && seek(jam.loop.on ? loopRange().start : 0);
 $('jam-click').onclick = () => { jam.click = !jam.click; localStorage.jamClick = jam.click ? 'on' : 'off'; paintTransport(); syncTempo(); };
 // Recording offset (ms, per interface): moves takes earlier (+) for converter delay the driver doesn't report
-const guitarDevice = () => rtc.inputs.find((i) => i.type === 'guitar')?.native?.device || 'default';
+// (WASAPI shared has its own: Windows' mixer adds delay exclusive mode doesn't)
+const guitarDevice = () => {
+  const g = rtc.inputs.find((i) => i.type === 'guitar');
+  return (g?.native?.device || 'default') + (g && rtc.part(g)?.native?.path === 'WASAPI shared' ? ' (shared)' : '');
+};
 const offsetMs = () => Number(localStorage[`jamOffset:${guitarDevice()}`]) || 0;
 $('jam-offset').onchange = () => {
   const ms = Math.max(-1000, Math.min(1000, Number($('jam-offset').value) || 0));

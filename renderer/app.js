@@ -2139,7 +2139,8 @@ navigator.mediaDevices.ondevicechange = async (e) => {
     const track = rtc.part(x)?.stream?.getAudioTracks()[0];
     return track?.readyState === 'ended' || (x.id && state.devices.some((d) => d.deviceId === x.id) && track?.getSettings().deviceId !== x.id);
   });
-  if (rtc.mic && stale) swapMic(() => rtc.restartMic()).then(renderMixer);
+  if (rtc.mic && stale) swapMic(() => rtc.restartMic()).then(() => { renderMixer(); wasapiCheck(); });
+  else wasapiCheck(); // the default mic or output may have moved onto (or off) the Windows audio strip's device
 };
 const routeOutput = (el) => state.outputId && el.setSinkId(state.outputId).catch((e) => console.warn('setSinkId', e));
 
@@ -2628,8 +2629,7 @@ $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
   state.media.forEach(({ el }) => el && routeOutput(el));
   rtc.setOutput(state.outputId); // Listen and Solo too
-  // a Windows audio strip may now share friends' output, or no longer: reopen it shared or exclusive (rtc.wasapiShared)
-  if (rtc.inputs.some((x) => x.type === 'guitar' && x.native?.type === 'WASAPI')) changeInputs(() => {});
+  wasapiCheck(); // a Windows audio strip may now share friends' output, or no longer
 };
 
 // ---------- noise suppression
@@ -2721,7 +2721,7 @@ function guitarSaved(i) {
   if (!desktop || i?.type !== 'guitar') return typeof i?.key === 'string' ? { key: i.key } : {}; // a guitar made Voice keeps its key
   const n = i.native ?? {};
   return { type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(), ...(Number.isInteger(i.channel) && i.channel >= 0 && i.channel < 64 && { channel: i.channel }), // any input of the interface
-    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }) } };
+    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }), ...(n.shared === true && { shared: true }) } };
 }
 
 // shortcut: moves a plug-in state saved by 0.2.32 or older (IndexedDB 'tones') to main.js once; drop after a few releases
@@ -2762,6 +2762,7 @@ function nativeEvent(ev) {
   } else if (ev.event === 'stats') {
     if (ev.dropouts > (nativeState.stats?.dropouts ?? ev.dropouts)) nativeState.dropAt = performance.now(); // counts since the device opened
     nativeState.stats = ev; // drawn by the row's lateLines
+    if (rtc.hintWaiting) wasapiCheck(); // after the take
   } else if (ev.event !== 'editor') {
     nativeState.note = { restarting: 'The low latency engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
     if (ev.event === 'restarted' || ev.event === 'closed') nativeState.stats = null;
@@ -2785,9 +2786,20 @@ function useNative(input) {
   pickNative(input, d.name);
 }
 const labelOf = (kind, id) => state.devices.find((d) => d.kind === kind && d.deviceId === id)?.label;
-// WASAPI exclusive takes the device over (native-pick.js): shared when a browser strip or friends' output needs it
-rtc.wasapiShared = (native) => wasapiShared(native, rtc.inputs.filter((x) => !x.type && !x.app).map((x) => labelOf('audioinput', x.id || 'default') ?? x.label),
+// WASAPI exclusive takes the device over (native-pick.js): shared when chosen, or when a browser strip or friends' output
+// needs the device. Never changed during a jam take (a reopen would cut it): wasapiCheck applies it after.
+const sharedNow = (native) => wasapiShared(native, rtc.inputs.filter((x) => !x.type && !x.app).map((x) => labelOf('audioinput', x.id || 'default') ?? x.label),
   labelOf('audiooutput', state.outputId || 'default'));
+const jamTaking = () => typeof jam === 'object' && !!jam?.rec; // jam.js
+rtc.wasapiShared = (native) => hintToSend(sharedNow(native), rtc.wasapiSharedSent, jamTaking());
+// A default device, Play friends through or Use shared mode changed what the open WASAPI device should be: reopen it, or
+// after the take (nativeEvent's stats look again while one waits)
+function wasapiCheck() {
+  const first = rtc.inputs.find((x) => x.type === 'guitar' && x.native?.device)?.native;
+  const act = hintAction(first, sharedNow(first), rtc.wasapiSharedSent, jamTaking());
+  rtc.hintWaiting = act === 'defer';
+  if (act === 'reopen') changeInputs(() => {});
+}
 
 // A muted guitar says so in its row: the strip's small Mute lamp was missed and friends heard nothing
 function mutedLine(input, i, n) {
@@ -2809,6 +2821,7 @@ function nativeOptions(input) {
 }
 function pickNative(input, name) {
   const d = nativeState.devices?.find((x) => x.name === name);
+  if (d && d.name !== input.native.device) delete input.native.shared; // Use shared mode was for the old device
   if (d) Object.assign(input.native, { type: d.type, device: d.name });
   // a device with no outputs (a Mac's built-in or a USB mic, any Windows audio input) plays you back on another: the
   // system's output at first
@@ -2826,7 +2839,8 @@ function nativeRow(input, i, head) {
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
   const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack && firstGuitar(input) ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []), // the interface's monitor pair, for every strip
-    ...(firstGuitar(input) ? [el('label', {}, 'Buffer ', buffer)] : []), el('div', { className: 'row-break' })); // the buffer is the interface's too
+    ...(!firstGuitar(input) ? [] : part?.native?.path === 'WASAPI shared' ? [el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })]
+      : [el('label', {}, 'Buffer ', buffer)]), el('div', { className: 'row-break' })); // the buffer is the interface's too
   if (native.output && firstGuitar(input)) { // an input-only device (a Mac's or a Windows audio mic): you hear yourself and the song on another
     const out = el('select', { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
       ...(nativeState.outputs ?? []).map((o) => new Option(o, o, false, o === native.output)));
@@ -2851,6 +2865,10 @@ function nativeRow(input, i, head) {
   // the driver's own figures (in + out + this strip's plug-ins), not a cable measurement
   const late = el('p', { className: 'hint late' }), count = el('p', { className: 'hint plugin-count' });
   const drops = el('p', { className: 'cpu-warn', hidden: true, textContent: 'Dropouts (clicks): pick a bigger buffer.' });
+  // exclusive mode that clicks: shared instead, kept for this device (wasapiShared; after a take, wasapiCheck)
+  const useShared = part?.native?.path === 'WASAPI exclusive' && firstGuitar(input)
+    && el('button', { type: 'button', className: 'file-btn', hidden: true, textContent: 'Use shared mode', ariaLabel: `Input ${n} use shared mode`, title: 'Windows mixes it with other apps: a little more delay, fewer clicks' });
+  if (useShared) useShared.onclick = () => { native.shared = true; saveInputs(); renderMixer(); wasapiCheck(); };
   const show = () => {
     const s = nativeState.stats?.open ? nativeState.stats : part?.native, mine = nativeState.stats?.strips?.find((x) => x.key === input.key);
     // roundTripMs counts the first strip's plug-ins: this strip's instead
@@ -2861,16 +2879,22 @@ function nativeRow(input, i, head) {
     const hide = performance.now() - nativeState.dropAt > 10000;
     if (drops.hidden && !hide) announce(drops.textContent);
     drops.hidden = hide;
+    if (useShared) useShared.hidden = hide;
   };
   show();
   lateLines.push(show);
-  row.append(late, count, drops);
+  row.append(late, count, drops, ...(useShared ? [useShared] : []));
   const path = part?.native?.path; // what main.js opened (native-pick.js)
   if (path && firstGuitar(input)) { // the device is every strip's
     row.append(el('p', { className: 'hint path', textContent: `Running on ${path}${{
       'WASAPI exclusive': `: Ping Floyd has ${native.device} to itself while the mixer runs (other apps can't use it).`,
-      'WASAPI shared': `: Windows mixes it with other apps, which adds delay. ${part.native.refused ? `Exclusive mode didn't work (${part.native.refused}).` : 'Exclusive mode would take the device from your other inputs or from friends\' sound.'} An ASIO driver is quickest, if the device has one.`,
+      'WASAPI shared': `: Windows mixes it with other apps, which adds delay. ${native.shared ? 'You chose shared mode.' : part.native.refused ? `Exclusive mode didn't work (${part.native.refused}).` : 'Exclusive mode would take the device from your other inputs or from friends\' sound.'} An ASIO driver is quickest, if the device has one.`,
     }[path] ?? '.'}` }));
+    if (native.shared && path === 'WASAPI shared') { // the choice back (Use shared mode)
+      const ex = el('button', { type: 'button', className: 'file-btn', textContent: 'Try exclusive mode', ariaLabel: `Input ${n} try exclusive mode` });
+      ex.onclick = () => { delete native.shared; saveInputs(); renderMixer(); wasapiCheck(); };
+      row.append(ex);
+    }
   }
   if (rack) {
     if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));

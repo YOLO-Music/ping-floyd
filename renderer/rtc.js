@@ -648,7 +648,8 @@ Object.assign(rtc, {
 // pf-host's (nativeMix). One interface at a time (one helper). main.js keeps each strip's rack per input.key.
 Object.assign(rtc, {
   legacyState: async () => null, // (input) -> a state saved before main.js kept them; app.js sets it
-  wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; app.js sets it
+  wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; app.js sets it (the same hint during a jam take)
+  wasapiSharedSent: undefined, // the hint the open device got (undefined: none open)
   nativeOk: false, // pf-host is in this build (app.js asks main.js)
   // mixes with a native strip (two overlap during a rebuild): the device closes when the last one stops, i.e. when nothing
   // holds the mix any more (rtc.hold: voice, the mixer, the jam room)
@@ -663,9 +664,11 @@ Object.assign(rtc, {
     if (!device) throw new Error('Pick your interface');
     const errors = new Map(), on = inputs.filter((i) => i.native?.device === device);
     for (const i of inputs) if (!on.includes(i)) errors.set(i, `One interface at a time: your other strips are on ${device}. Pick it here too.`);
-    const open = await native.call('open', { type, device, buffer, ...(output && { output }), ...(type === 'WASAPI' && { shared: this.wasapiShared(first) }) }); // output: an input-only device's playback
+    const shared = type === 'WASAPI' ? this.wasapiShared(first) : undefined;
+    const open = await native.call('open', { type, device, buffer, ...(output && { output }), ...(shared !== undefined && { shared }) }); // output: an input-only device's playback
+    this.wasapiSharedSent = shared;
     this.nativeUsers++;
-    const release = () => { if (--this.nativeUsers === 0) native.call('close').catch(() => {}); };
+    const release = () => { if (--this.nativeUsers === 0) { this.wasapiSharedSent = undefined; native.call('close').catch(() => {}); } };
     try {
       const { strips } = await native.call('strips', { list: on.map((i) => ({ key: i.key, channel: i.channel })) });
       for (const i of on) {

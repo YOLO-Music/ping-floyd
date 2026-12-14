@@ -11,7 +11,7 @@ const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 const fxInstall = require('./fx-install');
 const macUpdate = require('./mac-update');
-const { nativeTypes, openNative } = require('./renderer/native-pick');
+const { nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -496,22 +496,16 @@ async function nativeRun(cmd, args = {}) {
   };
   if (cmd === 'list') return listTypes();
   if (cmd === 'open') {
-    const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64 };
-    if (open.type !== (NATIVE_TEST ? 'null' : NATIVE_TYPE) && !(open.type === 'WASAPI' && NATIVE_TYPE === 'ASIO' && !NATIVE_TEST)) throw new Error('No such device.'); // only what list offers: never DirectSound
-    // CoreAudio and Windows audio: a device with no outputs (a mic) plays you back on another device (ASIO is one driver)
-    const output = args.output != null && open.type !== 'ASIO' ? String(args.output) : undefined;
-    if (open.type === 'WASAPI') open.shared = args.shared === true; // exclusive mode would take a device the browser uses
-    const key = JSON.stringify({ output, ...open });
+    // only what list offers (renderer/native-pick.js); CoreAudio and Windows audio: a device with no outputs (a mic) plays
+    // you back on another device (output); WASAPI: shared when exclusive mode would take a device the browser uses
+    const open = openArgs(args, NATIVE_TYPE, NATIVE_TEST);
+    const key = JSON.stringify(open);
     if (native.opened?.key === key) return native.opened.reply; // a rebuild: no rescan of the devices
-    if (output !== undefined || open.type === 'WASAPI') {
-      const t = (await listTypes()).find((x) => x.type === open.type);
-      if (open.type === 'WASAPI' && !t?.inputs.includes(open.device)) throw new Error(`No device ${open.device}.`);
-      if (!t?.outputs.includes(output ?? open.device)) throw new Error(`No output device ${output ?? open.device}.`); // none: the device's own
-      open.output = output;
-    }
+    if (open.output !== undefined || open.type === 'WASAPI') checkNames(open, await listTypes());
     native.open = open; // a crash restart opens it the same way (WASAPI: exclusive first again)
     native.opened = null;
-    const reply = await openNative(open, nativeCmd);
+    // a close (or another open) during the exclusive check stops it: nothing reopens what the page closed
+    const reply = await openNative(open, guarded(nativeCmd, () => native.open === open));
     native.opened = { key, reply };
     for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...routeOf(st.rack) }); // another interface may have fewer channels
     return reply;
