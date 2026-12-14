@@ -786,15 +786,6 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .set-slot.warn .led { background: var(--led-amber); }
 .set-slot.err .led { background: var(--led-red); }
 .set-slot span { flex: none; white-space: nowrap; } /* the name stays whole; the value gives way */
-.tuner { display: grid; gap: 4px; padding: 6px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line); text-align: center; font-variant-numeric: tabular-nums; }
-.tuner-note { font-size: 22px; line-height: 1.1; }
-.tuner.in-tune .tuner-note { color: var(--led-green); }
-.tuner-bar { position: relative; height: 10px; border-radius: 5px; background: linear-gradient(90deg, transparent calc(50% - 1px), var(--line-2) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)), var(--well); }
-.tuner-bar i { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; border-radius: 2px; background: var(--led-amber); }
-.tuner.in-tune .tuner-bar i { background: var(--led-green); }
-.tuner-read { display: flex; justify-content: space-between; gap: 6px; color: #b5bac1; font-size: 11px; }
-.tuner-mute { display: flex; align-items: center; gap: 5px; font-size: 11px; text-align: left; white-space: nowrap; }
-.tuner-mute input { flex: none; width: auto; margin: 0; }
 .set-slot small { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: #b5bac1; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 /* the processing zone: every strip has one, taking the height left (so the faders line up), scrolling inside when short */
 .strips .strip-top { flex: 1 1 auto; min-height: 64px; overflow: hidden auto; grid-auto-rows: max-content; } /* its parts never squeeze: it scrolls */
