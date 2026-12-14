@@ -918,8 +918,8 @@ async function togetherChecks(A, B) {
 // Clip that (clip.js), both in voice: alice turns the clip buffer on from ✂ (bob sees "● clip buffer on" on her tile),
 // they talk 3 s (the fake mics' beeps), the Clip that hotkey (main's handler, the tray's path: #clip-btn) keeps ~3 s of
 // her mix and bob's voice, lined up; Save as a jam song makes a song (not opened) with a track per person (alice, bob),
-// each a WAV clip of the clip's length from 0, uploaded through the host; Make it a riff puts the sum in the riff bar (an
-// MP3 from main), discarded. Off: the badge goes. The song is deleted again.
+// each a WAV clip of the clip's length from 0, uploaded through the host (saved, the clip is gone); clipped again, Make it
+// a riff puts the sum in the riff bar (an MP3 from main), discarded. Off: the badge goes. The song is deleted again.
 async function clipChecks(A, B) {
   const UNTIL = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const badge = (on) => B(`${UNTIL} const b = () => [...document.querySelectorAll('#call-grid .ptile')].find((x) => /alice/.test(x.textContent))?.querySelector('.clip-badge');
@@ -937,7 +937,10 @@ async function clipChecks(A, B) {
     if (id) { openSong(id); await until(() => jam.song?.id === id && jam.song.tracks.length === 2 && jam.song.tracks.every((t) => t.clips.length));
       r.tracks = jam.song.tracks.map((t) => ({ name: t.name, ext: t.clips[0]?.ext, start: t.clips[0]?.start, length: t.clips[0]?.length })).sort((x, y) => x.name.localeCompare(y.name));
       $('jam-dialog').close(); send({ t: 'jam', do: 'delsong', song: id }); r.deleted = await until(() => !jam.list.some((s) => s.id === id)); }
-    $('clip-riff').click(); await until(() => riff.take?.bytes, 15000); r.riff = { length: riff.take?.length, bytes: riff.take?.bytes?.length, bar: !$('riff-bar').hidden };
+    r.cleared = !clip.grab; // saved: the clip is gone, so clip again for the riff
+    $('clip-btn').click(); const g2 = await until(() => clip.grab);
+    $('clip-riff').click(); await until(() => riff.take?.bytes, 15000);
+    r.riff = { want: g2 && Math.min(g2.length, RIFF_SECONDS * 48000) / 48000, length: riff.take?.length, bytes: riff.take?.bytes?.length, bar: !$('riff-bar').hidden, status: $('clip-status').textContent };
     $('riff-discard').click(); setView('call');
     $('clip-on').click(); r.off = !clip.on && !clip.rings.size && $('clipbuf-btn').getAttribute('aria-pressed') === 'false'; $('clip-pop').hidePopover();
     [state.muted, state.deafened] = window.clipWas; applyMicState(); return r`);
@@ -946,9 +949,9 @@ async function clipChecks(A, B) {
   check('clip that: ✂ opens the popover and turns the buffer on (a ring for alice\'s mix, one for bob); bob sees "● clip buffer on" on her tile, gone when she turns it off',
     a.open && a.on && a.pressed === 'true' && shown === '● clip buffer on' && gone === true && got.off, JSON.stringify({ a, shown, gone, off: got.off }));
   check('clip that: the hotkey keeps ~3 s of both, lined up; Save as a jam song makes a song (not opened) with a WAV track per person from 0, each the clip\'s length',
-    len > 2.5 && len < 6 && got.names === 'alice,bob' && /^Saved as “Clip /.test(got.saved) && !got.opened && got.deleted
+    len > 2.5 && len < 6 && got.cleared && got.names === 'alice,bob' && /^Saved as “Clip /.test(got.saved) && !got.opened && got.deleted
       && got.tracks?.map((t) => t.name).join() === 'alice,bob' && got.tracks.every((t) => t.ext === 'wav' && t.start === 0 && t.length === got.length), JSON.stringify(got));
-  check('clip that: Make it a riff puts everyone summed (≤ 60 s) in the riff bar as an MP3 from main', got.riff.bar && got.riff.bytes > 1000 && Math.abs(got.riff.length - len) < 0.01, JSON.stringify(got.riff));
+  check('clip that: Make it a riff puts everyone summed (≤ 60 s) in the riff bar as an MP3 from main', got.riff.bar && got.riff.bytes > 1000 && Math.abs(got.riff.length - got.riff.want) < 0.01, JSON.stringify(got.riff));
 }
 
 // The mixer without voice (desktop): A opens it from the footer while out of voice and its mix runs: Listen is heard, and
