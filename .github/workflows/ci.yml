@@ -51,8 +51,10 @@ jobs:
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
 
-  # Docs-only pull requests (.md, .claude/) skip the e2e jobs below. A job skipped by its `if` counts as passed, so
-  # they can become required checks later; never filter with `paths` (a required check that never runs stays pending).
+  # Pull requests that touch only docs (.md, .claude/) or pf-host's sources (native-monitor/engine/: nothing on a PR
+  # builds pf-host, so neither e2e runs them; run native-mac.yml by hand on engine PRs) skip the e2e jobs below. A job
+  # skipped by its `if` counts as passed, so they can become required checks later; never filter with `paths` (a
+  # required check that never runs stays pending).
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -69,7 +71,7 @@ jobs:
           app=true
           if [ -n "$PR" ]; then
             files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') || files=unknown # an API error runs the e2e
-            grep -q -v -E '\.md$|^\.claude/' <<<"$files" || app=false
+            grep -q -v -E '\.md$|^\.claude/|^native-monitor/engine/' <<<"$files" || app=false
           fi
           echo "app=$app" | tee -a "$GITHUB_OUTPUT"
 
