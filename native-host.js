@@ -42,7 +42,7 @@ const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
 // rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
 // aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
-// (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo }.
+// (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo, trim (dB) }.
 // plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
 const RACK_KEY = /^[\w-]{1,64}$/;
 const SIDES = ['pre', 'post'];
@@ -413,6 +413,10 @@ async function nativeRun(cmd, args = {}) {
     if (args.gain !== undefined) {
       if (!Number.isFinite(args.gain)) throw new Error('A fader level is a number of dB.');
       m.gain = Math.min(18, Math.max(-100, args.gain));
+    }
+    if (args.trim !== undefined) { // the input trim, before the rack
+      if (!Number.isFinite(args.trim)) throw new Error('A trim is a number of dB.');
+      m.trim = Math.min(24, Math.max(-24, args.trim));
     }
     for (const k of ['send', 'monitor', 'solo']) if (typeof args[k] === 'boolean') m[k] = args[k];
     st.mix = { ...st.mix, ...m };

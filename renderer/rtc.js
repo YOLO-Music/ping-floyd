@@ -24,6 +24,10 @@ const dbfs = (samples) => {
   for (const v of samples) { peak = Math.max(peak, Math.abs(v)); sum += v * v; }
   return { peak: Math.max(-100, 20 * Math.log10(peak)) || -100, rms: Math.max(-100, 10 * Math.log10(sum / samples.length)) || -100 }; // a NaN sample would freeze the meter
 };
+// A strip's input trim in dB (saved and sent): half-dB steps, −24 to +24; unset or junk is 0
+const trimOf = (v) => (v != null && Number.isFinite(+v) ? Math.min(24, Math.max(-24, Math.round(+v * 2) / 2)) : 0);
+// The input before its trim (raw: the converter, ≥ −0.1 dBFS is a clip there) and after it (peak), from the raw peak
+const inLevelOf = (raw, trim) => ({ raw, peak: raw > -100 ? raw + trimOf(trim) : -100 });
 
 const rtc = {
   myId: null,
@@ -65,7 +69,7 @@ const rtc = {
         sampleRate: 48000,
         echoCancellation: processing,
         noiseSuppression: this.noise(input).ns === 'standard', // the browser's own: on in voice mode unless changed
-        autoGainControl: processing,
+        autoGainControl: processing && input.agc !== false, // Auto level: the browser's own (gain only, slow), never in music mode (it would ride your playing)
       },
     };
   },
@@ -93,7 +97,7 @@ const rtc = {
   // through Web Audio into one stereo track.
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
-    if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); }
+    if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); this.loadProtect(); } // Protect's module early: the first mix needn't wait for it
     return this.actx;
   },
   // The "Play friends through" device (mixer.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
@@ -107,7 +111,7 @@ const rtc = {
   // one plain mic is sent as is: no Web Audio, so no bus soft clip and no added delay
   direct() {
     const [lone] = this.inputs;
-    return this.inputs.length === 1 && !lone.app && !lone.type && lone.send !== false && !this.processed(lone) && !(this.stereo && [0, 1].includes(lone.channel));
+    return this.inputs.length === 1 && !lone.app && !lone.type && lone.send !== false && !this.processed(lone) && !trimOf(lone.trim) && !(this.stereo && [0, 1].includes(lone.channel));
   },
 
   // Builds the mix from rtc.inputs, keeping what the mix on air already has (the persistent bus): a web strip whose `sig`
@@ -135,9 +139,11 @@ const rtc = {
       if (keep?.sig === sig(input)) return { stream: keep.stream, parts: [keep], direct: true };
       const stream = await open(input), gain = new GainNode(this.audio()), source = this.actx.createMediaStreamSource(stream);
       source.connect(gain);
-      return { stream, parts: [this.strip({ input, stream, source, gain, pre: gain, sig: sig(input), streamSig: streamSig(input) })], direct: true };
+      const raw = source.connect(new AnalyserNode(this.actx, { fftSize: 2048 })); // the converter clip warning (no trim: it isn't direct with one)
+      return { stream, parts: [this.strip({ input, stream, source, gain, pre: gain, raw, sig: sig(input), streamSig: streamSig(input) })], direct: true };
     }
     this.audio().resume(); // not awaited: outside a tap (a reconnect) a browser holds it until one; voice must not wait
+    if (!this.bus || !this.gbus) await this.loadProtect(); // before a bus is made
     const bus = this.bus ?? this.makeBus();
     const parts = [], made = [];
     // the interface strips all run in pf-host, on one interface; its PCM (the strips with Send on, and the track, mixed
@@ -156,6 +162,10 @@ const rtc = {
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
         if (part.stream) src = this.pick(part.source = src, input);
+        if (part.stream) { // the trim, before everything else (meters, Solo, a take, the gate, the fader); raw: what the converter gave
+          src.connect(part.raw = new AnalyserNode(this.actx, { fftSize: 2048 })); // 43 ms: the 30 fps meters miss no peak
+          src = src.connect(part.trim = new GainNode(this.actx, { gain: 10 ** (trimOf(input.trim) / 20), channelCount: src.channelCount, channelCountMode: src.channelCountMode })); // a picked In 1/2 stays mono (jam.js reads it)
+        }
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
         if (hasApp && part.stream) src = src.connect(part.delay = new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) })); // a jam take counts it (jam.js selfOf)
         // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising
@@ -176,15 +186,30 @@ const rtc = {
     nat?.vnode?.connect(bus.gain); // pf-host's voice bus (vocal strips) is a voice: on the voice track, not the guitar's
     return { stream: bus.dest.stream, parts, jam, bus, gbus, pcm: nat?.pcm };
   },
-  // gain 0.25 -> soft clip (`out`) -> a stereo destination (mono inputs land in the center, stereo inputs stay stereo);
-  // `meter` reads what's sent (the master meter: no second source on a sent track)
+  // gain 0.25 -> Protect (`limit`, once its module loaded) -> soft clip (`out`) -> a stereo destination (mono inputs land in
+  // the center, stereo inputs stay stereo); `meter` reads what's sent (the master meter: no second source on a sent track)
   makeBus() {
     const dest = this.actx.createMediaStreamDestination();
     dest.channelCount = 2;
     const gain = new GainNode(this.actx, { gain: 0.25 }), out = new WaveShaperNode(this.actx, { curve: SOFT_CLIP }), meter = new AnalyserNode(this.actx, { fftSize: 512 });
-    gain.connect(out).connect(dest);
+    // its ceiling 0.25 here is the strips' sum at 0 dBFS: only peaks past full scale are turned down, and the soft clip
+    // shapes −6..0 dBFS as without it; off, or without the module, the soft clip alone still keeps it under −1 dBFS
+    const limit = this.protectOk ? new AudioWorkletNode(this.actx, 'protect', { processorOptions: { ceiling: 0.25 } }) : null, bus = { dest, gain, out, meter, limit, gr: 0 };
+    if (limit) {
+      limit.port.postMessage({ on: this.protect }); limit.port.onmessage = (e) => { bus.gr = e.data.gr; };
+      limit.onprocessorerror = () => { gain.disconnect(); gain.connect(out); bus.gr = 0; }; // a crashed worklet outputs silence: bypass it
+    }
+    (limit ? gain.connect(limit) : gain).connect(out).connect(dest);
     out.connect(meter);
-    return { dest, gain, out, meter };
+    return bus;
+  },
+  // Protect from clipping (protect.js): saved (mixer.js), on by default; live on both buses
+  protect: true,
+  setProtect(on) { this.protect = on; [this.bus, this.gbus].forEach((b) => b?.limit?.port.postMessage({ on })); },
+  // its module, once; never throws or hangs (a mix must build without it)
+  loadProtect() {
+    return (this.protectLoad ??= this.within(this.audio().audioWorklet.addModule(workletUrl('protect.js')))
+      .then(() => { this.protectOk = true; }, (e) => { this.protectError = e?.message || String(e); console.warn('Protect from clipping unavailable', e); }));
   },
 
   // Another app's sound (by process name) as a Web Audio node, fed by the main process. Windows 11 only.
@@ -244,10 +269,11 @@ const rtc = {
     const { input, gain, send } = part; // a native strip has none: pf-host mixes it
     let tap; // a direct mic's meter, made when first read (it has no `meter`: that marks a Web Audio mix)
     const native = () => window.pingFloyd.native.call('mix', { key: input.key, gain: input.gain > 0 ? 20 * Math.log10(input.gain) : -100,
-      send: this.sends(input), monitor: !!input.listen, solo: !!input.solo }).catch(() => {});
+      send: this.sends(input), monitor: !!input.listen, solo: !!input.solo, trim: trimOf(input.trim) }).catch(() => {});
     const web = (patch) => {
       const to = (param, v) => (patch ? param.setTargetAtTime(v, this.actx.currentTime, 0.01) : (param.value = v)); // no zipper clicks
       to(gain.gain, input.gain); // a direct mic's gain is only its Listen tap
+      if (part.trim) to(part.trim.gain, 10 ** (trimOf(input.trim) / 20));
       if (send) to(send.gain, this.sends(input) ? 1 : 0);
       if (patch || !this.monitor || !this.mixParts.includes(part)) return;
       for (const node of [part.pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
@@ -259,12 +285,19 @@ const rtc = {
       set: (patch) => { if (part.native) native(); else if (gain) web(patch); }, // neither: a guitar strip in error, silent
       level: () => (part.native || !gain ? nativeState.levels?.[input.key] ?? { peak: -100, rms: -100 } // pf-host's: the PCM part carries every sent strip and the track
         : this.levelOf(part.meter ?? (tap ??= gain.connect(new AnalyserNode(this.actx, { fftSize: 512 }))))),
+      // its input's peak before the trim (raw) and after it, dBFS; null: none (an app, a strip in error)
+      inLevel: () => {
+        if (part.native) return inLevelOf(nativeState.levels?.[input.key]?.in ?? -100, input.trim); // pf-host's raw input peak
+        if (!part.raw) return null;
+        part.raw.getFloatTimeDomainData(part.rawBuf ??= new Float32Array(2048));
+        return inLevelOf(dbfs(part.rawBuf).peak, input.trim);
+      },
       close: () => {
         if (part.closed) return;
         part.closed = true;
         const { stream, stop, pre, source, rnnoise, gate } = part;
         stream?.getTracks().forEach((t) => t.stop());
-        stop?.(); pre?.disconnect(); gain?.disconnect(); send?.disconnect();
+        stop?.(); pre?.disconnect(); gain?.disconnect(); send?.disconnect(); part.trim?.disconnect();
         [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
         [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
       },
@@ -311,6 +344,7 @@ const rtc = {
     this.gbus = gbus ?? this.gbus; // a direct mix keeps it (silent): the guitar's senders stay
     this.guitar = this.gbus?.dest.stream ?? null;
     this.mixParts = parts;
+    if (this.bus !== bus) this.bus?.limit?.port.postMessage('close'); // a direct mix drops it: its worklet stops
     this.bus = bus ?? null; // a Web Audio mix's bus, kept by the next build (getMic)
     this.nat = pcm ?? null; // pf-host's PCM into it, kept while the device is the same (openNatives)
     this.micDirect = !!direct; // the mix on air (direct() reads the inputs, which may have changed since)
@@ -361,6 +395,9 @@ const rtc = {
   // input has no strip Mute (mixer.js unmutes it; its Mute lamp is the master mute)
   sends(input) { return input.send !== false && !input.muted; },
   setGain(i, gain) { this.change(i, { gain }); },
+  // Live; a lone mic's trim moving off or back to 0 also moves it off or onto the direct path: the caller rebuilds then
+  // (rtc.direct() !== rtc.micDirect), once the slider is let go
+  setTrim(i, db) { this.change(i, { trim: trimOf(db) || undefined }); },
   setInputMuted(i, muted) { this.change(i, { muted }); },
   // A live change to strip i (no part yet: the mix being built takes it from the input, applyStrips)
   change(i, patch) {
@@ -389,6 +426,7 @@ const rtc = {
     if (!this.holds.size || this.mic !== was) { // released meanwhile (stopMic closed the parts this build kept): drop it
       next.parts.forEach((p) => p.close()); next.pcm?.stop(); if (next.stream !== this.mic) next.stream.getTracks().forEach((t) => t.stop());
       if (next.gbus && next.gbus !== this.gbus) next.gbus.dest.stream.getTracks().forEach((t) => t.stop());
+      [next.bus, next.gbus].forEach((b) => b && b !== this.bus && b !== this.gbus && b.limit?.port.postMessage('close'));
       return null;
     }
     this.mixParts.filter((p) => !next.parts.includes(p)).forEach((p) => p.close());
@@ -403,6 +441,7 @@ const rtc = {
     [this.mic, this.guitar].forEach((s) => s?.getTracks().forEach((t) => t.stop()));
     this.mixParts.forEach((p) => p.close());
     this.nat?.stop();
+    [this.bus, this.gbus].forEach((b) => b?.limit?.port.postMessage('close'));
     this.mic = this.bus = this.nat = this.gbus = this.guitar = null;
     this.mixParts = [];
   },

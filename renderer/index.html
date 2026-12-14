@@ -329,9 +329,11 @@
         <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
         <div class="strip-body">
           <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
+          <div class="meter gr" id="master-gr" aria-hidden="true" title="Protect: how much it turns loud peaks down"><i></i></div>
         </div>
         <div class="lamps">
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
+          <button id="protect" type="button" class="lamp" aria-pressed="true" title="Protect from clipping: turns loud peaks down before friends hear them, with no added delay. It can't fix a signal that clipped in your interface.">Protect</button>
           <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
         </div>
       </section>

@@ -548,6 +548,11 @@ test('noise settings pick the chain: lone input direct unless Strong or the gate
   rtc.noiseError = 'no AudioWorklet'; // failed to load: Strong becomes Standard, the gate is skipped, the mic still works
   Object.assign(mic, { ns: 'strong' });
   assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]);
+  const agc = (input) => rtc.micConstraints(input).audio.autoGainControl; // Auto level: the browser's, voice mode only
+  rtc.stereo = false;
+  assert.deepEqual([agc({}), agc({ agc: false }), agc({ agc: true })], [true, false, true]);
+  rtc.stereo = true;
+  assert.deepEqual([agc({}), agc({ agc: true })], [false, false], 'never on music');
 });
 
 test('vendored noise suppressor files are the installed package\'s', () => {
@@ -617,7 +622,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 
 test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the Song\'s Plays for sets the track\'s Send', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs })`,
+  const { rtc, dbfs, trimOf } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -641,7 +646,7 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.deepEqual([web.gain.to.length, web.pre.to.length], [0, 0]);
   assert.ok(near(web.level().peak, -12.04) && near(web.level().rms, -12.04));
   calls.length = 0; rtc.setGain(1, 1);
-  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true }]]); // the app's Mute is pf-host's send
+  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: 0 }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
   // the track bus's Send: the Song's Plays for Into the call only (rtc.playsFor), never the guitars' sends
   calls.length = 0; rtc.setInputMuted(1, false);
@@ -654,6 +659,24 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.deepEqual(nat.level(), { peak: -3, rms: -9 });
   delete levels.g;
   assert.deepEqual(nat.level(), { peak: -100, rms: -100 });
+  // the input trim: half-dB steps within ±24 (junk 0), live on a web strip's trim node and pf-host's mix; a lone mic
+  // with one leaves the direct path; the input level is the raw peak plus the trim
+  assert.deepEqual([trimOf(6.26), trimOf(-30), trimOf(99), trimOf('3'), trimOf('x'), trimOf(null), trimOf(undefined), trimOf(Infinity)], [6.5, -24, 24, 3, 0, 0, 0, 0]);
+  web.trim = node(); web.raw = { getFloatTimeDomainData: (b) => b.fill(0.5) };
+  rtc.setTrim(0, 6);
+  assert.ok(near(web.trim.gain.value, 1.995) && web.trim.gain.glided, 'live, glides');
+  assert.ok(near(web.inLevel().raw, -6.02) && near(web.inLevel().peak, -0.02), JSON.stringify(web.inLevel()));
+  calls.length = 0; rtc.setTrim(1, -3.2);
+  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3 }]);
+  levels.g = { peak: -3, rms: -9, in: -1 };
+  assert.deepEqual(nat.inLevel(), { raw: -1, peak: -4 });
+  rtc.setTrim(0, 0);
+  assert.strictEqual(voice.trim, undefined, 'unset at 0: saved as nothing');
+  rtc.inputs = [{ id: '', gain: 1 }];
+  assert.strictEqual(rtc.direct(), true);
+  rtc.inputs[0].trim = 2;
+  assert.strictEqual(rtc.direct(), false, 'a trim needs Web Audio');
+  assert.deepEqual(rtc.strip({ input: {} }).inLevel(), null, 'no raw tap: no input level');
 });
 
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {
@@ -2174,4 +2197,38 @@ test('clip buffer: the roster shows clip only while in voice, and the voice chan
   do left = (await b.next('members')).members; while (left.some((m) => m.name === 'alice')); // the roster drops it with its member
   b.ws.close();
   await host.close();
+});
+
+test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)', () => {
+  let Proc;
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/protect.js'), 'utf8'), {
+    sampleRate: 48000, AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (m) => this.posts.push(m) }; this.posts = []; } }, registerProcessor: (_, c) => { Proc = c; } });
+  // renders a stereo signal through it, 128 frames at a time, as the audio thread would
+  const render = (p, sig) => {
+    const out = [new Float32Array(sig.length), new Float32Array(sig.length)];
+    for (let i = 0; i < sig.length; i += 128) {
+      const inp = [sig.subarray(i, i + 128), sig.subarray(i, i + 128).map((v) => -v)], o = [new Float32Array(128), new Float32Array(128)];
+      p.process([inp], [o]);
+      out[0].set(o[0], i); out[1].set(o[1], i);
+    }
+    return out;
+  };
+  const sine = (amp, s) => Float32Array.from({ length: Math.round(s * 375) * 128 }, (_, k) => amp * Math.sin(2 * Math.PI * 440 * k / 48000));
+  const quiet = sine(0.49, 0.5), p = new Proc({ processorOptions: { ceiling: 0.5 } });
+  const [qL, qR] = render(p, quiet);
+  assert.ok(qL.every((v, k) => v === quiet[k]) && qR.every((v, k) => v === -quiet[k]), 'bit-exact below the ceiling (−6.2 dBFS)');
+  const loud = sine(4, 0.5); // +12 dBFS
+  const [L, R] = render(p, loud);
+  assert.ok(Math.max(...L.map(Math.abs), ...R.map(Math.abs)) <= 0.5 + 1e-7, 'the ceiling held from the first sample');
+  assert.ok(L.every((v, k) => v === -R[k]), 'stereo linked: one gain for both sides');
+  const xcorr = (lag) => loud.reduce((s, v, k) => s + v * (L[k + lag] ?? 0), 0);
+  const lags = [-3, -2, -1, 0, 1, 2, 3].map(xcorr);
+  assert.strictEqual(lags.indexOf(Math.max(...lags)), 3, `no lag: the cross-correlation peaks at 0 (${lags.map((x) => x.toFixed(0))})`);
+  assert.ok(Math.min(...p.posts.map((m) => m.gr)) < -18 && Math.min(...p.posts.map((m) => m.gr)) > -18.2, `gain reduction posted: ${JSON.stringify(p.posts.slice(0, 3))}`);
+  const rest = sine(0.49, 1.5), [back] = render(p, rest); // recovers (~80 ms, exact within a second) and is bit-exact again
+  assert.ok(back.subarray(48000).every((v, k) => v === rest[48000 + k]), 'at rest again: bit-exact');
+  p.port.onmessage({ data: { on: false } }); // off: the samples as they are, however loud
+  assert.ok(render(p, loud)[0].every((v, k) => v === loud[k]));
+  p.port.onmessage({ data: 'close' }); // its bus dropped: the worklet ends
+  assert.strictEqual(p.process([[]], [[new Float32Array(128)]]), false);
 });

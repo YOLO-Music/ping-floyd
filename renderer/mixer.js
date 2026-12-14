@@ -13,6 +13,10 @@ try {
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
 delete localStorage.trackSend; // the old track Send (2026-12): the Song's Plays for (rtc.playsFor) is never saved
+// Protect from clipping (rtc.protect, the master strip's lamp): saved, on unless turned off
+rtc.protect = localStorage.protect !== 'off';
+setPressed($('protect'), rtc.protect);
+$('protect').onclick = () => { rtc.setProtect(!rtc.protect); localStorage.protect = rtc.protect ? 'on' : 'off'; setPressed($('protect'), rtc.protect); };
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -255,6 +259,11 @@ const announce = (text) => { if ($('mixer-status').textContent !== text) $('mixe
 
 function renderMixer() {
   if (!$('mixer').open) return;
+  if (rtc.protectError) { // its module didn't load: the lamp can't do anything, say why
+    const p = $('protect');
+    p.disabled = true; setPressed(p, false);
+    p.title = `Protect from clipping couldn't load here (${rtc.protectError}). The soft clip still keeps friends from hearing hard clipping.`;
+  }
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
   const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
   const focused = $('mixer').ownerDocument.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused); // its own window's focus when popped out
@@ -301,9 +310,10 @@ function renderMixer() {
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
+    if (set) trimSettings(input, i, n, set); // its Trim slot first, the trim in its popover, the clip line (set.clip)
     if (!mixing && set) { // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
       const say = rtc.direct() ? 'Direct' : input.send === false ? 'To call off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
-        : input.send === false ? 'To call is off: only you hear it (Hear).' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : 'its channel pick'} (a little delay).`;
+        : input.send === false ? 'To call is off: only you hear it (Hear).' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : 'its channel pick'} (a little delay).`;
       set.pop.append(el('p', { className: 'hint', textContent: why }));
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
@@ -348,7 +358,7 @@ function renderMixer() {
     const warn = input.music && input.listen && dawHear(dawLabel(input), systemOut()).warn; // sure only: feedback or a loopback heard twice
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
       || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
-    strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
+    strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), ...(readout ? [readout] : []), body);
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear
     const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false,
@@ -395,6 +405,7 @@ function renderMixer() {
   if (rtc.mic) {
     const voice = tap(rtc.mic), g = rtc.gbus?.meter;
     meters.push({ el: $('master-meter'), level: () => { const a = voice(), b = g && rtc.micOn && rtc.levelOf(g); return b?.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
+    meters.push(grBar); // Protect's gain reduction beside it
   }
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
@@ -417,6 +428,7 @@ function drawMeters(now) { // now: the frame's time (rAF), so a late callback do
   const dt = Math.min(100, now - meterAt);
   meterAt = now;
   for (const m of meters) {
+    if (m.draw) { m.draw(now); continue; } // its own drawing (the trim's)
     const { peak, rms } = m.level();
     if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
       m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
@@ -508,7 +520,8 @@ $('output-device').onchange = (e) => {
 function noiseSaved(i) {
   const ns = (v) => (['off', 'standard', 'strong'].includes(v) ? v : undefined);
   const db = i?.threshold == null ? NaN : Number(i.threshold);
-  return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined };
+  return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined,
+    trim: trimOf(i?.trim) || undefined, agc: i?.agc === false ? false : undefined }; // the input trim and Auto level (on unless turned off)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
@@ -626,3 +639,47 @@ function popOpener(pop, focus, b) {
 // a slot on the strip: an LED (lit: on), its name and value
 const setSlot = (pop, focus, props, lit, name, value) => popOpener(pop, focus,
   el('button', { type: 'button', className: 'set-slot', ...props }, el('i', { className: `led${lit ? ' on' : ''}` }), el('span', { textContent: name }), value ?? ''));
+
+// ---------- input trim
+// Every strip but an app's: a Trim slot first in its well (its LED lit while trimmed, amber while the trimmed input peaks
+// past −6 dBFS, red while the converter clips: ≥ −0.1 dBFS before the trim), opening the popover's trim slider over the
+// live input meter (green, amber past −6 dBFS, red on a clip) and a mic's Auto level (the browser's own gain control:
+// voice mode only, so it never rides music). While the interface clips, a red line on the strip says what to turn down.
+const CLIP_SAY = 'Your interface\'s input is clipping before the app: turn its gain knob down (or the mic level in your computer\'s sound settings).';
+const trimText = (db) => (db ? `${db > 0 ? '+' : '−'}${Math.abs(db)} dB` : '0 dB');
+function trimSettings(input, i, n, set) {
+  const db = trimOf(input.trim), value = el('small', { textContent: trimText(db) });
+  const slot = setSlot(set.pop, `Input ${n} trim`, { ariaLabel: `Input ${n} trim: ${trimText(db)}`, title: 'Trim: the input\'s level, before everything else' }, !!db, 'Trim', value);
+  const out = el('output', { value: trimText(db), ariaHidden: 'true' });
+  const slider = el('input', { type: 'range', min: -24, max: 24, step: 0.5, value: db, ariaLabel: `Input ${n} trim`, ariaValueText: trimText(db),
+    title: `Up for a quiet input, down for a hot one. Double-click: 0 dB${rtc.direct() ? '. Any trim takes this mic off Direct (a little delay).' : ''}` });
+  slider.oninput = () => { rtc.setTrim(i, +slider.value); out.value = slider.ariaValueText = value.textContent = trimText(trimOf(slider.value)); slot.querySelector('.led').classList.toggle('on', !!trimOf(slider.value)); saveInputs(); };
+  slider.onchange = () => { if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer); }; // a lone mic off or back onto the direct path: once let go
+  slider.ondblclick = () => { slider.value = 0; slider.oninput(); slider.onchange(); };
+  const bar = el('div', { className: 'gate-level trim-level' }, el('i'), el('b'), slider); // the input meter under the slider
+  const agc = !input.type && el('input', { type: 'checkbox', checked: !rtc.stereo && input.agc !== false, disabled: rtc.stereo, ariaLabel: `Input ${n} auto level` });
+  if (agc) agc.onchange = () => changeInputs(() => { input.agc = agc.checked ? undefined : false; });
+  const body = el('div', { className: 'pop-body' }, el('div', { className: 'gate' }, bar, out),
+    ...(agc ? [el('label', { className: 'gate-toggle', title: rtc.stereo ? 'Off in music mode: it would ride your playing.' : 'Evens out how loud you talk, slowly. Gain only.' }, agc, rtc.stereo ? ' Auto level (off in music mode)' : ' Auto level')] : []));
+  set.pop.insertBefore(body, set.pop.children[1]); // first, under its title
+  set.slots.unshift(slot);
+  set.clip = el('p', { className: 'strip-alert', hidden: true, textContent: CLIP_SAY, title: CLIP_SAY });
+  const cover = bar.querySelector('b'), painted = {};
+  meters.push({ draw: (now) => {
+    const part = rtc.part(input), l = part?.inLevel?.();
+    if (!l) return;
+    if (l.raw >= -0.1) { part.clipAt = now; if (now - clipSaid > 5000) { announce(CLIP_SAY); clipSaid = now; } }
+    if (l.peak > -6) part.hotAt = now;
+    const clip = now - (part.clipAt ?? -1e9) < 5000, hot = !clip && now - (part.hotAt ?? -1e9) < 1000;
+    slot.classList.toggle('err', clip); slot.classList.toggle('warn', hot);
+    set.clip.hidden = !clip;
+    bar.classList.toggle('clip', clip); bar.classList.toggle('open', !clip && !hot); // green while it has headroom
+    paintMeter(painted, 'drawn', Math.min(1, Math.max(0, (l.peak + 60) / 60)), (v) => { cover.style.transform = `scaleX(${1 - v})`; });
+  } });
+}
+
+// Protect's gain reduction beside the master meter: the most of either bus's in the last 50 ms, 0 to 12 dB down
+const grBar = { draw: () => {
+  const gr = Math.min(0, ...[rtc.bus, rtc.gbus].map((b) => b?.gr ?? 0));
+  paintMeter(grBar, 'drawn', Math.min(1, -gr / 12), (v) => { $('master-gr').querySelector('i').style.transform = `scaleY(${v})`; });
+} };

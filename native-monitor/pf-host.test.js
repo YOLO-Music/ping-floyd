@@ -729,10 +729,10 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.strictEqual((await h.send('strips', { list: sixteen })).strips.length, 16, '16 strips');
   const s = await h.send('strips', { list: [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }] });
   assert.deepStrictEqual(s.strips, [{ id: 'a', inputs: [0], bus: 0 }, { id: 'b', inputs: [1], bus: 0 }]);
-  for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }])
+  for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }, { strip: 'a', trim: 24.5 }, { strip: 'a', trim: '3' }])
     assert.strictEqual((await h.send('mix', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
   const { id: _, ...defaults } = await h.send('mix', { strip: 'b' });
-  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
+  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false, trim: 0 }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
 
   // a new strip isn't in the call, not even for a block; sent, each at unity
   const call = async () => { await sleep(100); const b = await h.feed(600); return [side(b, 0), side(b, 1)]; };
@@ -761,6 +761,13 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.ok(near(outPeaks[0], 0.0998, 0.002) && near(outPeaks[1], 0.05, 0.002) && outPeaks[2] === 0 && outPeaks[3] === 0, `a on out 1, b on out 2: ${outPeaks}`);
   const lv = await h.fresh('levels');
   assert.ok(near(lv.strips.a.peak, -20, 0.3) && near(lv.strips.b.peak, -26, 0.3) && lv.strips.a.rms < lv.strips.a.peak, `post-fader levels in dBFS: ${JSON.stringify(lv)}`);
+  assert.ok(near(lv.strips.a.in, -26, 0.3) && near(lv.strips.b.in, -26, 0.3), `each input's peak before its trim: ${JSON.stringify(lv)}`);
+  // the trim: an input gain before the rack and the fader (a take records after it); the converter's peak stays as it came
+  const tr = await h.send('mix', { strip: 'a', trim: 6 });
+  assert.ok(tr.ok && tr.trim === 6, JSON.stringify(tr));
+  const lt = await h.fresh('levels');
+  assert.ok(near(lt.strips.a.peak, -14, 0.3) && near(lt.strips.a.in, -26, 0.3) && near(lt.strips.b.peak, -26, 0.3), `a trimmed +6 dB: ${JSON.stringify(lt)}`);
+  assert.strictEqual((await h.send('mix', { strip: 'a', trim: 0 })).trim, 0);
   // solo: the monitor plays only the soloed strip (b, though a has monitor on); the call is unchanged
   assert.ok((await h.send('mix', { strip: 'b', solo: true })).ok);
   ({ outPeaks } = await h.fresh('stats'));
