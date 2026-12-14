@@ -309,15 +309,18 @@ function renderMixer() {
     const head = el('div', { className: 'strip-head' }, el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name);
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
     strip.input = input;
-    if (rtc.inputs.length > 1) { // its place: dragged by the grip, or ← → on it (Alt + ← → anywhere in the head)
-      const grip = el('button', { type: 'button', className: 'strip-grip', ariaLabel: `Move input ${n}`, title: 'Drag to move this input. ← or → (Alt + ← → from its name) moves it too.' }, iconOf('grip-vertical'));
-      grip.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight Alt+ArrowLeft Alt+ArrowRight');
-      grip.onpointerdown = (e) => dragStrip(e, grip, input);
-      head.prepend(grip);
-      head.onkeydown = (e) => {
-        const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-        if (d && (e.altKey || e.target === grip)) { e.preventDefault(); moveInput(input, rtc.inputs.indexOf(input) + d); }
+    if (rtc.inputs.length > 1) { // its place: dragged by the grip, ← → on it, or its menu (Enter)
+      const grip = el('button', { type: 'button', className: 'strip-grip', ariaLabel: `Move input ${n}`, title: 'Drag to move this input. ← or → on it moves it too.' }, iconOf('grip-vertical'));
+      grip.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight'); // on the grip only: Option + ← → is a Mac's word jump
+      grip.setAttribute('aria-haspopup', 'menu');
+      const at = () => rtc.inputs.indexOf(input);
+      grip.onclick = () => {
+        if (grip.moved) return; // a drop, not a click
+        openMenu(grip, [...(at() > 0 ? [['Move left', () => moveInput(input, at() - 1)]] : []), ...(at() < rtc.inputs.length - 1 ? [['Move right', () => moveInput(input, at() + 1)]] : [])]); // jam-timeline.js's
       };
+      grip.onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); moveInput(input, at() + d); } };
+      grip.onpointerdown = (e) => dragOrder(e, grip, { items: () => [...$('strips').children].filter((s) => s.input), isIt: (s) => s.input === input, scroller: $('strips'), x: true, drop: (to) => moveInput(input, to) });
+      head.prepend(grip);
     }
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
@@ -432,12 +435,15 @@ function renderMixer() {
 }
 
 // A strip to place `to` (0-based) among the inputs: only their order changes (a new array: a build in progress iterates
-// the old one), saved. Nothing reopens or rebuilds: parts, popOpen, arms and pf-host's strips go by the input, not its place
+// the old one), saved. Nothing reopens or rebuilds: parts, popOpen, arms and pf-host's strips go by the input, not its place;
+// the open interface by the strip that opened it (rtc.mainNative), and what a take records is pinned (armedStrips' default
+// is by place)
 function moveInput(input, to) {
   const from = rtc.inputs.indexOf(input), doc = $('mixer').ownerDocument;
   to = Math.max(0, Math.min(rtc.inputs.length - 1, to));
   if (from < 0 || to === from) return;
   const label = doc.activeElement?.getAttribute('aria-label'), mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
+  if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(armKey(x)));
   rtc.inputs = rtc.inputs.filter((x) => x !== input);
   rtc.inputs.splice(to, 0, input);
   saveInputs();
@@ -445,34 +451,40 @@ function moveInput(input, to) {
   if (mine && label) $('mixer').querySelector(`[aria-label="${CSS.escape(label.replace(/(input) \d+/i, `$1 ${to + 1}`))}"]`)?.focus(); // the same control on the moved strip
   announce(`${input.name || sourceName(input)} moved to place ${to + 1} of ${rtc.inputs.length}.`);
 }
-// Dragging a strip by its grip (mouse, pen or touch: the grip takes no scroll) across the lane: a line where it would land
-function dragStrip(e, grip, input) {
+// Dragging an item by its grip (mouse, pen or touch: the grip takes no scroll) along its list (a strip across the lane,
+// x; a jam track down the rows): a line where it would land, then drop(to) once let go elsewhere. Listened for on the
+// document and the items found again each move: a render mid-drag (a friend's edit) remakes them
+function dragOrder(e, grip, { items, isIt, scroller, x, drop }) {
   if (e.button) return;
   e.preventDefault();
-  grip.setPointerCapture(e.pointerId);
-  const lane = $('strips'), from = rtc.inputs.indexOf(input), strip = grip.closest('.strip');
-  let to = from;
-  strip.classList.add('dragging');
-  const mark = () => [...lane.children].forEach((s) => s.classList.remove('drop-before', 'drop-after'));
-  grip.onpointermove = (m) => {
-    const r = lane.getBoundingClientRect(), all = [...lane.children].filter((s) => s.input);
-    if (m.clientX < r.left + 40) lane.scrollLeft -= 12; else if (m.clientX > r.right - 40) lane.scrollLeft += 12; // to strips out of view
-    let at = all.findIndex((s) => m.clientX < s.getBoundingClientRect().left + s.offsetWidth / 2); // the gap before strip `at`
+  grip.setPointerCapture(e.pointerId); // moves outside the window too
+  const doc = grip.ownerDocument, ends = ['pointerup', 'pointercancel'];
+  const place = (m) => { // the gap the pointer is over: before item `at`; `to` is where the dragged one lands
+    const all = items(), from = all.findIndex(isIt), p = x ? m.clientX : m.clientY;
+    let at = all.findIndex((s) => { const r = s.getBoundingClientRect(); return p < (x ? r.left + r.width / 2 : r.top + r.height / 2); });
     if (at < 0) at = all.length;
-    to = at > from ? at - 1 : at;
-    mark();
-    if (to !== from) (at < all.length ? all[at] : all.at(-1)).classList.add(at < all.length ? 'drop-before' : 'drop-after');
+    return { all, from, at, to: at > from ? at - 1 : at };
   };
-  const end = (drop) => {
-    grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
-    strip.classList.remove('dragging');
-    mark();
-    if (drop) moveInput(input, to);
+  const clear = () => items().forEach((s) => s.classList.remove('dragging', 'drop-before', 'drop-after'));
+  const move = (m) => {
+    const r = scroller.getBoundingClientRect(), p = x ? m.clientX : m.clientY, k = x ? 'scrollLeft' : 'scrollTop';
+    if (p < (x ? r.left + 40 : r.top + 60)) scroller[k] -= 12; else if (p > (x ? r.right - 40 : r.bottom - 30)) scroller[k] += 12; // to items out of view (the jam ruler's on top)
+    const { all, from, at, to } = place(m);
+    clear();
+    all[from]?.classList.add('dragging');
+    if (from >= 0 && to !== from) (all[at] ?? all.at(-1)).classList.add(all[at] ? 'drop-before' : 'drop-after');
   };
-  grip.onpointerup = () => end(true);
-  grip.onpointercancel = () => end(false);
+  const end = (m) => {
+    doc.removeEventListener('pointermove', move);
+    ends.forEach((t) => doc.removeEventListener(t, end));
+    clear();
+    const { from, to } = m.type === 'pointerup' ? place(m) : {};
+    if (from >= 0 && to !== from) { grip.moved = true; setTimeout(() => (grip.moved = false)); drop(to); } // the click that follows is no menu
+  };
+  doc.addEventListener('pointermove', move);
+  ends.forEach((t) => doc.addEventListener(t, end));
+  items().find(isIt)?.classList.add('dragging');
 }
-
 let lateAt = 0, meterAt = 0;
 function drawMeters(now) { // now: the frame's time (rAF), so a late callback doesn't skip a frame
   if (!$('mixer').open) return;

@@ -211,7 +211,7 @@ function gotJamSong({ song, from, created }) {
     if (tempo) eng(async () => { await syncTempo(true); await syncLoop(); }).catch(engError);
     cacheAll().then(() => eng(engineSync)).catch(engError); // downloads first, then pf-host: a moved or new clip reloads it
   } else if (jam.playing) {
-    const placed = (s) => JSON.stringify(s?.tracks.map((t) => t.clips.map((c) => [c.blob, c.start, c.in, c.length, c.comp])));
+    const placed = (s) => JSON.stringify(s?.tracks.map((t) => [t.id, t.clips.map((c) => [c.blob, c.start, c.in, c.length, c.comp])]).sort((a, b) => a[0] - b[0])); // by id: a reorder only remixes
     if (tempo || placed(was) !== placed(song)) browserPlay(nowPos()); else applyMix();
   }
 }

@@ -833,23 +833,28 @@ Object.assign(rtc, {
   // PCM on air, is kept while the device is the same. A strip on another interface (or none) is refused: it gets its own
   // error. -> { pcm: { node, vnode, stop }, node, vnode, open, strips: { key: { rack, missing, error } }, errors: Map }
   // The interface among the strips' devices: an ASIO driver's, else a guitar's (not a vocal's), else the first. Strip
-  // order never decides it: a Vocal on the laptop mic added first stays the other input.
+  // order never decides it: a Vocal on the laptop mic added first stays the other input. Within each of those, the strip
+  // that set the open device, else one on it (natOpen, from openNatives), so a reordered mixer keeps its buffer and output.
   mainNative(inputs) {
-    const has = inputs.filter((i) => i.native?.device);
-    return (has.find((i) => i.native.type === 'ASIO') ?? has.find((i) => !i.vocal) ?? has.find((i) => INTERFACE.test(i.native.device)) ?? has[0])?.native; // INTERFACE: mixer.js
+    const has = inputs.filter((i) => i.native?.device), { key, device } = this.natOpen ?? {};
+    const pick = (ok) => has.find((i) => ok(i) && i.key === key) ?? has.find((i) => ok(i) && i.native.device === device) ?? has.find(ok);
+    return (pick((i) => i.native.type === 'ASIO') ?? pick((i) => !i.vocal) ?? pick((i) => INTERFACE.test(i.native.device)) ?? pick(() => true))?.native; // INTERFACE: mixer.js
   },
   async openNatives(inputs, was) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
     const native = window.pingFloyd.native;
     const first = this.mainNative(inputs), { type = 'ASIO', device, buffer = 64, output } = first ?? {};
     if (!device) throw new Error('Pick your interface');
-    // another device (not an ASIO driver: one at a time) is the aux device: the first one met, one at a time
-    const aux = inputs.find((i) => i.native?.device && i.native.device !== device && i.native.type !== 'ASIO')?.native.device;
+    // another device (not an ASIO driver: one at a time) is the aux device: the open one if a strip is still on it, else the
+    // first one met, one at a time
+    const others = inputs.filter((i) => i.native?.device && i.native.device !== device && i.native.type !== 'ASIO');
+    const aux = (others.find((i) => i.native.device === this.natOpen?.aux) ?? others[0])?.native.device;
     const errors = new Map(), on = inputs.filter((i) => i.native?.device && [device, aux].includes(i.native.device));
     for (const i of inputs) if (!on.includes(i)) errors.set(i, `One interface${aux ? ' and one other input' : ''} at a time: your other strips are on ${device}${aux ? ` and ${aux}` : ''}. Pick ${aux ? 'one' : 'it'} here too.`);
     const shared = type === 'WASAPI' ? this.wasapiShared(first) : undefined;
     const open = await native.call('open', { type, device, buffer, ...(output && { output }), ...(shared !== undefined && { shared }) }); // output: an input-only device's playback
     this.wasapiSharedSent = shared;
+    this.natOpen = { key: inputs.find((i) => i.native === first)?.key, device, aux }; // mainNative and the aux keep to it
     const how = JSON.stringify([type, device, buffer, output, shared]);
     let pcm = was?.how === how && !was.closed ? was : null;
     if (!pcm) {

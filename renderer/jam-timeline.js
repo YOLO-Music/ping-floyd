@@ -158,9 +158,15 @@ function trackRow(t, i, ro, rec) {
     grip.setAttribute('aria-label', `Move ${name}`);
     grip.setAttribute('aria-haspopup', 'menu');
     grip.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
-    grip.onclick = () => (grip.moved ? (grip.moved = false) : openMenu(grip, [...(i ? [['Move up', () => moveTrack(t, i - 1)]] : []), ...(i < jam.song.tracks.length - 1 ? [['Move down', () => moveTrack(t, i + 1)]] : [])]));
-    grip.onkeydown = (e) => { const d = { ArrowUp: -1, ArrowDown: 1 }[e.key]; if (d) { e.preventDefault(); moveTrack(t, i + d); } };
-    grip.onpointerdown = (e) => dragTrack(e, grip, t, i);
+    grip.dataset.f = `grip-${t.id}`; // the focus stays on it when its row is made again
+    const at = () => jam.song.tracks.findIndex((x) => x.id === t.id); // its place now (a friend may have moved it since)
+    grip.onclick = () => {
+      if (grip.moved) return; // a drop, not a click (dragOrder)
+      const k = at();
+      openMenu(grip, [...(k > 0 ? [['Move up', () => moveTrack(t, at() - 1)]] : []), ...(k < jam.song.tracks.length - 1 ? [['Move down', () => moveTrack(t, at() + 1)]] : [])]);
+    };
+    grip.onkeydown = (e) => { const d = { ArrowUp: -1, ArrowDown: 1 }[e.key]; if (d) { e.preventDefault(); if (!e.repeat) moveTrack(t, at() + d); } }; // held: one edit, not 30 a second
+    grip.onpointerdown = (e) => dragOrder(e, grip, { items: () => [...$('jam-rows').children].filter((x) => x.dataset.id), isIt: (x) => x.dataset.id === String(t.id), scroller: $('jam-tracks'), drop: (to) => moveTrack(t, to) });
     title.prepend(grip);
   }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
@@ -208,33 +214,6 @@ function moveTrack(t, to) {
   ids.splice(to, 0, t.id);
   send({ t: 'jam', do: 'order', song: jam.song.id, tracks: ids });
   jamStatus(`“${t.name}” moved to place ${to + 1} of ${ids.length}.`);
-}
-// Dragging a track by its grip up or down the rows: a line where it would land
-function dragTrack(e, grip, t, from) {
-  if (e.button) return;
-  e.preventDefault();
-  grip.setPointerCapture(e.pointerId);
-  const rows = $('jam-rows'), box = $('jam-tracks'), row = grip.closest('.jam-row');
-  let to = from;
-  row.classList.add('dragging');
-  const mark = () => rows.querySelectorAll('.drop-before, .drop-after').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
-  grip.onpointermove = (m) => {
-    const r = box.getBoundingClientRect(), all = [...rows.children].filter((x) => x.dataset.id);
-    if (m.clientY < r.top + 60) box.scrollTop -= 12; else if (m.clientY > r.bottom - 30) box.scrollTop += 12; // the ruler's under the top
-    let at = all.findIndex((x) => m.clientY < x.getBoundingClientRect().top + x.offsetHeight / 2); // the gap before row `at`
-    if (at < 0) at = all.length;
-    to = at > from ? at - 1 : at;
-    mark();
-    if (to !== from) (at < all.length ? all[at] : all.at(-1)).classList.add(at < all.length ? 'drop-before' : 'drop-after');
-  };
-  const end = (drop) => {
-    grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
-    row.classList.remove('dragging');
-    mark();
-    if (drop && to !== from) { grip.moved = true; moveTrack(t, to); } // not its click's menu too
-  };
-  grip.onpointerup = () => end(true);
-  grip.onpointercancel = () => end(false);
 }
 // A region (a clip): a slider (its place, by bar) holding its name strip and waveform; beside it, not inside, a loop take's
 // take folder (takeFolder) and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).
@@ -620,11 +599,13 @@ function select(c, add) {
   paintSel();
 }
 const paintSel = () => $('jam-rows').querySelectorAll('.jam-clip').forEach((b) => b.classList.toggle('sel', jam.sel.has(b.wave.c.id)));
-// a small menu (a popover) under its button: [[text, action]]
+// a small menu (a popover) under its button: [[text, action]]; in the anchor's dialog (a modal makes the rest inert), so
+// the mixer's grips use it too, in its own window as well
 const menu = el('div', { className: 'jam-menu', role: 'menu' });
 menu.popover = 'auto';
 $('jam-dialog').append(menu);
 function openMenu(anchor, items) { // [text, action, swatch?, checked?]: swatches are a grid of colors, named by their label
+  if (menu.parentNode !== anchor.closest('dialog')) anchor.closest('dialog')?.append(menu);
   menu.classList.toggle('swatches', !!items[0]?.[2]);
   menu.replaceChildren(...items.map(([text, act, swatch, on]) => {
     const b = el('button', { type: 'button', role: swatch ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
@@ -634,12 +615,12 @@ function openMenu(anchor, items) { // [text, action, swatch?, checked?]: swatche
   }));
   menu.showPopover();
   const at = anchor.getBoundingClientRect();
-  menu.style.left = `${Math.min(at.left, jview().innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.left = `${Math.min(at.left, menu.ownerDocument.defaultView.innerWidth - menu.offsetWidth - 8)}px`;
   menu.style.top = `${at.bottom + 4}px`;
   menu.querySelector('button')?.focus();
 }
 menu.onkeydown = (e) => { // up and down through the items
-  const all = [...menu.querySelectorAll('button')], i = all.indexOf(jview().document.activeElement);
+  const all = [...menu.querySelectorAll('button')], i = all.indexOf(menu.ownerDocument.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus(); }
 };
 // Waveforms are drawn only for regions in or near view (waveSeen), and a wide region only around the view: a canvas past
