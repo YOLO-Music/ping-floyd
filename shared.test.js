@@ -1,0 +1,28 @@
+// The page keeps its own copies of a few server limits (it doesn't load rules.js): check they still match.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { JAM, NAME_COLORS, NAME_FONTS } = require('./rules');
+
+const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
+const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
+
+test('renderer scripts compile together in index.html order', () => {
+  require('./scripts/check-scripts');
+});
+
+test("jam.js's limits match rules.js JAM", () => {
+  const jam = src('jam.js');
+  assert.equal(value(jam, /\bTRACKS = (\d+)/), JAM.TRACKS);
+  assert.equal(value(jam, /\bCLIPS = (\d+)/), JAM.CLIPS);
+  assert.equal(value(jam, /\bJAM_FILE_MAX = ([^;]+);/), JAM.FILE_MAX);
+  assert.deepStrictEqual(value(jam, /\bJAM_EXTS = (\[[^\]]*\])/), JAM.EXTS);
+});
+
+test("app.js's name colors and fonts are rules.js's keys", () => {
+  const app = src('app.js');
+  assert.deepStrictEqual(Object.keys(value(app, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
+  assert.deepStrictEqual(Object.keys(value(app, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
+});

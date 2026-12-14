@@ -185,7 +185,7 @@ jobs:
           V=$(node -p "require('../package.json').version")
           sed -i -e "s/<meta name=\"build\" content=\"dev\">/<meta name=\"build\" content=\"$B\">/" \
             -e "s/<meta name=\"version\" content=\"dev\">/<meta name=\"version\" content=\"$V\">/" \
-            -e "s/href=\"style.css\"/href=\"style.css?v=$B\"/" -e "s/src=\"\([a-z0-9-]*\)\.js\"/src=\"\1.js?v=$B\"/" ../renderer/index.html
+            -e "s/href=\"\([a-z0-9-]*\)\.css\"/href=\"\1.css?v=$B\"/" -e "s/src=\"\([a-z0-9-]*\)\.js\"/src=\"\1.js?v=$B\"/" ../renderer/index.html
           grep -q "content=\"$B\"" ../renderer/index.html
           grep -q "app.js?v=$B" ../renderer/index.html
           grep -q "content=\"$V\"" ../renderer/index.html

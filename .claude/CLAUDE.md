@@ -32,6 +32,20 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 | `scripts/latency.js` | `npm run latency`: measured one-way voice delay (A's sent track to B's received track) in voice and music mode, two muted copies, own host port; `LOSS`/`JITTER` emulate a bad network. See history.md (2026-12-13). |
 | `scripts/monitor-latency.js` | `npm run monitor-latency`: what Chromium reports for hearing yourself, one muted copy: per output (`SINKS=<regex>`, default the system default) `baseLatency`/`outputLatency` over `SECS`, underruns and clock speed with `latencyHint` `'interactive'` and `0`; per input `track.stats` capture latency. Extra args are Chromium switches. Not a cable measurement. |
 | `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call.js`). |
+| `shared.test.js`, `scripts/check-scripts.js` | In `npm test`: the renderer's copies of server limits (jam.js `TRACKS`, `CLIPS`, `JAM_FILE_MAX`, `JAM_EXTS`; app.js `NAME_COLORS`/`NAME_FONTS` keys) equal rules.js's; index.html's scripts compiled as one script in load order (syntax errors, a top-level `let`/`const`/`class` declared in two files). |
+| `.github/workflows/ci.yml` | Every PR: `npm test` (no Electron binary, no pf-host: those parts skip), the server tests, `node --check` on every tracked .js, `check-scripts.js`. Ubuntu, Node 22. |
+
+**Shared code:** helpers both the page and Node use are dual-format files in `renderer/` (`sdp.js`, `highlight.js`, `native-pick.js`, `jam-pass.js`: plain scripts that set `module.exports` when it exists); server rules live in `rules.js` (both servers and main.js; the page keeps its own copies, checked by `shared.test.js`). `renderer/` is the public web root: never put a secret there.
+
+## Where data lives
+| Where | What |
+|---|---|
+| localStorage | name, address, rooms (passwords in plain text), `adminKey:<url>`, ownerKey, pic, profile, chatFont, people, inputs, outputId, camera, speaker, zoom, soundVolume, notify, notifyAsked, seen…, `jamSeen:<room>`, `jamOffset:<device>`, `jamTake:<id>`, jamClick, jamCountIn |
+| sessionStorage | retry, left, removed |
+| IndexedDB | `tones` (legacy, migrated once to racks, then deleted) |
+| userData (desktop) | chat.json (+ .tmp/.bad, when hosting), jam/ (hosting), `racks/<key>.json`, plugins.json, `jam-cache/<blob>.<ext>`, `takes/<uuid>.flac\|wav`, update/, pf-update.log, pf-update.failed |
+| Room server (Durable Object per room) | SQLite: chat, pics, profiles, admins, jam_songs, jam_chunks; storage: channels, voiceChannels, board, drive (sealed), driveTrash, `jamUp:*`; the `registry!` DO (who's in voice, for `/busy`) |
+| Secrets | Worker: KLIPY_API_KEY, TURN_*, GOOGLE_CLIENT_ID/SECRET, DRIVE_KEY, GITHUB_TOKEN (unused: delete it); Actions: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID |
 
 ## Key rules (each was learned the hard way; see history.md)
 - **Only the lower member id starts a call** (`syncPeers` creates peers only for `id > myId`). The other side creates its end when the offer arrives (`handleSignal`). When both sides started at once, the yielding side sometimes never gathered ICE candidates on a fresh launch, and the call hung. Don't "simplify" this back.
