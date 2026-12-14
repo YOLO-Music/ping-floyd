@@ -65,10 +65,14 @@ function fileRate(frames, samples) {
 // At most PIECES in all (pf-host's jam.load refuses more; racing uploads can pass rules.js's cap by one): the rest is left out.
 // shortcut: the clip's own fades go on the first and last segment only (cut to their length); upgrade if comps get fades.
 // A take folder's retake lane plays its own file (lane blob/ext: rules.js intoFolder), others the clip's.
+// A MIDI region plays its bounce (none yet: nothing), its decay too: length + tail, cut at the file's end (a stale one
+// plays its old bounce).
 const SEAM = 240, PIECES = 512;
 function playable(song) {
   let left = PIECES;
   return (song?.tracks ?? []).map((t) => (t.clips ?? []).flatMap((c) => {
+    if (!c.blob) return [];
+    if (c.tail) c = { ...c, length: Math.max(1, Math.min(c.length + c.tail, (c.end ?? Infinity) - c.in)) };
     const plain = (start, at, length, fadeIn, fadeOut, f = c) => {
       fadeIn = Math.max(0, Math.min(fadeIn, length));
       return { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
@@ -110,6 +114,10 @@ function levelPoints(c, from) {
   return [...new Set(at)].map((s) => [s, clipLevel(c, s)]);
 }
 
+// A MIDI region's tick t (JAM.PPQ = 480 a beat, from its start) in 48 kHz samples at bpm: the page's only conversion
+// (pf-host is sent notes in samples; rules.js ticksOf is the inverse)
+const tickSamples = (bpm, t) => Math.round(t * 6000 / bpm);
+
 // A file dropped on the timeline (jam.js): x px right of where the lanes start, at pps px a second, as a 48 kHz sample;
 // with snap on the nearest beat (beat: samples), as a move snaps
 function dropStart(x, pps, beat, snap) {
@@ -137,7 +145,7 @@ function trimmed(c, edge, to, min = 480) {
 // 'join', track, clip, at, whole: {start, length}, part?} (clip: the first part, at: where the second starts, part: the
 // second's id when last joined). editStep(song, entry, 'undo' | 'redo') is the message that takes it that way, or null
 // when the take changed under it since (someone else's edit is never undone).
-const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : k === 'comp' ? null : 0)]));
+const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : k === 'comp' ? null : k === 'notes' ? [] : 0)]));
 function clipEdit(t, c, change, was = c) {
   const keys = Object.keys(change), before = fieldsOf(was, keys);
   if ('lane' in change) Object.assign(before, fieldsOf(was, ['start', 'in', 'length'])); // a pick may cut or shift a trimmed window
@@ -204,4 +212,4 @@ function sourceAt(c, u) {
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
 
-if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes, tickSamples };

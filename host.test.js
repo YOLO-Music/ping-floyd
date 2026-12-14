@@ -1445,6 +1445,31 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     for (let i = 0; i < 20 && fs.existsSync(path.join(dir, 'jam', blob)); i++) await new Promise((r) => setTimeout(r, 50));
     assert.ok(!fs.existsSync(path.join(dir, 'jam', blob)), 'the file is deleted with its track');
     assert.equal((await get(wa.jamKey)).status, 404);
+
+    // MIDI: an instrument track, a region (junk notes refused, no crash), its bounce replacing the file on disk
+    a.send({ t: 'jam', do: 'addtrack', song: s, name: 'Keys', sound: { kind: 'keys' } });
+    let keys;
+    do keys = (await a.next('jamSong')).song.tracks[0]; while (!keys?.sound);
+    a.send({ t: 'jam', do: 'midi', song: s, track: keys.id, start: 0, length: 48000, notes: [0, 480, 'C4', 100] });
+    assert.match(await noticeLike(a, /notes/), /A region holds up to 4096 notes/);
+    a.send({ t: 'jam', do: 'midi', song: s, track: keys.id, start: 0, length: 48000, notes: [0, 480, 60, 100] });
+    let region;
+    do region = (await a.next('jamSong')).song.tracks[0].clips[0]; while (!region);
+    const bounce = async (req, n) => {
+      a.send({ t: 'jam', do: 'upload', song: s, track: keys.id, bounce: region.id, ext: 'flac', size: n, pre: 24000, end: 72000, v: region.v, req });
+      const { ticket: tk } = await a.next('jamTicket');
+      return (await (await fetch(`${base}/jam/${tk}`, { method: 'POST', body: Buffer.alloc(n, req) })).json()).blob;
+    };
+    const b1 = await bounce(5, 100);
+    let r1;
+    do r1 = (await a.next('jamSong')).song.tracks[0].clips[0]; while (r1.blob !== b1);
+    assert.deepEqual([r1.in, r1.stale, fs.statSync(path.join(dir, 'jam', b1)).size], [24000, undefined, 100]);
+    const b2 = await bounce(6, 200);
+    do r1 = (await a.next('jamSong')).song.tracks[0].clips[0]; while (r1.blob !== b2);
+    for (let i = 0; i < 20 && fs.existsSync(path.join(dir, 'jam', b1)); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!fs.existsSync(path.join(dir, 'jam', b1)), 'the old bounce is deleted');
+    a.send({ t: 'jam', do: 'deltrack', song: s, track: keys.id });
+    do left = (await a.next('jamSong')).song.tracks; while (left.length);
     a.ws.close();
     await host.close();
 
@@ -1583,6 +1608,136 @@ test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Ra
   assert.deepEqual(seen.map((s) => s[2]), [`bytes 0-${PIECE - 1}/${bytes.length}`, `bytes ${PIECE / 2}-${PIECE * 1.5 - 1}/${bytes.length}`,
     `bytes ${PIECE * 1.5}-${bytes.length - 1}/${bytes.length}`]);
   await assert.rejects(driveUpload('https://x/session', file, { fetch: async () => Response.json({ error: 'no' }, { status: 403 }) }), /refused the upload \(403\)/);
+});
+
+test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edits that stale the bounce, split/join, tempo, bounces', () => {
+  const { JAM, jamChange, jamAdd, jamLocksOf } = require('./rules');
+  const { playable, clipEdit, editStep, tickSamples } = require('./renderer/jam-pass');
+  const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
+  let songs = [];
+  const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Grooves', bpm: 120 }, alice)).song;
+  const ch = (msg, who = bob, opts) => jamChange(songs, { song: s.id, ...msg }, who, opts);
+  const song = () => songs.find((x) => x.id === s.id);
+
+  // the sound: a built-in kind, or a plug-in (name, vendor, hex class id, rt); anything else refused; a state never comes this way
+  assert.equal(ch({ do: 'addtrack', sound: { kind: 'organ' } }).error, 'Unknown sound.');
+  assert.equal(ch({ do: 'addtrack', sound: { kind: 'plugin', name: 'EZdrummer 3', cid: 'not hex' } }).error, 'Unknown sound.');
+  apply(ch({ do: 'addtrack', name: 'Drums', sound: { kind: 'plugin', name: 'E'.repeat(80), vendor: 'Toontrack', cid: 'ABCDEF0123456789', rt: true, state: { blob: 'x' } } }));
+  assert.deepEqual(song().tracks[0].sound, { kind: 'plugin', name: 'E'.repeat(64), vendor: 'Toontrack', cid: 'ABCDEF0123456789', rt: true });
+  apply(ch({ do: 'addtrack', name: 'Keys', sound: { kind: 'keys', extra: 1 } }));
+  apply(ch({ do: 'addtrack', name: 'Gtr' }));
+  const [drums, keys, gtr] = song().tracks;
+  assert.deepEqual(keys.sound, { kind: 'keys' });
+  assert.equal(gtr.sound, undefined);
+
+  // a region: instrument tracks only; notes [t, dur, key, vel] whole and in range, sorted by t then key
+  assert.equal(ch({ do: 'midi', track: gtr.id, start: 0, length: 96000, notes: [] }).error, 'MIDI goes on an instrument track.');
+  assert.match(ch({ do: 'upload', track: keys.id, ext: 'wav', size: 10, start: 0, length: 10 }).error, /Audio goes on an audio track/);
+  for (const notes of [[0, 1, 60], [0, 0, 60, 100], [0, 1, 128, 100], [0, 1, 60, 0], [-1, 1, 60, 100], [0.5, 1, 60, 100], [0, 1, 60, '100'], 'x', Array(4 * JAM.NOTES + 4).fill(1)]) {
+    assert.match(ch({ do: 'midi', track: keys.id, start: 0, length: 96000, notes }).error, /A region holds up to 4096 notes/, JSON.stringify(notes).slice(0, 40));
+  }
+  apply(ch({ do: 'midi', track: keys.id, start: 48000, length: 96000, notes: [960, 480, 64, 90, 0, 480, 67, 100, 0, 480, 60, 100] }));
+  let r = song().tracks[1].clips[0];
+  assert.deepEqual([r.notes, r.start, r.in, r.length, r.v, r.stale, r.by, r.blob], [[0, 480, 60, 100, 0, 480, 67, 100, 960, 480, 64, 90], 48000, 0, 96000, 1, true, 'bob', undefined]);
+  apply(ch({ do: 'midi', track: drums.id, start: 0, length: 96000 })); // empty is fine
+  // no track: a new instrument track with it, in one change (a .mid's part)
+  assert.equal(ch({ do: 'midi', name: 'Bass', start: 0, length: 9 }).error, 'Unknown sound.');
+  assert.equal(ch({ do: 'midi', track: 99, start: 0, length: 9 }).error, 'That track is gone.');
+  const made = apply(ch({ do: 'midi', name: 'Bass', sound: { kind: 'bass' }, start: 0, length: 96000, notes: [0, 480, 40, 100] })).song;
+  assert.deepEqual([made.tracks.length, made.tracks[3].name, made.tracks[3].sound, made.tracks[3].clips.map((c) => [c.id, c.notes.length])], [4, 'Bass', { kind: 'bass' }, [[made.next - 1, 4]]]);
+  apply(ch({ do: 'deltrack', track: made.tracks[3].id }));
+  // the song's note cap counts every region (a full region's message stays far under the 256 KB one)
+  const full = Array.from({ length: JAM.NOTES }, (_, i) => [i, 1, 36, 100]).flat();
+  assert.ok(JSON.stringify({ t: 'jam', do: 'midi', song: s.id, track: drums.id, start: 0, length: 96000, notes: full.map((_, i) => (i % 4 < 2 ? 8640000 : 127)) }).length < 100 * 1024);
+  apply(ch({ do: 'midi', track: drums.id, start: 96000, length: 96000, notes: full }));
+  const r2 = song().tracks[0].clips[1];
+  assert.match(ch({ do: 'midi', track: drums.id, start: 0, length: 9, notes: full }).error, /A song holds 8192 notes/);
+  assert.match(ch({ do: 'clip', track: drums.id, clip: song().tracks[0].clips[0].id, notes: full }).error, /A song holds 8192 notes/);
+
+  // edits: notes, a trim or a new sound stale the bounce (v++); a move, gain or fades don't
+  const edit = (more, who = bob) => apply(ch({ do: 'clip', track: keys.id, clip: r.id, ...more }, who));
+  const now = () => song().tracks[1].clips[0];
+  edit({ start: 96000, gain: 0.5, fadeIn: 100 });
+  assert.deepEqual([now().start, now().v, now().stale], [96000, 1, true]);
+  // a bounce: a ticket like a take's (onto that region), then jamAdd replaces its file; up to date only for its version
+  assert.match(ch({ do: 'upload', track: keys.id, bounce: 999, ext: 'flac', size: 10, pre: 0, end: 1, v: 1 }).error, /region is gone/);
+  assert.match(ch({ do: 'upload', track: keys.id, bounce: r.id, ext: 'mp3', size: 10, pre: 0, end: 1, v: 1 }).error, /FLAC or WAV/);
+  assert.match(ch({ do: 'upload', track: keys.id, bounce: r.id, ext: 'flac', size: 10, pre: 24000, tail: JAM.TAIL_MAX + 1, end: 1, v: 1 }).error, /no place/);
+  const bounce = (v, blob, more) => apply(jamAdd(songs, ch({ do: 'upload', track: keys.id, bounce: r.id, ext: 'flac', size: 1000, pre: 24000, tail: 48000, end: 24000 + 96000 + 30000, v, ...more }).upload, blob, bob));
+  bounce(0, 'b-old'); // rendered before an edit: the audio is kept, still stale
+  assert.deepEqual([now().blob, now().in, now().tail, now().end, now().stale], ['b-old', 24000, 48000, 150000, true]);
+  const swap = bounce(1, 'b-1');
+  assert.deepEqual([now().blob, now().stale, swap.freed], ['b-1', undefined, ['b-old']], 'the current version: up to date, the old file freed');
+  // it plays its window and its decay, cut at the file's end (older apps play the window)
+  assert.deepEqual(playable(song())[1], [{ blob: 'b-1', ext: 'flac', start: 96000, in: 24000, length: 126000, gain: 0.5, fadeIn: 100, fadeOut: 0 }]);
+  assert.deepEqual(playable(song())[0], [], 'regions with no bounce yet play nothing');
+  edit({ start: 100000 });
+  assert.equal(now().stale, undefined, 'a move keeps the bounce');
+  edit({ notes: [0, 960, 48, 100] });
+  assert.deepEqual([now().v, now().stale, now().blob], [2, true, 'b-1'], 'notes: v++, the old bounce plays on');
+  bounce(2, 'b-2');
+  // a trim from the left: start and in move together (the old bounce stays in place), the notes stay where they sound
+  edit({ start: 100000 + 24000, in: 48000, length: 72000 });
+  assert.deepEqual([now().in, now().length, now().notes, now().v, now().stale], [48000, 72000, [], 3, true], 'the note before the cut went');
+  edit({ start: 100000, in: 24000, length: 96000, notes: [0, 960, 48, 100] });
+  bounce(4, 'b-3');
+  edit({ length: 960000 });
+  assert.deepEqual([now().length, now().stale], [960000, true], 'a region may grow past its bounce: it renders anew');
+  edit({ length: 96000 });
+  bounce(6, 'b-4');
+
+  // a split: notes at the seam (t < seam left, the rest rebased), the halves share the bounce, the left without a tail
+  edit({ notes: [0, 480, 60, 100, 959, 10, 61, 100, 960, 480, 62, 100] });
+  bounce(7, 'b-5');
+  apply(ch({ do: 'split', track: keys.id, clip: r.id, at: 100000 + 48000 }));
+  const [L, R] = song().tracks[1].clips;
+  assert.deepEqual([L.notes, L.tail, L.length, L.stale, R.notes, R.tail, R.in, R.length, R.blob], [[0, 480, 60, 100, 959, 10, 61, 100], undefined, 48000, undefined, [0, 480, 62, 100], 48000, 72000, 48000, 'b-5']);
+  assert.deepEqual(playable(song())[1].map((c) => [c.start, c.in, c.length]), [[100000, 24000, 48000], [148000, 72000, 78000]], 'the right part plays the decay');
+  // a bounce of one half keeps the shared file while the other plays it
+  const half = jamAdd(songs, ch({ do: 'upload', track: keys.id, bounce: L.id, ext: 'flac', size: 10, pre: 24000, end: 72000, v: L.v }).upload, 'b-L', bob);
+  assert.deepEqual([half.freed, half.trash], [[], []]);
+  apply(ch({ do: 'join', track: keys.id, clip: L.id, with: R.id })); // the same file, side by side: back into one
+  const J = song().tracks[1].clips[0];
+  assert.deepEqual([J.notes, J.length, J.tail, J.stale], [[0, 480, 60, 100, 959, 10, 61, 100, 960, 480, 62, 100], 96000, 48000, undefined]);
+
+  // a tempo change moves every MIDI region with the beat (audio stays put) and stales it
+  apply(jamAdd(songs, ch({ do: 'upload', track: gtr.id, ext: 'wav', size: 10, start: 48000, in: 0, length: 48000 }).upload, 'b-gtr', bob));
+  apply(ch({ do: 'edit', bpm: 60 }));
+  const [d2, k2, g2] = song().tracks;
+  assert.deepEqual([k2.clips[0].start, k2.clips[0].length, k2.clips[0].v, k2.clips[0].stale, k2.clips[0].notes], [200000, 192000, J.v + 1, true, J.notes], 'notes stay in ticks');
+  assert.deepEqual([d2.clips[1].start, g2.clips[0].start, g2.clips[0].length], [192000, 48000, 48000]);
+  assert.equal(tickSamples(60, 960), 96000);
+  assert.equal(tickSamples(120, 480), 24000);
+  // a new sound: every region on that track is bounced again; an audio track has none to change
+  const vs = () => song().tracks[0].clips.map((c) => c.v);
+  const before = vs();
+  apply(ch({ do: 'track', track: drums.id, sound: { kind: 'drums' } }));
+  assert.deepEqual(vs(), before.map((v) => v + 1));
+  apply(ch({ do: 'track', track: drums.id, sound: { kind: 'drums' } }));
+  assert.deepEqual(vs(), before.map((v) => v + 1), 'the same sound again changes nothing');
+  assert.match(ch({ do: 'track', track: gtr.id, sound: { kind: 'keys' } }).error, /plays audio/);
+  assert.equal(ch({ do: 'track', track: drums.id, sound: { kind: 'flute' } }).error, 'Unknown sound.');
+
+  // undo and redo of a notes edit, as the room applies it
+  const was = now(), change = { notes: [0, 480, 72, 64] };
+  const e = clipEdit(k2, was, change);
+  assert.deepEqual(e.before.notes, was.notes);
+  edit(change);
+  apply(ch(editStep(song(), e, 'undo')));
+  assert.deepEqual(now().notes, was.notes);
+  assert.equal(editStep(song(), e, 'undo'), null, 'already undone');
+  assert.deepEqual(editStep({ tracks: [{ id: 1, clips: [{ id: 2 }] }] }, { kind: 'clip', track: 1, clip: 2, before: { notes: [0, 1, 1, 1] }, after: { notes: [] } }, 'undo').notes, [0, 1, 1, 1], 'no notes reads as []');
+  assert.equal(ch({ do: 'clip', track: gtr.id, clip: g2.clips[0].id, notes: [] }).error, 'Notes go on an instrument track.');
+
+  // someone recording on the track: no new region, no notes edit there
+  const locks = jamLocksOf([{ id: alice.id, name: 'alice', jamLock: { song: s.id, tracks: [keys.id], takes: 1, since: Date.now() } }]);
+  assert.match(ch({ do: 'midi', track: keys.id, start: 0, length: 10 }, bob, { locks }).error, /alice is recording on “Keys”/);
+  assert.match(ch({ do: 'clip', track: keys.id, clip: J.id, notes: [] }, bob, { locks }).error, /alice is recording/);
+  assert.ok(!ch({ do: 'midi', track: drums.id, start: 0, length: 10 }, bob, { locks }).error, 'other tracks stay open');
+  // deleting a region frees its bounce
+  assert.deepEqual(apply(ch({ do: 'delclip', track: keys.id, clip: J.id })).freed, ['b-5']);
+  assert.ok(r2);
 });
 
 test('jam: a take plays its last full pass (a short first pass punched in mid-loop, a short last one cut by Stop)', () => {
