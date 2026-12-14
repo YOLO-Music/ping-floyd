@@ -56,12 +56,13 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
-  if (ev.event === 'levels') { nativeState.levels = ev.strips; tuner.draw?.(); return; } // 20x a second: drawMeters reads them
+  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; tuner.draw?.(); return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
+    rtc.trackPlaying = !!ev.playing;
     if (was?.playing !== ev.playing || was?.loop !== ev.loop || was?.name !== ev.name) renderMixer(); else trackLines.forEach((f) => f());
   } else if (ev.event === 'stats') {
     if (ev.dropouts > (nativeState.stats?.dropouts ?? ev.dropouts)) nativeState.dropAt = performance.now(); // counts since the device opened
@@ -140,7 +141,7 @@ function pickNative(input, name) {
 
 // A Low latency strip's settings. On the strip: a slot with the buffer and how late you hear yourself (red on an error,
 // amber while it drops out) and a red line for what needs doing; in its popover the buffer, the device's figures and
-// prompts, its errors. (Hear on, the monitor outputs, sits in the strip's HEAR section.)
+// prompts, its errors. (The monitor outputs sit in the strip's ON row.)
 function nativeSettings(input, i, n) {
   const part = rtc.part(input), rack = part?.native?.rack, error = part?.error ?? nativeState.note;
   const ms = el('small'), pop = stripPop(input, n, nativeRow(input, i, ms));
@@ -272,18 +273,13 @@ function nativeRow(input, i, ms) {
     }
   }
   if (rack) {
-    if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));
+    if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you\'ve installed. ', freeEffects()));
     const slow = [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0);
     if (slow.length) {
       row.append(el('p', { className: 'cpu-warn', textContent: `Adds delay to what you hear: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.` }));
     }
   }
-  if (nativeState.track?.loaded && firstGuitar(input)) {
-    const sync = el('span', { className: 'track-sync', title: 'Friends get the track this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
-    trackLines.push(() => { sync.textContent = `Track synced (+${nativeState.track.syncMs.toFixed(1)} ms)`; });
-    row.append(sync);
-    if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Listen to hear yourself and the track.' }));
-  }
+  if (nativeState.track?.loaded && firstGuitar(input) && !input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself too (the track plays either way).' }));
   row.append(...mutedLine(input, i, n), ...voiceLine(rack));
   const error = part?.error ?? nativeState.note;
   if (error) row.append(el('p', { className: 'strip-error', textContent: error }));
@@ -292,7 +288,7 @@ function nativeRow(input, i, ms) {
 }
 
 // A vocal with no amp goes to friends on your voice track (main.js busOf), not the guitar track
-const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' guitars doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
+const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Instr. off) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
 
 // The backing track sits on the first guitar strip (pf-host has one, on its track bus)
 const firstGuitar = (input) => rtc.inputs.find((x) => x.type === 'guitar') === input;
@@ -312,7 +308,7 @@ function routePick(input, n, rack, which) {
 // ---------- the guitar's channel strip (native guitar)
 // Like a DAW mixer strip, top to bottom: the input, PRE inserts, the AMP slot, POST inserts, the backing track, Hear
 // (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
-// with the whole rack (part.native.rack). Effects are any VST3 the user installed (pf-host --scan), picked by uid.
+// with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
 function nativeTop(input, n, slots) {
   const part = rtc.part(input), rack = part?.native?.rack;
@@ -370,14 +366,15 @@ function nativeTop(input, n, slots) {
   };
   const amp = el('select', { className: 'amp-pick', ariaLabel: `Input ${n} amp`, title: 'TONE3000\'s plug-in, or none when you play through a hardware amp or modeler' },
     new Option('TONE3000', 'on', false, rack.ampOn), new Option('None (hardware amp)', 'off', false, !rack.ampOn));
-  amp.onchange = () => rackDo(input, 'amp', { on: amp.value === 'on' });
+  amp.onchange = () => { // None: a hardware amp you already hear, so this strip's Hear goes off (as before; not a vocal's: no amp there is the default, and you hear yourself sing)
+    if (amp.value !== 'on' && !input.vocal) rtc.setListen(rtc.inputs.indexOf(input), false);
+    rackDo(input, 'amp', { on: amp.value === 'on' });
+  };
   const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
     : part.native.missing ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
       : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { key: input.key, show: true }).catch(oops) }, 'TONE3000');
-  const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear`, title: 'What Listen plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
-    new Option('Input + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
-  hear.onchange = () => rackDo(input, 'hear', { mode: hear.value });
-  // HEAR: what Listen plays, and where (the interface's monitor pair: every strip's, so on the first)
+  // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
+  // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
   return el('div', { className: 'strip-top' }, ...slots,
     el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
@@ -385,28 +382,50 @@ function nativeTop(input, n, slots) {
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
         el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)),
       ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []), ...inserts('post')),
-    ...(firstGuitar(input) ? [trackStrip()] : []), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear), ...where);
+    ...where);
 }
 
 // ---------- backing track (native guitar)
 // A song to play along to, picked in main's file dialog and played by pf-host after the rack: on your monitor outputs,
-// and in the call delayed by your round trip, so friends hear it in time with your playing ("Track synced").
+// and in the call delayed by your interface's round trip (a few ms), so friends hear it in time with your playing ("In sync").
 let trackLines = []; // refresh the time, position and sync readout from pf-host's track events (4x a second)
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 async function trackDo(args, file) {
   try { nativeState.track = await window.pingFloyd.native.call(file ? 'trackFile' : 'track', args); nativeState.note = ''; } catch (e) { nativeState.note = e.message; }
   renderMixer();
 }
+// The Song's Plays for (rtc.playsFor), the same picker in the Song strip and the jam bar (#jam-plays-for): Into the call
+// needs pf-host (it delays the song by your interface's round trip, a few ms), Everyone needs a voice channel
+function playsForPick(sel) {
+  const opts = [['me', 'Just me', 'Only you hear the song'],
+    ['call', 'Into the call', rtc.nativeUsers ? 'Friends hear your copy through the call, delayed by your interface\'s round trip (a few ms), in line with your playing' : 'Needs a Low latency input'],
+    ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']];
+  sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
+    disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
+  sel.value = rtc.playsFor;
+  sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
+  sel.onchange = () => { setPlaysFor(sel.value); };
+  return sel;
+}
+// The Song strip: pf-host's track bus, the jam song (while one is open) or a backing track, and who it plays for
+function songStrip() {
+  const pick = playsForPick(el('select', { className: 'tape', ariaLabel: 'Song plays for' }));
+  const low = rtc.inputs.some((x) => x.type === 'guitar'); // the backing track plays in pf-host
+  const sync = el('span', { className: 'track-sync', title: 'Friends get the song this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
+  const synced = rtc.playsFor === 'call' && nativeState.track?.syncMs != null; // pf-host delays it by your interface's round trip (a few ms)
+  const line = () => { sync.textContent = `In sync (+${nativeState.track.syncMs.toFixed(1)} ms)`; };
+  if (synced) { line(); trackLines.push(line); } // at once: a paused track sends no events
+  return el('section', { className: 'strip song', ariaLabel: 'Song' }, el('div', { className: 'strip-head' }, el('b', { textContent: 'Song' })),
+    el('div', { className: 'strip-top' }, ...(jam.song ? [el('p', { className: 'hint', textContent: `Jam song: ${jam.song.name}` })] : []),
+      low ? trackStrip() : el('p', { className: 'hint', textContent: 'A backing track plays with a Low latency input.' }),
+      el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'FOR' }), pick), ...(synced ? [sync] : []),
+      ...(rtc.playsFor === 'all' && nativeState.track?.loaded ? [el('p', { className: 'hint', textContent: 'Everyone plays the jam song; your backing track stays yours (Into the call sends it).' })] : [])));
+}
 function trackStrip() {
   const t = nativeState.track, button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
-  // pf-host's track bus has its own Send: the backing track and the jam song in what friends hear (rtc.trackSends)
-  const send = button({ className: 'track-btn', ariaLabel: 'Track send to voice', title: 'Send to voice: friends hear the backing track and the jam song, in time with you. Off: only you hear them. Until you press it, it follows your guitar\'s Send.',
-    onclick: () => { rtc.setTrackSend(!rtc.trackSends()); localStorage.trackSend = rtc.trackSend; renderMixer(); } });
-  send.replaceChildren(iconOf('send'));
-  send.setAttribute('aria-pressed', rtc.trackSends());
   if (!t?.loaded) {
     return el('div', { className: 'strip-track' }, el('div', { className: 'track-controls' },
-      button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): friends hear it in time with you', onclick: () => trackDo({}, true) }, '+ Backing track'), send));
+      button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): its Plays for says who hears it', onclick: () => trackDo({}, true) }, '+ Backing track')));
   }
   const name = button({ className: 'track-name', ariaLabel: 'Change the backing track', title: `${t.name}: click to pick another song`, onclick: () => trackDo({}, true) }, t.name);
   const play = button({ className: 'track-btn', ariaLabel: 'Backing track play', title: t.playing ? 'Pause' : 'Play', onclick: () => trackDo({ play: !t.playing }) }, t.playing ? '❚❚' : '▶');
@@ -431,7 +450,7 @@ function trackStrip() {
     seek.setAttribute('aria-valuetext', `${clock(now.pos)} of ${clock(now.dur)}`);
   });
   return el('div', { className: 'strip-track', role: 'group', ariaLabel: 'Backing track' }, el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'TRACK' }), name),
-    el('div', { className: 'track-controls' }, play, loop, time, send, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
+    el('div', { className: 'track-controls' }, play, loop, time, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
 }
 
 // ---------- effects (native guitar)
@@ -490,7 +509,9 @@ async function loadFx(rescan) {
   $('fx-error').textContent = '';
   if (!fx.list || rescan) {
     $('fx-list').replaceChildren(el('p', { className: 'hint', textContent: 'Looking for your plug-ins…' }));
-    fx.list = await window.pingFloyd.native.call('plugins', { rescan }).catch((e) => { $('fx-error').textContent = e.message; return null; });
+    const r = await window.pingFloyd.native.call('plugins', { rescan }).catch((e) => ({ error: e.message, plugins: null }));
+    fx.list = r.plugins; // the built-ins even when the VST3 scan failed
+    $('fx-error').textContent = r.error ?? '';
   }
   drawFx();
 }
@@ -503,16 +524,16 @@ async function pickFx(p) {
   if (replace && full && !await rackDo(input, 'remove', { slot: replace.slot })) return;
   if (await rackDo(input, 'add', { side, index, uid: p.uid }) && replace && !full) rackDo(input, 'remove', { slot: replace.slot });
 }
-// the scanned effects, grouped by their VST3 category, filtered by the search
+// the built-in effects first (category Built-in), then the scanned ones grouped by their VST3 category, filtered by the search
 function drawFx() {
   const q = $('fx-search').value.trim().toLowerCase();
   const kind = (p) => p.category.split('|').find((c) => !['Fx', 'Stereo', 'Mono', 'Surround'].includes(c)) ?? 'Other';
   const hits = (fx.list ?? []).filter((p) => `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q));
-  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => a.localeCompare(b));
+  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => (b === 'Built-in') - (a === 'Built-in') || a.localeCompare(b));
   $('fx-list').replaceChildren(...groups.map(([group, list]) => el('section', {}, el('h3', { textContent: group }),
     ...list.map((p) => el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) },
       el('b', { textContent: p.name }), el('small', { textContent: p.vendor }))))));
-  if (fx.list && !fx.list.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }), freeEffects());
+  if (fx.list?.every((p) => p.category === 'Built-in') && !q) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }), freeEffects());
   else if (fx.list && !hits.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No effect matches.' }));
 }
 $('fx-search').oninput = drawFx;

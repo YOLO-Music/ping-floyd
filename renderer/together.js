@@ -1,10 +1,10 @@
-/* global el, nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom */
+/* global el, nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
 const together = {
   clock: null, round: [], synced: false, syncedAt: 0, // { offset (ms to add to localNow), rtt }: clock.js, the quickest of a round
   click: null, beat: 0, timer: 0, heard: [], // the channel's click { id, bpm, beats, at }, its next beat, what was scheduled (tests)
-  play: null, joined: false, forced: false, sendWas: undefined, // a song playing for everyone, ours playing it; our track Send held off meanwhile, and what it was
+  play: null, joined: false, was: null, // a song playing for everyone, ours playing it; the Song's Plays for before it (back when it ends)
 };
 const ROUNDS = 8;
 const localNow = () => performance.timeOrigin + performance.now(); // never jumps, unlike Date.now()
@@ -48,36 +48,58 @@ function clickTick() {
   const ctx = together.ctx = ctxOf(), period = 60000 / k.bpm, now = roomNow(); // together.ctx: the e2e checks it isn't rtc.actx (the call's)
   if (ctx.state !== 'running') { ctx.resume().catch(() => {}); return; } // beats piled on a stopped clock would all play at once
   for (let t; (t = k.at + together.beat * period) < now + 200; together.beat++) {
-    if (t < now - 5 || state.deafened) continue; // missed (a busy page) or deafened: the grid goes on
+    // missed (a busy page), deafened, or a song playing for everyone (its own Click is the one metronome): the grid goes on
+    if (t < now - 5 || state.deafened || together.joined) continue;
     const at = ctxAt(ctx, t), src = new AudioBufferSourceNode(ctx, { buffer: jam.clicks[together.beat % k.beats ? 1 : 0] });
     src.connect(jam.clickGain);
     src.start(Math.max(ctx.currentTime, at));
     together.heard = [...together.heard.slice(-15), { beat: together.beat, room: t, local: t - (together.clock?.offset ?? 0), ahead: at - ctx.currentTime }];
   }
 }
+// One metronome (mixer-daw-model.md rule 6): no Click for everyone while a song plays for everyone (the jam room's Click
+// follows its grid), and in a song's jam voice the click is the song's tempo and meter, sent again when they change
+const PLAYING = 'A song is playing for everyone: its own Click (the jam room\'s) is the metronome until it stops.';
 function sendClick() {
-  const bpm = Math.round(Number($('together-bpm').value)), beats = Math.round(Number($('together-beats').value));
+  if (together.play && !together.click) return paintTogether(PLAYING); // a running one still follows the song's tempo (followSong)
+  const s = jamVoiceSong(state.voice);
+  const bpm = s?.bpm ?? Math.round(Number($('together-bpm').value)), beats = s?.beats ?? Math.round(Number($('together-beats').value));
   if (!(bpm >= 20 && bpm <= 300 && beats >= 1 && beats <= 12)) return paintTogether('Tempo 20 to 300, 1 to 12 beats a bar.');
   send({ t: 'click', bpm, beats, at: Math.round(roomNow() + 400) }); // 400 ms ahead: the room relays it to everyone first
 }
 $('together-go').onclick = () => (together.click ? send({ t: 'click' }) : sendClick());
+// the song's tempo or meter changed (jam.js gotJams): its jam voice's click follows. shortcut: only the click's starter
+// sends it again; if they left the channel it keeps the old tempo until someone restarts it
+function followSong() {
+  const s = jamVoiceSong(state.voice), k = together.click;
+  if (s && k?.id === state.me && (k.bpm !== s.bpm || k.beats !== s.beats)) sendClick();
+  paintTogether();
+}
 ['together-bpm', 'together-beats'].forEach((id) => $(id).addEventListener('change', () => together.click && sendClick())); // a change is everyone's
 $('together-pop').addEventListener('toggle', (e) => {
-  if (e.newState === 'open' && !together.click && jam.song) { $('together-bpm').value = jam.song.bpm; $('together-beats').value = jam.song.beats; } // the open song's
+  const s = jamVoiceSong(state.voice) ?? jam.song; // the jam voice's song, else the open one
+  if (e.newState === 'open' && !together.click && s) { $('together-bpm').value = s.bpm; $('together-beats').value = s.beats; }
   paintTogether();
 });
 
 // ---------- play for everyone: {t:'play', id, song, from, at, loop?} starts the song on every app in the voice channel at
-// room time `at` (each from its own cache: pf-host or Web Audio, jam-play.js play); without song: stopped. Meanwhile our
-// track Send is off (forced, not saved): friends hear the song from their own app, and through the call too would be twice.
-$('jam-together').onclick = () => {
-  if (together.play) return send({ t: 'play' });
+// room time `at` (each from its own cache: pf-host or Web Audio, jam-play.js play); without song: stopped. The Song's
+// Plays for is Everyone meanwhile (rtc.playsFor 'all': no track Send): through the call too would be twice and late.
+function setPlaysFor(v) {
+  if (together.joined && v !== 'all') endTogether(); // for you only: the others play on
+  rtc.setPlaysFor(v);
+  paintTogether();
+  renderMixer();
+}
+function voiceChanged() { endTogether(); rtc.setPlaysFor('me'); paintTogether(); renderMixer(); } // a pick lasts while you stay in that channel
+function playForEveryone() { // the transport's Play while the Song plays for Everyone
   if (!state.inVoice) return jamStatus('Join a voice channel first: the song plays for everyone in it.');
   if (jam.rec || !jam.song) return;
   send({ t: 'play', song: jam.openId, from: Math.round(nowPos()), at: Math.round(roomNow() + 500), ...(jam.loop.on && { loop: { from: jam.loop.from, to: jam.loop.to } }) });
 };
 async function gotPlay(msg) {
   if (!msg.song) return endTogether();
+  const was = together.play;
+  if (was && ['song', 'from', 'at', 'id'].every((k) => was[k] === msg[k])) return; // the same one again (a jam voice's kept play, after a reconnect): it plays on
   const song = jam.list.find((s) => s.id === msg.song);
   if (!song || jam.rec || !state.inVoice) return; // a song this room doesn't have: ignored
   if (together.joined) endTogether(); // another one replaces it
@@ -95,12 +117,21 @@ async function joinPlay(msg) {
   for (let i = 0; i < 100 && jam.song?.id !== msg.song; i++) await new Promise((r) => setTimeout(r, 100)); // its doc comes from the room
   if (together.play !== msg || jam.song?.id !== msg.song) return;
   together.joined = true;
-  if (!together.forced) { together.forced = true; together.sendWas = rtc.trackSend; }
-  rtc.setTrackSend(false);
+  together.was ??= rtc.playsFor; // back to it when it ends (the starter's own pick is already Everyone)
+  setPlaysFor('all');
   jam.loop.on = !!msg.loop; // the starter's loop: everyone wraps at the same bar
   if (msg.loop) Object.assign(jam.loop, msg.loop);
   paintLoop();
-  play(msg.from, msg.at); // a late join (Join pressed later) starts where everyone is by now
+  // a late join (Join pressed later, or a latecomer to a jam voice, whose room kept the play): where everyone is 300 ms from
+  // now, wrapped into the loop as everyone's was
+  const late = roomNow() + 300 - msg.at;
+  let from = msg.from;
+  if (late > 0) {
+    from += (late * RATE) / 1000;
+    const l = loopRange();
+    if (jam.loop.on && msg.from < l.end && from >= l.end) from = l.start + ((from - l.start) % (l.end - l.start));
+  }
+  play(Math.round(from), late > 0 ? Math.round(msg.at + late) : msg.at);
   jamStatus(`${msg.id === state.me ? 'You' : nameOf(msg.id)} started this for everyone in your voice channel: each of you plays your own copy. Stop stops it for all.`);
 }
 function endTogether() {
@@ -108,12 +139,12 @@ function endTogether() {
   together.play = null;
   if (together.joined) stopPlayback(); // not joined: what you play yourself goes on
   together.joined = false;
-  // put the Send back unless you changed it meanwhile
-  if (together.forced && rtc.trackSend === false) rtc.setTrackSend(together.sendWas);
-  together.forced = false;
+  if (together.was && rtc.playsFor === 'all') rtc.setPlaysFor(together.was); // unless you picked another meanwhile
+  together.was = null;
   paintTogether();
+  renderMixer();
 }
-$('leave-btn').addEventListener('click', endTogether);
+$('leave-btn').addEventListener('click', voiceChanged);
 $('jam-dialog').addEventListener('close', () => !$('jam-dialog').open && endTogether()); // open again: it moved windows
 
 function paintTogether(error) {
@@ -121,9 +152,13 @@ function paintTogether(error) {
   $('together-btn').setAttribute('aria-pressed', !!k);
   $('together-go').textContent = k ? 'Stop for everyone' : 'Start for everyone';
   if (k) [['together-bpm', k.bpm], ['together-beats', k.beats]].forEach(([id, v]) => { if ($(id) !== document.activeElement) $(id).value = v; });
+  const s = jamVoiceSong(state.voice);
+  $('together-bpm').disabled = $('together-beats').disabled = !!s; // the song's grid
+  $('together-go').disabled = !k && !!together.play;
   $('together-status').textContent = error ?? [c ? `Clock in sync ±${Math.max(1, Math.ceil(c.rtt / 2))} ms.` : 'Syncing the clock…',
-    k && `${whose(k.id)} click: ${k.bpm} BPM, ${k.beats}/4.`, 'Each of you hears it on your own output, never in the call.'].filter(Boolean).join(' ');
-  $('jam-together').setAttribute('aria-pressed', !!together.play);
-  $('jam-together').setAttribute('aria-label', together.play ? 'Stop for everyone' : 'Play for everyone'); // an icon key: its name in aria-label and title
-  $('jam-together').title = together.play ? 'Stop for everyone: the song stops for everyone in your voice channel' : 'Play for everyone: the song for everyone in your voice channel, in time (each app plays its own copy; your track Send is off meanwhile, so nobody hears it twice)';
+    k && `${whose(k.id)} click: ${k.bpm} BPM, ${k.beats}/4.`, s && `In this jam voice it follows ${s.name}'s tempo.`, together.play && PLAYING,
+    'Each of you hears it on your own output, never in the call.'].filter(Boolean).join(' ');
+  playsForPick($('jam-plays-for'));
 }
+playsForPick($('jam-plays-for'));
+$('jam-plays-for').addEventListener('focus', () => playsForPick($('jam-plays-for'))); // a Low latency input added or gone since
