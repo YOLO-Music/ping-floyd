@@ -1,0 +1,211 @@
+// Files in chat: sent peer to peer over a data channel, signalled through the room.
+// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// ---------- files: drop one in chat; friends download it straight from you ----------
+// The chat message only names it ("[file:<id>]" on its last line); the bytes go over a data channel of their own (one
+// RTCPeerConnection per download, signalled through the room like calls), so the room server stores nothing and anyone
+// in the room can fetch it, in voice or not. 16 KiB messages work in every browser's data channel.
+// shortcut: the sender must stay in the room, and the receiver holds the file in memory (1 GB cap); store files on
+// Cloudflare R2 if people need them later (R2 needs a card on the Cloudflare account).
+const FILE_MAX = 1024 ** 3, CHUNK = 16 * 1024, FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
+const sharedFiles = new Map(); // id -> File: ours, while we're in the room
+const downloads = new Map(); // transfer id -> { pc, fail }
+const fileSize = (n) => (n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
+// whole offers and answers, network candidates included: no trickling for a one-off transfer
+const gathered = (pc) => new Promise((r) => {
+  if (pc.iceGatheringState === 'complete') return r();
+  pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
+  setTimeout(r, 3000);
+});
+
+setIcon($('file-btn'), 'paperclip', 'Send a file');
+$('file-btn').onclick = () => $('file-input').click();
+$('file-input').onchange = () => {
+  const file = $('file-input').files[0];
+  $('file-input').value = '';
+  if (file) sendFile(file);
+};
+// Drop a file anywhere on the window to send it, like the paperclip. Every drop is cancelled either way: left alone,
+// the window would open the file in place of the app (the call drops).
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', () => dropping(0), true); // capture: the outline goes even when a handler stops the drop
+addEventListener('drop', (e) => {
+  e.preventDefault();
+  if (e.target.closest?.('#jam-dialog')) return; // the jam room takes audio files itself
+  const file = e.dataTransfer?.files[0];
+  if (file && state.joined) sendFile(file);
+});
+// While a file from the computer is dragged over the window: an outline says where it goes (not a mixer slot being moved,
+// not in a direct message). dragenter/dragleave fire per element, so they're counted.
+let drags = 0;
+function dropping(n) {
+  drags = n;
+  $('messages').parentElement.dataset.drop = `#${state.channel}`;
+  document.body.classList.toggle('dropping', n > 0);
+}
+addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm) dropping(drags + 1); });
+addEventListener('dragleave', (e) => { // WebKit gives no relatedTarget inside the window too: out means the pointer is past an edge
+  const out = !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight);
+  if (drags) dropping(out ? 0 : drags - 1);
+});
+// Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
+$('chat-input').addEventListener('paste', (e) => {
+  const file = e.clipboardData?.files[0];
+  // plain text pastes as usual; Excel and Word copy a picture of the text alongside it, and the text is what's meant
+  if (!file || e.clipboardData.getData('text/plain')) return;
+  e.preventDefault();
+  sendFile(file);
+});
+async function sendFile(file) {
+  if (state.dm) return notice('Files go in a text channel: direct messages are text only.');
+  if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
+  const id = crypto.randomUUID();
+  sharedFiles.set(id, file);
+  send({ t: 'chat', channel: state.channel, text: `📎 ${file.name} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
+}
+
+// A picture also goes in the chat as a small preview everyone sees, now and later (the room keeps the newest 20 per
+// channel): a JPEG of up to 800 px, under the room's 100 KB limit. The full file is still the Download.
+async function previewOf(file) {
+  if (!file.type.startsWith('image/')) return {};
+  let bmp;
+  try {
+    bmp = await createImageBitmap(file);
+    for (const [max, q] of [[800, 0.75], [800, 0.55], [600, 0.55], [400, 0.5]]) {
+      const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+      const c = el('canvas', { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
+      const g = c.getContext('2d');
+      g.fillStyle = '#2b2d31'; // JPEG has no transparency
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(bmp, 0, 0, c.width, c.height);
+      const image = c.toDataURL('image/jpeg', q);
+      if (image.length <= 100000) return { image, w: c.width, h: c.height };
+    }
+  } catch {} // a picture this browser can't read (e.g. HEIC): just the file
+  finally { bmp?.close(); } // a big photo is hundreds of MB decoded
+  return {};
+}
+
+function fileButton(m, id) {
+  if (m.from === state.me) return el('span', { className: 'file-note', textContent: sharedFiles.has(id) ? 'Friends download it from you while you stay in the room.' : '' });
+  const b = el('button', { type: 'button', className: 'secondary file-get', textContent: 'Download' });
+  const name = m.text.match(/^📎 (.*) \([^)]*\)\n\[file:/)?.[1]; // the name the chat shows
+  b.onclick = () => downloadFile(m.from, id, b, name);
+  return b;
+}
+
+async function downloadFile(from, id, b, name) {
+  if (!state.members.some((x) => x.id === from)) { b.textContent = 'They left: ask them to send it again'; return; }
+  b.disabled = true;
+  b.textContent = 'Connecting…';
+  const xfer = crypto.randomUUID();
+  const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
+  const dc = pc.createDataChannel('file');
+  dc.binaryType = 'arraybuffer';
+  let meta = null, got = 0;
+  const parts = [];
+  const fail = (why) => {
+    if (!downloads.delete(xfer)) return;
+    pc.close();
+    b.disabled = false;
+    b.textContent = `${why}. Try again`;
+  };
+  const finish = () => {
+    downloads.delete(xfer);
+    pc.close();
+    const url = URL.createObjectURL(new Blob(parts, { type: meta.type }));
+    el('a', { href: url, download: meta.name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    b.disabled = false;
+    b.textContent = 'Download again';
+  };
+  downloads.set(xfer, { pc, fail });
+  setTimeout(() => !meta && fail("Couldn't connect"), 20000); // the sender never answered (asleep, left, signal lost)
+  dc.onmessage = ({ data }) => {
+    if (!downloads.has(xfer)) return;
+    if (typeof data === 'string' && data.startsWith('ping:')) return dc.send(data); // the sender times these
+    if (typeof data === 'string') {
+      try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
+      // the file must be the one the chat shows: a modified sender could post photo.jpg and send photo.jpg.exe
+      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || (name && meta.name !== name)) return fail('Download went wrong');
+      return meta.size === 0 && finish();
+    }
+    if (!meta) return fail('Download went wrong');
+    parts.push(data);
+    got += data.byteLength;
+    if (got > meta.size) return fail('Download went wrong');
+    const pct = `Downloading ${Math.floor((got / meta.size) * 100)}%`;
+    if (b.textContent !== pct) b.textContent = pct;
+    if (got === meta.size) finish();
+  };
+  dc.onclose = () => fail('Connection lost');
+  pc.onconnectionstatechange = () => pc.connectionState === 'failed' && fail("Couldn't connect");
+  await pc.setLocalDescription();
+  await gathered(pc);
+  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription, voice: state.inVoice, pings: true } });
+}
+
+// Signals for files: a friend asks for one of ours (want), or the sender answers our ask.
+async function fileSignal(from, f) {
+  if (typeof f.xfer !== 'string') return;
+  if (typeof f.want === 'string') return serveFile(from, f);
+  const d = downloads.get(f.xfer);
+  if (!d) return;
+  if (f.error) return d.fail(f.error === 'gone' ? 'No longer shared' : 'Download went wrong');
+  try { await d.pc.setRemoteDescription(f.description); } catch { d.fail("Couldn't connect"); }
+}
+
+// While either side is in a call, a file must not fill the line: voice then waits behind it in a router's queue and
+// cuts out. So, like LEDBAT (BitTorrent's background mode): 4 pings a second ride the transfer and the receiver sends
+// them straight back. Back as fast as the quickest so far: the line is clear, speed up; 25 ms later or more: a queue is
+// building (the one voice waits in), slow down. Several downloads at once each back off. Receivers from before pings
+// (0.2.18) get the old fixed ~2.4 Mbps.
+const FILE_RATE_IN_CALL = 300 * 1024; // bytes per second, without pings
+const PACE = { start: 64 * 1024, min: 16 * 1024, max: 4 << 20, queued: 25 }; // bytes/s; ms of extra round trip
+const nextRate = (rate, extraMs) => (extraMs > PACE.queued ? Math.max(PACE.min, rate * 0.7) : Math.min(PACE.max, rate * 1.25));
+async function serveFile(from, { want, xfer, description, voice, pings }) {
+  const file = sharedFiles.get(want);
+  if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
+  const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
+  pc.ondatachannel = ({ channel: dc }) => {
+    dc.bufferedAmountLowThreshold = 1 << 20;
+    dc.onclose = () => pc.close(); // they have it all, or gave up
+    const go = async () => {
+      try {
+        dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
+        let rate = PACE.start, base = Infinity, next = performance.now(); // bytes/s; quickest ping; when the next piece may go
+        if (pings === true) {
+          dc.onmessage = ({ data }) => {
+            const rtt = performance.now() - Number(String(data).slice(5));
+            if (!(rtt >= 0)) return;
+            base = Math.min(base, rtt);
+            rate = nextRate(rate, rtt - base);
+          };
+          const timer = setInterval(() => (dc.readyState === 'open' ? dc.send(`ping:${performance.now()}`) : clearInterval(timer)), 250);
+        }
+        for (let off = 0; off < file.size; off += 1 << 20) {
+          const buf = await file.slice(off, off + (1 << 20)).arrayBuffer();
+          for (let i = 0; i < buf.byteLength; i += CHUNK) {
+            if (dc.bufferedAmount > 8 << 20) await new Promise((r) => { dc.onbufferedamountlow = r; });
+            if (voice === true || state.inVoice) {
+              next = Math.max(next, performance.now()) + (CHUNK / (pings === true ? rate : FILE_RATE_IN_CALL)) * 1000;
+              const wait = next - performance.now();
+              if (wait > 20) await new Promise((r) => setTimeout(r, wait));
+            }
+            dc.send(buf.slice(i, i + CHUNK));
+          }
+        }
+      } catch { pc.close(); } // the channel closed under us
+    };
+    if (dc.readyState === 'open') go(); else dc.onopen = go;
+  };
+  pc.onconnectionstatechange = () => pc.connectionState === 'failed' && pc.close();
+  try {
+    await pc.setRemoteDescription(description);
+    await pc.setLocalDescription();
+    await gathered(pc);
+    rtc.sendSignal(from, { file: { xfer, description: pc.localDescription } });
+  } catch {
+    pc.close();
+    rtc.sendSignal(from, { file: { xfer, error: 'failed' } });
+  }
+}
