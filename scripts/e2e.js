@@ -1150,8 +1150,19 @@ async function togetherChecks(A, B) {
     return until(() => state.voice === 'jam:${jv}' && [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000)`);
   const shared = await A(`${UNTIL} $('jam-play').click(); return await until(() => together.joined) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`);
   const bJoined = await B(`${UNTIL} return until(() => together.joined && together.play?.song === '${jv}')`);
+  // one metronome: while the song plays for everyone, Click for everyone is refused (the jam room's Click is the one)
+  const refused = await B(`${UNTIL} $('together-btn').click(); const r = { go: $('together-go').disabled }; sendClick(); await wait(500);
+    Object.assign(r, { click: together.click, status: $('together-status').textContent }); $('together-pop').hidePopover(); return r`);
   await A(`$('jam-play').click()`); // Stop: for everyone
   const stopped = await B(`${UNTIL} return until(() => !together.play)`);
+  // in the jam voice the click is the song's tempo and meter (its fields locked), and follows a change to the song
+  const songClick = await A(`${UNTIL} $('together-btn').click(); $('together-bpm').value = 140; const r = { locked: $('together-bpm').disabled && $('together-beats').disabled };
+    $('together-go').click(); await until(() => together.click); $('together-pop').hidePopover(); return { ...r, bpm: together.click?.bpm, beats: together.click?.beats, song: jam.song.bpm }`);
+  const followed = await B(`${UNTIL} await until(() => together.click); editSong({ bpm: 90 }); return until(() => together.click?.bpm === 90)`);
+  await A(`${UNTIL} send({ t: 'click' }); await until(() => !together.click)`);
+  check('one metronome: Click for everyone is refused while a song plays for everyone; in a jam voice it is the song\'s tempo (fields locked) and follows a change to it',
+    refused.go && !refused.click && /playing for everyone/.test(refused.status) && songClick.locked && songClick.bpm === songClick.song && songClick.beats === 4 && followed,
+    JSON.stringify({ refused, songClick, followed }));
   check('jam voice: both join the song\'s jam voice from its header and talk there; its Play is Play for everyone (B joins), Stop stops it for both',
     met && shared?.song === jv && shared.label === 'Stop' && bJoined && stopped, JSON.stringify({ met, shared, bJoined, stopped }));
   for (const X of [B, A]) await X(`${UNTIL} $('jam-voice').click(); await until(() => state.voice === 'lounge'); $('jam-dialog').close()`);

@@ -88,6 +88,7 @@ function gotJams(list, key) {
   if (key !== undefined) jam.key = key;
   renderJams();
   if (jamVoiceSong(state.voice) === null) { $('leave-btn').click(); notice('The song was deleted, so you left its jam voice.'); } // the room has us out of voice too
+  window.followSong?.(); // its jam voice's click follows a tempo change (together.js, loaded later)
 }
 function renderJams() {
   const seen = seenAll(), recs = recorders();
