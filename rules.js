@@ -362,16 +362,7 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
       if (!clip) return { error: 'That take is gone.' };
       const end = endOf(clip);
       let c = { ...clip }; // unknown fields (newer apps') stay
-      if (msg.in !== undefined || msg.length !== undefined) {
-        const p = placeOf({ start: msg.start ?? c.start, in: msg.in ?? c.in, length: msg.length ?? c.length });
-        if (!p) return { error: 'That take has no place on the timeline.' };
-        if (p.in + p.length > end) return { error: 'A take can\'t play past the end of its recording.' };
-        c = { ...c, ...p, end, ...(c.comp && { comp: cutComp(c.comp, p.start - c.start, p.length) }) };
-      } else if (msg.start !== undefined) {
-        const delta = jamInt(msg.start, 0, HOUR) - clip.start;
-        if (Number.isNaN(delta) || (clip.lanes ?? []).some((l) => l.start + delta < 0)) return { error: 'A take can\'t start before the song.' };
-        c = { ...c, start: c.start + delta, ...(c.lanes && { lanes: c.lanes.map((l) => ({ ...l, start: l.start + delta })) }) };
-      }
+      // the lane first, then a window sent with it: an undo of a lane pick puts back the lane, its window, then its comp
       if (msg.lane !== undefined) {
         const lane = jamInt(msg.lane, 0, (c.lanes?.length ?? 0) - 1);
         if (lane === undefined) return { error: 'No such pass.' };
@@ -385,6 +376,16 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
           c = { ...c, start, in: at, length, end, lane };
         }
         delete c.comp;
+      }
+      if (msg.in !== undefined || msg.length !== undefined) {
+        const p = placeOf({ start: msg.start ?? c.start, in: msg.in ?? c.in, length: msg.length ?? c.length });
+        if (!p) return { error: 'That take has no place on the timeline.' };
+        if (p.in + p.length > end) return { error: 'A take can\'t play past the end of its recording.' };
+        c = { ...c, ...p, end, ...(c.comp && { comp: cutComp(c.comp, p.start - c.start, p.length) }) };
+      } else if (msg.start !== undefined) {
+        const delta = jamInt(msg.start, 0, HOUR) - c.start;
+        if (Number.isNaN(delta) || (c.lanes ?? []).some((l) => l.start + delta < 0)) return { error: 'A take can\'t start before the song.' };
+        c = { ...c, start: c.start + delta, ...(c.lanes && { lanes: c.lanes.map((l) => ({ ...l, start: l.start + delta })) }) };
       }
       if (msg.comp !== undefined) {
         const comp = compOf(msg.comp, c.lanes, c.length);

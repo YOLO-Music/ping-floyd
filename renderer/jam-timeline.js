@@ -25,7 +25,7 @@ function renderSong() {
   layout();
   paintLoop();
   const rows = s.tracks.map((t, i) => {
-    const key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, mine(t), t.clips.map(mine)]);
+    const key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro);
@@ -41,7 +41,7 @@ function renderSong() {
     if (jam.emptyCard?.contains(focused) && rows[0] !== jam.emptyCard) $('jam-rows').querySelector('.jam-label')?.focus(); // the card's + Track or Import: on to the new track
     else if (focus && !$('jam-rows').contains(jview().document.activeElement)) [...$('jam-rows').querySelectorAll('[data-f], [aria-label]')].find((x) => (x.dataset.f ?? x.getAttribute('aria-label')) === focus)?.focus();
     waveSeen.disconnect(); // only the regions on the page now
-    $('jam-rows').querySelectorAll('.jam-clip').forEach((b) => waveSeen.observe(b));
+    $('jam-rows').querySelectorAll(WAVES).forEach((b) => waveSeen.observe(b));
   }
   paintSel();
   paintView();
@@ -144,6 +144,8 @@ function trackRow(t, i, ro) {
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
   for (const c of t.clips) lane.append(clipBox(t, c, color, ro, lane));
+  const takes = Math.max(0, ...t.clips.filter((c) => c.lanes && jam.folds.has(c.id)).map((c) => c.lanes.length));
+  if (takes) lane.style.setProperty('--takes', takes); // an open take folder: the row grows to show its lanes
   const row = el('div', { className: `jam-row${t.mute ? ' muted' : ''}` }, cell, lane);
   row.dataset.id = t.id;
   row.style.setProperty('--c', color);
@@ -160,15 +162,15 @@ function chipButton(t, name) {
   return b;
 }
 // A region (a clip): a slider (its place, by bar) holding its name strip and waveform; beside it, not inside, a loop take's
-// pass buttons and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).
+// take folder (takeFolder) and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).
 function clipBox(t, c, color, ro, lane) {
   const w = el('div', { className: 'jam-clipw' });
   w.style.setProperty('--w', c.length / RATE);
   const box = el('div', { className: 'jam-clip', tabIndex: 0, title: `Take by ${c.by}${ro ? '' : ': drag to move (snaps to beats; Alt or Shift: free), its edges to trim, its top corners to fade'}` });
   box.setAttribute('role', 'slider');
   box.dataset.f = `clip-${c.id}`;
-  const gain = (c.gain ?? 1) === 1 ? '' : dbText(toDb(c.gain));
-  box.setAttribute('aria-label', `Take by ${c.by}, ${(c.length / RATE).toFixed(1)} s${c.lanes ? `, pass ${c.lane + 1} of ${c.lanes.length}` : ''}${gain && `, gain ${gain}`}`);
+  const gain = (c.gain ?? 1) === 1 ? '' : dbText(toDb(c.gain)), which = c.lanes && (c.comp ? 'Comp' : `Take ${c.lane + 1}`);
+  box.setAttribute('aria-label', `Take by ${c.by}, ${(c.length / RATE).toFixed(1)} s${which ? `, ${which.toLowerCase()} of ${c.lanes.length}` : ''}${gain && `, gain ${gain}`}`);
   box.setAttribute('aria-valuemin', 1);
   box.setAttribute('aria-valuemax', Math.ceil((RATE * 3600) / bar()));
   if (ro) box.setAttribute('aria-readonly', 'true');
@@ -180,23 +182,12 @@ function clipBox(t, c, color, ro, lane) {
   };
   place();
   const canvas = el('canvas');
-  box.append(el('span', { className: 'jam-clip-name', textContent: `${t.name}${c.lanes ? ` · pass ${c.lane + 1}/${c.lanes.length}` : ''}${gain && ` · ${gain}`}` }), canvas,
+  box.append(el('span', { className: 'jam-clip-name', textContent: `${t.name}${which ? ` · ${which}` : ''}${gain && ` · ${gain}`}` }), canvas,
     el('span', { className: 'jam-fade in' }), el('span', { className: 'jam-fade out' }));
   box.wave = { c, canvas, color: darker(color, 0.62) };
   fadeVars(box, c);
   w.append(box);
-  if (c.lanes) { // a loop take: one button per pass, the playing one lit; pick another (for everyone)
-    const lanes = el('div', { className: 'jam-lanes', role: 'group' });
-    lanes.setAttribute('aria-label', `Passes of the take at bar ${barOf(c.start)}`);
-    c.lanes.forEach((_, k) => {
-      const b = toggle('lane', String(k + 1), `Pass ${k + 1}`, `Pass ${k + 1} of the take at bar ${barOf(c.start)}`, k === c.lane,
-        () => { if (k !== c.lane) send({ t: 'jam', do: 'clip', song: jam.song.id, track: t.id, clip: c.id, lane: k }); }, ro);
-      b.dataset.f = `pass-${c.id}-${k}`;
-      lanes.append(b);
-    });
-    w.append(lanes);
-    w.classList.add('has-lanes');
-  }
+  if (c.lanes) takeFolder(w, t, c, color, ro);
   loadWave(w, box, c);
   draggable(box, w, t, c, ro, lane);
   editHandles(box, w, t, c); // drawn in the web app too, never shown there (body.web): its shots show them
@@ -251,6 +242,122 @@ function commitNudge() {
   clearTimeout(n.timer);
   jam.nudge = null;
   moveClip(n.t, n.c, n.c.start, { start: n.from });
+}
+// ---------- take folders (Logic's): ▸ on a loop take's name strip opens its passes as lanes under it (newest on top; open
+// or closed is yours: jam.folds), each its waveform from the same file, the comp lit. Desktop: a swipe across a lane plays
+// that range from it (Quick Swipe Comping: `comp`, snapped like a move), a lane's header the whole take (`lane`, no comp);
+// the keyboard: Enter on a lane, or Shift + ← → to mark from the playhead and then Enter. Both undo like any edit.
+function takeFolder(w, t, c, color, ro) {
+  const open = jam.folds.has(c.id), n = c.lanes.length, at = `at bar ${barOf(c.start)}`;
+  const fold = el('button', { type: 'button', className: 'jam-fold', textContent: `${open ? '▾' : '▸'} ${n} takes`, title: open ? 'Close the take folder' : 'Open the take folder: pick or comp its takes' });
+  fold.setAttribute('aria-expanded', open);
+  fold.setAttribute('aria-label', `${n} takes of the take ${at}`);
+  fold.dataset.f = `fold-${c.id}`;
+  fold.onclick = () => { if (open) jam.folds.delete(c.id); else jam.folds.add(c.id); renderSong(); };
+  w.append(fold);
+  w.classList.add('has-lanes');
+  if (!open) return;
+  const panel = el('div', { className: 'jam-takes', role: 'group' });
+  panel.setAttribute('aria-label', `Takes of the take ${at}`);
+  for (let k = n - 1; k >= 0; k--) panel.append(takeLane(panel, t, c, k, color, ro));
+  paintComp(panel, c, c.comp);
+  panel.shown = JSON.stringify(c.comp ?? null);
+  w.append(panel);
+}
+function takeLane(panel, t, c, k, color, ro) {
+  const whole = k === c.lane && !c.comp, pieces = (c.comp ?? []).filter((s) => s.lane === k).length;
+  const lane = el('div', { className: 'jam-take', tabIndex: 0 });
+  lane.setAttribute('role', 'button');
+  lane.setAttribute('aria-pressed', whole);
+  lane.setAttribute('aria-label', `Take ${k + 1} of ${c.lanes.length}${whole ? ', playing' : pieces ? `, ${pieces} piece${pieces > 1 ? 's' : ''} of the comp` : ''}`);
+  lane.dataset.lane = k;
+  lane.dataset.f = `take-${c.id}-${k}`;
+  const head = el('span', { className: 'jam-take-head', textContent: `Take ${k + 1}`, title: ro ? '' : 'Play this whole take (for everyone)' });
+  const canvas = el('canvas');
+  lane.append(canvas, head);
+  lane.wave = { c: { ...c, comp: [{ lane: k, from: 0 }], gain: 1, fadeIn: 0, fadeOut: 0 }, canvas, color: darker(color, 0.45) }; // drawn by paintWave: this pass under the region
+  if (ro) { lane.setAttribute('aria-disabled', 'true'); return lane; }
+  lane.setAttribute('aria-description', 'Enter plays this whole take; Shift + Left and Right arrows mark from the playhead, then Enter plays this take there.');
+  head.onclick = () => pickTake(t, c, k);
+  lane.onpointerdown = (e) => swipeTake(e, panel, lane, t, c, k);
+  lane.onkeydown = (e) => takeKey(e, panel, t, c, k);
+  lane.onblur = () => { if (takeMark?.id === c.id && takeMark.k === k) { takeMark = null; compPreview(panel, c, c.comp); } };
+  return lane;
+}
+const pickTake = (t, c, k) => (k !== c.lane || c.comp) && doEdit(clipEdit(t, c, { lane: k }));
+const COMP_CAP = `A take's comp has ${COMP} pieces at most: swipe over whole pieces to join them.`;
+function sendComp(t, c, comp) { // false: nothing changed
+  if (JSON.stringify(comp) === JSON.stringify(c.comp ?? null)) return false;
+  doEdit(clipEdit(t, c, { comp }));
+  return true;
+}
+// the comp lit on each lane (none: the take's own lane, whole)
+function paintComp(panel, c, comp) {
+  const segs = comp?.length ? comp : [{ lane: c.lane, from: 0 }];
+  for (const lane of panel.children) {
+    lane.querySelectorAll('.jam-comp').forEach((x) => x.remove());
+    segs.forEach((s, i) => {
+      if (s.lane !== Number(lane.dataset.lane)) return;
+      const x = el('span', { className: 'jam-comp' });
+      x.style.setProperty('--a', s.from / RATE);
+      x.style.setProperty('--b', (segs[i + 1]?.from ?? c.length) / RATE);
+      lane.insertBefore(x, lane.querySelector('canvas')); // under the waveform
+    });
+  }
+}
+function compPreview(panel, c, comp) { // a swipe or a mark as it would play (comp: the room's again, to undo it)
+  const key = JSON.stringify(comp ?? null);
+  if (panel.shown === key) return; // a pointer move inside the same beat
+  panel.shown = key;
+  paintComp(panel, c, comp);
+  const box = panel.parentNode.querySelector('.jam-clip');
+  box.wave.c = { ...c, comp: comp ?? undefined };
+  paintWave(box);
+}
+// A swipe across a lane: that range plays from it. Snap: whole beats; else 10 ms; Alt: free. One edit when it ends.
+function swipeTake(e, panel, lane, t, c, k) {
+  if (e.button !== 0 || !canEdit() || e.target.closest('.jam-take-head')) return; // the header is a click (a capture would take it)
+  try { lane.setPointerCapture(e.pointerId); } catch {}
+  // timeline samples under the pointer, measured each time (the view may scroll under it while playing: followHead)
+  const pos = (ev) => c.start + ((ev.clientX - lane.getBoundingClientRect().left) / jam.pps) * RATE, x0 = pos(e);
+  let comp = c.comp ?? null, moved = false, over = false;
+  lane.onpointermove = (ev) => {
+    if (!moved && Math.abs(ev.clientX - e.clientX) < 3) return;
+    moved = true;
+    const next = swipeComp(c, k, x0, pos(ev), ev.altKey ? 1 : jam.snap ? beat() : RATE / 100);
+    over = next === undefined;
+    if (!over) compPreview(panel, c, comp = next);
+  };
+  lane.onpointerup = lane.onpointercancel = (ev) => {
+    lane.onpointermove = lane.onpointerup = lane.onpointercancel = null;
+    if (over && ev.type === 'pointerup') jamStatus(COMP_CAP);
+    if (!moved || over || ev.type !== 'pointerup' || !sendComp(t, c, comp)) compPreview(panel, c, c.comp); // sent: redrawn when the room answers
+  };
+}
+let takeMark = null; // the keyboard's swipe: { id, k, from, to } in timeline samples, from the playhead
+function takeKey(e, panel, t, c, k) {
+  const m = takeMark?.id === c.id && takeMark.k === k ? takeMark : null;
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    takeMark = null;
+    if (!m) return pickTake(t, c, k);
+    jamStatus('');
+    const comp = swipeComp(c, k, m.from, m.to);
+    if (comp === undefined) jamStatus(COMP_CAP);
+    if (comp === undefined || !sendComp(t, c, comp)) compPreview(panel, c, c.comp);
+  } else if (e.shiftKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault();
+    const step = jam.snap && !e.altKey ? beat() : RATE / 100, from = m?.from ?? Math.round(nowPos() / step) * step;
+    takeMark = { id: c.id, k, from, to: Math.max(0, (m?.to ?? from) + (e.key === 'ArrowRight' ? step : -step)) };
+    const comp = swipeComp(c, k, takeMark.from, takeMark.to), bb = (x) => `${Math.floor(x / bar()) + 1}.${Math.floor((x % bar()) / beat()) + 1}`;
+    jamStatus(comp === undefined ? COMP_CAP : `Bars ${bb(Math.min(from, takeMark.to))} to ${bb(Math.max(from, takeMark.to))}: Enter plays Take ${k + 1} there.`); // the screen reader hears it
+    compPreview(panel, c, comp === undefined ? c.comp : comp);
+  } else if (e.key === 'Escape' && m) { // the mark goes (not the song)
+    e.preventDefault();
+    takeMark = null;
+    jamStatus('');
+    compPreview(panel, c, c.comp);
+  }
 }
 // ---------- editing (desktop; anyone, like a move: rules.js jamChange): trim, fades, gain, split and join. A drag or a
 // slider shows its change at once and sends one edit when it ends. Your own edits undo and redo (jam.undo/redo, per song,
@@ -449,12 +556,13 @@ menu.onkeydown = (e) => { // up and down through the items
 // Waveforms are drawn only for regions in or near view (waveSeen), and a wide region only around the view: a canvas past
 // ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, or when a scroll leaves the slice it has.
 let waveSeen, sized; // made in the song's window (watchView)
-const paintWaves = () => $('jam-rows').querySelectorAll('.jam-clip').forEach((b) => b.seen && paintWave(b));
-// the loudest sample per pixel column, mirrored around the middle
+const WAVES = '.jam-clip, .jam-take'; // a region, a take folder's lane
+const paintWaves = () => $('jam-rows').querySelectorAll(WAVES).forEach((b) => b.seen && paintWave(b));
+// the loudest sample per pixel column, mirrored around the middle (a comp's pieces each from its pass)
 function paintWave(box) {
   const { c, canvas, color } = box.wave, peaks = jam.peaks.get(c.blob), view = $('jam-tracks');
   if (!peaks || !box.isConnected) return;
-  const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.parentNode.style.getPropertyValue('--x')) * jam.pps;
+  const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn;
   const dpr = jview().devicePixelRatio || 1;
   if (d?.peaks === peaks && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return; // still covers what shows
@@ -465,13 +573,13 @@ function paintWave(box) {
   canvas.style.width = `${b - a}px`;
   canvas.width = Math.round((b - a) * dpr);
   canvas.height = Math.round(h * dpr);
-  const g = canvas.getContext('2d'), per = c.length / 240 / W / dpr, from = c.in / 240 + a * dpr * per, mid = canvas.height / 2; // a peak per 240 samples (5 ms)
+  const g = canvas.getContext('2d'), per = c.length / 240 / W / dpr, mid = canvas.height / 2; // a peak per 240 samples (5 ms)
   const gain = c.gain ?? 1, fi = c.fadeIn ?? 0, fo = c.fadeOut ?? 0;
   g.fillStyle = color;
   for (let x = 0; x < canvas.width; x++) {
+    const u = (a * dpr + x) * per * 240, s = sourceAt(c, u), from = (u + s.off) / 240; // samples into the clip: drawn as it plays, its gain and fades applied
     let p = 0;
-    for (let i = Math.floor(from + x * per), end = Math.max(i + 1, Math.floor(from + (x + 1) * per)); i < end && i < peaks.length; i++) p = Math.max(p, peaks[i]);
-    const u = (a * dpr + x) * per * 240; // samples into the clip: drawn as it plays, its gain and fades applied
+    for (let i = Math.max(Math.floor(from), Math.floor(s.lo / 240)), end = Math.min(Math.max(Math.floor(from) + 1, Math.floor(from + per)), Math.ceil(s.hi / 240), peaks.length); i < end; i++) p = Math.max(p, peaks[i]);
     p *= gain * Math.min(1, fi ? u / fi : 1, fo ? (c.length - u) / fo : 1);
     const y = Math.max(dpr / 2, Math.min(1, p) * mid * 0.9);
     g.fillRect(x, mid - y, 1, 2 * y);
@@ -482,7 +590,7 @@ function paintWave(box) {
 // overwritten), with Retry: it drops the failed download, the cached file and the buffer, and loads it again.
 function loadWave(w, box, c) {
   if (jam.peaks.has(c.blob)) return;
-  bufferOf(c).then(() => paintWave(box)).catch((e) => {
+  bufferOf(c).then(() => w.querySelectorAll(WAVES).forEach((b) => paintWave(b))).catch((e) => {
     const label = box.getAttribute('aria-label'), why = `Couldn't load: ${e.message}`;
     const msg = el('span', { className: 'jam-clip-err', textContent: why });
     const retry = el('button', { type: 'button', className: 'jam-retry', textContent: 'Retry' });
@@ -611,7 +719,7 @@ function watchView() {
   waveSeen?.disconnect(); sized?.disconnect();
   waveSeen = new w.IntersectionObserver((all) => all.forEach((e) => { e.target.seen = e.isIntersecting; if (e.isIntersecting) paintWave(e.target); }),
     { root: box, rootMargin: '100px 50%' });
-  $('jam-rows').querySelectorAll('.jam-clip').forEach((b) => waveSeen.observe(b));
+  $('jam-rows').querySelectorAll(WAVES).forEach((b) => waveSeen.observe(b));
   sized = new w.ResizeObserver(() => { if (!jam.song || !$('jam-dialog').open) return; layout(); paintView(); paintLoop(); paintHead(); });
   sized.observe(box);
 }

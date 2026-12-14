@@ -33,6 +33,7 @@ const jam = {
   rec: null, // { state: 'locking' | 'recording' | 'stopping', song, track, take, takes: [{ key, take }] }
   reqs: new Map(), nextReq: 1, rows: new Map(),
   sel: new Set(), // selected regions (clip ids): yours only (S splits them, Delete deletes them)
+  folds: new Set(), // loop takes whose take folder is open (clip ids): yours only
   undo: [], redo: [], // your own edits in the open song (jam-timeline.js doEdit, jam-pass.js editStep)
   editWait: false, remap: null, // an edit sent, its answer not back yet; a part a split brings back, found by place (editDone)
 };
@@ -91,7 +92,7 @@ $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -174,7 +175,7 @@ function gotJamSong({ song, from, created }) {
     if (tempo) eng(async () => { await syncTempo(true); await syncLoop(); }).catch(engError);
     cacheAll().then(() => eng(engineSync)).catch(engError); // downloads first, then pf-host: a moved or new clip reloads it
   } else if (jam.playing) {
-    const placed = (s) => JSON.stringify(s?.tracks.map((t) => t.clips.map((c) => [c.blob, c.start, c.in, c.length])));
+    const placed = (s) => JSON.stringify(s?.tracks.map((t) => t.clips.map((c) => [c.blob, c.start, c.in, c.length, c.comp])));
     if (tempo || placed(was) !== placed(song)) browserPlay(nowPos()); else applyMix();
   }
 }
