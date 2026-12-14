@@ -268,7 +268,7 @@ $('add-voice').onclick = () => {
 };
 
 // Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume; their guitar track too
-// (guitarVolume, guitarMuted; also off with their Mute for me, and for everyone with Mute friends' guitars).
+// (guitarVolume, guitarMuted; also off with their Mute for me, and for everyone with Mute friends' instruments).
 let people = {};
 try {
   const saved = JSON.parse(localStorage.people ?? '{}');
@@ -285,7 +285,7 @@ function setPerson(name, change) {
   state.media.forEach(applyVolume);
 }
 // What you hear of one stream: Deafen wins, then that person's mute and volume (for a screen share: the share's own; for
-// their guitar track: its own volume, off with their mute, its own mute or Mute friends' guitars).
+// their guitar track: its own volume, off with their mute, its own mute or Mute friends' instruments).
 function applyVolume(m) {
   if (m.camera || m.el?.dataset.local) return; // cameras have no sound; never play our own shared audio back to us
   const p = person(nameOf(m.peerId));
@@ -297,12 +297,12 @@ function applyVolume(m) {
 }
 $('mute-btn').onclick = toggleMute;
 
-// Mute friends' guitars: every friend's guitar track (their Low latency strips, backing track, jam song) off for you; their
-// voices stay. In the jam room's transport and the mixer's footer.
+// Mute friends' instruments: every friend's instrument (guitar) track (their Low latency strips, backing track, jam song)
+// off for you; their voices stay. One lamp, on the mixer's master strip.
 state.guitarsOff = localStorage.guitarsOff === 'on';
-const showGuitarsOff = () => ['jam-guitars-off', 'mixer-guitars-off'].forEach((id) => setPressed($(id), state.guitarsOff));
+const showGuitarsOff = () => setPressed($('mixer-guitars-off'), state.guitarsOff);
 showGuitarsOff();
-$('jam-guitars-off').onclick = $('mixer-guitars-off').onclick = () => {
+$('mixer-guitars-off').onclick = () => {
   state.guitarsOff = !state.guitarsOff;
   localStorage.guitarsOff = state.guitarsOff ? 'on' : 'off';
   showGuitarsOff();

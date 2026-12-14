@@ -242,7 +242,7 @@ function showPerson() {
   if (document.activeElement !== $('person-guitar-volume')) $('person-guitar-volume').value = Math.round(p.guitarVolume * 100);
   $('person-guitar-out').textContent = `${Math.round(p.guitarVolume * 100)}%`;
   fillSlider($('person-guitar-volume'));
-  setToggle($('person-guitar-mute'), p.guitarMuted, ['volume-x', 'Unmute guitar'], ['volume-2', 'Mute guitar']);
+  setToggle($('person-guitar-mute'), p.guitarMuted, ['volume-x', 'Unmute instrument'], ['volume-2', 'Mute instrument']);
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
 const LOG_MS = 120000, GW = 296, GH = 72;

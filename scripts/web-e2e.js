@@ -930,8 +930,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), $('person-guitar-out').textContent].join();
       t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), person('bob').guitarMuted].join(); t.click();
       vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join(); $('person-dialog').close();
-      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('jam-guitars-off').getAttribute('aria-pressed')].join();
-      $('jam-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
+      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed')].join();
+      $('mixer-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
       const d = rtc.actx.createMediaStreamDestination(), o = window.oldOsc = new OscillatorNode(rtc.actx, { frequency: 330 }); o.connect(d); o.start();
       r.old = d.stream.id; rtc.peers.forEach((p) => { p.old = p.pc.addTrack(d.stream.getAudioTracks()[0], d.stream); });
       $('speaker-btn').click(); return r`); // the earpiece: <audio>, which desktop Chrome plays (and counts energy for); Web Audio alone it doesn't
@@ -945,8 +945,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
-    check('guitar track: its own volume and Mute guitar in the person dialog, and Mute friends\' guitars (mixer and jam room), leave B\'s voice alone',
-      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === '0,1,Unmute guitar,true' && gtr.back === '1,1' && gtr.off === '0,1,on,true' && gtr.on === '1,1,off', JSON.stringify(gtr));
+    check('guitar track: its own volume and Mute instrument in the person dialog, and Mute friends\' instruments (the mixer), leave B\'s voice alone',
+      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === '0,1,Unmute instrument,true' && gtr.back === '1,1' && gtr.off === '0,1,on,true' && gtr.on === '1,1,off', JSON.stringify(gtr));
     check('an unlabelled second audio track (an older app\'s view of a guitar track) plays as a voice', old.el === 'AUDIO' && !old.guitar && !old.tile && old.ring && old.volume === 1 && !old.muted, JSON.stringify(old));
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);

@@ -730,7 +730,7 @@ button.preset small { color: var(--muted); font-size: 12px; }
 /* the master: pinned right of the lane behind its divider; its title on top, Stereo and Mute stacked as tall as the lamps */
 .console > .master { flex: 0 0 144px; margin: 16px 16px calc(16px + var(--sb, 0px)); } /* --sb: the lane's scrollbar, so its bottom lines up (mixer.js fitFaders) */
 .master .lamp { flex: none; }
-.master .lamps { grid-template-columns: 1fr; } /* Mute, then Guitars off: as tall as a strip's lamps */
+.master .lamps { grid-template-columns: 1fr; } /* Mute, then Instr. off: as tall as a strip's lamps */
 .mixer .lamp#mixer-guitars-off[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); } /* a lamp here, not the old red button */
 /* the master's notes take the zone the strips' processing has; only a warning when there is one */
 .master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 4px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
@@ -1151,7 +1151,6 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--r-3); font-size: var(--fs-md); white-space: nowrap; }
 .jam-pill:hover, .jam-tog:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: rgba(255, 255, 255, .04); filter: none; }
 :is(.jam-pill, .jam-tog)[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); border-color: color-mix(in srgb, var(--lc) 60%, transparent); color: var(--lt); }
-#jam-guitars-off { --lc: var(--led-amber); --lt: #ffc966; } /* a Mute, amber like the mixer's */
 .jam-pill:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .jam-pill:has(input:disabled) { opacity: .5; cursor: default; }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }

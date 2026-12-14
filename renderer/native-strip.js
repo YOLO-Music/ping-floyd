@@ -231,7 +231,7 @@ function nativeRow(input, i, ms) {
     const sync = el('span', { className: 'track-sync', title: 'Friends get the track this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
     trackLines.push(() => { sync.textContent = `Track synced (+${nativeState.track.syncMs.toFixed(1)} ms)`; });
     row.append(sync);
-    if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Listen to hear yourself and the track.' }));
+    if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself and the track.' }));
   }
   row.append(...mutedLine(input, i, n));
   const error = part?.error ?? nativeState.note;
@@ -320,7 +320,7 @@ function nativeTop(input, n, slots) {
   const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
     : part.native.missing ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
       : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { key: input.key, show: true }).catch(oops) }, 'TONE3000');
-  const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear`, title: 'What Listen plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
+  const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear mix`, title: 'What Hear plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
     new Option('Input + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
   hear.onchange = () => rackDo(input, 'hear', { mode: hear.value });
   // HEAR: what Listen plays, and where (the interface's monitor pair: every strip's, so on the first)

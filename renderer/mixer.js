@@ -166,7 +166,7 @@ function tap(stream) {
 }
 
 function lamp(kind, label, title, pressed, toggle, n) {
-  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind}` });
+  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind === 'listen' ? 'hear' : kind}` });
   b.setAttribute('aria-pressed', !!pressed);
   b.onclick = () => { toggle(); saveInputs(); renderMixer(); };
   return b;
@@ -260,7 +260,7 @@ function renderMixer() {
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', { type: 'button', className: 'lamp low', textContent: 'Low latency', ariaLabel: `Input ${n} low latency`, disabled: lowFull || taking,
-        title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear yourself in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
+        title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear this input in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
       ll.setAttribute('aria-pressed', low);
       ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input))) // it widens: keep it in view
         .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
@@ -274,19 +274,19 @@ function renderMixer() {
       ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })] : []));
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })); // a guitar's is set.alert
     strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
-    // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
-    // what you hear yourself; Mute changes what friends hear
-    const send = lamp('send', '', 'Send to voice: friends hear this input. Off: only you hear it (Listen), to practise privately.', input.send !== false,
+    // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
+    // change only what you hear yourself; Mute changes what friends hear
+    const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false,
       () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer));
     send.replaceChildren(iconOf('send'));
-    send.setAttribute('aria-label', `Input ${n} send to voice`);
+    send.setAttribute('aria-label', `Input ${n} to call`);
     strip.append(el('div', { className: 'lamps' },
       send,
-      lamp('listen', 'Listen', input.type ? 'Hear yourself (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
+      lamp('listen', 'Hear', input.type ? 'Hear this input (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
         : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen), n),
       lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
       mixing
-        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Listen.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
+        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Hear.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
         : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
     ), ...(set ? [set.pop] : []));
     return strip;
