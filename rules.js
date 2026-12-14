@@ -281,6 +281,10 @@ const JAM = { FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 *
 // its SHA-256 (hex), as the member's byKey.
 const ownerKeyOf = (k) => (typeof k === 'string' && /^[\w-]{22,64}$/.test(k) ? k : null);
 const byKeyOf = (me) => (me.byKey ? { byKey: me.byKey } : {});
+// An install's earlier ownerKeys (≤ 2, localStorage.ownerKeysOld): an account's ownerKey replaced them, and what they made
+// stays this member's (their SHA-256s are the member's byKeys)
+const ownerKeysOf = (a) => (Array.isArray(a) ? [...new Set(a.map(ownerKeyOf).filter(Boolean))].slice(0, 2) : []);
+const myKey = (x, me) => x.byKey === me.byKey || !!me.byKeys?.includes(x.byKey);
 const HOUR = JAM.RATE * 3600; // the timeline's end
 const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
@@ -425,7 +429,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
   const clipsFull = (more = 1) => (clipsOf(song).length + resClips + more > JAM.CLIPS ? { error: `A song holds ${JAM.CLIPS} takes${counting(resClips)}. Delete some first.` } : null);
   const piecesFull = (more = 1) => (segmentsOf(song) + resClips + more > JAM.SEGMENTS ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` } : null);
   // made by me (its byKey; an item from before byKey: its name), or I'm an admin; a take folder: every take recorded over it too
-  const mine = (x) => !!me.admin || ((x.byKey ? x.byKey === me.byKey : x.by === me.name) && (x.lanes ?? []).every((l) => !l.by || mine(l)));
+  const mine = (x) => !!me.admin || ((x.byKey ? myKey(x, me) : x.by === me.name) && (x.lanes ?? []).every((l) => !l.by || mine(l)));
   const changed = (tracks, extra) => ({ song: { ...song, ...extra, tracks, changed: now } });
   const withTrack = (t, extra) => changed(song.tracks.map((x) => (x === track ? t : x)), extra);
   const withClips = (clips, extra) => {
@@ -640,7 +644,7 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a

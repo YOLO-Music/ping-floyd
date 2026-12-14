@@ -6,9 +6,9 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { accountHttp, accountOf } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { accountHttp } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -389,8 +389,6 @@ export class Room extends DurableObject {
     }
     this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
     const iceServers = await this.ice(); // before taking an id, so no roster reaches this socket ahead of its welcome
-    // signed in (accounts.js): the account's id rides in the attachment, for room membership by account (a later PR)
-    const account = msg.account === undefined ? null : await accountOf(this.env, msg.account);
     // seamless reconnect: the same id back for its secret (resumes keeps the hash from that id's welcome on, so a restarted
     // room still knows it), else a new id
     const back = await this.resumed(msg.resume);
@@ -405,8 +403,9 @@ export class Room extends DurableObject {
     const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
     const jamKey = crypto.randomUUID(); // lets this member download the room's jam audio while connected
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+    const olds = ownerKeysOf(msg.ownerKeysOld); // this install's keys from before an account's replaced it (account.js): still its own
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
-    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.voice && back.clip && { clip: true }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }), ...(account && { acct: account.id }) });
+    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.voice && back.clip && { clip: true }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }), ...(olds.length && { byKeys: await Promise.all(olds.map(sha)) }) });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = fitHistory(Object.fromEntries(channels.map((c) => [c, this.sql(

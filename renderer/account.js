@@ -2,17 +2,22 @@
 // which localStorage keys follow the account; the rest stays on the device. Guests never need it: nothing here runs
 // for them but the join screen's link and User settings' row.
 // On the device: localStorage.account is the session token (the only account secret kept); localStorage.accountSync
-// is each synced key's [changed (ms), fingerprint of its value, waiting to go up]; sessionStorage.accountUser the name.
+// is each synced key's [changed (ms), fingerprint of its value, waiting to go up]; sessionStorage.accountUser the name;
+// localStorage.syncSkip the keys this device keeps to itself (its rooms and admin keys, when you said no at sign-in).
 // Sync: a scan every 2 s while signed in stamps what changed and sends it (last write wins per key, on the server);
 // on launch (once per app session: not on a reconnect's reload) and on sign-in the account's settings come down, and
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
 // A classic script sharing app.js's globals; loaded after every other but boot.js.
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
-const acct = { mode: 'in', scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false };
+const acct = { mode: 'in', scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false };
 let stamps = {};
 try { stamps = JSON.parse(localStorage.accountSync ?? '{}') ?? {}; } catch {}
 const saveStamps = () => { if (localStorage.account) localStorage.accountSync = JSON.stringify(stamps); };
-const syncedNow = () => Object.fromEntries(Object.keys(localStorage).filter(isSynced).map((k) => [k, localStorage[k]]));
+const skipped = () => { try { const a = JSON.parse(localStorage.syncSkip ?? '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+const synced = (k, skip = skipped()) => isSynced(k) && !skip.includes(k);
+const syncedNow = () => { const skip = skipped(); return Object.fromEntries(Object.keys(localStorage).filter((k) => synced(k, skip)).map((k) => [k, localStorage[k]])); };
+// ask() with an answer: true for its button, false for Cancel, Escape or ×
+const askYes = (text, yes) => new Promise((r) => { ask(text, yes, () => r(true)); $('confirm-dialog').addEventListener('close', () => setTimeout(() => r(false)), { once: true }); });
 const deviceLabel = () => {
   const ua = navigator.userAgent;
   return `${/iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Win/.test(ua) ? 'Windows' : 'Linux'} ${desktop ? 'app' : 'browser'}`;
@@ -36,7 +41,9 @@ function scanSettings() {
   if (!localStorage.account) return;
   const now = syncedNow();
   let changed = false;
+  const skip = skipped();
   for (const k of new Set([...Object.keys(now), ...Object.keys(stamps)])) {
+    if (skip.includes(k)) continue;
     const h = now[k] === undefined ? null : syncHash(now[k]);
     if ((stamps[k]?.[1] ?? null) === h) continue;
     stamps[k] = [Date.now(), h, true];
@@ -68,9 +75,14 @@ addEventListener('pagehide', () => { if (localStorage.account) { scanSettings();
 // true when anything here changed (the page then reloads to use them).
 function applySettings(remote, first) {
   let changed = false;
-  const put = (k, v) => { if (v === null) { if (k in localStorage) { localStorage.removeItem(k); changed = true; } } else if (localStorage[k] !== v) { localStorage[k] = v; changed = true; } };
+  const put = (k, v) => {
+    // the account's jam key replaces this install's: the old one is kept (≤ 2, never synced), so what it made stays ours
+    const old = localStorage.ownerKey;
+    if (k === 'ownerKey' && v && old && old !== v) localStorage.ownerKeysOld = JSON.stringify([old, ...ownerKeysOld().filter((x) => x !== old && x !== v)].slice(0, 2));
+    if (v === null) { if (k in localStorage) { localStorage.removeItem(k); changed = true; } } else if (localStorage[k] !== v) { localStorage[k] = v; changed = true; } };
+  const skip = skipped();
   for (const [k, { v, t }] of Object.entries(remote ?? {})) {
-    if (!isSynced(k)) continue;
+    if (!synced(k, skip)) continue;
     if (first) {
       if (v === null) continue;
       const value = k === 'rooms' ? roomsUnion(v, localStorage[k]) : v;
@@ -89,14 +101,15 @@ function applySettings(remote, first) {
 // Launch: refresh the session (30 more days), send what waited, take what's newer; reload once if anything changed.
 // boot.js waits for this (5 s at most) before it joins. Guests: resolved at once.
 const accountReady = !localStorage.account ? Promise.resolve(false) : sessionStorage.accountSynced ? (startSync(), Promise.resolve(false))
-  : Promise.race([new Promise((r) => setTimeout(() => r(false), 5000)), (async () => {
+  : Promise.race([new Promise((r) => setTimeout(() => { acct.late = true; r(false); }, 5000)), (async () => {
     sessionStorage.accountSynced = 1;
     try {
       sessionStorage.accountUser = (await accountCall('refresh')).user;
       scanSettings(); // changes made while offline
       clearTimeout(acct.pushTimer);
       const remote = (await pushSettings()) ?? (await accountCall('settings')).settings;
-      if (applySettings(remote, false)) { location.reload(); return true; }
+      // past the 5 s boot waited, the page is in use: the newer values wait for the next launch (still newer then)
+      if (!acct.late && applySettings(remote, false)) { location.reload(); return true; }
     } catch {}
     if (localStorage.account) startSync();
     paintAccount();
@@ -104,7 +117,7 @@ const accountReady = !localStorage.account ? Promise.resolve(false) : sessionSto
   })()]);
 
 function forgetAccount() {
-  for (const k of ['account', 'accountSync']) localStorage.removeItem(k);
+  for (const k of ['account', 'accountSync', 'syncSkip']) localStorage.removeItem(k);
   delete sessionStorage.accountUser;
   stamps = {};
   clearInterval(acct.scanTimer);
@@ -134,7 +147,7 @@ function paintAccount() {
   $('acct-tab-new').setAttribute('aria-selected', String(mode === 'new'));
   $('acct-code-row').hidden = mode !== 'code';
   $('acct-forgot').hidden = mode !== 'in';
-  $('acct-pass-label').textContent = mode === 'in' ? 'Password' : 'New password (8 characters or more)';
+  $('acct-pass-label').textContent = mode === 'in' ? 'Password' : 'New password (10 characters or more)';
   $('acct-pass').autocomplete = mode === 'in' ? 'current-password' : 'new-password';
   $('acct-go').textContent = { in: 'Sign in', new: 'Create account', code: 'Set the new password' }[mode];
 }
@@ -159,7 +172,12 @@ $('acct-form').onsubmit = async (e) => {
     stamps = {};
     $('acct-pass').value = $('acct-code').value = '';
     if (mode === 'new') { scanSettings(); clearTimeout(acct.pushTimer); await pushSettings(); acct.reload = false; } // this device's settings become the account's
-    else { acct.reload = applySettings((await accountCall('settings')).settings, true); await pushSettings(); }
+    else {
+      const remote = (await accountCall('settings')).settings;
+      await keepRoomsHere(remote);
+      acct.reload = applySettings(remote, true);
+      await pushSettings();
+    }
     startSync();
     if (out.recovery) showRecovery(out.recovery);
     else if (acct.reload) return reloadForUpdate();
@@ -169,6 +187,18 @@ $('acct-form').onsubmit = async (e) => {
     $('acct-error').textContent = err.message;
   } finally { go.disabled = false; }
 };
+// A first sign-in would send this device's rooms (with their passwords) and admin keys up to the account: ask first. No
+// keeps them on this device only (syncSkip): never sent, and the account's rooms don't replace them here.
+async function keepRoomsHere(remote) {
+  const has = (k) => remote?.[k] && remote[k].v !== null;
+  const theirs = (() => { try { return JSON.parse(remote?.rooms?.v ?? '[]').map((r) => r.address); } catch { return []; } })();
+  const keys = Object.keys(localStorage).filter((k) => k.startsWith('adminKey:') && !has(k));
+  const rooms = savedRooms().filter((r) => !theirs.includes(r.address));
+  if (!keys.length && !rooms.length) return;
+  if (!(await askYes("Add this device's rooms and admin keys to this account? If not, they stay on this device only.", 'Add them'))) {
+    localStorage.syncSkip = JSON.stringify(['rooms', ...keys]);
+  }
+}
 function showRecovery(code) {
   $('acct-recovery').textContent = code;
   $('acct-form').hidden = $('acct-in').hidden = true;
@@ -193,18 +223,25 @@ async function listDevices() {
       const out = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Sign out' });
       out.setAttribute('aria-label', `Sign out ${d.label}`);
       out.onclick = async () => {
-        try { await accountCall('logout', d.current ? {} : { device: d.id }); } catch (err) { $('acct-in-error').textContent = err.message; }
-        if (d.current) forgetAccount(); else listDevices();
+        if (d.current) return signOutHere({});
+        try { await accountCall('logout', { device: d.id }); } catch (err) { $('acct-in-error').textContent = err.message; }
+        listDevices();
       };
       return el('li', { className: 'us-row' }, el('span', {}, d.label, el('small', { textContent: when })), out);
     }));
   } catch (err) { $('acct-in-error').textContent = err.message; }
 }
-$('acct-signout').onclick = async () => { await accountCall('logout').catch(() => {}); forgetAccount(); };
-$('acct-everywhere').onclick = () => ask('Sign out on every device, this one too? Your settings stay on each device.', 'Sign out everywhere', async () => {
-  await accountCall('logout', { all: true }).catch(() => {});
+// A sign-out you ask for (a 401 just forgets the token: forgetAccount): the settings stay, and you choose whether this
+// device keeps the secrets that came with the account too (a borrowed computer, say)
+async function signOutHere(body) {
+  await accountCall('logout', body).catch(() => {});
   forgetAccount();
-});
+  if (!(await askYes('Also remove your rooms, admin keys and jam key from this device?', 'Remove them'))) return;
+  for (const k of Object.keys(localStorage)) if (['rooms', 'ownerKey', 'ownerKeysOld'].includes(k) || k.startsWith('adminKey:')) localStorage.removeItem(k);
+  renderRooms();
+}
+$('acct-signout').onclick = () => signOutHere({});
+$('acct-everywhere').onclick = () => ask('Sign out on every device, this one too? Your settings stay on each device.', 'Sign out everywhere', () => signOutHere({ all: true }));
 $('acct-pass-form').onsubmit = async (e) => {
   e.preventDefault();
   $('acct-in-error').textContent = '';

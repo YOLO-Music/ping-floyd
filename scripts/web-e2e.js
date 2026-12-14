@@ -1342,23 +1342,33 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
     const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && !Object.values(s).some((x) => x[2]) && s`, 15000);
     check('account: a change goes up by itself (stamped, then sent)', !!pushed, JSON.stringify(pushed && Object.keys(pushed)));
-    const guestB = await B.run(`return { rooms: savedRooms().map((r) => r.address).join(), color: myProfile().color ?? '', link: $('account-open').textContent }`);
+    const guestB = await B.run(`return { rooms: savedRooms().map((r) => r.address).join(), color: myProfile().color ?? '', link: $('account-open').textContent, key: localStorage.ownerKey }`);
     await B.run(`$('account-open').click(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit()`);
-    const synced = await waitFor(B, `if (!localStorage.account || myProfile().color !== 'teal' || document.readyState !== 'complete') return null;
-      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent }`, 20000);
-    check('account: signing in on another device brings the name color, the name and the rooms (its own rooms kept), the link says who',
-      /movie-night-3/.test(guestB.rooms) && guestB.color !== 'teal' && /optional/.test(guestB.link) && synced && /synced-room/.test(synced.rooms) && /webtest2/.test(synced.rooms)
-        && /movie-night-3/.test(synced.rooms) && synced.name === (await A.run('return localStorage.name')) && /ann-acct/.test(synced.link), JSON.stringify({ guestB, synced }));
+    // B has rooms the account hasn't: asked before they go up (yes here)
+    const addAsk = await waitFor(B, `return $('confirm-dialog').open && $('confirm-text').textContent`);
+    await B.run(`$('confirm-yes').click()`);
+    const synced = await waitFor(B, `if (!localStorage.account || myProfile().color !== 'teal' || document.readyState !== 'complete' || !/ann-acct/.test($('account-open').textContent)) return null; // after its reload
+      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent, key: localStorage.ownerKey, old: localStorage.ownerKeysOld }`, 20000);
+    const keyA = await A.run('return localStorage.ownerKey');
+    check('account: signing in on another device asks before adding its rooms, then brings the name color, the name and the rooms (its own kept), the account\'s jam key (its own kept as an older one), the link says who',
+      /^Add this device's rooms and admin keys to this account\?/.test(addAsk) && synced?.key === keyA && JSON.parse(synced?.old ?? '[]')[0] === guestB.key && /movie-night-3/.test(guestB.rooms) && guestB.color !== 'teal' && /optional/.test(guestB.link) && synced && /synced-room/.test(synced.rooms) && /webtest2/.test(synced.rooms)
+        && /movie-night-3/.test(synced.rooms) && synced.name === (await A.run('return localStorage.name')) && /ann-acct/.test(synced.link), JSON.stringify({ addAsk, guestB, synced }));
     const devices = await B.run(`openAccount(); for (let i = 0; i < 50 && $('acct-devices').children.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
       const r = { rows: [...$('acct-devices').children].map((li) => li.textContent).join(' | '), signedIn: !$('acct-in').hidden };
-      $('acct-signout').click(); for (let i = 0; i < 50 && localStorage.account; i++) await new Promise((r) => setTimeout(r, 100));
-      Object.assign(r, { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, form: !$('acct-form').hidden }); $('account-dialog').close(); return r`);
-    check('account: the devices list (this one and the other), Sign out keeps this device\'s settings',
-      devices.signedIn && /This device/.test(devices.rows) && /Last used/.test(devices.rows) && devices.out && devices.kept === 'teal' && devices.form, JSON.stringify(devices));
+      $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
+      r.ask = $('confirm-text').textContent; $('confirm-dialog').querySelector('button[value="cancel"]').click(); await new Promise((r) => setTimeout(r, 200)); // keep them
+      Object.assign(r, { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }); $('account-dialog').close(); return r`);
+    check('account: the devices list (this one and the other), Sign out asks about the rooms and keys, and No keeps this device\'s settings',
+      devices.ask === 'Also remove your rooms, admin keys and jam key from this device?' && devices.rooms > 0 && devices.signedIn && /This device/.test(devices.rows) && /Last used/.test(devices.rows) && devices.out && devices.kept === 'teal' && devices.form, JSON.stringify(devices));
     const guestJoin = await B.run(`const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (String(d).includes('"t":"join"')) window.lastJoin = JSON.parse(d); return s.call(this, d); };
       const me0 = state.me; $('password').value = 'pw'; connect('webtest'); for (let i = 0; i < 100 && !(window.lastJoin && state.me && state.me !== me0 && !$('app').hidden); i++) await new Promise((r) => setTimeout(r, 100));
-      return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name }`);
-    check('account: signed out, it joins as a guest (no account in the join)', guestJoin.joined && !guestJoin.account && !!guestJoin.name, JSON.stringify(guestJoin));
+      return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name, old: window.lastJoin?.ownerKeysOld }`);
+    check('account: signed out, it joins as a guest, its older jam key in the join (what it made stays its own)', guestJoin.joined && !guestJoin.account && !!guestJoin.name && guestJoin.old?.[0] === guestB.key, JSON.stringify(guestJoin));
+    // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
+    const outA = await A.run(`openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
+      $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage.rooms; i++) await new Promise((r) => setTimeout(r, 100)); $('account-dialog').close();
+      return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`);
+    check('account: Sign out, yes: rooms, admin keys and the jam key go from this device, its profile stays', !outA.account && outA.rooms === null && outA.owner === null && outA.admin === 0 && outA.color === 'teal', JSON.stringify(outA));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {

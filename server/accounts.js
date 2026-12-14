@@ -4,8 +4,8 @@
 // is sign-in's single point of failure, never the rooms' or the calls'.
 //
 // Sessions are opaque random tokens (only their SHA-256 is stored), not signed ones: a sign-out takes effect at once, no
-// key to generate, keep or rotate. A room that wants to know who joined asks this object once per join (whoIs); rooms
-// never see a token otherwise, and host.js (a friend's computer) never gets one: there a signed-in user is a guest.
+// key to generate, keep or rotate. Rooms don't ask about accounts yet (room membership by account, the plan's stage 2,
+// will: see accounts-plan.md), and host.js (a friend's computer) never gets a token: there a signed-in user is a guest.
 //
 // HTTP: POST /account/<action>, a JSON body sent as text/plain (a "simple" request: no CORS preflight from the desktop
 // app's file: page), the token in the body, never in a URL. No cookies, so `Access-Control-Allow-Origin: *` gives a
@@ -25,6 +25,14 @@ const DEVICES = 20; // sessions per account: a sign-in past it ends the least re
 const ACCOUNTS_MAX = 5000; // shortcut: a fixed cap against sign-up floods (≤ ~330 MB at 64 KB each); raise it if friends ever reach it
 const BODY_MAX = 3 * SYNC_MAX; // a settings write: its values escaped inside JSON
 const USER = /^[a-z0-9_.-]{3,32}$/;
+const PASSWORD_MIN = 10;
+const SHORT = `A password is ${PASSWORD_MIN} to 256 characters.`;
+const BUSY = 'Sign-in is busy. Try again in a minute.';
+// Rows written are the free plan's scarcest daily budget (~100k, shared by every Durable Object), so writes are rationed:
+const HASHES_PER_MINUTE = 600; // PBKDF2 runs, all addresses together (in memory): sign-in can't be made to burn CPU all day
+const SIGNINS_PER_HOUR = 10; // successful sign-ins, sign-ups and recoveries per address (each writes a session row)
+const SIGNUPS_PER_HOUR = 5; // sign-up attempts per address (a taken username says so: this slows the probing)
+const SIGNUPS_PER_DAY = 50; // new accounts in all: a flood makes sign-up busy for the day, not full for ever
 const WRONG = 'Wrong username or password.'; // the same for an unknown username: no telling which accounts exist
 const LOCKED = 'Too many wrong tries. Wait a minute, then try again.';
 const SIGNED_OUT = 'Signed out. Sign in again.';
@@ -109,11 +117,6 @@ async function readJson(req) {
   try { return JSON.parse(text); } catch {}
 }
 
-// For a room's join (worker.js): who a session token belongs to, or null. Never throws: a join goes on as a guest.
-export async function accountOf(env, token) {
-  try { return typeof token === 'string' ? await accounts(env).whoIs(token) : null; } catch { return null; }
-}
-
 export class Accounts extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -142,6 +145,13 @@ export class Accounts extends DurableObject {
     const n = (this.sql('SELECT n FROM fails WHERE key = ?', key)[0]?.n ?? 0) + 1;
     this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, n >= max ? 0 : n, n >= max ? Date.now() + ms : 0);
   }
+  // a ration kept in fails (survives a restart): over: max used within the window; spend counts one (a row write)
+  over(key, max) { const r = this.sql('SELECT n, until FROM fails WHERE key = ?', key)[0]; return !!r && r.until > Date.now() && r.n >= max; }
+  spend(key, ms) {
+    const now = Date.now(), r = this.sql('SELECT n, until FROM fails WHERE key = ?', key)[0], live = r && r.until > now;
+    this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, live ? r.n + 1 : 1, live ? r.until : now + ms);
+  }
+  busy() { return limited(this.hashes ??= new Map(), 'all', { n: HASHES_PER_MINUTE, ms: 60000, error: BUSY }); }
   wrong(ip, user) { this.failed(`ip:${ip}`, 5, 60000); this.failed(`user:${user}`, 10, 15 * 60000); return { status: 403, error: WRONG }; }
   // a sign-in's credentials: the account, or an error to send. An unknown username costs the same hash as a known one.
   async credentials(body, ip, proof) {
@@ -149,6 +159,7 @@ export class Accounts extends DurableObject {
     const secret = proof === 'code' ? str(body.code, 1, 64) : str(body.password, 1, 256);
     if (!USER.test(user) || !secret) return { error: { status: 400, error: WRONG } };
     if (this.locked([`ip:${ip}`, `user:${user}`])) return { error: { status: 429, error: LOCKED } };
+    if (this.busy()) return { error: { status: 429, error: BUSY } };
     const acct = this.sql('SELECT * FROM accounts WHERE user = ?', user)[0];
     const ok = proof === 'code' ? same(await codeHash(secret), acct?.recovery ?? '-') && !!acct
       : (await passwordOk(secret, acct?.pass ?? (this.dummy ??= await hashPassword(b64u(random(16)))))) && !!acct;
@@ -178,37 +189,42 @@ export class Accounts extends DurableObject {
   async signup(body, ip) {
     const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
     if (!USER.test(user)) return { status: 400, error: 'A username is 3 to 32 letters, digits, dots, dashes or underscores.' };
-    if (!str(body.password, 8, 256)) return { status: 400, error: 'A password is 8 to 256 characters.' };
-    // 5 new accounts an hour per address; the window starts at the first
-    const now = Date.now(), r = this.sql('SELECT n, until FROM fails WHERE key = ?', `new:${ip}`)[0];
-    const n = r && r.until > now ? r.n : 0;
-    if (n >= 5) return { status: 429, error: 'Too many new accounts from here. Try again in an hour.' };
-    this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', `new:${ip}`, n + 1, r && r.until > now ? r.until : now + 3600000);
+    if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
+    if (this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many new accounts from here. Try again in an hour.' };
+    if (this.over('new:all', SIGNUPS_PER_DAY)) return { status: 429, error: 'Sign-up is busy today. Try again tomorrow.' };
+    this.spend(`new:${ip}`, 3600000);
     // shortcut: a taken username says so (sign-up can't hide it); the hourly ration above is what limits the probing
     if (this.sql('SELECT 1 FROM accounts WHERE user = ?', user).length) return { status: 409, error: 'That username is taken.' };
     if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return { status: 503, error: 'No new accounts for now.' };
+    if (this.busy()) return { status: 429, error: BUSY };
     const id = crypto.randomUUID(), recovery = newCode();
-    this.sql('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?)', id, user, await hashPassword(body.password), await codeHash(recovery), '{}', now);
-    return { token: await this.newSession(id, body.device), user, recovery };
+    this.sql('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?)', id, user, await hashPassword(body.password), await codeHash(recovery), '{}', Date.now());
+    this.spend('new:all', 864e5);
+    return { token: await this.signedIn(id, body.device, ip), user, recovery };
   }
   async login(body, ip) {
+    if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' };
     const { acct, error } = await this.credentials(body, ip, 'password');
-    return error ?? { token: await this.newSession(acct.id, body.device), user: acct.user };
+    return error ?? { token: await this.signedIn(acct.id, body.device, ip), user: acct.user };
   }
+  // a new session, counted in the address's sign-in ration
+  signedIn(account, label, ip) { this.spend(`in:${ip}`, 3600000); return this.newSession(account, label); }
   // A forgotten password: the recovery code sets a new one, signs out every device, and is replaced (shown once again)
   async recover(body, ip) {
-    if (!str(body.password, 8, 256)) return { status: 400, error: 'A password is 8 to 256 characters.' };
+    if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
+    if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' };
     const { acct, error } = await this.credentials(body, ip, 'code');
     if (error) return error;
     const recovery = newCode();
     this.sql('UPDATE accounts SET pass = ?, recovery = ? WHERE id = ?', await hashPassword(body.password), await codeHash(recovery), acct.id);
     this.sql('DELETE FROM devices WHERE account = ?', acct.id);
-    return { token: await this.newSession(acct.id, body.device), user: acct.user, recovery };
+    return { token: await this.signedIn(acct.id, body.device, ip), user: acct.user, recovery };
   }
-  // On each launch: the session lives 30 more days (the token stays the same: two tabs share it)
+  // On each launch: the session lives 30 more days (the token stays the same: two tabs share it); written at most once a
+  // day per device (each launch writing a row would spend the free plan's daily writes)
   refresh(body, ip, me) {
     const now = Date.now();
-    this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ?', now, now + SESSION_MS, me.hash);
+    this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ? AND last < ?', now, now + SESSION_MS, me.hash, now - 864e5);
     return { user: me.user, device: me.device };
   }
   // This device (nothing given), another of yours (device: its id), or all of them (all: true)
@@ -222,7 +238,7 @@ export class Accounts extends DurableObject {
     return { devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })) };
   }
   async password(body, ip, me) {
-    if (!str(body.next, 8, 256)) return { status: 400, error: 'A password is 8 to 256 characters.' };
+    if (!str(body.next, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
     const { error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
     if (error) return error;
     this.sql('UPDATE accounts SET pass = ? WHERE id = ?', await hashPassword(body.next), me.account);
@@ -246,27 +262,23 @@ export class Accounts extends DurableObject {
     const slow = limited(this.writes ??= new Map(), me.device, { n: 30, ms: 60000, error: 'Slow down: too many settings changes.' });
     if (slow) return { status: 429, error: slow };
     const now = Date.now(), skipped = [];
-    let changed = false;
+    // the doc's size kept as it grows: a key that would pass 64 KB, or a prefix's 50th, is skipped alone
+    const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
+    let total = JSON.stringify(doc).length, changed = false;
+    const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p)).length;
     for (const [k, e] of Object.entries(body.set)) {
       const v = !isSynced(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined
         : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;
-      if (v === undefined) { skipped.push(k.slice(0, 60)); continue; }
-      const t = Math.min(Math.max(0, Math.round(e.t)), now); // a clock ahead can't win forever
-      if ((doc[k]?.t ?? -1) >= t) continue; // an older change than the one kept
+      const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever
+      const prefix = SYNC_PREFIXES.find((p) => k.startsWith(p));
+      const grown = total + size(k, { v, t }) - size(k, doc[k]);
+      if (v !== undefined && (doc[k]?.t ?? -1) >= t) continue; // an older change than the one kept
+      if (v === undefined || grown > SYNC_MAX || (prefix && !doc[k] && count(prefix) >= SYNC_PREFIX_MAX)) { skipped.push(k.slice(0, 60)); continue; }
       doc[k] = { v, t };
+      total = grown;
       changed = true;
     }
-    const text = JSON.stringify(doc);
-    if (text.length > SYNC_MAX || SYNC_PREFIXES.some((p) => Object.keys(doc).filter((k) => k.startsWith(p)).length > SYNC_PREFIX_MAX)) {
-      return { status: 413, error: 'Too many settings to keep: forget some rooms.' };
-    }
-    if (changed) this.sql('UPDATE accounts SET settings = ? WHERE id = ?', text, me.account);
+    if (changed) this.sql('UPDATE accounts SET settings = ? WHERE id = ?', JSON.stringify(doc), me.account);
     return { settings: doc, ...(skipped.length && { skipped }) };
-  }
-
-  // RPC from a room's join (accountOf): the account behind a token, or null; it doesn't extend the session
-  async whoIs(token) {
-    const me = await this.session(token);
-    return me && { id: me.account, user: me.user };
   }
 }

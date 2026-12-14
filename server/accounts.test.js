@@ -28,6 +28,7 @@ test('sign-up: checked, a token and a recovery code once; a taken username says 
   const ip = '10.0.0.1';
   assert.equal((await call('signup', { user: 'a', password: 'longenough' }, ip)).status, 400);
   assert.equal((await call('signup', { user: 'ann', password: 'short' }, ip)).status, 400);
+  assert.equal((await call('signup', { user: 'ann', password: 'nine char' }, ip)).status, 400); // 10 at least
   assert.equal((await call('signup', { user: 'ann space', password: 'longenough' }, ip)).status, 400);
   const t0 = Date.now();
   const up = await call('signup', { user: ' Ann ', password: 'correct horse', device: 'Test app' }, ip);
@@ -85,6 +86,8 @@ test('sessions: refresh, devices, sign out this device, another device, everywhe
   assert.deepStrictEqual((await call('refresh', {}, ip)).status, 401);
   const list = (await call('devices', { token: a.token }, ip)).devices;
   assert.deepStrictEqual(list.map((d) => d.label).sort(), ['Mac app', 'Windows app', 'iPhone browser']);
+  // a refresh within a day writes nothing (its last-used time stays the sign-in's): launches don't spend the day's row writes
+  assert.equal(list.find((d) => d.current).last, list.find((d) => d.current).created);
   assert.equal(list.find((d) => d.current).label, 'Windows app');
   // A signs B out
   await call('logout', { token: a.token, device: list.find((d) => d.label === 'iPhone browser').id }, ip);
@@ -133,13 +136,18 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   const pic = `data:image/jpeg;base64,${'A'.repeat(1000)}`;
   assert.equal((await call('settings', { token, set: { pic: { v: pic, t: Date.now() } } }, ip)).settings.pic.v, pic);
 
-  // caps: 64 KB in all, 50 keys per prefix; the whole write is refused, nothing kept
+  // caps: 64 KB in all, 50 keys per prefix; a key past either is skipped alone, the rest kept
   const levels = JSON.stringify(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`chan${i}`, 'mentions'])));
   assert.ok(levels.length < 2048);
   const big = await call('settings', { token, set: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`notify:wss://x/room/r${i}`, { v: levels, t: Date.now() }])) }, ip);
-  assert.equal(big.status, 413);
+  assert.equal(big.status, 200);
+  assert.ok(big.skipped.length > 0 && big.skipped.length < 40, String(big.skipped.length));
+  assert.ok(big.skipped.every((k) => k.startsWith('notify:wss://x/')));
+  assert.ok(JSON.stringify(big.settings).length <= SYNC_MAX, String(JSON.stringify(big.settings).length));
+  const other2 = (await call('signup', { user: 'dee2', password: 'dee2 password' }, '10.0.5.2')).token;
   const keys = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`adminKey:wss://x/room/r${i}`, { v: 'abcdefgh', t: Date.now() }]));
-  assert.equal((await call('settings', { token, set: keys }, ip)).status, 413);
+  const fifty = await call('settings', { token: other2, set: keys }, '10.0.5.2');
+  assert.deepStrictEqual([fifty.status, fifty.skipped, Object.keys(fifty.settings).length], [200, ['adminKey:wss://x/room/r50'], 50]);
   const after = await call('settings', { token }, ip);
   assert.equal(after.settings.pic.v, pic);
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);
@@ -195,14 +203,22 @@ test('every account call is rationed per address (60 a minute)', async () => {
   assert.equal((await call('refresh', { token: 'y'.repeat(43) }, '10.0.8.2')).status, 401);
 });
 
-test('a room join: signed in, junk or a guest, everyone gets in (the account rides in the attachment for later)', async () => {
-  const { token } = await call('signup', { user: 'gus', password: 'gus password' }, '10.0.9.1');
-  for (const account of [token, 'z'.repeat(43), 12, { x: 1 }, undefined]) {
-    const ws = new WebSocket(`ws://127.0.0.1:${worker.port}/room/acctroom`);
-    const welcome = new Promise((res, rej) => { ws.onmessage = ({ data }) => { const m = JSON.parse(data); if (m.t === 'welcome') res(m); if (m.t === 'error') rej(new Error(m.msg)); }; });
-    await new Promise((res) => { ws.onopen = res; });
-    ws.send(JSON.stringify({ t: 'join', name: 'gus', password: 'pw', account }));
-    assert.ok((await welcome).id, String(account));
-    ws.close();
+test('row writes are rationed: 10 sign-ins an hour per address; 50 new accounts a day in all ("busy today")', async () => {
+  const ip = '10.0.9.1';
+  await call('signup', { user: 'gus', password: 'gus password' }, ip);
+  for (let i = 0; i < 9; i++) assert.equal((await call('login', { user: 'gus', password: 'gus password' }, ip)).status, 200, String(i));
+  const eleventh = await call('login', { user: 'gus', password: 'gus password' }, ip);
+  assert.deepStrictEqual([eleventh.status, eleventh.error], [429, 'Too many sign-ins from here. Try again in an hour.']);
+  assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.2')).status, 200);
+  // new accounts in all, across addresses (5 an hour each): this file's earlier tests made some; the 51st is refused
+  let made = 0, refused;
+  for (let a = 0; a < 20 && !refused; a++) {
+    for (let i = 0; i < 5 && !refused; i++) {
+      const r = await call('signup', { user: `many${a}x${i}`, password: 'many password' }, `10.1.${a}.1`);
+      if (r.status === 200) made++; else refused = r;
+    }
   }
+  assert.deepStrictEqual([refused?.status, refused?.error], [429, 'Sign-up is busy today. Try again tomorrow.']);
+  assert.ok(made > 30 && made < 50, String(made));
+  assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.3')).status, 200); // sign-in goes on
 });
