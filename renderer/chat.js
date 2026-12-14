@@ -331,15 +331,19 @@ const unread = new Map(); // channel -> { n, mentions }
 let seen = {}; // channel -> ts of the newest message seen
 const seenKey = () => `seen:${urlFor(state.address)}`;
 const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
-const chatInView = () => !state.dm && document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+const chatInView = () => !state.dm && document.visibilityState === 'visible' && document.hasFocus() && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
 function loadUnread() { // on welcome
   try { seen = JSON.parse(localStorage[seenKey()]); } catch { seen = null; }
   seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
   unread.clear();
   loadLevels();
-  for (const c of state.channels) for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
+  state.channels.forEach(recount);
   paintUnread(); // welcome's renderMessages marks the open channel seen (after drawing its New line)
   askToNotify();
+}
+function recount(c) { // a channel's unread from its history (on welcome; after an unread message is edited or deleted)
+  unread.delete(c);
+  for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
 }
 function countUnread(c, m) {
   const u = unread.get(c) ?? { n: 0, mentions: 0 };
@@ -383,12 +387,13 @@ function badgeImage(count) { // Windows' taskbar overlay: a red circle with the 
 }
 function noteChat(m) { // every chat message that arrives
   typing.delete(m.from);
-  const here = m.channel === state.channel && chatInView() && !away();
+  const here = m.channel === state.channel && chatInView();
   if (m.channel === state.channel && chatInView()) chatShown();
   else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
   raise(m, { level: levelOf(m.channel), here, title: `${m.name} in #${m.channel}`, tag: `chat-${m.channel}`, open: () => openChannel(m.channel, m.ts) });
 }
 document.addEventListener('visibilitychange', chatShown);
+addEventListener('focus', chatShown); // read only once you look: chatInView needs the window focused
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', chatShown));
 
 // ---------- notifications (alerts.js decides): per channel All / Mentions / Nothing (the bell, saved per room), the
@@ -406,13 +411,15 @@ function raise(m, { dm = false, level, here, title, tag, open }) {
   if (a.sound && Date.now() - pingAt > 1000) { // one ping a second at most
     pingAt = Date.now();
     playCue('message');
-    setTimeout(() => { if (!state.inVoice) cueCtx?.suspend(); }, 1000); // no audio clock left running for chat-only readers
   }
   if (a.attention) window.pingFloyd?.attention();
   if (a.notify) toast(title, m.text, tag, open, a.sound);
 }
+const toastAt = new Map(); // tag -> when it last showed
 function toast(title, body, tag, open, silent = false) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (Date.now() - (toastAt.get(tag) ?? 0) < 3000) return; // a burst in one channel (or song) is one notification
+  toastAt.set(tag, Date.now());
   let n;
   try { n = new Notification(title, { body: body.replace(FILE_TAG, '').slice(0, 200), tag, silent }); }
   catch { return; } // Android Chrome throws: it shows notifications only from a service worker
@@ -607,8 +614,10 @@ function messageUpdate(m) {
   const h = state.history[m.channel] ?? [];
   const i = h.findIndex((x) => x.id === m.id);
   if (i < 0) return; // not loaded here
+  const was = h[i];
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1); else h[i] = m;
+  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) { recount(m.channel); renderChannels(); paintUnread(); } // a mention deleted or edited out
   if (m.channel !== state.channel) return;
   redraw(m);
   h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now

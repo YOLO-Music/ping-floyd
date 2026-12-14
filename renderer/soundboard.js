@@ -3,12 +3,14 @@
 // ---------- join / leave sounds ----------
 // While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
-let cueCtx = null;
+let cueCtx = null, cueIdle = 0;
 function playCue(kind, ctx) {
   if (!ctx) {
     ctx = cueCtx ??= new AudioContext();
     if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
     ctx.resume();
+    clearTimeout(cueIdle); // one idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s)
+    cueIdle = setTimeout(() => { if (!state.inVoice) cueCtx.suspend(); }, 2000); // no audio clock left running for chat-only readers
   }
   const t = ctx.currentTime + 0.03;
   if (kind === 'beth') fanfare(ctx, t);
@@ -69,7 +71,7 @@ function bethParty(li) {
     party.append(bit);
   }
   ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(party); // a modal (top layer) would hide it
-  setTimeout(() => { party.remove(); if (!state.inVoice) cueCtx?.suspend(); }, 3000); // no audio clock left running for chat-only readers
+  setTimeout(() => party.remove(), 3000);
   if (!state.deafened && !jamTaking()) playCue('beth'); // never into a take
 }
 // One hit: a low sine that dies away (the wood's body) plus a band of noise (the contact)

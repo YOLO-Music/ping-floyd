@@ -56,7 +56,7 @@ function trayMenu() {
     { type: 'separator' },
     { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
     ...(app.isPackaged && process.platform !== 'linux' ? [{ label: 'Start with the computer', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin,
-      click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked, openAsHidden: true }) }] : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
+      click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked }) }] : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
     { type: 'separator' },
     { label: 'Quit Ping Floyd', click: () => app.quit() },
   ]));
@@ -85,7 +85,11 @@ function createTray() {
 // ---------- unread badge and attention (the page's alerts.js decides what counts): Windows' taskbar overlay (the page
 // draws it), the Dock's badge, the tray icon and tooltip; a flash of the taskbar button or a Dock bounce. Test copies
 // (--mute-audio) can read the last of both (alert-test).
-const LOGIN = { args: ['--hidden'] }; // Windows compares these args when asked whether it starts at login
+// Windows: the Run key's value is named `name` (build/installer.nsh deletes it on uninstall), and Electron compares the
+// args when asked whether it starts at login.
+const LOGIN = { args: ['--hidden'], name: 'Ping Floyd' };
+// shortcut: mac's wasOpenedAtLogin may stay false for macOS 13+'s SMAppService login items, so a mac may open visible at
+// login; upgrade when Electron reports it there.
 const startHidden = () => process.platform !== 'linux' && (process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin));
 const alerts = { count: 0, dot: false, flashes: 0 };
 function setBadge(b) {

@@ -928,6 +928,8 @@ if (require.main !== module) return;
     await sleep(800);
     check('join with password', (await B(`return state.members.map((m) => m.name).join()`)) === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. port 7777 busy: another copy is hosting
 
+    // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
+    for (const X of [A, B]) await X(`document.hasFocus = () => true`);
     await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
     await sleep(400);
     check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
@@ -994,7 +996,7 @@ if (require.main !== module) return;
     const mention = await alertStep('@bob ping');
     const nothing = await alertStep('@bob again', `levels.general = 'none'; paintUnread()`);
     const dnd = await alertStep('@bob third', `levels.general = 'mentions'; $('dnd-btn').click()`);
-    const cleared = await B(`$('dnd-btn').click(); delete document.hasFocus; setView('chat'); document.querySelector('#channels .channel').click(); await new Promise((r) => setTimeout(r, 300));
+    const cleared = await B(`$('dnd-btn').click(); document.hasFocus = () => true; setView('chat'); document.querySelector('#channels .channel').click(); await new Promise((r) => setTimeout(r, 300));
       return { count: (await window.pingFloyd.alertTest()).count, dnd: localStorage.dnd ?? null, bell: $('notify-btn').getAttribute('aria-label') }`);
     check('notifications: a mention in the background badges (1), flashes and notifies; Nothing: no badge, flash or toast; Do Not Disturb: the badge (3) only; reading clears it',
       mention.count === 1 && mention.flashed === 1 && mention.toasts === 1 && nothing.count === 0 && nothing.flashed === 0 && nothing.toasts === 0 && nothing.unread

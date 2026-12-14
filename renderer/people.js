@@ -273,7 +273,8 @@ const dmOf = (id) => {
   return dms.get(id);
 };
 // on screen now: the open conversation, in the chat view (computers) or on the Chat tab (phones)
-const dmVisible = (id) => state.dm === id && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+const dmVisible = (id) => state.dm === id && document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+document.addEventListener('visibilitychange', () => state.dm && renderDms()); // back from the tray: the open DM counts as read
 function openDm(id) {
   dmOf(id);
   state.dm = id;
