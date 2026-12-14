@@ -68,7 +68,7 @@ function zoomKeys(e) { // also on the mixer's and the song's own windows (popOut
   const i = ZOOMS.indexOf(Number(localStorage.zoom));
   const next = { '=': i + 1, '+': i + 1, '-': i - 1, 0: ZOOMS.indexOf(1) }[e.key];
   if (next === undefined) return;
-  e.preventDefault(); // also stops the built-in View-menu zoom from stepping a second time
+  e.preventDefault();
   setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, next))]);
 }
 document.addEventListener('keydown', zoomKeys);

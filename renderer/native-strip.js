@@ -169,6 +169,10 @@ function tunerSet(key) {
   if (key) tuneCall(key, true); // again for a changed Mute while tuning
   Object.assign(tuner, { key, draw: null });
   renderMixer();
+  // a short well (a small mixer window) scrolls, and renderMixer re-made it at the top: show the tuner it opened, whole
+  // if it fits, else at least the note, needle and cents (the reading line)
+  const box = key && $('mixer').querySelector('.tuner');
+  if (box) for (const e of [box, box.querySelector('.tuner-read')]) e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 function tunerView(input, n) {
   if (!rtc.part(input)?.native) return []; // not running in pf-host (yet)
