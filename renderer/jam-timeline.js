@@ -9,7 +9,7 @@ const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const lumOf = (hex) => rgbOf(hex).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
 const inkOn = (hex) => (1.05 / (lumOf(hex) + 0.05) >= (lumOf(hex) + 0.05) / 0.0563 ? '#fff' : '#111214'); // text on a color: whichever contrasts more
 const darker = (hex, t) => `rgb(${rgbOf(hex).map((v) => Math.round(v * (1 - t))).join()})`; // the waveform: the region's hue, darker
-const headW = () => (phoneLayout.matches ? 0 : HEAD_W); // phones: each head sits above its lane
+const headW = () => ((jview() === window ? phoneLayout : jview().matchMedia(phoneLayout.media)).matches ? 0 : HEAD_W); // phones: each head sits above its lane (by the song's window)
 
 // ---------- drawing
 function renderSong() {
@@ -448,8 +448,7 @@ menu.onkeydown = (e) => { // up and down through the items
 };
 // Waveforms are drawn only for regions in or near view (waveSeen), and a wide region only around the view: a canvas past
 // ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, or when a scroll leaves the slice it has.
-const waveSeen = new IntersectionObserver((all) => all.forEach((e) => { e.target.seen = e.isIntersecting; if (e.isIntersecting) paintWave(e.target); }),
-  { root: $('jam-tracks'), rootMargin: '100px 50%' });
+let waveSeen, sized; // made in the song's window (watchView)
 const paintWaves = () => $('jam-rows').querySelectorAll('.jam-clip').forEach((b) => b.seen && paintWave(b));
 // the loudest sample per pixel column, mirrored around the middle
 function paintWave(box) {
@@ -605,7 +604,18 @@ $('jam-dialog').addEventListener('keydown', (e) => { // Ctrl/⌘ + ← → zoom 
   zoomTo(jam.pps * (e.key === 'ArrowRight' ? 1.5 : 1 / 1.5));
 });
 $('jam-tracks').addEventListener('scroll', paintView, { passive: true });
-new ResizeObserver(() => { if (!jam.song || !$('jam-dialog').open) return; layout(); paintView(); paintLoop(); paintHead(); }).observe($('jam-tracks'));
+// The observers belong to the window the song is shown in (jview: its own once popped out): another window's frames
+// would drive them, and none come while that one is minimized. Made again when the song moves.
+function watchView() {
+  const w = jview(), box = $('jam-tracks');
+  waveSeen?.disconnect(); sized?.disconnect();
+  waveSeen = new w.IntersectionObserver((all) => all.forEach((e) => { e.target.seen = e.isIntersecting; if (e.isIntersecting) paintWave(e.target); }),
+    { root: box, rootMargin: '100px 50%' });
+  $('jam-rows').querySelectorAll('.jam-clip').forEach((b) => waveSeen.observe(b));
+  sized = new w.ResizeObserver(() => { if (!jam.song || !$('jam-dialog').open) return; layout(); paintView(); paintLoop(); paintHead(); });
+  sized.observe(box);
+}
+watchView();
 // While playing, the view turns the page when the playhead leaves it (also back to the loop's start)
 // only if it was in view the frame before (jam.headAt, a position; reset when playing starts): you can scroll or zoom elsewhere meanwhile
 function followHead(pos) {

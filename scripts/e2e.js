@@ -578,10 +578,10 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
     $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
     $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing; $('jam-play').click(); await until(() => !jam.eng.playing);
-    $('jam-close').click(); await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.inputs.pop();
+    $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !rtc.nativeUsers && !jamWin); r.after = rtc.nativeUsers; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
   check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host; closing the song closes it',
-    alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.after === 0, JSON.stringify(alone));
+    alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold, JSON.stringify(alone));
   check('jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
     alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1, JSON.stringify(alone));
   await shot(A, 'e2e-jam-alice.png');
@@ -745,6 +745,60 @@ async function popoutChecks(X, port) {
   const near = (a, b) => a.split(',').every((v, i) => Math.abs(v - b.split(',')[i]) <= 2); // ±2 px: rounding at a scaled display
   check('reopened at its size and place, its dialogs work; the mixer\'s Close closes its window too', again.own && again.fx && near(again.size, shut.size) && !again.open && again.back && again.win === null && !again.hold && (await pages()) === 1,
     JSON.stringify(again));
+}
+
+// Desktop: ⧉ moves the song into its own window (popOut, like the mixer's): its own document, no window.pingFloyd, Import
+// and play/stop there (frames from its window, waveforms from its observers), ask() opens over it, the mixer can be out
+// at the same time, and closing it from outside (an ask() still open) closes the song with the node and the confirm
+// back in the page. Its own song, deleted at the end. port is X's debugging port.
+async function jamPopChecks(X, port) {
+  const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page').length;
+  const WAITJ = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
+  const out = await X(`${WAITJ} $('add-jam').click(); await until(() => jam.song); const id = jam.song.id; $('jam-popout').click(); await until(() => jamWin);
+    const w = jamWin, d = $('jam-dialog').ownerDocument; await until(() => w.getComputedStyle($('jam-popout')).display === 'none'); // its stylesheet loads after the move
+    const r = { id, own: d === w?.document && d.body.classList.contains('jam-window'), title: d.title, modal: $('jam-dialog').matches(':modal'), preload: typeof w?.pingFloyd,
+      button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d };
+    const rate = 48000, n = rate * 4, v = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
+    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => v.setUint8(o + k, ch.charCodeAt(0))));
+    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, x, k]) => (k === 4 ? v.setUint32(o, x, true) : v.setUint16(o, x, true)));
+    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(i / 15) * 9000, true);
+    const dt = new DataTransfer(); dt.items.add(new File([v.buffer], 'Popped.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
+    await until(() => jam.song?.tracks.length && jam.peaks.size); await wait(300);
+    r.track = jam.song.tracks[0]?.name; r.seen = [...d.querySelectorAll('#jam-rows .jam-clip')].some((b) => b.seen);
+    let frames = 0; const raf = w.requestAnimationFrame; w.requestAnimationFrame = function (f) { frames++; return raf.call(this, f); };
+    $('jam-play').click(); await until(() => jamPlaying() && nowPos() > 48000 * 0.3); r.label = $('jam-play').getAttribute('aria-label'); r.pos = nowPos();
+    $('jam-play').click(); await until(() => !jamPlaying()); w.requestAnimationFrame = raf; r.frames = frames; r.stopped = !jamPlaying();
+    $('jam-delete').click(); r.ask = $('confirm-dialog').ownerDocument === d && $('confirm-dialog').matches(':modal'); $('confirm-dialog').querySelector('[value="cancel"]').click();
+    r.kept = !$('confirm-dialog').open && jam.song?.id === id; return r`);
+  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there); Import there; its waveforms seen',
+    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.track === 'Popped' && out.seen, JSON.stringify(out));
+  check('jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
+    out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2, JSON.stringify(out));
+  // the mixer out at the same time: both windows, each node in its own; the mixer's Close leaves the song where it is
+  const both = await X(`${WAITJ} $('mixer-open').click(); await until(() => rtc.holds.has('mixer') && $('mixer').querySelector('.strip'));
+    const r = { mixer: $('mixer').ownerDocument === mixWin?.document, jam: $('jam-dialog').ownerDocument === jamWin?.document, apart: mixWin !== jamWin };
+    $('mixer-close').click(); await until(() => !mixWin); r.mixerBack = $('mixer').ownerDocument === document && !$('mixer').open;
+    r.jamStays = $('jam-dialog').ownerDocument === jamWin?.document && $('jam-dialog').open; return r`);
+  check('jam pop-out: the mixer and the song in their own windows at once; closing the mixer leaves the song out',
+    both.mixer && both.jam && both.apart && both.mixerBack && both.jamStays && (await pages()) === 2, JSON.stringify(both));
+  // closed from outside (its ×, Alt+F4) with an ask() open: the song closes, the node and the confirm come back, nothing holds the mix
+  const shut = await X(`${WAITJ} const size = [jamWin.outerWidth, jamWin.outerHeight, jamWin.screenX, jamWin.screenY].join(); $('jam-delete').click(); jamWin.close();
+    await until(() => !jamWin && !$('jam-dialog').open);
+    return { size, open: $('jam-dialog').open, back: $('jam-dialog').ownerDocument === document, win: jamWin, song: jam.openId, hold: rtc.holds.has('jam'), raf: jam.raf,
+      confirm: $('confirm-dialog').ownerDocument === document && !$('confirm-dialog').open, playing: jamPlaying() }`);
+  check('jam pop-out: closing its window closes the song: the node and an open ask() back in the page (closed), no jam hold, nothing playing',
+    !shut.open && shut.back && shut.win === null && shut.song === null && !shut.hold && shut.raf === 0 && shut.confirm && !shut.playing && (await pages()) === 1, JSON.stringify(shut));
+  // opens in the page again (a button each time); out again at its last size and place; × closes the window too; deleted from the page
+  const again = await X(`${WAITJ} document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song);
+    const r = { docked: $('jam-dialog').ownerDocument === document && $('jam-dialog').matches(':modal') }; $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); // laid out after window.open returns
+    r.size = [jamWin.outerWidth, jamWin.outerHeight, jamWin.screenX, jamWin.screenY].join(); $('jam-close').click(); await until(() => !jamWin && !$('jam-dialog').open);
+    r.closed = !$('jam-dialog').open && $('jam-dialog').ownerDocument === document && jam.openId === null;
+    document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song); $('jam-delete').click();
+    r.askHere = $('confirm-dialog').ownerDocument === document && $('confirm-dialog').open; $('confirm-yes').click();
+    await until(() => !jam.list.some((s) => s.id === '${out.id}') && !$('jam-dialog').open); r.gone = !jam.list.some((s) => s.id === '${out.id}') && !$('jam-dialog').open; return r`);
+  const near = (a, b) => a.split(',').every((v, i) => Math.abs(v - b.split(',')[i]) <= 2);
+  check('jam pop-out: reopened in the page, out again at its size and place, × closes window and song; ask() in the page there',
+    again.docked && near(again.size, shut.size) && again.closed && again.askHere && again.gone && (await pages()) === 1, JSON.stringify(again));
 }
 
 module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
@@ -1061,6 +1115,7 @@ if (require.main !== module) return;
     await sleep(800);
     check('deleting a voice channel takes its people out of voice', !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)));
     await anytimeChecks(A, B);
+    await jamPopChecks(A, 9401);
     await jamChecks(A, B, procs[0].dir);
   } catch (e) {
     check('run', false, e.message);
