@@ -6,7 +6,7 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -409,7 +409,8 @@ export class Room extends DurableObject {
   }
   // The member who held a ticket (it may have reconnected since: another id), for jamAdd and jamDone
   ticketOwner(up) { return { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; }
-  // A Drive upload finished: the file must be the one announced, in the room's folder, and not already in the room.
+  // A Drive upload finished: the file must be the one announced (a move: the stored take's size), in the room's
+  // folder, and not already in the room (a move: jamMove swaps the clip's blob to it, keeping its place).
   // A refused one goes to the Drive's trash, unless a take uses that file.
   async jamUploaded(ws, me, msg) {
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
@@ -424,12 +425,28 @@ export class Room extends DurableObject {
     if (Date.now() > up.until) return refuse('That upload ticket expired.');
     const ok = await verifyUpload(this, file, up.size);
     if (ok.error) return refuse(ok.error);
+    // a move: the very bytes stored (anyone may move a take, so nobody may swap it for other audio); ~60 ms of CPU for 50 MB
+    if (up.move) {
+      const md5 = await this.blobMd5(up.blob);
+      if (md5 === null) return refuse('That take is gone, or was moved already.'); // deleted, or another move landed first
+      if (!ok.md5 || ok.md5 !== md5) return refuse('That upload is not the take it replaces.');
+    }
     const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
     if (has(songs)) return fail('That file is already in the room.');
-    const change = jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
+    // a move (a stored take to the Drive): its clip now plays the file and its rows go (jamDone's freed)
+    const change = up.move ? jamMove(songs, up, file, { lock: jamLockOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
     if (change.error) return refuse(change.error);
     await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });
+  }
+  // A stored blob's MD5 (hex, as Drive's md5Checksum), a 1 MB row at a time; null: no rows (gone)
+  async blobMd5(blob) {
+    const d = new crypto.DigestStream('MD5'), w = d.getWriter();
+    let n = 0;
+    for (let row; (row = this.sql('SELECT data FROM jam_chunks WHERE blob = ? AND n = ?', blob, n)[0]); n++) await w.write(new Uint8Array(row.data));
+    if (!n) return null;
+    await w.close();
+    return [...new Uint8Array(await d.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
   // Store a change and tell everyone: the song (or that it's gone), then the list.
   async jamDone({ song, removed, freed = [], trash = [] }, me, created) {

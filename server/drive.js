@@ -173,7 +173,7 @@ export async function startUpload(room, { name, size, type = 'application/octet-
 
 // A drive.file token reaches every file the app made in that account (the same admin's other rooms too), so every file
 // id from a member is checked against this room's folder first: one metadata read.
-const META = (id) => `/drive/v3/files/${id}?fields=id,size,parents,trashed,mimeType,appProperties`;
+const META = (id) => `/drive/v3/files/${id}?fields=id,size,md5Checksum,parents,trashed,mimeType,appProperties`;
 const inRoom = (f, folder) => !!folder && f?.mimeType !== 'application/vnd.google-apps.folder' && !!f?.parents?.includes(folder);
 const NOT_OURS = "That file isn't one of this room's recordings.";
 
@@ -185,7 +185,7 @@ export async function verifyUpload(room, id, size) {
   if (r.error) return r;
   const f = (await r.res.json().catch(() => null)) ?? {};
   if (f.trashed || !inRoom(f, r.folder) || f.appProperties?.room !== room.ctx.id.toString() || Number(f.size) !== size) return { error: 'That upload is not the file announced.' };
-  return { id, size };
+  return { id, size, md5: f.md5Checksum }; // md5: a move compares it with the stored take (jamUploaded)
 }
 // A take or track deleted in the room: its file goes to the Drive's trash (the admin can restore it for 30 days).
 // One already gone or trashed is fine; a file outside the room's folder is refused (a metadata read), unless the id is
