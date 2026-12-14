@@ -83,6 +83,8 @@ const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (
 const shot = (run, file) => run.shot(file);
 const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
 const WAIT = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
+// A rebuild keeps the devices it has open (getMic): ended, they are opened again, through a patched rtc.openInput
+const REOPEN = 'rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop()));';
 
 // Voice inputs in music mode (X in voice, stereo on, mixer closed). X's interface is a stereo tone on In 1 only,
 // silence on In 2: a Voice input picks its interface input, so a vocal mic on In 2 doesn't carry the guitar on In 1.
@@ -95,9 +97,9 @@ async function voiceChecks(X) {
   const voice = await X(`${WAIT} const realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { frequency: 220 });
     const m = new ChannelMergerNode(c, { numberOfInputs: 2 }); o.connect(m, 0, 0); const d = new MediaStreamAudioDestinationNode(c, { channelCount: 2 });
     m.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]);
-    $('mixer').showModal(); await fillDevices(); await rtc.restartMic(); renderMixer(); const r = { stereo: rtc.stereo, select: !!$('noise').querySelector('[aria-label="Input 1 channel"]') };
+    $('mixer').showModal(); await fillDevices(); ${REOPEN} await rtc.restartMic(); renderMixer(); const r = { stereo: rtc.stereo, select: !!$('noise').querySelector('[aria-label="Input 1 channel"]') };
     ${input1('channel', '1')} { ${LR} r.in2 = lr; } ${input1('channel', '0')} { ${LR} r.in1 = lr; } ${input1('channel', 'both')} { ${LR} r.both = lr; }
-    rtc.openInput = realOpen; await rtc.restartMic(); c.close(); return r`);
+    rtc.openInput = realOpen; ${REOPEN} await rtc.restartMic(); c.close(); return r`);
   check('music mode: a Voice input picks In 1 (centred) or In 2 (silent here); both stays stereo', voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80
     && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10, JSON.stringify(voice));
   // an unplugged voice mic falls back to the default and keeps its id; on another port it's found by its saved name
@@ -141,8 +143,9 @@ async function nativeChecks(X, Y, xPid, dir) {
     r.cleared = JSON.parse(localStorage.inputs)[0]; return r`);
   check('each strip has a name (its source\'s until typed) and a color, saved with the input',
     named.placeholder && named.saved.name === 'Vocals' && named.saved.color === 'teal' && named.color === '#2dbdb6' && named.row === 'Input 1: Vocals' && !('name' in named.cleared) && !('color' in named.cleared), JSON.stringify(named));
-  const METER = `await rtc.rebuilding; await wait(600); const a = rtc.part(rtc.inputs[0])?.meter, b = new Float32Array(512); let s = 0;
-    for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
+  // what pf-host sends into the mix: its PCM worklet node, straight onto the bus (rtc.nat; guitar parts have no nodes)
+  const METER = `await rtc.rebuilding; await wait(600); const a = new AnalyserNode(rtc.actx, { fftSize: 512 }), b = new Float32Array(512); let s = 0; rtc.nat.node.connect(a);
+    for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } rtc.nat.node.disconnect(a); const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
   const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
   const on = await X(`${WAIT} const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     rtc.inputs[0].muted = true; renderMixer(); q('low latency').click(); await rtc.rebuilding;
@@ -767,7 +770,7 @@ async function anytimeChecks(A, B) {
   // a lone voice input with a steady tone: Send on is sent direct; Send off takes it into Web Audio with its send at 0
   const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
   const direct = await A(`${UNTIL} window.realOpen = rtc.openInput; const c = window.toneCtx = new AudioContext(); const o = new OscillatorNode(c, { frequency: 330 }); const d = c.createMediaStreamDestination();
-    o.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]); await rtc.restartMic(); await wait(300);
+    o.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]); ${REOPEN} await rtc.restartMic(); await wait(300);
     return { direct: rtc.direct(), sent: ${sentIsMic}, users: rtc.nativeUsers }`);
   const voiceOn = await gained();
   const hushed = await A(`${UNTIL} const t = rtc.mic.getAudioTracks()[0]; $('strips').querySelector('[aria-label="Input 1 send to voice"]').click();
@@ -795,6 +798,45 @@ async function anytimeChecks(A, B) {
   check('a browser strip\'s Mute: B hears nothing of it, its meter and Listen still get it',
     muteOn > 0.005 && muteOff < 0.005 && mute.muted && mute.send === true && mute.pressed === 'true' && !mute.direct && mute.rms > -40 && mute.listen > 0,
     JSON.stringify({ muteOn, mute, muteOff }));
+  // (d) a strip added or removed in place (the persistent bus): the first input a 330 Hz tone (sent direct, then taken into
+  // the mix as a clone of its track), the added ones silent and muted, opens counted. Only the new device opens, the first
+  // strip's part, the bus and the sent track stay, the bus never drops (sampled every 10 ms), and B's energy holds across
+  // the add and the removal: removing one keeps the other on air
+  const BUS = `${UNTIL} const sent = () => [...rtc.peers.values()][0].micSender.track;
+    const watch = () => { const bus = rtc.bus?.gain, a = new AnalyserNode(rtc.actx, { fftSize: 1024 }), b = new Float32Array(1024); bus?.connect(a);
+      let min = 1, on = true; const t0 = performance.now(); // a new analyser reads zeros at first
+        (async () => { while (on) { a.getFloatTimeDomainData(b); let p = 0; for (const v of b) p = Math.max(p, Math.abs(v)); if (performance.now() - t0 > 100) min = Math.min(min, p); await wait(10); } })();
+      return () => { on = false; bus?.disconnect(a); return bus ? +min.toFixed(3) : null; }; };
+    const step = async (edit) => { const mic = rtc.mic, first = rtc.part(rtc.inputs[0]), stop = watch(); await wait(200); window.opens = 0; const t = performance.now(); edit(); await rtc.restartMic(); renderMixer();
+      const r = { ms: Math.round(performance.now() - t), opens, same: rtc.mic === mic && sent() === mic.getAudioTracks()[0], kept: rtc.part(rtc.inputs[0]) === first,
+        order: rtc.mixParts.every((p, k) => p.input === rtc.inputs[k]) }; await wait(300); r.min = stop(); return r; };`;
+  const across = async (code) => { const e0 = await energy(); const [r] = await Promise.all([A(`${BUS} ${code}`), sleep(1500)]); return { ...r, energy: (await energy()) - e0 }; };
+  const second = await A(`${BUS} window.toneOpen = rtc.openInput; window.opens = 0; window.busTone = new OscillatorNode(rtc.actx, { frequency: 330 }); const td = rtc.actx.createMediaStreamDestination(); busTone.connect(td); busTone.start();
+    rtc.openInput = async (x) => { opens++; return x === rtc.inputs[0] ? new MediaStream([td.stream.getAudioTracks()[0].clone()]) : rtc.actx.createMediaStreamDestination().stream; };
+    rtc.part(rtc.inputs[0]).stream.getTracks().forEach((t) => t.stop()); await rtc.restartMic(); /* an ended track is reopened: the tone now */ await wait(300); const r = await step(() => rtc.inputs.push({ id: '', gain: 1, muted: true })); return r`);
+  const base = await gained();
+  const third = await across(`return step(() => rtc.inputs.push({ id: '', gain: 1, muted: true }))`);
+  const removed = await across(`return step(() => rtc.inputs.splice(1, 1))`);
+  // an app joining a lone mic takes it into the mix with a send, on its kept device (a direct part has none: it was once
+  // reused and its track stopped); here an app that isn't open, a silent strip in error. Removed: direct again. Then a Low
+  // latency strip in error (no interface: no Web Audio nodes) beside the mic: the mix still builds and the mic reaches B
+  const withApp = await A(`${UNTIL} rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
+    const p = rtc.part(rtc.inputs[0]); return { opens, send: !!p.send, live: p.stream?.getAudioTracks()[0]?.readyState, app: rtc.part(rtc.inputs[1])?.error ?? null }`);
+  const appOn = await gained();
+  const noApp = await A(`${UNTIL} rtc.inputs.pop(); await rtc.restartMic(); renderMixer(); return { direct: rtc.micDirect, live: rtc.mic.getAudioTracks()[0].readyState }`);
+  const appOff = await gained();
+  const broken = await A(`${UNTIL} rtc.inputs.push({ type: 'guitar', key: 'e2e-broken', native: {}, gain: 1 });
+    const built = await Promise.race([rtc.restartMic().then(() => true, (e) => e.message), wait(8000).then(() => 'timeout')]); renderMixer();
+    const g = rtc.part(rtc.inputs[1]); return { built, error: g?.error ?? null, level: g?.level().rms, send: !!rtc.part(rtc.inputs[0])?.send }`);
+  const brokenOn = await gained();
+  await A(`${UNTIL} busTone.stop(); rtc.inputs.splice(1); rtc.openInput = toneOpen; ${REOPEN} await rtc.restartMic(); renderMixer();`);
+  console.log(`      add a second input (direct → mix): ${second.ms} ms; a third: ${third.ms} ms; remove one: ${removed.ms} ms`);
+  check('a strip added or removed in place: only its device opens, the first strip, the bus and the sent track stay (no gap), B\'s energy holds across it; removing one keeps the other on air',
+    second.opens === 1 && second.order && third.opens === 1 && removed.opens === 0 && [third, removed].every((s) => s.same && s.kept && s.order && s.min > 0.1 && s.energy > base * 0.8),
+    JSON.stringify({ second, base, third, removed }));
+  check('an app joining a lone mic: the mic goes into the mix with a send on its kept device, B hears it; the app gone, direct and heard; a Low latency strip in error beside it: the mix builds, the mic heard',
+    withApp.opens === 0 && withApp.send && withApp.live === 'live' && !!withApp.app && appOn > base * 0.8 && noApp.direct && noApp.live === 'live' && appOff > base * 0.8
+      && broken.built === true && !!broken.error && broken.level === -100 && broken.send && brokenOn > base * 0.8, JSON.stringify({ withApp, appOn, noApp, appOff, broken, brokenOn, base }));
   const after = await A(`${UNTIL} const mic = rtc.mic; $('leave-btn').click(); await wait(300);
     const r = { inVoice: state.inVoice, peers: rtc.peers.size, same: rtc.mic === mic, holds: [...rtc.holds].join(), listen: await heard() };
     $('mixer').close(); await wait(200); Object.assign(r, { closed: [rtc.mic, [...rtc.holds].join(), rtc.mixParts.length].join() });
@@ -1074,7 +1116,7 @@ if (require.main !== module) return;
       const am = new GainNode(c, { gain: 0 }); const lfo = new OscillatorNode(c, { frequency: 4 }); lfo.connect(am.gain); const d = c.createMediaStreamDestination();
       o.connect(am).connect(new GainNode(c, { gain: 0.5 })).connect(d); o.start(); lfo.start(); window.speech = d.stream;
       rtc.openInput = async () => new MediaStream([speech.getAudioTracks()[0].clone()]);
-      $('mixer').showModal(); await fillDevices(); ${noisePick('strong')}
+      $('mixer').showModal(); await fillDevices(); ${REOPEN} ${noisePick('strong')}
       return { error: rtc.noiseError, rnnoise: rtc.mixParts[0]?.rnnoise instanceof AudioWorkletNode, sent: ${sentIsMic} }`);
     const strongEnergy = await gained();
     check('Strong noise suppression: the mic goes through RNNoise and audio still arrives', !strong.error && strong.rnnoise && strong.sent && strongEnergy > 0.005,
@@ -1085,7 +1127,7 @@ if (require.main !== module) return;
     await sleep(500);
     const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
     check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
-    const direct = await A(`rtc.openInput = realOpen; $('noise').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}
+    const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('noise').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}
       const t = rtc.mic.getAudioTracks()[0]; $('mixer').close();
       return { sent: ${sentIsMic}, label: t.label, webAudio: !!rtc.mixParts[0].meter, ns: t.getSettings().noiseSuppression, saved: JSON.parse(localStorage.inputs)[0] }`);
     check('both off: the mic track itself is sent (direct, no Web Audio)', direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false
