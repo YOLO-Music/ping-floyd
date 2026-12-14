@@ -27,7 +27,7 @@
 //   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0 is over full
 //   scale: the monitor clamps it, the call goes on unclamped), once a strips command came.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
-//   in?, length?}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
+//   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac, dry?: file}] (or file, dry? for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
 //   none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
@@ -150,6 +150,8 @@ struct JamClip
     std::unique_ptr<AudioFormatReaderSource> source; // only for files not at 48 kHz: read through the resampler
     std::unique_ptr<ResamplingAudioSource> resampler;
     int64 start = 0, in = 0, length = 0, next = -1; // timeline start, offset into the file, length; where the resampler is
+    int64 fadeIn = 0, fadeOut = 0; // linear ramps: sample u of the clip plays at u / fadeIn, the r-th from its end at r / fadeOut
+    float gain = 1;
 };
 
 struct JamTrack
@@ -510,6 +512,15 @@ private:
                     c->resampler->getNextAudioBlock (info);
                     c->next = b;
                 }
+                if (c->gain != 1.0f || c->fadeIn > 0 || c->fadeOut > 0)
+                    for (int i = 0; i < k; ++i)
+                    {
+                        const int64 u = a + i - c->start, r = c->start + c->length - (a + i);
+                        float g = c->gain;
+                        if (u < c->fadeIn) g *= (float) u / (float) c->fadeIn;
+                        if (r < c->fadeOut) g *= (float) r / (float) c->fadeOut;
+                        for (int ch = 0; ch < 2; ++ch) tmp.getWritePointer (ch)[i] *= g;
+                    }
                 for (int ch = 0; ch < 2; ++ch) mix.addFrom (2 * t + ch, (int) (a - pos), tmp, ch, 0, k);
             }
         int s1, n1, s2, n2;
@@ -1402,7 +1413,8 @@ private:
         }
         if (cmd == "load")
         {
-            // {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start, in?, length?}]}]}, positions in 48 kHz samples
+            // {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start, in?, length?, gain?, fadeIn?, fadeOut?}]}]},
+            // positions in 48 kHz samples
             const auto* ts = msg["tracks"].getArray();
             if (ts == nullptr) return "tracks must be a list";
             if (ts->size() > Jam::MAX_TRACKS) return String (Jam::MAX_TRACKS) + " tracks at most";
@@ -1433,8 +1445,18 @@ private:
                     const auto len = (int64) ((double) c->reader->lengthInSamples * 48000.0 / rate); // at 48 kHz
                     c->start = pos (cv["start"], 0);
                     c->in = pos (cv["in"], 0);
-                    c->length = jmin (pos (cv["length"], len), len - c->in);
-                    if (c->start < 0 || c->in < 0 || c->length <= 0) return File (path).getFileName() + ": start, in and length must fit the file";
+                    const auto want = pos (cv["length"], len);
+                    if (c->start < 0 || c->in < 0 || want <= 0) return File (path).getFileName() + ": start, in and length must be positions";
+                    c->length = jmin (want, len - c->in); // cut at the file's real end (a page's length can be off by a sample or more)
+                    const auto& gain = cv["gain"];
+                    if (! gain.isVoid() && (! isNum (gain) || ! ((double) gain >= 0 && (double) gain <= 4))) return "a clip's gain is 0 to 4";
+                    if (! gain.isVoid()) c->gain = (float) (double) gain;
+                    for (auto* f : { "fadeIn", "fadeOut" })
+                        if (cv.hasProperty (f) && (! isNum (cv[f]) || (double) cv[f] != std::floor ((double) cv[f]))) return "fades are whole samples";
+                    c->fadeIn = pos (cv["fadeIn"], 0); c->fadeOut = pos (cv["fadeOut"], 0);
+                    // within the length asked for (a length past the file's end is cut above; the ramps still hold)
+                    if (c->fadeIn < 0 || c->fadeOut < 0 || c->fadeIn + c->fadeOut > want) return "fades are 0 or more samples, together at most the clip's length";
+                    if (c->length <= 0) continue; // starts at or past the file's end: nothing to play, and the rest of the song still loads
                     if (rate != 48000.0)
                     {
                         c->source = std::make_unique<AudioFormatReaderSource> (c->reader.get(), false);

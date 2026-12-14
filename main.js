@@ -843,13 +843,14 @@ async function jamRun(cmd, a) {
   }
   if (cmd === 'load') { // the song's tracks, each clip a cached blob
     const tracks = Array.isArray(a.tracks) ? a.tracks : [];
-    if (tracks.length > 16 || tracks.reduce((n, t) => n + (t?.clips?.length ?? 0), 0) > 512) throw new Error('Too many tracks or clips.');
+    if (tracks.length > JAM.TRACKS || tracks.reduce((n, t) => n + (t?.clips?.length ?? 0), 0) > JAM.SEGMENTS) throw new Error('Too many tracks or clips.');
     return nativeCmd('jam.load', { tracks: tracks.map((t) => ({
       gain: jamNum(t.gain, 0, 2, 1), pan: jamNum(t.pan, -1, 1, 0), mute: jamBool(t.mute), solo: jamBool(t.solo), stereo: t.stereo !== false,
       clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
         const file = cached(c);
         if (!fs.existsSync(file)) throw new Error('A clip isn\'t downloaded yet.');
-        return { file, start: jamInt(c.start, 0, HOUR, 0), in: jamInt(c.in, 0, HOUR, 0), length: jamInt(c.length, 1, HOUR, 1) };
+        const length = jamInt(c.length, 1, HOUR, 1), fadeIn = Math.min(jamInt(c.fadeIn, 0, HOUR, 0), length); // fades: whole samples, within the clip
+        return { file, start: jamInt(c.start, 0, HOUR, 0), in: jamInt(c.in, 0, HOUR, 0), length, gain: jamNum(c.gain, 0, 4, 1), fadeIn, fadeOut: Math.min(jamInt(c.fadeOut, 0, HOUR, 0), length - fadeIn) };
       }),
     })) });
   }

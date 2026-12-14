@@ -1174,6 +1174,63 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   assert.equal(takePlace([p(0, 0, 115200), p(0, 115200, 115200)]).lane, 1);
 });
 
+test('jam: playable() gives pf-host and Web Audio plain clips; a comp is a sub-clip per segment with constant-sum 5 ms crossfades', () => {
+  const { playable, levelAt, SEAM } = require('./renderer/jam-pass');
+  const base = { id: 1, blob: 'b1', ext: 'flac', by: 'ann', size: 9, start: 4800, in: 100, length: 4000 };
+  assert.deepEqual(playable({ tracks: [{ clips: [base] }, { clips: [] }] }), [[{ blob: 'b1', ext: 'flac', start: 4800, in: 100, length: 4000, gain: 1, fadeIn: 0, fadeOut: 0 }], []], 'no new fields: as before');
+  assert.deepEqual(playable({ tracks: [{ clips: [{ ...base, gain: 2, fadeIn: 5000, fadeOut: 10 }] }] })[0][0], { blob: 'b1', ext: 'flac', start: 4800, in: 100, length: 4000, gain: 2, fadeIn: 4000, fadeOut: 0 }, 'fades cut to the clip');
+  assert.deepEqual(playable(null), []);
+  // at most 512 pieces in all (pf-host refuses more): a song one over (racing uploads) still plays, without its last
+  const many = playable({ tracks: [{ clips: Array.from({ length: 300 }, () => base) }, { clips: Array.from({ length: 213 }, () => base) }, { clips: [base] }] });
+  assert.deepEqual(many.map((x) => x.length), [300, 212, 0]);
+
+  // passes 0 and 1 cover the whole window; pass 2 only 3000-8000 (cut short); lane 9 doesn't exist (the clip's own window)
+  const lanes = [{ start: 0, in: 0, length: 20000 }, { start: 0, in: 20000, length: 20000 }, { start: 3000, in: 40000, length: 5000 }];
+  const comp = { ...base, start: 1000, in: 0, length: 10000, gain: 0.5, fadeIn: 100, fadeOut: 200, lanes, lane: 0, comp: [{ lane: 0, from: 0 }, { lane: 1, from: 4000 }, { lane: 2, from: 6000 }] };
+  const got = playable({ tracks: [{ clips: [comp] }] })[0];
+  const c = (start, at, length, fadeIn, fadeOut) => ({ blob: 'b1', ext: 'flac', start, in: at, length, gain: 0.5, fadeIn, fadeOut });
+  assert.equal(SEAM, 240);
+  assert.deepEqual(got, [c(1000, 1000, 4120, 100, 240), c(4880, 24880, 2240, 240, 240), c(6880, 43880, 1120, 240, 200)]);
+  // every sample plays its segment's pass (file position = lane.in + (s − lane.start)), and the seams sum to the clip's gain
+  for (const [k, s] of [[0, 1000], [1, 5000], [2, 7500]]) { const l = lanes[comp.comp[k].lane]; assert.equal(got[k].in + (s - got[k].start), l.in + (s - l.start)); }
+  for (let s = 1000; s < 8000; s++) {
+    const sum = got.reduce((v, x) => v + levelAt(x, s), 0), want = s < 1100 ? 0.5 * (s - 1000) / 100 : s >= 7800 ? 0.5 * (8000 - s) / 200 : 0.5;
+    assert.ok(Math.abs(sum - want) < 1e-12, `sample ${s}: ${sum}, not ${want}`);
+  }
+  assert.deepEqual(playable({ tracks: [{ clips: [{ ...comp, comp: [{ lane: 9, from: 0 }] }] }] })[0], [c(1000, 0, 10000, 100, 200)], 'a lane that isn\'t there: the clip\'s own window');
+  assert.deepEqual(playable({ tracks: [{ clips: [{ ...comp, comp: [{ lane: 2, from: 0 }] }] }] })[0], [c(3000, 40000, 5000, 100, 200)], 'one segment: only what its pass recorded, with the clip\'s fades');
+  // never above the clip's gain, never three pieces at once: a fade-in longer than the first segment (the seam wins), and
+  // segments shorter than a seam (50 and 250 samples: each seam at most half the shorter neighbour)
+  const whole = [{ start: 0, in: 0, length: 20000 }, { start: 0, in: 20000, length: 20000 }];
+  for (const [fadeIn, cuts] of [[5000, [0, 3000, 6000]], [0, [0, 100, 150, 400, 410]], [300, [0, 100, 150, 400, 410]]]) {
+    const pieces = playable({ tracks: [{ clips: [{ ...base, start: 0, in: 0, length: 1000 + cuts.at(-1), gain: 0.5, fadeIn, fadeOut: 0, lanes: whole, comp: cuts.map((from, k) => ({ lane: k % 2, from })) }] }] })[0];
+    for (let s = 0; s < 1000 + cuts.at(-1); s++) {
+      const on = pieces.filter((x) => levelAt(x, s) > 0), sum = on.reduce((v, x) => v + levelAt(x, s), 0);
+      assert.ok(sum <= 0.5 + 1e-12 && on.length <= 2, `fade-in ${fadeIn}, cuts ${cuts}, sample ${s}: ${sum} from ${on.length} pieces`);
+      if (s >= fadeIn + SEAM) assert.ok(Math.abs(sum - 0.5) < 1e-12, `past the fade-in, sample ${s}: ${sum}`);
+    }
+  }
+});
+
+test('jam: a clip\'s level (gain × linear fades, pf-host\'s formula) and the Web Audio ramp points that draw it exactly', () => {
+  const { levelAt, levelPoints } = require('./renderer/jam-pass');
+  const c = { start: 1000, length: 1000, gain: 0.5, fadeIn: 100, fadeOut: 200 };
+  assert.deepEqual([999, 1000, 1050, 1100, 1799, 1800, 1900, 1999, 2000].map((s) => levelAt(c, s)), [0, 0, 0.25, 0.5, 0.5, 0.5, 0.25, 0.5 / 200, 0]);
+  assert.deepEqual(levelPoints(c, 0), [[1000, 0], [1100, 0.5], [1800, 0.5], [2000, 0]]);
+  assert.deepEqual(levelPoints(c, 1050), [[1050, 0.25], [1100, 0.5], [1800, 0.5], [2000, 0]], 'starting mid-fade: the value there first');
+  assert.deepEqual(levelPoints(c, 1900), [[1900, 0.25], [2000, 0]]);
+  assert.deepEqual(levelPoints({ ...c, fadeIn: 0, fadeOut: 0 }, 0), [[1000, 0.5], [2000, 0.5]], 'no fades: a flat gain to the end');
+  // straight lines between the points are the level at every sample of the clip
+  for (const from of [0, 1050, 1900]) {
+    const pts = levelPoints(c, from);
+    for (let s = pts[0][0]; s < 2000; s++) {
+      const k = pts.findLastIndex(([x]) => x <= s), [x0, v0] = pts[k], [x1, v1] = pts[k + 1] ?? pts[k];
+      const v = x1 === x0 ? v0 : v0 + ((v1 - v0) * (s - x0)) / (x1 - x0);
+      assert.ok(Math.abs(v - levelAt(c, s)) < 1e-12, `from ${from}, sample ${s}: ${v} vs ${levelAt(c, s)}`);
+    }
+  }
+});
+
 test('the Beth easter egg: the ways people say it, not names or words that only start the same', () => {
   const { BETH } = require('./renderer/beth');
   for (const s of ['beth is gay', 'beths gay', "beth's gay", 'beth’s gay', 'beth is so gay', 'Beth is sooo very gay', 'beth iz gay',

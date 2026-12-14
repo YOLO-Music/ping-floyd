@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -174,7 +174,7 @@ const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.h
 async function engineSync() {
   const s = jam.song;
   if (!engineOn() || !s) return false;
-  const key = JSON.stringify([s.id, s.tracks.map((t) => t.clips.map((c) => [c.blob, c.start, c.in, c.length]))]);
+  const play = playable(s), key = JSON.stringify([s.id, play]);
   if (jam.eng?.key !== key) {
     const all = clips(), slow = setTimeout(() => jamStatus('Downloading takes…'), 300);
     const got = await Promise.allSettled(all.map(cacheOf)); // done already, except for Play's first load
@@ -184,7 +184,8 @@ async function engineSync() {
       jamStatus(skipped.length ? `Couldn't download ${skipped.map((c) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : '');
     }
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
-    engState(await ncall('jam.load', { tracks: s.tracks.map((t) => ({ ...mixOf(t), clips: t.clips.filter((c) => ok.has(c)).map(({ blob, ext, start, in: at, length }) => ({ blob, ext, start, in: at, length })) })) }));
+    const have = new Set([...ok].map((c) => c.blob));
+    engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id }; // null: tried again on the next change or play
     await syncTempo(true);
     await syncLoop();
@@ -239,17 +240,32 @@ function clickBuffer(ctx, freq) { // a short decaying sine
   for (let i = 0; i < n; i++) d[i] = Math.sin((2 * Math.PI * freq * i) / ctx.sampleRate) * Math.exp(-i / (ctx.sampleRate * 0.004)) * 0.9;
   return buf;
 }
-// a track: its gain (mono: one channel, the sum) into a panner
+// A track's chain into `out` on any context (an OfflineAudioContext for export too), as pf-host mixes it: its gain (mono:
+// channelCount 1, the speakers down-mix (L + R) / 2, back on both sides), then pan as a balance (centre: unity both sides;
+// a StereoPannerNode is equal-power: a mono track 3 dB down) on a splitter, a gain per side and a merger
+function trackChain(ctx, out) {
+  const gain = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 });
+  const wide = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 }); // a mono gain's one channel on both sides
+  const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }), merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+  const l = new GainNode(ctx), r = new GainNode(ctx);
+  gain.connect(wide).connect(split);
+  split.connect(l, 0).connect(merge, 0, 0);
+  split.connect(r, 1).connect(merge, 0, 1);
+  merge.connect(out);
+  return { gain, l, r, nodes: [gain, wide, split, l, r, merge] };
+}
+const balance = (pan) => [Math.min(1, 1 - pan), Math.min(1, 1 + pan)]; // pf-host's
+// A clip's gain and fades (playable's numbers) from song sample `from` on, on a GainNode; song sample 0 is context time t0
+function clipGain(ctx, c, from, t0) {
+  const g = new GainNode(ctx);
+  levelPoints(c, from).forEach(([s, v], i) => (i ? g.gain.linearRampToValueAtTime(v, t0 + s / RATE) : g.gain.setValueAtTime(v, t0 + s / RATE)));
+  return g;
+}
 function chainOf(id) {
-  if (!jam.chains.has(id)) {
-    const gain = new GainNode(ctxOf(), { channelCountMode: 'explicit', channelCount: 2 });
-    const pan = new StereoPannerNode(jam.ctx);
-    gain.connect(pan).connect(jam.master);
-    jam.chains.set(id, { gain, pan });
-  }
+  if (!jam.chains.has(id)) jam.chains.set(id, trackChain(ctxOf(), jam.master));
   return jam.chains.get(id);
 }
-function resetChains() { jam.chains.forEach(({ gain, pan }) => { gain.disconnect(); pan.disconnect(); }); jam.chains.clear(); }
+function resetChains() { jam.chains.forEach((c) => c.nodes.forEach((n) => n.disconnect())); jam.chains.clear(); }
 function applyMix() {
   if (engHas()) eng(applyEngineMix).catch(engError);
   if (!jam.ctx || !jam.song) return;
@@ -257,7 +273,7 @@ function applyMix() {
     const on = !t.mute && (!jam.solo.size || jam.solo.has(t.id)), c = chainOf(t.id);
     c.gain.channelCount = t.stereo ? 2 : 1;
     c.gain.gain.setTargetAtTime(on ? t.gain : 0, jam.ctx.currentTime, 0.01);
-    c.pan.pan.setTargetAtTime(t.pan, jam.ctx.currentTime, 0.01);
+    balance(t.pan).forEach((v, k) => [c.l, c.r][k].gain.setTargetAtTime(v, jam.ctx.currentTime, 0.01));
   }
 }
 // Play from `from` (samples)
@@ -275,18 +291,20 @@ async function browserPlay(from = jam.pos) {
 function pass(from, t0) {
   const { end } = loopRange();
   const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: jam.loop.on && from * RATE < end ? end / RATE : Infinity };
-  for (const t of jam.song?.tracks ?? []) for (const c of t.clips) bufferOf(c).then((buf) => schedule(p, t, c, buf)).catch(() => {});
+  const play = playable(jam.song);
+  (jam.song?.tracks ?? []).forEach((t, i) => play[i].forEach((c) => bufferOf(c).then((buf) => schedule(p, t, c, buf)).catch(() => {})));
   return p;
 }
 function schedule(p, t, c, buf) {
   if (jam.playing !== p && jam.playing?.next !== p) return; // stopped (or restarted) before this clip finished loading
-  const start = c.start / RATE, end = Math.min(p.until, start + Math.min(c.length / RATE, buf.duration - c.in / RATE));
+  c = { ...c, length: Math.min(c.length, buf.length - c.in) }; // cut at the file's end, as pf-host does
+  const start = c.start / RATE, end = Math.min(p.until, (c.start + c.length) / RATE);
   const at = Math.max(start, p.from + Math.max(0, jam.ctx.currentTime + 0.05 - p.t0)); // the song position it starts playing from
   if (at >= end) return;
-  const src = new AudioBufferSourceNode(jam.ctx, { buffer: buf });
-  src.connect(chainOf(t.id).gain);
+  const src = new AudioBufferSourceNode(jam.ctx, { buffer: buf }), g = clipGain(jam.ctx, c, at * RATE, p.t0 - p.from);
+  src.connect(g).connect(chainOf(t.id).gain);
   src.start(p.t0 + (at - p.from), c.in / RATE + (at - start), end - at);
-  p.sources.push(src);
+  p.sources.push(src, g);
 }
 function browserStop() {
   const p = jam.playing;

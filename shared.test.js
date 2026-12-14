@@ -22,6 +22,13 @@ test("jam.js's limits match rules.js JAM", () => {
   assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11
 });
 
+test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
+  assert.equal(require('./renderer/jam-pass').PIECES, JAM.SEGMENTS);
+  const cpp = fs.readFileSync(path.join(__dirname, 'native-monitor/engine/pf-host.cpp'), 'utf8');
+  assert.equal(Number(cpp.match(/\+\+clips > (\d+)\) return "(\d+) clips at most"/)?.[1]), JAM.SEGMENTS);
+  assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)?.[1]), JAM.TRACKS);
+});
+
 test("app.js's name colors and fonts are rules.js's keys, its reactions rules.js's list", () => {
   const app = src('app.js');
   assert.deepStrictEqual(value(app, /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);

@@ -435,6 +435,50 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
   });
 
+  await t.test('jam room: a clip\'s gain and linear fades, to the sample (and nothing outside the clip); bad values refused', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-fade-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    // a mono 16-bit WAV of 0.5 (16384) throughout
+    const n = 48000, b = Buffer.alloc(44 + n * 2);
+    b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+    b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) b.writeInt16LE(16384, 44 + i * 2);
+    writeFileSync(f('dc.wav'), b);
+    const clip = (c) => ({ tracks: [{ clips: [{ file: f('dc.wav'), start: 0, length: 4800, ...c }] }] });
+    for (const bad of [{ gain: -0.1 }, { gain: 4.5 }, { gain: '1' }, { fadeIn: -1 }, { fadeIn: 1.5 }, { fadeOut: 'x' }, { fadeIn: 3000, fadeOut: 1801 }, { length: undefined, fadeIn: 48001 }])
+      assert.strictEqual((await h.send('jam.load', clip(bad))).ok, false, `refused: ${JSON.stringify(bad)}`);
+    assert.ok((await h.send('jam.load', clip({ fadeIn: 3000, fadeOut: 1800, gain: 4 }))).ok, 'fades filling the clip, gain 4');
+    // A: gain 0.5, 64 samples in, 128 out; B: gain 1.5 from its file's sample 1000; C: neither (unity); D: its last 100
+    // samples asked for 4800 (cut at the file's end); E, F: at and past the file's end (nothing to play, the song still loads)
+    const A = { start: 24000, in: 0, length: 4800, gain: 0.5, fadeIn: 64, fadeOut: 128 }, B = { start: 33600, in: 1000, length: 2400, gain: 1.5 }, C = { start: 40000, in: 0, length: 960 };
+    const D = { start: 42000, in: 47900, length: 4800 }, E = { start: 0, in: 48000, length: 100 }, F = { start: 0, in: 60000 };
+    const song = await h.send('jam.load', { tracks: [{ clips: [A, B, C, D, E, F].map((c) => ({ file: f('dc.wav'), ...c })) }] });
+    assert.ok(song.ok && song.tracks === 1, `clips past the file's end don't break the load: ${JSON.stringify(song)}`);
+    assert.ok((await h.send('jam.tempo', { countIn: 0, click: false })).ok);
+    assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+    assert.ok((await h.send('jam.arm', { file: f('g.wav') })).ok && (await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await sleep(1400);
+    assert.ok((await h.send('jam.stop')).ok);
+    const g = await h.event('take.done'), take = readWav(g.file), { start, in: at } = one(g);
+    const want = (p) => [A, B, C, { ...D, length: 100 }].reduce((v, c) => {
+      const u = p - c.start, r = c.start + c.length - p, gain = c.gain ?? 1;
+      return u < 0 || r <= 0 ? v : v + 0.5 * gain * (u < (c.fadeIn ?? 0) ? u / c.fadeIn : 1) * (r < (c.fadeOut ?? 0) ? r / c.fadeOut : 1);
+    }, 0);
+    const end = D.start + 300;
+    assert.ok(start + take[0].length - at > end, `the take reaches past the last clip: ${JSON.stringify(g.passes)}`);
+    for (const ch of [0, 1]) {
+      const off = [];
+      for (let p = Math.max(start, 20000); p < end; p++) if (take[ch][p - start + at] !== want(p)) off.push(`${p}: ${take[ch][p - start + at]} not ${want(p)}`);
+      assert.deepStrictEqual(off.slice(0, 5), [], `channel ${ch}: every sample exact (${off.length} off)`);
+    }
+    assert.deepStrictEqual([want(24000), want(24032), want(24064), want(28800 - 64), want(28799), want(28800), want(34000), want(40500), want(42099), want(42100)], [0, 0.125, 0.25, 0.125, 0.25 / 128, 0, 0.75, 0.5, 0.5, 0], 'the numbers checked');
+    assert.ok((await h.send('jam.load', { tracks: [] })).ok);
+    await h.send('monitor', { on: false });
+    assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
   await t.test('jam room: arm never touches an existing file; adjust shifts placement exactly; a mono route gives a mono dry take; bad commands refused', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-arm-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
