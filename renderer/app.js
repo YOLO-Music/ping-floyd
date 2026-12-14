@@ -637,16 +637,17 @@ const fromDb = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
 const dbText = (db) => (db <= -60 ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`);
 const shortLabel = (label) => label.replace(/^(Default|Communications) - /, '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '').replace(/\s*\((Built-in|Virtual|Bluetooth|Aggregate)\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, '');
 
-let meters = []; // [{ el, analyser }] while the mixer is open
+let meters = []; // [{ el, level }] while the mixer is open; level() -> { peak, rms } dBFS
 let streamTaps = []; // analysers we made on whole streams, disconnected on re-render
 
+// a whole stream's level(), for the master meter
 function tap(stream) {
   const actx = rtc.audio();
   const analyser = new AnalyserNode(actx, { fftSize: 512 });
   const src = actx.createMediaStreamSource(stream);
   src.connect(analyser);
   streamTaps.push(src);
-  return analyser;
+  return () => rtc.levelOf(analyser);
 }
 
 function el(tag, props = {}, ...children) {
@@ -688,10 +689,7 @@ function renderMixer() {
     const n = i + 1;
     const low = !!input.type, lowFull = !low && rtc.inputs.filter((x) => x.type).length >= GUITARS;
     const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
-    const analyser = rtc.direct() ? rtc.mic && tap(rtc.mic) : rtc.part(input)?.meter; // post-fader: Send off still shows
-    // a guitar's meter is pf-host's (its levels events, post-fader dBFS): the PCM here is every strip's and the track
-    if (rtc.part(input)?.native) meters.push({ el: meter, db: () => nativeState.levels?.[input.key]?.peak ?? -100 });
-    else if (analyser) meters.push({ el: meter, analyser });
+    if (rtc.part(input)?.level) meters.push({ el: meter, level: rtc.part(input).level }); // post-fader: Send off still shows
 
     const body = el('div', { className: 'strip-body' }, meter);
     const error = rtc.part(input)?.error;
@@ -797,7 +795,7 @@ function renderMixer() {
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88 });
+  if (rtc.mic) meters.push({ el: $('master-meter'), level: tap(rtc.mic), clip: toDb(rtc.direct() ? 0.99 : 0.88) });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   const stereoLamp = $('stereo').parentElement;
@@ -808,7 +806,6 @@ function renderMixer() {
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
 
-const meterBuf = new Float32Array(512);
 let lateAt = 0, meterAt = 0;
 function drawMeters(now) { // now: the frame's time (rAF), so a late callback doesn't skip a frame
   if (!$('mixer').open) return;
@@ -817,29 +814,23 @@ function drawMeters(now) { // now: the frame's time (rAF), so a late callback do
   const dt = Math.min(100, now - meterAt);
   meterAt = now;
   for (const m of meters) {
-    if (m.db) meterBuf.fill(10 ** (m.db() / 20)); // pf-host's peak (levels)
-    else m.analyser.getFloatTimeDomainData(meterBuf);
+    const { peak, rms } = m.level();
     if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
-      let sum = 0;
-      for (const v of meterBuf) sum += v * v;
-      const db = 10 * Math.log10(sum / meterBuf.length || 1e-12);
       m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
-      paintMeter(m, 'level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)), (v) => { m.cover.style.transform = `scaleX(${1 - v})`; });
-      m.el.classList.toggle('open', db > +m.gate.value);
+      paintMeter(m, 'drawn', Math.min(1, Math.max(0, 1 - rms / GATE_MIN)), (v) => { m.cover.style.transform = `scaleX(${1 - v})`; });
+      m.el.classList.toggle('open', rms > +m.gate.value);
       continue;
     }
-    let peak = 0;
-    for (const v of meterBuf) peak = Math.max(peak, Math.abs(v));
-    const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
+    const level = Math.min(1, Math.max(0, (peak + 60) / 60)); // -60..0 dBFS
     m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
     if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= (m.clip ?? 0.99)) {
+    if (peak >= (m.clip ?? toDb(0.99))) {
       if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
       m.clipAt = now; // at full scale: the clip LED holds 1 s
     }
     m.cover ??= m.el.querySelector('b') ?? m.el.appendChild(document.createElement('b')); // the master meter's element outlives a render
     m.peak ??= m.el.querySelector('u') ?? m.el.appendChild(document.createElement('u'));
-    paintMeter(m, 'level', m.shown, (v) => { m.cover.style.transform = `scaleY(${1 - v})`; });
+    paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleY(${1 - v})`; });
     paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
     m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
   }
@@ -961,7 +952,8 @@ function gateControls(input, i, n) {
     const slider = el('input', { type: 'range', min: GATE_MIN, max: 0, step: 1, value: db, ariaLabel: `Input ${n} gate threshold`, ariaValueText: `${db} dB`, title: 'Below this level friends hear silence' });
     slider.oninput = () => { rtc.setThreshold(i, +slider.value); out.value = slider.ariaValueText = `${slider.value} dB`; saveInputs(); };
     const bar = el('div', { className: 'gate-level' }, el('i'), slider); // the level under the slider; its thumb marks the threshold
-    if (rtc.part(input)?.level) meters.push({ el: bar, analyser: rtc.part(input).level, gate: slider }); // drawn by drawMeters
+    const heard = rtc.part(input)?.gateLevel; // what the gate hears
+    if (heard) meters.push({ el: bar, level: () => rtc.levelOf(heard), gate: slider }); // drawn by drawMeters
     parts.push(el('div', { className: 'gate' }, bar, out));
   }
   return parts;
