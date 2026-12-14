@@ -4,12 +4,21 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
-const { startHost } = require('./host');
-const { mungeOpus } = require('./renderer/sdp');
+const hostJs = require('./host');
+const { mungeOpus, QUALITY, micRate, struggling } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+// every host a test starts is closed after it: one failed test left PORT bound and failed every later one (EADDRINUSE)
+const running = new Set();
+function startHost(opts) {
+  const h = hostJs.startHost(opts), close = h.close;
+  running.add(h);
+  h.close = () => { running.delete(h); return close(); };
+  return h;
+}
+test.afterEach(() => Promise.all([...running].map((h) => h.close())));
 
 // Opens a client and returns { ws, next(type) } where next resolves with the next message of that type.
 function client() {
@@ -237,7 +246,7 @@ test('an unreadable history file is kept aside, not overwritten', async () => {
   assert.ok(!fs.existsSync(`${file}.tmp`) && !fs.existsSync(`${file}.quit`)); // saves go through a temp file and a rename
 });
 
-test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently', () => {
+test('mungeOpus adds stereo, cbr + 10 ms params to every opus fmtp line, idempotently', () => {
   const sdp = [
     'm=audio 9 UDP/TLS/RTP/SAVPF 111 63',
     'a=rtpmap:111 opus/48000/2',
@@ -246,18 +255,31 @@ test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently
     'a=fmtp:63 111/111',
     'm=audio 9 UDP/TLS/RTP/SAVPF 111',
     'a=rtpmap:111 opus/48000/2',
-    'a=fmtp:111 minptime=10;useinbandfec=1',
+    'a=fmtp:111 minptime=10;useinbandfec=1;cbr=0',
     'a=ptime:20',
     '',
   ].join('\r\n');
   const once = mungeOpus(sdp);
-  assert.match(once, /a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/);
-  // both audio sections (mic + shared audio) get identical params, or bundled negotiation fails
-  assert.equal(once.match(/stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/g).length, 2);
+  // cbr=1: a constant rate (the owner: no auto adjusting), also over a remote's own cbr=0
+  assert.match(once, /a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=510000;cbr=1\r\na=ptime:10\r\n/);
+  assert.match(once, /a=fmtp:111 minptime=10;useinbandfec=1;cbr=1;stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/);
+  // both audio sections (mic + shared audio) get the same params, or bundled negotiation fails
+  assert.equal(once.match(/a=fmtp:111 [^\r]*/g).map((l) => l.split(';').sort().join()).filter((l, i, a) => l === a[0]).length, 2);
   assert.equal(once.match(/a=ptime/g).length, 2);
   assert.match(once, /a=fmtp:63 111\/111\r\n/);
   assert.equal(mungeOpus(once), once);
   assert.equal(mungeOpus('v=0\r\n'), 'v=0\r\n');
+});
+
+test('audio quality: the rates per choice, and "losing packets" only when sustained', () => {
+  assert.deepEqual(Object.keys(QUALITY), ['max', 'high', 'saver']); // the first is the default's order in the pickers
+  // the voice track: quality × music on it × Max everything; the instrument track: the quality's instrument rate
+  const rates = Object.keys(QUALITY).map((q) => [micRate(q, false, false), micRate(q, true, false), micRate(q, false, true), micRate(q, true, true), QUALITY[q].instrument]);
+  assert.deepEqual(rates, [[128000, 510000, 510000, 510000, 510000], [96000, 320000, 320000, 320000, 320000], [64000, 128000, 128000, 128000, 128000]]);
+  const ok = { lost: 0.02 }, lossy = { lost: 0.1 };
+  assert.equal(struggling([lossy, lossy, lossy, lossy]), false); // not yet 10 s
+  assert.equal(struggling([ok, lossy, lossy, lossy, lossy, lossy]), true);
+  assert.equal(struggling([lossy, lossy, lossy, lossy, ok]), false); // a good poll ends it
 });
 
 // main's PCM port, handed to the worklet as rtc.pcmInto does: chunks go to its onmessage
@@ -537,6 +559,11 @@ test('noise settings pick the chain: lone input direct unless Strong or the gate
   rtc.noiseError = 'no AudioWorklet'; // failed to load: Strong becomes Standard, the gate is skipped, the mic still works
   Object.assign(mic, { ns: 'strong' });
   assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]);
+  const agc = (input) => rtc.micConstraints(input).audio.autoGainControl; // Auto level: the browser's, voice mode only
+  rtc.stereo = false;
+  assert.deepEqual([agc({}), agc({ agc: false }), agc({ agc: true })], [true, false, true]);
+  rtc.stereo = true;
+  assert.deepEqual([agc({}), agc({ agc: true })], [false, false], 'never on music');
 });
 
 test('vendored noise suppressor files are the installed package\'s', () => {
@@ -571,6 +598,22 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
+test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
+  const timers = [];
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {
+    setTimeout: (f, ms) => timers.push({ f, ms }) - 1, clearTimeout: (id) => { if (timers[id]) timers[id].cleared = true; } });
+  let stops = 0;
+  rtc.stopMic = () => { stops++; };
+  rtc.mic = {}; rtc.mixParts = [{ native: {} }];
+  rtc.holds.add('jam'); rtc.release('jam');
+  assert.equal(stops, 0); assert.equal(timers[0].ms, 30000);
+  rtc.hold('mixer'); assert.ok(timers[0].cleared); // reopened in time: the same mix, the interface never closed
+  rtc.release('mixer'); timers[1].f(); assert.equal(stops, 1); // the grace ran out
+  rtc.mixParts = [{ native: {} }, { input: {} }]; rtc.holds.add('voice'); rtc.release('voice');
+  assert.equal(stops, 2); assert.equal(timers.length, 2); // a mic is open: no grace
+  rtc.mixParts = [{ native: {} }]; rtc.trackPlaying = true; rtc.holds.add('jam'); rtc.release('jam');
+  assert.equal(stops, 3); assert.equal(timers.length, 2); // a backing track playing: no grace (it would play on unseen, then stop mid-bar)
+});
 test('worklet modules carry the web deploy\'s build (?v=), none in dev or without the meta', () => {
   const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8');
   const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });
@@ -588,9 +631,9 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
   assert.ok(Math.abs((curve[2305] - curve[2304]) / (4 / 2048) - 1) < 0.01); // no kink at the knee (index 2304 is −6 dBFS)
 });
 
-test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the track\'s Send too', () => {
+test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the Song\'s Plays for sets the track\'s Send', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs })`,
+  const { rtc, dbfs, trimOf } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -614,20 +657,37 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.deepEqual([web.gain.to.length, web.pre.to.length], [0, 0]);
   assert.ok(near(web.level().peak, -12.04) && near(web.level().rms, -12.04));
   calls.length = 0; rtc.setGain(1, 1);
-  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true }]]); // the app's Mute is pf-host's send
+  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: 0 }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
-  // the track bus's Send: follows the guitars' sends until set, then its own (rtc.trackSend)
+  // the track bus's Send: the Song's Plays for Into the call only (rtc.playsFor), never the guitars' sends
   calls.length = 0; rtc.setInputMuted(1, false);
-  assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }]);
-  rtc.setTrackSend(false); rtc.setInputMuted(1, true); rtc.setInputMuted(1, false);
-  assert.deepEqual([rtc.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], [false, [true, false, false, false]], 'off while the guitar sends');
-  rtc.inputs.unshift({ key: 'h', type: 'guitar', send: true }); assert.strictEqual(rtc.trackSends(), false, 'not tied to the first guitar'); rtc.inputs.shift();
-  rtc.setTrackSend(true); rtc.setInputMuted(1, true);
-  assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }], 'on while no guitar sends');
+  assert.ok(!calls.some(([, a]) => a.track), 'a guitar Send leaves the track alone');
+  rtc.setPlaysFor('call'); assert.deepEqual(calls.at(-1), ['mix', { track: true, send: true }]);
+  rtc.setPlaysFor('all'); assert.deepEqual(calls.at(-1), ['mix', { track: true, send: false }], 'Everyone: never through the call too');
+  rtc.setPlaysFor('me'); rtc.setInputMuted(1, true);
+  assert.deepEqual([rtc.playsFor, rtc.trackSend, calls.filter(([, a]) => a.track).map(([, a]) => a.send)], ['me', false, [true, false, false]]);
   assert.strictEqual(nat.send.gain.value, 1);
   assert.deepEqual(nat.level(), { peak: -3, rms: -9 });
   delete levels.g;
   assert.deepEqual(nat.level(), { peak: -100, rms: -100 });
+  // the input trim: half-dB steps within ±24 (junk 0), live on a web strip's trim node and pf-host's mix; a lone mic
+  // with one leaves the direct path; the input level is the raw peak plus the trim
+  assert.deepEqual([trimOf(6.26), trimOf(-30), trimOf(99), trimOf('3'), trimOf('x'), trimOf(null), trimOf(undefined), trimOf(Infinity)], [6.5, -24, 24, 3, 0, 0, 0, 0]);
+  web.trim = node(); web.raw = { getFloatTimeDomainData: (b) => b.fill(0.5) };
+  rtc.setTrim(0, 6);
+  assert.ok(near(web.trim.gain.value, 1.995) && web.trim.gain.glided, 'live, glides');
+  assert.ok(near(web.inLevel().raw, -6.02) && near(web.inLevel().peak, -0.02), JSON.stringify(web.inLevel()));
+  calls.length = 0; rtc.setTrim(1, -3.2);
+  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3 }]);
+  levels.g = { peak: -3, rms: -9, in: -1 };
+  assert.deepEqual(nat.inLevel(), { raw: -1, peak: -4 });
+  rtc.setTrim(0, 0);
+  assert.strictEqual(voice.trim, undefined, 'unset at 0: saved as nothing');
+  rtc.inputs = [{ id: '', gain: 1 }];
+  assert.strictEqual(rtc.direct(), true);
+  rtc.inputs[0].trim = 2;
+  assert.strictEqual(rtc.direct(), false, 'a trim needs Web Audio');
+  assert.deepEqual(rtc.strip({ input: {} }).inLevel(), null, 'no raw tap: no input level');
 });
 
 test('profile pictures go to the room and later joiners; null removes one; junk is ignored', async () => {
@@ -679,8 +739,8 @@ test('direct messages reach only the two of them, are never stored; strangers an
   for (let i = 0; i < 10; i++) a.send({ t: 'dm', to: wb.id, text: `m${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many messages at once.');
   [a, b, c, d].forEach((x) => x.ws.close());
-  await host.close();
-  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/); // after close: the save is async (macOS CI hadn't written it yet)
+  await host.close(); // saves are async: before close writes it, chat.json may not exist yet (ENOENT on CI)
+  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
 });
 
 test('rename: trimmed, unique (case aside), rate limited; the roster and a notice tell everyone', async () => {
@@ -898,7 +958,7 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
 });
 
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
-  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('./rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
   const now = 1000;
   let songs = [];
@@ -995,8 +1055,51 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
     assert.match(jamChange(songs, { do: 'delsong', song: ds.id }, who).error, /made the song/);
   }
   assert.ok(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, admin: true }).removed, 'admins still can');
+  // signed in to an account (account.js): the account's key, and the install's own as an older one (byKeys)
+  assert.ok(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, byKeys: ['k-x', 'k-dave'] }).removed);
+  assert.match(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, byKeys: ['k-x'] }).error, /made the song/);
+  assert.deepEqual([undefined, 'x', [7, 'a'.repeat(22), 'short', 'a'.repeat(22), 'b'.repeat(22), 'c'.repeat(22)]].map(ownerKeysOf),
+    [[], [], ['a'.repeat(22), 'b'.repeat(22)]]);
   assert.deepEqual(jamChange(songs, { do: 'deltrack', song: ds.id, track: dt.id }, { ...real, name: 'renamed' }).freed, ['blob-d']);
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: ds.id }, real).freed, ['blob-d']);
+});
+
+test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 characters) and Duplicate song (its blobs shared, freed with the last song)', () => {
+  const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
+  const alice = { id: 1, name: 'alice', byKey: 'k-alice' }, bob = { id: 2, name: 'bob' };
+  let songs = [];
+  const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Riff' }, alice, { now: 1 })).song;
+  const notes = () => songs.find((x) => x.id === s.id).text;
+  // notes: line breaks kept (CRLF to LF), other control and bidi characters become spaces, the end trimmed; anyone, even during a take
+  const locks = [{ id: 3, name: 'carol', song: s.id, tracks: [], takes: 1 }];
+  apply(jamChange(songs, { do: 'edit', song: s.id, text: 'Verse: Am F C G\r\nChorus\u0000x2\u202e\tend  \n\n' }, bob, { locks }));
+  assert.equal(notes(), 'Verse: Am F C G\nChorus x2  end');
+  apply(jamChange(songs, { do: 'edit', song: s.id, name: 'Riff 2' }, bob));
+  assert.equal(notes(), 'Verse: Am F C G\nChorus x2  end', 'a rename keeps them');
+  assert.ok(jamChange(songs, { do: 'edit', song: s.id, text: '😀'.repeat(4000) }, bob).song, '4000 characters (not UTF-16 units)');
+  for (const text of ['é'.repeat(4001), 5, null]) assert.match(jamChange(songs, { do: 'edit', song: s.id, text }, bob).error, /up to 4000 characters/);
+  apply(jamChange(songs, { do: 'edit', song: s.id, text: ' \n ' }, bob));
+  assert.ok(!('text' in JSON.parse(JSON.stringify(songs[0]))), 'cleared: no text kept');
+  apply(jamChange(songs, { do: 'edit', song: s.id, text: 'Intro x4' }, bob));
+
+  // Duplicate song (anyone): the copy is its maker's, with the same tracks and notes, playing the same blob
+  apply(jamChange(songs, { do: 'addtrack', song: s.id }, alice));
+  const t = songs[0].tracks[0], take = { do: 'upload', song: s.id, track: t.id, ext: 'flac', size: 1000, start: 0, in: 0, length: 4800 };
+  apply(jamAdd(songs, jamChange(songs, take, alice).upload, 'blob-1', alice));
+  const copy = apply(jamChange(songs, { do: 'dupsong', song: s.id }, bob, { now: 5 })).song, orig = songs.find((x) => x.id === s.id);
+  assert.deepEqual([copy.name, copy.by, copy.byKey, copy.ts, copy.changed, copy.text, copy.id !== s.id], ['Riff 2 copy', 'bob', undefined, 5, 5, 'Intro x4', true]);
+  assert.deepEqual(copy.tracks, orig.tracks);
+  const moved = jamMove(songs, { song: s.id, track: t.id, clip: orig.tracks[0].clips[0].id, blob: 'blob-1' }, 'drive-1');
+  assert.deepEqual([moved.freed, moved.song.tracks[0].clips[0].blob], [[], 'drive-1'], 'moving the original to the Drive keeps the blob the copy plays');
+  assert.equal(jamChange([{ ...orig, name: 'n'.repeat(40) }], { do: 'dupsong', song: s.id }, bob).song.name, `${'n'.repeat(35)} copy`, 'a long name keeps " copy"');
+  assert.ok(jamChange(songs, { ...take, song: copy.id, track: undefined, name: 'x' }, bob, { roomMax: 2000 }).upload, 'the shared blob counts once against the room');
+  assert.match(jamChange(songs, { do: 'delsong', song: copy.id }, alice).error, /made the song/, 'the copy is bob\'s');
+  assert.deepEqual(apply(jamChange(songs, { do: 'delsong', song: s.id }, alice)).freed, [], 'the copy still plays it');
+  assert.deepEqual(apply(jamChange(songs, { do: 'delsong', song: copy.id }, bob)).freed, ['blob-1'], 'freed with the last song');
+  assert.match(jamChange(songs, { do: 'dupsong', song: s.id }, bob).error, /gone/);
+  songs = Array.from({ length: JAM.SONGS }, (_, k) => ({ ...copy, id: `s${k}` }));
+  assert.match(jamChange(songs, { do: 'dupsong', song: 's0' }, bob).error, /holds 20 songs/);
 });
 
 test('jam rules: track locks (several recorders; their tracks, the tempo and the song held; room kept for their takes)', () => {
@@ -1242,6 +1345,34 @@ test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, tr
   assert.match(old({ do: 'clip', comp: [{ lane: 0, from: 0 }] }).error, /comp/, 'no lanes: no comp');
 });
 
+test('jam markers: anyone adds, moves, renames and deletes them; whole beats, names cut to 24, 32 a song, junk refused', () => {
+  const { JAM, jamChange } = require('./rules');
+  const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
+  let song = jamChange([], { do: 'new', name: 'Riff' }, alice).song;
+  const ch = (msg, me = bob, locks) => jamChange([song], { do: 'marker', song: song.id, ...msg }, me, { now: 5, locks });
+  const ok = (msg, me) => { const r = ch(msg, me); assert.ok(!r.error, r.error); song = r.song; return r; };
+  ok({ at: 16, name: ' Chorus\u0000is where the band comes in ' });
+  ok({ at: 4 }); // no name: 'Marker'
+  assert.deepEqual(song.markers, [{ id: 2, at: 4, name: 'Marker' }, { id: 1, at: 16, name: 'Chorus is where the band' }], 'sorted by beat, ids from next');
+  assert.deepEqual([song.next, song.changed], [3, 5]);
+  ok({ marker: 1, at: 0 }, alice); // a move keeps the name
+  ok({ marker: 2, name: 'Verse' }); // a rename keeps the place
+  ok({ marker: 2, name: '  ' }); // a blank name keeps the old one
+  assert.deepEqual(song.markers, [{ id: 1, at: 0, name: 'Chorus is where the band' }, { id: 2, at: 4, name: 'Verse' }]);
+  for (const at of [-1, 2.5, '8', null, song.bpm * 60 + 1, NaN]) assert.match(ch({ at }).error, /whole beat/, String(at)); // past an hour of the song
+  assert.ok(!ch({ at: song.bpm * 60 }).error, 'an hour in is fine');
+  for (const marker of [99, '1', null, {}]) assert.match(ch({ marker, at: 1 }).error, /gone/, JSON.stringify(marker));
+  assert.match(ch({ del: true }).error, /gone/);
+  assert.match(jamChange([song], { do: 'marker', song: 'nope', at: 1 }, bob).error, /song is gone/);
+  assert.match(ch({ at: 1 }, bob, [{ id: 1, name: 'alice', song: song.id, tracks: null }]).error, /alice is recording/); // an older app's whole-song lock
+  assert.ok(!ch({ at: 1 }, bob, [{ id: 1, name: 'alice', song: song.id, tracks: [], takes: 1 }]).error, 'a track lock leaves the markers open');
+  ok({ marker: 1, del: true });
+  assert.deepEqual(song.markers.map((m) => m.id), [2]);
+  while (song.markers.length < JAM.MARKERS) ok({ at: song.markers.length });
+  assert.match(ch({ at: 1 }).error, /32 markers/);
+  ok({ marker: 2, at: 99 }); // a full song still moves its markers
+  assert.ok(JSON.stringify(song.markers).length < 2000, 'a full set stays small in the song row');
+});
 test('jam take folders: a take recorded over a clip goes into it (lanes with their own file), caps, dellane, refcount, moves', () => {
   const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
   const { playable } = require('./renderer/jam-pass');
@@ -1382,6 +1513,28 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     await b.join('bob', 'pw');
     const wb = await b.next('welcome');
     assert.notEqual(wa.jamKey, wb.jamKey);
+    // alice's install signed in to an account: what her old key made stays hers (ownerKeysOld → byKeys)
+    a.send({ t: 'jam', do: 'new', name: 'Old key' });
+    const oldSong = (await b.next('jamSong')).song;
+    await b.next('jams'); await a.next('jamSong'); await a.next('jams');
+    const a2 = client();
+    await a2.join('alice', 'pw', { ownerKey: 'alice-account-key-0123456789', ownerKeysOld: ['alice-install-key-0123456789'] });
+    const w2 = await a2.next('welcome');
+    const c3 = client();
+    await c3.join('carol', 'pw');
+    const w3 = await c3.next('welcome');
+    for (const [x, w] of [[a2, w2], [c3, w3]]) { // everyone on this machine is an admin, and admins may delete anything
+      a.send({ t: 'admin', do: 'unadmin', id: w.id });
+      await noticeLike(x, /no longer an admin/);
+    }
+    c3.send({ t: 'jam', do: 'delsong', song: oldSong.id });
+    assert.match(await noticeLike(c3, /made the song/), /Only whoever made the song/);
+    a2.send({ t: 'jam', do: 'delsong', song: oldSong.id });
+    assert.equal((await b.next('jamSong')).song.deleted, true);
+    await b.next('jams'); await a.next('jamSong'); await a.next('jams');
+    for (let i; (i = a.inbox.findIndex((m) => m.t === 'members')) >= 0;) a.inbox.splice(i, 1);
+    a2.ws.close(); c3.ws.close();
+    while ((await a.next('members')).members.length > 2); // gone before the roster checks below
 
     a.send({ t: 'jam', do: 'new', name: 'Song', bpm: 100 });
     const made = await b.next('jamSong');
@@ -1985,6 +2138,57 @@ test('playing together: time answered (rate limited), click and play relayed to 
   await host.close();
 });
 
+test('jam voice: jam:<song> only for a song in the room (never stored), its play kept for a latecomer, the song deleted drops its members out of voice', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const until = async (x, t, ok) => { let m; do m = await x.next(t); while (!ok(m)); return m; };
+  const [a, b, c] = [client(), client(), client()];
+  const ids = [];
+  for (const [x, n] of [[a, 'alice'], [b, 'bob'], [c, 'cy']]) { await x.join(n, 'pw'); ids.push((await x.next('welcome')).id); }
+  const voiceIs = (x, want) => until(x, 'members', (m) => ids.every((id, i) => m.members.find((y) => y.id === id)?.voice === want[i]));
+  a.send({ t: 'jam', do: 'new', name: 'Riff' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Riff')).song.id, jv = `jam:${s}`;
+  for (const channel of ['jam:', 'jam:nope', `jam:${s}x`, `JAM:${s}`, 42, { s }]) a.send({ t: 'voice', joined: true, channel }); // ignored: no roster
+  a.send({ t: 'voice', joined: true, channel: jv });
+  b.send({ t: 'voice', joined: true, channel: 'lounge' });
+  await voiceIs(c, [jv, 'lounge', false]);
+  assert.deepEqual(await a.next('click'), { t: 'click' }); // the only answer: none of the junk was taken
+  assert.equal(a.inbox.some((m) => m.t === 'click'), false);
+  a.send({ t: 'play', song: 'another-song', from: 0, at: Date.now() + 400 }); // dropped: a jam voice plays only its own song
+  const at = Date.now() + 400;
+  a.send({ t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 } });
+  const want = { t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 }, id: ids[0] };
+  assert.deepEqual(await a.next('play'), want);
+  c.send({ t: 'voice', joined: true, channel: jv }); // a latecomer: the click (none), then the song playing for everyone
+  assert.deepEqual(await c.next('click'), { t: 'click' });
+  assert.deepEqual(await c.next('play'), want);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(b.inbox.some((m) => m.t === 'play'), false); // Lounge never hears of it
+  c.send({ t: 'play' }); // stopped: a later latecomer gets none
+  assert.equal((await a.next('play')).song, undefined);
+  await c.next('play');
+  b.send({ t: 'voice', joined: true, channel: jv });
+  await b.next('click');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(b.inbox.some((m) => m.t === 'play'), false);
+  const d = client();
+  await d.join('dee', 'pw');
+  assert.deepEqual((await d.next('welcome')).voiceChannels, ['lounge']); // never stored as a channel
+  a.send({ t: 'play', song: s, from: 0, at: Date.now() + 400 });
+  await Promise.all([a, b, c].map((x) => x.next('play')));
+  a.send({ t: 'jam', do: 'delsong', song: s }); // its jam voice goes: everyone in it is out of voice
+  await until(d, 'jamSong', (m) => m.song.deleted);
+  await voiceIs(d, [false, false, false]);
+  a.send({ t: 'voice', joined: true, channel: jv }); // gone: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' }); // the kept play went with it: none here
+  await voiceIs(d, ['lounge', false, false]);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(a.inbox.some((m) => m.t === 'play'), false);
+  [a, b, c, d].forEach((x) => x.ws.close());
+  await host.close();
+});
+
 test('seamless reconnect: the same id back for its secret (also over a socket not closed yet), never for a wrong one or junk; a rejoin\'s click', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
@@ -2148,4 +2352,38 @@ test('clip buffer: the roster shows clip only while in voice, and the voice chan
   do left = (await b.next('members')).members; while (left.some((m) => m.name === 'alice')); // the roster drops it with its member
   b.ws.close();
   await host.close();
+});
+
+test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)', () => {
+  let Proc;
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/protect.js'), 'utf8'), {
+    sampleRate: 48000, AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (m) => this.posts.push(m) }; this.posts = []; } }, registerProcessor: (_, c) => { Proc = c; } });
+  // renders a stereo signal through it, 128 frames at a time, as the audio thread would
+  const render = (p, sig) => {
+    const out = [new Float32Array(sig.length), new Float32Array(sig.length)];
+    for (let i = 0; i < sig.length; i += 128) {
+      const inp = [sig.subarray(i, i + 128), sig.subarray(i, i + 128).map((v) => -v)], o = [new Float32Array(128), new Float32Array(128)];
+      p.process([inp], [o]);
+      out[0].set(o[0], i); out[1].set(o[1], i);
+    }
+    return out;
+  };
+  const sine = (amp, s) => Float32Array.from({ length: Math.round(s * 375) * 128 }, (_, k) => amp * Math.sin(2 * Math.PI * 440 * k / 48000));
+  const quiet = sine(0.49, 0.5), p = new Proc({ processorOptions: { ceiling: 0.5 } });
+  const [qL, qR] = render(p, quiet);
+  assert.ok(qL.every((v, k) => v === quiet[k]) && qR.every((v, k) => v === -quiet[k]), 'bit-exact below the ceiling (−6.2 dBFS)');
+  const loud = sine(4, 0.5); // +12 dBFS
+  const [L, R] = render(p, loud);
+  assert.ok(Math.max(...L.map(Math.abs), ...R.map(Math.abs)) <= 0.5 + 1e-7, 'the ceiling held from the first sample');
+  assert.ok(L.every((v, k) => v === -R[k]), 'stereo linked: one gain for both sides');
+  const xcorr = (lag) => loud.reduce((s, v, k) => s + v * (L[k + lag] ?? 0), 0);
+  const lags = [-3, -2, -1, 0, 1, 2, 3].map(xcorr);
+  assert.strictEqual(lags.indexOf(Math.max(...lags)), 3, `no lag: the cross-correlation peaks at 0 (${lags.map((x) => x.toFixed(0))})`);
+  assert.ok(Math.min(...p.posts.map((m) => m.gr)) < -18 && Math.min(...p.posts.map((m) => m.gr)) > -18.2, `gain reduction posted: ${JSON.stringify(p.posts.slice(0, 3))}`);
+  const rest = sine(0.49, 1.5), [back] = render(p, rest); // recovers (~80 ms, exact within a second) and is bit-exact again
+  assert.ok(back.subarray(48000).every((v, k) => v === rest[48000 + k]), 'at rest again: bit-exact');
+  p.port.onmessage({ data: { on: false } }); // off: the samples as they are, however loud
+  assert.ok(render(p, loud)[0].every((v, k) => v === loud[k]));
+  p.port.onmessage({ data: 'close' }); // its bus dropped: the worklet ends
+  assert.strictEqual(p.process([[]], [[new Float32Array(128)]]), false);
 });

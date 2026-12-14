@@ -1,4 +1,4 @@
-/* global together, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -21,20 +21,22 @@ function togglePlay() {
   if (jam.rec) return stopRecording();
   if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
+  if (rtc.playsFor === 'all' || (desktop && state.voice === `jam:${jam.openId}`)) return playForEveryone(); // the Song plays for Everyone, or the song's jam voice: Play is everyone's
   play();
 }
 // at: a room time (playing for everyone, together.js): every app starts there; one that starts late begins further in
 async function play(from = nowPos(), at = 0) {
+  const shared = at && together.play; // playing for everyone: this one (a latecomer's at is its own)
   if (engineOn()) {
     return eng(async () => {
       if (!(await engineSync())) return;
-      if (at && together.play?.at !== at) return; // stopped for everyone while the song loaded
+      if (at && together.play !== shared) return; // stopped for everyone while the song loaded
       await syncTempo(true); // no count-in for playing
       await syncLoop(); // a song already loaded keeps pf-host's old loop otherwise (a shared play may set it)
       engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (at) { // shortcut: pf-host starts when jam.play lands (IPC and a block: a few ms late); a start sample in pf-host would be exact
         await new Promise((r) => setTimeout(r, at - roomNow()));
-        if (together.play?.at !== at) return; // stopped meanwhile: never start it (it would play into the call once the Send is back)
+        if (together.play !== shared) return; // stopped meanwhile: never start it (it would play into the call once the Send is back)
         const late = roomNow() - at;
         if (late > 20) engState(await ncall('jam.seek', { pos: Math.round(from + (late * RATE) / 1000) }));
       }
@@ -70,6 +72,54 @@ $('jam-offset').onchange = () => {
   localStorage[offsetKey()] = ms;
   $('jam-offset').value = ms;
 };
+// Measure (⚙, under the Recording offset): for a browser strip on a virtual cable or an interface's loopback, three clicks
+// played into the cable's other end (cableEnd) come back on the strip's device; the round trip minus what the browser
+// reports for it (capture + base + output latency) is what the takes' placement misses, put on the input side, which the
+// takes share (Chromium's output latency taken as right). shortcut: the DAW's own delay (its buffers, the user's routing)
+// isn't in it, and Low latency and app strips keep the manual offset; measuring those needs pf-host to play the click.
+async function measureOffset() {
+  const input = armedStrips()[0], say = (t) => { $('jam-measure-said').textContent = t; };
+  const devices = state.devices.length ? state.devices : await navigator.mediaDevices.enumerateDevices(); // the mixer not opened yet
+  const label = input && !input.type && !input.app ? devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label ?? '' : '';
+  const out = label && cableEnd(label, devices.filter((d) => d.kind === 'audiooutput'));
+  if (jam.rec) return say('Stop the take first: Measure plays clicks into your input.');
+  if (!out) return say(!label ? 'Measure is for an input on a virtual cable or an interface\'s loopback: set this one\'s offset by hand.'
+    : `${shortLabel(label)} has no other end listed as an output, so it can't be measured: set the offset by hand.`);
+  $('jam-measure').disabled = true;
+  say(`Measuring: stop your DAW for a moment. You (and anyone in the call) will hear three quiet clicks through ${shortLabel(out.label)}…`);
+  const ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
+  let stream;
+  try {
+    await ctx.setSinkId(out.deviceId);
+    await ctx.resume();
+    await ctx.audioWorklet.addModule(workletUrl('jam-rec.js'));
+    stream = await rtc.openInput(input);
+    const track = stream.getAudioTracks()[0], chunks = [];
+    const node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit', processorOptions: { channels: 1 } });
+    const ended = new Promise((res) => { node.port.onmessage = ({ data }) => (data.end ? res(data) : chunks.push(data.bytes)); });
+    ctx.createMediaStreamSource(stream).connect(node);
+    const t0 = ctx.currentTime + 0.4, clicks = [0, 0.7, 1.4].map((x) => t0 + x);
+    for (const t of clicks) { const o = new OscillatorNode(ctx, { frequency: 1000 }); o.connect(new GainNode(ctx, { gain: 0.1 })).connect(ctx.destination); o.start(t); o.stop(t + 0.004); }
+    await new Promise((r) => setTimeout(r, (t0 + 2 - ctx.currentTime) * 1000));
+    node.port.postMessage('stop');
+    const { from } = await ended, bytes = new Uint8Array(await new Blob(chunks).arrayBuffer()); // jam-rec's 24-bit PCM
+    const samples = new Float32Array(bytes.length / 3).map((_, i) => ((bytes[3 * i] | (bytes[3 * i + 1] << 8) | (bytes[3 * i + 2] << 16)) << 8 >> 8) / 8388607);
+    const d = clickDelay(samples, from, clicks.map((t) => Math.round(t * RATE)));
+    if (d == null) return say(`No click came back on ${shortLabel(label)}. Stop your DAW (or mute its output), check that ${shortLabel(out.label)} feeds this input, and Measure again, or set the offset by hand.`);
+    const loop = (d / RATE) * 1000, told = ((track.stats?.averageLatency || 10) / 1000 + ctx.baseLatency + ctx.outputLatency) * 1000;
+    const ms = Math.round(Math.max(-1000, Math.min(1000, loop - told)) * 10) / 10;
+    localStorage[offsetKey(input)] = ms;
+    $('jam-offset').value = ms;
+    say(`Measured: a click took ${loop.toFixed(1)} ms out through ${shortLabel(out.label)} and back on ${shortLabel(label)}; the browser reports ${told.toFixed(1)} ms, so the Recording offset is now ${ms > 0 ? '+' : ''}${ms} ms. Your DAW's own delay isn't in it: if takes still land late, add its output latency.`);
+  } catch (e) {
+    say(`Couldn't measure (${e.message}): set the offset by hand.`);
+  } finally {
+    stream?.getTracks().forEach((t) => t.stop());
+    ctx.close();
+    $('jam-measure').disabled = false;
+  }
+}
+$('jam-measure').onclick = measureOffset;
 $('jam-countin').onchange = () => { jam.countIn = Number($('jam-countin').value); localStorage.jamCountIn = jam.countIn; }; // sent when a take starts
 $('jam-snap').onclick = () => { jam.snap = !jam.snap; paintTransport(); };
 $('jam-loop').onclick = () => { jam.loop.on = !jam.loop.on; loopChanged(); };
@@ -119,7 +169,12 @@ function frame() {
   paintHead();
   if (jamPlaying() || jam.rec) followHead(Math.max(0, nowPos()));
   // the transport stops at the end of the last clip (not while looping or recording)
-  if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) { stopPlayback(); seek(0); }
+  if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) {
+    // a song played for everyone ends for each app; its starter tells the room, so it keeps no dead play for latecomers
+    if (together.joined && together.play.id === state.me) send({ t: 'play' });
+    if (together.joined) endTogether(); else stopPlayback();
+    seek(0);
+  }
   if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = jview().requestAnimationFrame(frame);
 }
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -129,11 +184,12 @@ function paintHead() {
   $('jam-time').textContent = jamClock(pos / RATE);
   $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
 }
-// A take mutes you in voice (owner: friends shouldn't hear it) the way the master Mute does: the whole call track, so the
-// guitar and the song on pf-host's track bus too; the take and Hear yourself are untouched. Every jam.rec change repaints here.
+// A take mutes you in a voice channel (owner: friends shouldn't hear it; in the song's jam voice they do, live) the way the
+// master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear
+// yourself are untouched. Every jam.rec change repaints here.
 // Rule: the end unmutes only if the take muted you (already muted stays muted; an Unmute meanwhile stands); saveRetry skips it.
 function recMute() {
-  if (jam.rec && jam.muteFor !== jam.rec) {
+  if (jam.rec && jam.muteFor !== jam.rec && state.voice !== `jam:${jam.openId}`) { // the song's jam voice hears takes live (owner)
     jam.muteFor = jam.rec;
     if (!state.muted) { jam.recMuted = state.muted = true; applyMicState(); }
   } else if (!jam.rec && jam.recMuted) {
@@ -221,8 +277,8 @@ function paintHow() {
   if (jview().document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // the first armed strip's
   const what = n > 1 ? `your ${n} armed inputs: ${armed.map((i) => `${stripName(i)} onto ${onto(i)}`).join(', ')}` : `your ${web.length ? 'input' : 'Low latency input (after its plug-ins)'} onto ${onto(armed[0])}`;
   $('jam-how').textContent = !recStrips().length ? 'To record: add an input in the Mixer.'
-    : `Record takes ${what}; in voice the room hears ${engineOn() ? 'the song and you' : 'you (the song plays only here: with a Low latency input it plays for them too)'} (unless the strip's Send is off).${web.length
-      ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Listen hears ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
+    : `Record takes ${what}. A take mutes you in voice, so friends don't hear it; otherwise they hear ${engineOn() ? 'you and the song (unless the track or a strip isn\'t sent to the call)' : 'you (the song plays only here: with a Low latency input it can go to the call too)'}.${web.length
+      ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Hear plays ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
       : rtc.inputs.find((i) => i.type === 'guitar')?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${state.drive?.linked ? '' : ` A take can be up to about ${web.length ? 3 : 4} minutes (the room's storage: 50 MB a file; a linked Google Drive allows far more).`}`;
 }
 
