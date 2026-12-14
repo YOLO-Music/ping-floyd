@@ -10,7 +10,7 @@
 // Positions are 48 kHz samples, as in pf-host. main.js keeps the files (jamFile: by blob or take id, never a path).
 const RATE = 48000;
 const TRACKS = 16, CLIPS = 128, LANES = 32; // rules.js JAM: a song's tracks (pf-host's) and takes, a take folder's takes
-const NOTES = 4096, PPQ = 480; // rules.js JAM: a MIDI region's notes, ticks a beat
+const NOTES = 4096, SONG_NOTES = 8192, PPQ = 480; // rules.js JAM: a MIDI region's and a song's notes, ticks a beat
 const SOUNDS = ['keys', 'bass', 'pad', 'drums']; // rules.js JAM.SOUNDS: pf-host's built-in instruments
 const soundName = (s) => (s.kind === 'plugin' ? s.name : s.kind[0].toUpperCase() + s.kind.slice(1));
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
@@ -769,10 +769,9 @@ async function importMid(file, track, start = 0) {
   if (!parts.length) throw new Error(`${file.name} has no notes.`);
   const s = jam.song, onto = s.tracks.find((t) => t.id === track && t.sound), base = file.name.replace(/\.[^.]+$/, '');
   let { bpm, beats } = s;
-  if (!s.tracks.some((t) => t.clips.length) && (mid.bpm || mid.beats)) { // nothing placed yet: the groove's own tempo
+  if (!s.tracks.some((t) => t.clips.length) && (mid.bpm || mid.beats) && !songBusy()) { // nothing placed yet: the groove's own tempo
     bpm = Math.min(300, Math.max(30, Math.round(mid.bpm ?? bpm)));
     beats = Math.min(12, Math.max(1, mid.beats ?? beats));
-    if (bpm !== s.bpm || beats !== s.beats) editSong({ bpm, beats });
   }
   const region = (notes) => {
     const per = PPQ * beats;
@@ -780,12 +779,23 @@ async function importMid(file, track, start = 0) {
     for (let i = 0; i < notes.length; i += 4) end = Math.max(end, notes[i] + notes[i + 1]);
     return { start, length: tickSamples(bpm, Math.max(1, Math.ceil(end / per)) * per) };
   };
-  if (onto) {
-    const notes = parts.flatMap((p) => Array.from({ length: p.notes.length / 4 }, (_, i) => p.notes.slice(i * 4, i * 4 + 4))).sort((a, b) => a[0] - b[0] || a[2] - b[2]).flat();
-    if (notes.length > NOTES * 4) throw new Error(`${file.name} has ${notes.length / 4} notes: a region holds ${NOTES}.`);
-    send({ t: 'jam', do: 'midi', song: s.id, track: onto.id, ...region(notes), notes });
-  } else {
-    for (const p of parts) send({ t: 'jam', do: 'midi', song: s.id, name: p.name || base, sound: { kind: p.channel === 9 ? 'drums' : 'keys' }, ...region(p.notes), notes: p.notes });
+  const msgs = onto
+    ? [{ track: onto.id, notes: parts.flatMap((p) => Array.from({ length: p.notes.length / 4 }, (_, i) => p.notes.slice(i * 4, i * 4 + 4))).sort((a, b) => a[0] - b[0] || a[2] - b[2]).flat() }]
+    : parts.map((p) => ({ name: p.name || base, sound: { kind: p.channel === 9 ? 'drums' : 'keys' }, notes: p.notes }));
+  for (const m of msgs) Object.assign(m, region(m.notes));
+  // the room's limits, checked before anything is sent: all of it lands, or nothing
+  const clips = s.tracks.reduce((n, t) => n + t.clips.length, 0), notes = s.tracks.reduce((n, t) => n + t.clips.reduce((k, c) => k + (c.notes?.length ?? 0) / 4, 0), 0);
+  const adding = msgs.reduce((n, m) => n + m.notes.length / 4, 0);
+  if (msgs.some((m) => m.notes.length > NOTES * 4)) throw new Error(`${file.name} has a part of over ${NOTES} notes: a region holds ${NOTES}.`);
+  if (!onto && s.tracks.length + msgs.length > TRACKS) throw new Error(`${file.name} has ${msgs.length} parts: this song has room for ${TRACKS - s.tracks.length} more tracks.`);
+  if (clips + msgs.length > CLIPS) throw new Error(`A song holds ${CLIPS} regions: delete some first.`);
+  if (notes + adding > SONG_NOTES) throw new Error(`${file.name} has ${adding} notes: this song has room for ${Math.max(0, SONG_NOTES - notes)} more.`);
+  if (msgs.some((m) => m.start + m.length > RATE * 3600)) throw new Error(`${file.name} runs past the song's hour.`);
+  if (bpm !== s.bpm || beats !== s.beats) editSong({ bpm, beats });
+  for (const [i, m] of msgs.entries()) { // the room takes 20 changes per 10 s: one per half second never meets "Slow down"
+    if (i || bpm !== s.bpm || beats !== s.beats) await new Promise((r) => setTimeout(r, 500));
+    if (msgs.length > 1) jamStatus(`Importing ${file.name}: part ${i + 1} of ${msgs.length}…`);
+    send({ t: 'jam', do: 'midi', song: s.id, ...m });
   }
   const left = [...(mid.dropped ?? [])];
   jamStatus(`${onto ? `Onto ${onto.name}` : `${parts.length} new instrument track${parts.length === 1 ? '' : 's'}`}${left.length ? `; left out: ${left.join(', ')}` : ''}.`);

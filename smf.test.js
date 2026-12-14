@@ -91,3 +91,18 @@ test('writeMid: format 1 at 480 PPQ, tempo and meter, a track per part on its ch
   assert.deepEqual(r.parts, [{ name: 'Drums', channel: 9, notes: parts[0].notes }, { name: 'Keys', channel: 0, notes: parts[1].notes }]);
   assert.deepEqual(parseMid(writeMid([], 120, 4)).parts, []);
 });
+
+test('writeMid: a key struck again before it ends is let go there (one note per key at a time); a long name is cut by characters', () => {
+  const name = '🎸'.repeat(40);
+  const r = parseMid(writeMid([{ name, notes: [0, 960, 60, 90, 0, 100, 60, 10, 480, 960, 60, 80, 480, 100, 62, 70] }], 120, 4));
+  assert.deepEqual(r.parts[0].notes, [0, 480, 60, 90, 480, 960, 60, 80, 480, 100, 62, 70]);
+  assert.equal(r.parts[0].name, '🎸'.repeat(31));
+});
+
+test('a later tempo change is said as left out; the same tempo again is not', () => {
+  const tempo = (us) => [0, 0xff, 0x51, 3, us >> 16, (us >> 8) & 255, us & 255];
+  const notes = [[0, 0x90, 60, 90], [480, 0x80, 60, 0]];
+  assert.deepEqual(parseMid(mid(head(0, 1, 480), trk(tempo(500000), ...notes, tempo(500000)))).dropped, []);
+  const r = parseMid(mid(head(0, 1, 480), trk(tempo(500000), ...notes, tempo(400000))));
+  assert.deepEqual([r.bpm, r.dropped], [120, ['tempo changes']]);
+});

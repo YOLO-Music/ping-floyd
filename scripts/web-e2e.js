@@ -972,6 +972,21 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('jam instrument track (read-only on the web): MIDI regions drawn as their notes, "Not bounced yet" and "Out of date" said and striped; the header names the sound, no R; only the bounced one plays',
       midi.labels.join('|') === 'MIDI region by bob, 16 notes, 5.0 s, not bounced yet|MIDI region by bob, 3 notes, 2.5 s, out of date' && midi.names.join('|') === 'Groove · Not bounced yet|Groove · Out of date'
         && midi.lit.every((n) => n > 50) && midi.stale.join() === 'true,true' && midi.who === 'Drums · bob' && midi.noR && midi.playable === 1, JSON.stringify(midi));
+    // importMid checks the room's limits before it sends anything, and paces what it sends (send stubbed: the page is read-only)
+    const midImport = await B.run(`const sent = [], ws = state.ws;
+      ws.send = (s) => { const m = JSON.parse(s); if (m.t === 'jam') sent.push([performance.now(), m]); };
+      const file = (parts) => new File([writeMid(parts, 96, 4)], 'big.mid');
+      const part = (n) => ({ notes: Array.from({ length: n }, (_, i) => [i * 120, 100, 60 + (i % 12), 90]).flat() });
+      const tryIt = async (f) => { try { await importMid(f); return ''; } catch (e) { return e.message; } };
+      try {
+        const tracks = await tryIt(file(Array.from({ length: 17 }, () => part(4))));
+        const notes = await tryIt(file([part(4090), part(4090)]));
+        const none = sent.length, ok = await tryIt(file([part(8), part(8)]));
+        return { tracks, notes, none, ok, n: sent.length - none, gap: sent.length === 2 ? Math.round(sent[1][0] - sent[0][0]) : -1, kinds: sent.map(([, m]) => m.do + ':' + m.sound?.kind).join() };
+      } finally { delete ws.send; }`);
+    check('jam MIDI import: a 17-part file and one past the song\'s notes are refused before anything is sent; a 2-part file sends a track each, paced under the edit limit',
+      /17 parts: this song has room for 15 more tracks/.test(midImport.tracks) && /8180 notes: this song has room for 8173 more/.test(midImport.notes) && midImport.none === 0
+        && midImport.ok === '' && midImport.n === 2 && midImport.gap >= 450 && midImport.kinds === 'midi:keys,midi:keys', JSON.stringify(midImport));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',

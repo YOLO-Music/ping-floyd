@@ -19,6 +19,7 @@ test("jam.js's limits match rules.js JAM", () => {
   assert.equal(value(jam, /\bCLIPS = (\d+)/), JAM.CLIPS);
   assert.equal(value(jam, /\bLANES = (\d+)/), JAM.LANES);
   assert.equal(value(jam, /\bNOTES = (\d+)/), JAM.NOTES);
+  assert.equal(value(jam, /\bSONG_NOTES = (\d+)/), JAM.SONG_NOTES);
   assert.equal(value(jam, /\bPPQ = (\d+)/), JAM.PPQ);
   assert.deepStrictEqual(value(jam, /\bSOUNDS = (\[[^\]]*\])/), JAM.SOUNDS);
   const smf = require('./renderer/smf'); // .mid import and export

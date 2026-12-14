@@ -102,7 +102,7 @@ function emptyCard() {
     el('div', { className: 'jam-empty-acts' },
       b('Record a part', 'jam-pill rec', () => ($('jam-rec').disabled ? jamStatus($('jam-rec-why').textContent || "Recording can't start right now.") : $('jam-rec').click())),
       b('Import a file', 'jam-pill', () => $('jam-import').click()),
-      b('+ Track', 'jam-pill', (e) => addTrackMenu(e.currentTarget))));
+      Object.assign(b('+ Track', 'jam-pill', (e) => addTrackMenu(e.currentTarget)), { ariaHasPopup: 'menu' })));
 }
 const pct = (g) => `${Math.round(g * 100)}%`;
 const panText = (p) => (Math.abs(p) < 0.01 ? 'Centre' : `${Math.round(Math.abs(p) * 100)}% ${p < 0 ? 'left' : 'right'}`);
@@ -639,11 +639,12 @@ function paintWave(box) {
 // A MIDI region's notes as bars (a mini piano roll: its lowest to highest key, at least an octave), placed by the song's
 // tempo; like a waveform, a wide region draws only around the view
 function paintNotes(box) {
-  const { c, canvas, color } = box.wave, n = notesHeard(c, jam.song.bpm), view = $('jam-tracks');
+  const { c, canvas, color } = box.wave, view = $('jam-tracks');
   if (!box.isConnected) return;
   const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn, dpr = jview().devicePixelRatio || 1;
   if (d?.notes === c.notes && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.bpm === jam.song.bpm && d.a <= lo && d.b >= hi) return;
+  const n = notesHeard(c, jam.song.bpm);
   const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)], h = canvas.offsetHeight;
   if (b <= a || !h) return;
   canvas.style.left = `${a}px`;

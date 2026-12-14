@@ -79,7 +79,11 @@ function smfTrack(b, at, end, out, scale) {
       at += len;
       if (type === 0x2f) break; // end of track
       if (type === 0x03 && !name) name = new TextDecoder().decode(d).replace(/[\0-\x1f]+/g, ' ').trim();
-      if (type === 0x51 && len === 3 && out.bpm === undefined) out.bpm = 60e6 / ((d[0] << 16) + (d[1] << 8) + d[2]);
+      if (type === 0x51 && len === 3) { // the first tempo is the song's; a region can't follow later changes
+        const bpm = 60e6 / ((d[0] << 16) + (d[1] << 8) + d[2]);
+        if (out.bpm === undefined) out.bpm = bpm;
+        else if (bpm !== out.bpm) out.dropped.add('tempo changes');
+      }
       if (type === 0x58 && len >= 2 && out.beats === undefined) out.beats = d[0];
       continue;
     }
@@ -123,16 +127,21 @@ function writeMid(parts, bpm, beats) {
     body.push(...vlq(0), 0xff, 0x2f, 0);
     out.push(...[0x4d, 0x54, 0x72, 0x6b], ...u32(body.length), ...body); // MTrk
   };
-  const name = (s) => { const d = new TextEncoder().encode(s ?? '').slice(0, 127); return d.length ? [[0, [0xff, 0x03, d.length, ...d]]] : []; };
+  const name = (s) => { const d = new TextEncoder().encode([...(s ?? '')].slice(0, 31).join('')); return d.length ? [[0, [0xff, 0x03, d.length, ...d]]] : []; }; // ≤ 124 bytes: a one-byte length, no character cut
   out.push(0x4d, 0x54, 0x68, 0x64, ...u32(6), 0, 1, 0, parts.length + 1, SMF_PPQ >> 8, SMF_PPQ & 255); // MThd: format 1, PPQ
   const us = Math.round(60e6 / bpm);
   chunk([[0, [0xff, 0x51, 3, us >> 16, (us >> 8) & 255, us & 255]], [0, [0xff, 0x58, 4, beats, 2, 24, 8]]]); // tempo; beats/4
   for (const p of parts) {
-    const ch = p.channel ?? 0, ev = [];
-    for (let i = 0; i < p.notes.length; i += 4) {
-      const [t, dur, key, vel] = p.notes.slice(i, i + 4);
-      ev.push([t, [0x90 | ch, key, vel], 1], [t + dur, [0x80 | ch, key, 64], 0]);
+    const ch = p.channel ?? 0, ev = [], last = new Map(); // key -> its note sounding, ended at the next strike of that key
+    const off = (n) => ev.push([n.end, [0x80 | ch, n.key, 64], 0]);
+    for (let i = 0; i < p.notes.length; i += 4) { // sorted by t
+      const [t, dur, key, vel] = p.notes.slice(i, i + 4), was = last.get(key);
+      if (was?.t === t) continue; // the same key twice on one tick: one note
+      if (was) off({ ...was, end: Math.min(was.end, t) });
+      ev.push([t, [0x90 | ch, key, vel], 1]);
+      last.set(key, { t, key, end: t + dur });
     }
+    for (const n of last.values()) off(n);
     chunk([...name(p.name), ...ev.sort((a, z) => a[0] - z[0] || a[2] - z[2]).map(([t, bytes]) => [t, bytes])]);
   }
   return new Uint8Array(out);
