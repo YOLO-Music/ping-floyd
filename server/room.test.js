@@ -173,6 +173,25 @@ test('admins: the maker of a room; kick, admin, channels, password, claim; other
   a2.ws.close();
 });
 
+test("a member can't make themselves admin with do 'admin' and their own id (only /claim, in a room with none)", async () => {
+  const a = client('selfadm');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('selfadm');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  b.send({ t: 'admin', do: 'admin', id: wb.id });
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  b.send('ping');
+  await b.next('pong'); // everything the request caused has arrived
+  assert.equal(b.inbox.some((m) => m.t === 'key'), false);
+  const rosters = b.inbox.filter((m) => m.t === 'members');
+  assert.equal(rosters.at(-1).members.find((m) => m.id === wb.id).admin, false);
+  b.send({ t: 'admin', do: 'password', password: 'mine' }); // still no admin rights
+  assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+  a.ws.close(); b.ws.close();
+});
+
 test('/claim (no id, as admin.js sends it) in a room with no admin, e.g. after its sole admin stepped down; names are cleaned like text', async () => {
   const a = client('claim');
   await a.join('alice', 'pw');
