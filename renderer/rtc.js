@@ -274,8 +274,12 @@ const rtc = {
   // An open song alone builds only the Guitar strip (pf-host): the voice mics stay closed (no OS mic light); voice or
   // the mixer then rebuild it whole, and back to the guitar when only the song holds it again.
   holds: new Set(),
+  // a mix of only Low latency strips (no mic open: no OS mic light) outlives its last hold this long, so closing the song
+  // and opening the mixer (or the other way round) doesn't close and reopen the interface (its plug-ins, a pop)
+  grace: 30000,
   onlyJam() { return this.holds.size === 1 && this.holds.has('jam'); },
   hold(why) {
+    clearTimeout(this.graceTimer);
     this.holds.add(why);
     const whole = () => (this.mic && this.mixJam && !this.onlyJam() ? this.restartMic() : this.mic); // the guitar-only mix: now the whole mix
     if (this.mic) return Promise.resolve(whole());
@@ -283,8 +287,10 @@ const rtc = {
   },
   release(why) {
     this.holds.delete(why);
-    if (!this.holds.size) this.stopMic();
-    else if (this.onlyJam() && this.mic && !this.mixJam) this.restartMic().catch(() => {}); // close the voice mics
+    if (!this.holds.size) {
+      if (this.mixParts.length && this.mixParts.every((p) => p.native)) this.graceTimer = setTimeout(() => { if (!this.holds.size) this.stopMic(); }, this.grace);
+      else this.stopMic();
+    } else if (this.onlyJam() && this.mic && !this.mixJam) this.restartMic().catch(() => {}); // close the voice mics
   },
   // What the mix's state says, applied to a mix's strips: a Send, Mute or fader change made while it was being built
   // reached only the old parts (rtc.part looks up the mix on air)
@@ -321,10 +327,10 @@ const rtc = {
     this.monitor.gain.value = this.deaf ? 0 : 1;
     this.monitor.connect(this.actx.destination);
     this.applyStrips(this.mixParts);
-    // pf-host's master switch (the strips, the backing track, the click): on while any strip there is heard
+    // pf-host's master switch (the strips, the backing track, the song, the click): on, so the song and the click play with
+    // every Hear off (each strip's own monitor is its Hear); off while deafened, or while only a browser strip is soloed
     const soloing = this.inputs.some((x) => x.solo), natives = this.mixParts.filter((p) => p.native);
-    const heard = natives.some(({ input }) => (soloing ? input.solo : input.listen));
-    if (natives.length) window.pingFloyd.native.call('monitor', { on: heard && !this.deaf }).catch(() => {});
+    if (natives.length) window.pingFloyd.native.call('monitor', { on: !this.deaf && (!soloing || natives.some(({ input }) => input.solo)) }).catch(() => {});
   },
 
   async setStereo(on) { this.stereo = on; return this.restartMic(); },

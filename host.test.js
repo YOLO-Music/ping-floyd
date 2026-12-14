@@ -552,6 +552,20 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
+test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic stops at once', () => {
+  const timers = [];
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {
+    setTimeout: (f, ms) => timers.push({ f, ms }) - 1, clearTimeout: (id) => { if (timers[id]) timers[id].cleared = true; } });
+  let stops = 0;
+  rtc.stopMic = () => { stops++; };
+  rtc.mic = {}; rtc.mixParts = [{ native: {} }];
+  rtc.holds.add('jam'); rtc.release('jam');
+  assert.equal(stops, 0); assert.equal(timers[0].ms, 30000);
+  rtc.hold('mixer'); assert.ok(timers[0].cleared); // reopened in time: the same mix, the interface never closed
+  rtc.release('mixer'); timers[1].f(); assert.equal(stops, 1); // the grace ran out
+  rtc.mixParts = [{ native: {} }, { input: {} }]; rtc.holds.add('voice'); rtc.release('voice');
+  assert.equal(stops, 2); assert.equal(timers.length, 2); // a mic is open: no grace
+});
 test('worklet modules carry the web deploy\'s build (?v=), none in dev or without the meta', () => {
   const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8');
   const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });

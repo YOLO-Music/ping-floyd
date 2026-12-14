@@ -55,7 +55,7 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
-  if (ev.event === 'levels') { nativeState.levels = ev.strips; return; } // 20x a second: drawMeters reads them
+  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
@@ -135,7 +135,7 @@ function pickNative(input, name) {
 
 // A Low latency strip's settings. On the strip: a slot with the buffer and how late you hear yourself (red on an error,
 // amber while it drops out) and a red line for what needs doing; in its popover the buffer, the device's figures and
-// prompts, its errors. (Hear on, the monitor outputs, sits in the strip's HEAR section.)
+// prompts, its errors. (The monitor outputs sit in the strip's ON row.)
 function nativeSettings(input, i, n) {
   const part = rtc.part(input), rack = part?.native?.rack, error = part?.error ?? nativeState.note;
   const ms = el('small'), pop = stripPop(input, n, nativeRow(input, i, ms));
@@ -231,7 +231,7 @@ function nativeRow(input, i, ms) {
     const sync = el('span', { className: 'track-sync', title: 'Friends get the track this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
     trackLines.push(() => { sync.textContent = `Track synced (+${nativeState.track.syncMs.toFixed(1)} ms)`; });
     row.append(sync);
-    if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself and the track.' }));
+    if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself too (the track plays either way).' }));
   }
   row.append(...mutedLine(input, i, n));
   const error = part?.error ?? nativeState.note;
@@ -320,10 +320,8 @@ function nativeTop(input, n, slots) {
   const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
     : part.native.missing ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
       : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { key: input.key, show: true }).catch(oops) }, 'TONE3000');
-  const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear mix`, title: 'What Hear plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
-    new Option('Input + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
-  hear.onchange = () => rackDo(input, 'hear', { mode: hear.value });
-  // HEAR: what Listen plays, and where (the interface's monitor pair: every strip's, so on the first)
+  // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
+  // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
   return el('div', { className: 'strip-top' }, ...slots,
     el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
@@ -331,7 +329,7 @@ function nativeTop(input, n, slots) {
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
         el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)),
       ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []), ...inserts('post')),
-    ...(firstGuitar(input) ? [trackStrip()] : []), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear), ...where);
+    ...(firstGuitar(input) ? [trackStrip()] : []), ...where);
 }
 
 // ---------- backing track (native guitar)
