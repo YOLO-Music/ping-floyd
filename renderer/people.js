@@ -206,7 +206,7 @@ $('profile-dialog').oninput = () => { // kept as you go; sent when the dialog cl
 };
 $('profile-dialog').addEventListener('close', sendProfile);
 
-// One person's volume and mute, only for you (tap their tile or name); for an admin, also kick, ban and admin.
+// One person's card (click their name): profile, delay, Mute for me, their Volume (voice.js openEars); for an admin, kick, ban and admin.
 let personId = null;
 // a .slider's filled part (style.css input.slider): set wherever its value changes
 const fillSlider = (s) => s.style.setProperty('--fill', `${((s.value - s.min) / (s.max - s.min)) * 100}%`);
@@ -237,17 +237,10 @@ function showPerson() {
   const log = state.latencyLog.get(m.id) ?? [];
   $('person-tip').hidden = !(log.reduce((a, s) => a + s.ms, 0) / log.length > 50);
   drawGraph();
-  if (document.activeElement !== $('person-volume')) $('person-volume').value = Math.round(p.volume * 100);
-  $('person-volume-out').textContent = `${Math.round(p.volume * 100)}%`;
-  fillSlider($('person-volume'));
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
+  $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
-  $('person-guitar').hidden = !m.voice || ![...state.media.values()].some((x) => x.guitar && x.peerId === m.id); // while they send one
-  if (document.activeElement !== $('person-guitar-volume')) $('person-guitar-volume').value = Math.round(p.guitarVolume * 100);
-  $('person-guitar-out').textContent = `${Math.round(p.guitarVolume * 100)}%`;
-  fillSlider($('person-guitar-volume'));
-  setToggle($('person-guitar-mute'), p.guitarMuted, ['volume-x', 'Unmute instrument'], ['volume-2', 'Mute instrument']);
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
 const LOG_MS = 120000, GW = 296, GH = 72;
@@ -277,10 +270,8 @@ function drawGraph() {
   svg.onpointerleave = () => { graphX = null; drawGraph(); };
 }
 const personName = () => state.members.find((x) => x.id === personId)?.name;
-$('person-volume').oninput = () => { fillSlider($('person-volume')); if (personName()) setPerson(personName(), { volume: $('person-volume').value / 100 }); renderVoice(); };
-$('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); renderVoice(); };
-$('person-guitar-volume').oninput = () => { if (personName()) setPerson(personName(), { guitarVolume: $('person-guitar-volume').value / 100, guitarMuted: false }); showPerson(); };
-$('person-guitar-mute').onclick = () => { if (personName()) setPerson(personName(), { guitarMuted: !person(personName()).guitarMuted }); showPerson(); };
+$('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); };
+$('person-ears').onclick = () => { const id = personId; $('person-dialog').close(); openEars(id); };
 // the admin menu closes after a pick (Ban then asks) and with the card
 $('person-menu').addEventListener('click', (e) => { if (e.target.closest('button')) $('person-menu').hidePopover?.(); });
 $('person-dialog').addEventListener('close', () => $('person-menu').hidePopover?.());
