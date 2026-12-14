@@ -7,7 +7,7 @@ const lanIp = Object.values(os.networkInterfaces()).flat().find((i) => i.family 
 const VIDEO = INBOUND('video');
 
 (async () => {
-  const local = launch(9402);
+  const local = launch(9402, ['--host-lan']); // the container joins by LAN IP: test copies otherwise host on loopback only
   try {
     const H = await page(9402);
     const L = await page(9305, 120); // the emulated Linux app can take a while to start
