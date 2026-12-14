@@ -162,7 +162,7 @@ async function keyChecks(X) {
       && pedalR.held && pedalR.keyupKeeps && pedalR.released, JSON.stringify(pedalR));
 }
 
-// The native guitar engine (main.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
+// The native guitar engine (native-host.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
 // device (internal clock, 4 test-tone inputs, 4 outputs, no audio I/O). Guitar is offered only with it; the strip streams
 // it into the mix and to Y, picks its channels, its amp (or none) and effects (any installed VST3: skipped without one),
 // plays a backing track (PF_TEST_TRACK: main's file dialog can't be clicked), saves its rack (in X's userData, dir),
@@ -358,7 +358,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const saved = fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8'));
     check('native guitar: the plug-in state is saved for the strip (userData/racks)', typeof saved?.amp === 'string' && saved.amp.length > 10, file);
   }
-  // pf-host dies: main.js restarts it with the same device, and the mix plays again (the call never dropped)
+  // pf-host dies: native-host.js restarts it with the same device, and the mix plays again (the call never dropped)
   killPf(xPid);
   const back = await X(`${WAIT} await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('noise').querySelector('.guitar-row .strip-error')?.textContent ?? '',
@@ -385,7 +385,7 @@ async function nativeChecks(X, Y, xPid, dir) {
 // coming back): two strips on In 1 and In 2 both reach Y, each strip's Send gates it out of the call, the meters come from
 // pf-host's levels; a third strip on the loopback (Send on, the others off) carries exactly what the monitor plays, so
 // Listen on one strip is heard and Listen off is silence. Ends with X back on one guitar strip, Send on.
-// X's pf-host, killed (main.js restarts it)
+// X's pf-host, killed (native-host.js restarts it)
 function killPf(xPid) {
   if (process.platform === 'win32') require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
     `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);

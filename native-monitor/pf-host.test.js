@@ -572,7 +572,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   });
 
-  // pf-host --scan, as main.js runs it: its own process
+  // pf-host --scan, as native-host.js runs it: its own process
   const scanned = execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l));
   const effects = scanned.filter((x) => x.plugin).map((x) => x.plugin);
   await t.test('scan: JSON lines, every file announced before it is read, done at the end', () => {
