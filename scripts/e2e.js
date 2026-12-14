@@ -1053,6 +1053,10 @@ async function anytimeChecks(A, B) {
     const opened = async () => (await window.pingFloyd.native.call('stats')).open;`;
   const energy = async () => (await B(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
+  // B's energy once a toggle's tail has drained (packets in flight and B's jitter buffer, deeper on a loaded machine: one
+  // run read 0.0061 where passing runs read 0.0004-0.003): 250 ms slices until one is quiet, at most 2 s, then gained().
+  // A leak never goes quiet, so it is still measured in full.
+  const silence = async () => { for (let k = 0; k < 8; k++) { const e0 = await energy(); await sleep(250); if ((await energy()) - e0 < 0.0003) break; } return gained(); };
   const connected = async () => { for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100); return A(STATE); };
   const native = await A('return rtc.nativeOk');
   await A(`$('leave-btn').click()`);
@@ -1088,7 +1092,7 @@ async function anytimeChecks(A, B) {
   if (native) {
     const on = await gained();
     const hush = await A(`${UNTIL} ${SEND} return { send: rtc.inputs[0].send, pressed: q('send to voice').getAttribute('aria-pressed'), saved: JSON.parse(localStorage.inputs)[0].send, rms: await level(), listen: rtc.inputs[0].listen }`);
-    const off = await gained();
+    const off = await silence();
     await A(`${UNTIL} ${SEND}`);
     check('guitar Send off: B stops hearing it (its PCM is muted in the voice bus); the strip still plays and hears itself',
       on > 0.005 && off < 0.005 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen, JSON.stringify({ on, off, hush }));
@@ -1109,7 +1113,7 @@ async function anytimeChecks(A, B) {
   const hushed = await A(`${UNTIL} const t = rtc.mic.getAudioTracks()[0]; $('strips').querySelector('[aria-label="Input 1 send to voice"]').click();
     const now = { enabled: t.enabled, onAir: rtc.mic.getAudioTracks()[0] === t }; await rtc.rebuilding; await wait(300);
     rtc.setListen(0, true); return { now, direct: rtc.direct(), send: rtc.inputs[0].send, listen: await heard() }`);
-  const voiceOff = await gained();
+  const voiceOff = await silence();
   check('Send off: a lone voice input leaves the direct path, B hears nothing of it, Listen still hears it',
     direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && hushed.now.onAir && hushed.now.enabled === false && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff < 0.005,
     JSON.stringify({ direct, voiceOn, hushed, voiceOff }));
@@ -1118,14 +1122,14 @@ async function anytimeChecks(A, B) {
     const real = rtc.getMic; rtc.getMic = async function () { const r = await real.call(this); rtc.getMic = real; $('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); return r; };
     await rtc.restartMic(); await rtc.rebuilding; await wait(300);
     return { send: rtc.inputs[0].send, gain: rtc.part(rtc.inputs[0])?.send?.gain.value, direct: rtc.direct() }`);
-  const raceOff = await gained();
+  const raceOff = await silence();
   // (c) a browser strip's Mute in that 2-input mix: only friends stop hearing it (like Send off); its meter and Listen go on
   await A(`${UNTIL} ${SEND}`);
   const muteOn = await gained();
   const mute = await A(`${UNTIL} $('strips').querySelector('section[aria-label="Input 1"] .lamp.mute').click(); await wait(300); rtc.setListen(0, true);
     return { muted: rtc.inputs[0].muted, send: rtc.inputs[0].send, pressed: $('strips').querySelector('section[aria-label="Input 1"] .lamp.mute').getAttribute('aria-pressed'),
       direct: rtc.direct(), rms: await level(), listen: await heard() }`);
-  const muteOff = await gained();
+  const muteOff = await silence();
   await A(`${UNTIL} rtc.inputs.pop(); rtc.inputs[0].send = true; rtc.inputs[0].muted = false; await rtc.restartMic(); renderMixer();`);
   check('Send toggled during a rebuild: the new mix has it off and B hears nothing', race.send === false && race.gain === 0 && !race.direct && raceOff < 0.005, JSON.stringify({ race, raceOff }));
   check('a browser strip\'s Mute: B hears nothing of it, its meter and Listen still get it',
