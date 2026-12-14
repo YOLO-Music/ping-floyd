@@ -15,6 +15,9 @@ const SOFT_CLIP = Float32Array.from({ length: 4097 }, (_, k) => {
   return a < 0.5 ? u : Math.sign(u) * (0.5 + 0.39 * Math.tanh((a - 0.5) / 0.39)); // slope 1 at the knee: no kink
 });
 
+// An AudioWorklet module's URL (or the wasm's) with the web deploy's build: release.yml stamps <meta name="build"> and
+// ?v= on index.html's own links only, so a phone could run an old worklet with new code. dev (desktop, tests): the file.
+const workletUrl = (file, build = document.querySelector('meta[name="build"]')?.content) => (build && build !== 'dev' ? `${file}?v=${build}` : file);
 // A block of samples' { peak, rms } in dBFS, −100 for silence: pf-host's levels scale, so every meter reads one way
 const dbfs = (samples) => {
   let peak = 0, sum = 0;
@@ -91,7 +94,7 @@ const rtc = {
     if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); }
     return this.actx;
   },
-  // The "Play friends through" device (app.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
+  // The "Play friends through" device (mixer.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
   // what we send (measured: the MediaStreamDestination's sine stays continuous across sink changes).
   outputId: '',
   setOutput(id) {
@@ -184,7 +187,7 @@ const rtc = {
   // Another app's sound (by process name) as a Web Audio node, fed by the main process. Windows 11 only.
   // name null: every sound except Ping Floyd's own.
   async openApp(name) {
-    await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
+    await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
     const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
     const key = `app${++this.appKeys}`;
     const stop = await this.pcmInto(node, key, () => window.pingFloyd.startAppAudio(key, name));
@@ -338,7 +341,7 @@ const rtc = {
     return Promise.resolve(this.mic);
   },
   // Is the strip in what friends hear. Mute only affects friends, like Send off: Listen and the meter go on. A lone direct
-  // input has no strip Mute (app.js unmutes it; its Mute lamp is the master mute)
+  // input has no strip Mute (mixer.js unmutes it; its Mute lamp is the master mute)
   sends(input) { return input.send !== false && !input.muted; },
   setGain(i, gain) { this.change(i, { gain }); },
   setInputMuted(i, muted) { this.change(i, { muted }); },
@@ -698,9 +701,9 @@ Object.assign(rtc, {
     return (this.noiseLoad ??= this.within((async () => {
       const actx = this.audio();
       if (actx.sampleRate !== 48000) throw new Error(`audio runs at ${actx.sampleRate} Hz; RNNoise needs 48 kHz`);
-      const wasm = await (await fetch('vendor/noise/rnnoise_simd.wasm')).arrayBuffer();
+      const wasm = await (await fetch(workletUrl('vendor/noise/rnnoise_simd.wasm'))).arrayBuffer();
       await WebAssembly.compile(wasm); // fail here: in the worklet a bad wasm only means silence on air
-      await Promise.all([actx.audioWorklet.addModule('vendor/noise/rnnoise.js'), actx.audioWorklet.addModule('noise-gate.js')]);
+      await Promise.all([actx.audioWorklet.addModule(workletUrl('vendor/noise/rnnoise.js')), actx.audioWorklet.addModule(workletUrl('noise-gate.js'))]);
       this.rnnoiseWasm = wasm;
     })()).catch((e) => { this.noiseError = e.message; console.warn('noise suppression unavailable', e); }));
   },
@@ -741,10 +744,10 @@ Object.assign(rtc, {
 // here once as PCM into the Add app worklet, straight onto the bus (rtc.nat), at unity: the faders, Send and Mute are
 // pf-host's (its strip's set: rtc.strip). One interface at a time (one helper). main.js keeps each strip's rack per input.key.
 Object.assign(rtc, {
-  legacyState: async () => null, // (input) -> a state saved before main.js kept them; app.js sets it
-  wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; app.js sets it (the same hint during a jam take)
+  legacyState: async () => null, // (input) -> a state saved before main.js kept them; native-strip.js sets it
+  wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; native-strip.js sets it (the same hint during a jam take)
   wasapiSharedSent: undefined, // the hint the open device got (undefined: none open)
-  nativeOk: false, // pf-host is in this build (app.js asks main.js)
+  nativeOk: false, // pf-host is in this build (native-strip.js asks main.js)
   // pf-host PCM streams into a mix (two overlap while a rebuild moves to another device): the device closes when the last
   // one stops, i.e. when nothing holds the mix any more (rtc.hold: voice, the mixer, the jam room)
   nativeUsers: 0,
@@ -782,7 +785,7 @@ Object.assign(rtc, {
         if (old) await native.call('setState', { key: i.key, state: old });
       }
       if (!pcm.node) {
-        await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
+        await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
         pcm.node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
         const key = `native${++this.appKeys}`;
         await this.pcmInto(pcm.node, key, () => native.pcm(key));
@@ -801,7 +804,7 @@ Object.assign(rtc, {
     if (!nat.used) { nat.used = true; part.node = nat.node; }
     return part;
   },
-  // pf-host's track bus (the backing track, the jam song) has its own Send: trackSend once pressed (app.js saves it in
+  // pf-host's track bus (the backing track, the jam song) has its own Send: trackSend once pressed (native-strip.js saves it in
   // localStorage.trackSend), until then (undefined) on while any guitar strip sends, as before it had one
   trackSend: undefined,
   trackSends() { return this.trackSend ?? this.inputs.some((i) => i.type === 'guitar' && this.sends(i)); },
