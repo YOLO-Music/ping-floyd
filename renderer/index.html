@@ -215,6 +215,26 @@
     <footer class="mixer-foot">
       <label>Play friends through <select id="output-device"></select></label>
     </footer>
+    <!-- its own dialogs inside it, so they open in its window on desktop (app.js popMixer) -->
+    <dialog id="fx-dialog" class="card fx-dialog" aria-labelledby="fx-title">
+      <form method="dialog">
+        <h2 id="fx-title">Add an effect</h2>
+        <input id="fx-search" type="search" placeholder="Search your effects" aria-label="Search effects" autocomplete="off">
+        <p id="fx-error" class="error" role="alert"></p>
+        <div id="fx-list" class="fx-list"></div>
+        <div class="dialog-buttons"><button type="button" id="fx-rescan" class="secondary" title="Look again for installed VST3 effects">Rescan</button><button value="close">Close</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="ll-help" class="card ll-help" aria-labelledby="ll-title">
+      <form method="dialog">
+        <h2 id="ll-title">What is Low latency?</h2>
+        <p id="ll-on"></p>
+        <p id="ll-off"></p>
+        <p>Tip: use On for instruments and singing, Off for the mic you talk into. You can have both: one input of each.</p>
+        <div class="dialog-buttons"><button value="close">Got it</button></div>
+      </form>
+    </dialog>
   </dialog>
 
   <dialog id="share-dialog" class="card">
@@ -369,26 +389,6 @@
       <p id="search-error" class="error" role="alert"></p>
       <ol id="search-results" class="search-results"></ol>
       <div class="dialog-buttons"><button value="close" class="secondary">Close</button></div>
-    </form>
-  </dialog>
-
-  <dialog id="fx-dialog" class="card fx-dialog" aria-labelledby="fx-title">
-    <form method="dialog">
-      <h2 id="fx-title">Add an effect</h2>
-      <input id="fx-search" type="search" placeholder="Search your effects" aria-label="Search effects" autocomplete="off">
-      <p id="fx-error" class="error" role="alert"></p>
-      <div id="fx-list" class="fx-list"></div>
-      <div class="dialog-buttons"><button type="button" id="fx-rescan" class="secondary" title="Look again for installed VST3 effects">Rescan</button><button value="close">Close</button></div>
-    </form>
-  </dialog>
-
-  <dialog id="ll-help" class="card ll-help" aria-labelledby="ll-title">
-    <form method="dialog">
-      <h2 id="ll-title">What is Low latency?</h2>
-      <p id="ll-on"></p>
-      <p id="ll-off"></p>
-      <p>Tip: use On for instruments and singing, Off for the mic you talk into. You can have both: one input of each.</p>
-      <div class="dialog-buttons"><button value="close">Got it</button></div>
     </form>
   </dialog>
 

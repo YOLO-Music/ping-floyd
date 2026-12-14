@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, MessageChannelMain, Tray, nativeImage, dialog, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, MessageChannelMain, Tray, nativeImage, dialog, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -25,6 +25,8 @@ let picked = null; // { id, name } chosen in our share picker
 
 // ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
 let win = null, tray = null, quitting = false;
+let mixer = null, mixerHidden = false; // the mixer's own window (app.js popMixer; createWindow); hidden with win in the tray
+const closeMixer = () => { mixerHidden = false; if (mixer && !mixer.isDestroyed()) mixer.close(); };
 let trayMic = {}; // { muted, deafened, inVoice } as the page shows them (applyMicState, join/leave voice)
 const prefsFile = () => path.join(app.getPath('userData'), 'tray.json');
 let prefs = {}; // { closeQuits, hinted }
@@ -33,6 +35,8 @@ const savePrefs = (changes) => { prefs = { ...prefs, ...changes }; try { fs.writ
 function showWindow() {
   if (!win) return;
   if (win.isMinimized()) win.restore();
+  if (mixerHidden && mixer && !mixer.isDestroyed()) mixer.showInactive(); // back from the tray with the window
+  mixerHidden = false;
   win.show();
   win.focus();
 }
@@ -82,14 +86,22 @@ function createWindow() {
     if (update.state === 'ready' && !trayMic.inVoice) return restartToUpdate();
     // Linux: no reliable tray (stock GNOME has no AppIndicator, Electron can't tell), so stay on the taskbar
     if (process.platform === 'linux') return win.minimize();
-    for (const w of BrowserWindow.getAllWindows()) if (w !== win) w.close(); // a popped-out window isn't left floating
+    if (mixer && !mixer.isDestroyed() && mixer.isVisible()) { mixer.hide(); mixerHidden = true; } // the mix goes on in the tray, as a call does
     win.hide();
     if (process.platform === 'win32' && !prefs.hinted) {
       tray?.displayBalloon({ title: 'Ping Floyd is still running in the tray', content: 'Right-click its icon to quit.' });
       savePrefs({ hinted: true });
     }
   });
+  win.on('closed', closeMixer); // a real quit: not a child window (it would minimize with this one), so it doesn't close by itself
+  win.webContents.ipc.on('focus-mixer', () => { // the page's mixWin.focus() doesn't raise a window in Electron
+    if (!mixer || mixer.isDestroyed()) return;
+    if (mixer.isMinimized()) mixer.restore();
+    mixer.focus();
+  });
+  win.webContents.ipc.on('zoom', (_e, z) => { if (mixer && !mixer.isDestroyed() && z > 0 && z <= 5) mixer.webContents.setZoomFactor(z); });
   win.webContents.on('did-start-loading', () => { // page reloads on disconnect
+    closeMixer(); // its mixer belonged to the old page
     trayMic = {}; // the new page starts unmuted until it says otherwise
     trayMenu();
     loads++;
@@ -104,9 +116,24 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!ours(url)) e.preventDefault(); });
   win.webContents.on('will-redirect', (e, url) => { if (!ours(url)) e.preventDefault(); });
   // A link in chat (target=_blank) opens in the user's browser: http(s) only, so no file:, smb: or app protocols
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  const external = ({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {}); // e.g. no default browser
     return { action: 'deny' };
+  };
+  // The one window the page may open: the mixer's (desktop), an empty about:blank the page fills with its own #mixer
+  const MIXER = { width: 900, height: 640, minWidth: 480, minHeight: 380, backgroundColor: '#1e1f22', title: 'Mixer', autoHideMenuBar: true };
+  const shown = ({ x, y, width }) => screen.getAllDisplays().some(({ workArea: a }) => x + width / 2 >= a.x && x + width / 2 < a.x + a.width && y >= a.y && y < a.y + a.height - 32);
+  const lastMixer = ({ x, y, width, height } = MIXER) => ({ width, height, ...(x != null && shown({ x, y, width }) && { x, y }) }); // a place no screen shows now: centred (Windows would keep it off-screen)
+  win.webContents.setWindowOpenHandler((d) => (d.url === 'about:blank' && d.frameName === 'pf-mixer' ? { action: 'allow', overrideBrowserWindowOptions: { ...MIXER, ...lastMixer(prefs.mixer), show: win.isVisible() } } : external(d)));
+  win.webContents.on('did-create-window', (child) => {
+    mixer = child;
+    mixerHidden = !win.isVisible(); // reopened by a reconnect while in the tray: it waits there too
+    child.setMenuBarVisibility(false);
+    // its size and place for next time (the page's outerWidth/screenX drifted a few px per open); its page's own close() emits no 'close'
+    for (const e of ['resized', 'moved', 'close']) child.on(e, () => savePrefs({ mixer: child.getNormalBounds() }));
+    child.webContents.on('will-navigate', (e) => e.preventDefault()); // it stays about:blank: never a page of its own
+    child.webContents.on('will-redirect', (e) => e.preventDefault());
+    child.webContents.setWindowOpenHandler(external); // REQUIRED: the mixer's links (TONE3000, free effects) open in the browser
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
@@ -687,7 +714,7 @@ async function nativeRun(cmd, args = {}) {
   // the backing track: a file picked in main's own dialog (the page never names one), played into the outputs and the call
   if (cmd === 'trackFile') {
     if (!native.opened) throw new Error('Join voice first: the track plays through your interface.');
-    const win = native.owner && BrowserWindow.fromWebContents(native.owner);
+    const win = BrowserWindow.getFocusedWindow() ?? (native.owner && BrowserWindow.fromWebContents(native.owner)); // the mixer's own window (mac: its sheet), else the app's
     const { canceled, filePaths } = NATIVE_TEST && process.env.PF_TEST_TRACK ? { filePaths: [process.env.PF_TEST_TRACK] } // tests can't click a dialog
       : await (win ? dialog.showOpenDialog(win, TRACK_DIALOG) : dialog.showOpenDialog(TRACK_DIALOG));
     if (canceled || !filePaths[0]) return native.track ? nativeCmd('track', {}) : { loaded: false };
