@@ -134,10 +134,14 @@ const LIMITS = {
   // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
   // member at once), so this only stops a runaway client
   signal: { n: 1000, ms: 10000, error: 'too many' },
-  // joins per address and room (host.js: not loopback); a member's seamless reconnect (a valid resume) isn't counted
+  // joins per address and room (host.js: not loopback); a member's seamless reconnect (a valid resume) isn't counted.
+  // shortcut: per room, so a script spraying room names isn't bounded; upgrade: a per-address limit in the Worker before
+  // routing (e.g. the Workers Rate Limiting binding, if the free plan has it)
   join: { n: 10, ms: 60000, error: 'Too many joins from your address. Wait a minute, then try again.' },
   // room server, per room on top of the per-address ones: GIF, sound and chat searches, each its own count (KLIPY's key
-  // allows ~100 searches an hour in all; a chat search reads rows, which the free plan counts)
+  // allows ~100 searches an hour in all; a chat search reads rows, which the free plan counts).
+  // shortcut: in memory, so a room that sleeps between searches forgets it; store it in `fails` like accounts' rations
+  // if KLIPY's quota is ever hit
   roomSearch: { n: 60, ms: 3600000, error: 'This room has searched a lot this hour. Try again later.' },
 };
 // Past this many keys a limited() map drops its stalest (the expired first), so a flood of addresses can't grow it for ever.
