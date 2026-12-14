@@ -1,8 +1,15 @@
 // A take's place on the timeline from pf-host's take.done passes ({start, in, length} each; one file): a loop take keeps
 // every pass as a lane and plays the last full one at first (a first pass punched in mid-loop and a last one cut short by
 // Stop are shorter). { place, lanes?, lane? }, or { place: undefined } with no passes (stopped during the count-in).
-function takePlace(passes) {
-  const all = (Array.isArray(passes) ? passes : []).map((p) => ({ start: p.start, in: p.in, length: p.length }));
+// punch {start, end} (timeline samples): each pass cut to it (what was played outside it stays in the file, unplayed);
+// a pass that misses it goes.
+function takePlace(passes, punch) {
+  const cut = (p) => {
+    if (!punch) return p;
+    const a = Math.max(p.start, punch.start), b = Math.min(p.start + p.length, punch.end);
+    return { start: a, in: p.in + a - p.start, length: b - a };
+  };
+  const all = (Array.isArray(passes) ? passes : []).map((p) => cut({ start: p.start, in: p.in, length: p.length })).filter((p) => p.length > 0);
   if (all.length < 2) return { place: all[0] };
   const longest = Math.max(...all.map((p) => p.length)), lane = all.findLastIndex((p) => p.length === longest);
   return { place: all[lane], lanes: all, lane };

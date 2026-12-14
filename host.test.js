@@ -1205,6 +1205,14 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   const got = takePlace(loop);
   assert.deepEqual([got.lane, got.place, got.lanes.length, got.lanes[0]], [2, { start: 0, in: 170400, length: 115200 }, 4, { start: 60000, in: 0, length: 55200 }]);
   assert.equal(takePlace([p(0, 0, 115200), p(0, 115200, 115200)]).lane, 1);
+  // punch in/out: a take recorded from a pre-roll (its file starts 300 samples of round trip before the punch-in) is cut to it
+  assert.deepEqual(takePlace([p(95700, 0, 140000)], { start: 96000, end: 192000 }), { place: { start: 96000, in: 300, length: 96000 } });
+  assert.deepEqual(takePlace([p(0, 0, 50000)], { start: 96000, end: 192000 }), { place: undefined }); // stopped before the punch-in
+  assert.deepEqual(takePlace([p(100000, 0, 50000)], { start: 96000, end: 192000 }).place, { start: 100000, in: 0, length: 50000 }); // punched in late, stopped early
+  // Loop + punch: each pass's lane cut to the range (bar 2 of a 2-bar loop), the last full one playing; one that misses it goes
+  const lp = takePlace([p(95700, 0, 96300), p(0, 96300, 192000), p(0, 288300, 192000), p(0, 480300, 50000)], { start: 96000, end: 192000 });
+  assert.deepEqual([lp.lane, lp.place, lp.lanes], [2, { start: 96000, in: 384300, length: 96000 },
+    [{ start: 96000, in: 300, length: 96000 }, { start: 96000, in: 192300, length: 96000 }, { start: 96000, in: 384300, length: 96000 }]]);
 });
 
 test('jam editing: trims stay inside what was recorded; undo and redo (as the room applies them) put a take back, never over someone else\'s edit', () => {

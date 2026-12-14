@@ -558,6 +558,19 @@ async function jamChecks(A, B, hostDir) {
   check('jam: with two guitar strips each gets an R; both armed, one take records each onto its own new track, from the same sample',
     multi.arms === 'true,false' && multi.armed === 'true,true' && /2 armed Low latency inputs/.test(multi.how) && multi.takes === 2 && multi.tracks === 2 && multi.keys === 'true,true'
       && multi.at[0] === multi.at[1] && multi.lengths.every((l) => l > 48000) && multi.by === 'alice,alice' && multi.lock === '' && multi.status === '' && multi.after === 0, JSON.stringify(multi));
+  // auto punch 2–3 (120 BPM: a bar is 96000 samples) with the count-in's bar of pre-roll: the take ends by itself past the
+  // punch-out and is cut to exactly bar 2 (takePlace: the round trip before the punch-in stays in the file, unplayed)
+  const punched = await A(`${WAITJ} const n = jam.song.tracks.length; if (jam.loop.on) $('jam-loop').click();
+    $('jam-punch-from').value = 2; $('jam-punch-to').value = 3; $('jam-punch-to').dispatchEvent(new Event('change')); $('jam-punch').click();
+    const r = { band: !$('jam-punch-band').hidden, range: punchRange() };
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.counting = jam.eng.counting;
+    await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    const c = jam.song.tracks[n].clips[0];
+    Object.assign(r, { start: c?.start, length: c?.length, lanes: c?.lanes, bar: bar(), status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec });
+    $('jam-punch').click(); if (jamPlaying()) stopPlayback(); await until(() => !jamPlaying()); return r`);
+  check('jam punch: Punch 2–3 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 2',
+    punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
+      && !punched.rec && punched.status === '' && punched.lock === '', JSON.stringify(punched));
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
   const alone = await A(`${WAITJ} $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
     const r = { closed: rtc.nativeUsers }; rtc.inputs.push({ id: '', gain: 1, muted: false }); // a voice mic too: the song mustn't open it

@@ -27,6 +27,7 @@ const jam = {
   click: localStorage.jamClick === 'on', countIn: Number(localStorage.jamCountIn ?? 1), snap: true, solo: new Set(), armed: null,
   arms: new Set(), // the guitar strips (input.key) a take records, each to its own track; none picked: the first
   loop: { on: false, from: 1, to: 5 },
+  punch: { on: false, from: 4, to: 8 }, // auto punch: in and out in beats from 0 (yours, like the loop)
   eng: null, // pf-host's player: { key (the clips it has), pos, playing, recording, at (when pos was true) }
   queue: Promise.resolve(), // pf-host commands, one at a time
   rec: null, // { state: 'locking' | 'recording' | 'stopping', song, track, take, takes: [{ key, take }] }
@@ -44,6 +45,7 @@ const clips = () => jam.song?.tracks.flatMap((t) => t.clips) ?? [];
 const songEnd = () => Math.max(0, ...clips().map((c) => c.start + c.length));
 const barOf = (pos) => Math.floor(pos / bar()) + 1;
 const loopRange = () => ({ start: Math.round((jam.loop.from - 1) * bar()), end: Math.round((jam.loop.to - 1) * bar()) });
+const punchRange = () => ({ start: Math.round(jam.punch.from * beat()), end: Math.round(jam.punch.to * beat()) });
 const httpBase = () => urlFor(state.address).replace(/^ws/, 'http'); // wss://…/room/x -> https://…/room/x; ws://ip:7777 -> http://ip:7777
 const jamStatus = (text) => { $('jam-status').textContent = text; };
 const lockOf = () => state.members.find((m) => m.rec); // the record lock: who records, and in which song
@@ -279,17 +281,19 @@ async function record() {
   browserStop();
   try {
     await eng(async () => {
-      // takes start on a bar line (the metronome's grid starts at 0): the loop's start, else the playhead's bar (with Snap)
-      const from = jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos();
+      // takes start on a bar line (the metronome's grid starts at 0): the loop's start, else the playhead's bar (with Snap);
+      // with Punch at the punch-in, after a pre-roll (the count-in, at least a bar), and the take is cut to the punch (takePlace)
+      const punch = rec.punch = jam.punch.on ? punchRange() : undefined;
+      const from = punch ? punch.start : jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos();
       const at = Math.round(engPlaying() ? nowPos() : from); // where the take starts (a punch-in: where it is)
       if (!engPlaying()) engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (rec.cancel) return;
-      await syncTempo(true, jam.countIn);
+      await syncTempo(true, punch ? jam.countIn || 1 : jam.countIn);
       const armed = await ncall('jam.arm', { keys: armedStrips().map((i) => i.key), adjust: Math.round(offsetMs() * RATE / 1000) });
       Object.assign(rec, { take: armed.take, takes: armed.takes });
       if (rec.cancel) return void (await ncall('jam.arm', { off: true }));
       // for a take pf-host never finishes (it stopped): which song and track (the armed one for the first), and where it started
-      rec.takes.forEach((t, k) => { localStorage[`jamTake:${t.take}`] = JSON.stringify({ song: rec.song, track: k ? undefined : rec.track, start: at }); });
+      rec.takes.forEach((t, k) => { localStorage[`jamTake:${t.take}`] = JSON.stringify({ song: rec.song, track: k ? undefined : rec.track, start: at, punch }); });
       engState(await ncall('jam.record', { on: true }));
       rec.started = true;
     });
@@ -309,6 +313,13 @@ async function stopRecording() {
   paintTransport();
   await eng(async () => engState(await ncall('jam.stop'))).catch(engError); // take.done follows
 }
+// Punch out (no Loop): the take ends, playing goes on. shortcut: half a second past the punch-out (the round trip and
+// plug-ins are far less), as the playhead is seen here; takePlace cuts it exactly. A pf-host command if it must be sooner.
+async function punchOut() {
+  jam.rec.state = 'stopping';
+  paintTransport();
+  await eng(async () => engState(await ncall('jam.record', { on: false }))).catch(engError); // take.done follows
+}
 $('jam-rec').onclick = record;
 const takeMeta = (take) => { try { return JSON.parse(localStorage[`jamTake:${take}`]); } catch { return null; } };
 // each strip's take onto its own track (the first onto the armed track), one upload at a time
@@ -324,17 +335,18 @@ async function gotTake(ev) {
     await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: k ? undefined : rec?.track });
   }
 }
-// A take to the room: from take.done (its passes) or one pf-host never finished (crashed: placed where it started). m: {song, track, start}
+// A take to the room: from take.done (its passes) or one pf-host never finished (crashed: placed where it started).
+// m: {song, track, start, punch?}
 async function saveTake(p, m) {
   if (jam.uploading.has(p.take)) return;
   jam.uploading.add(p.take);
   paintPending();
   const ext = p.ext === 'wav' ? 'wav' : 'flac'; // wav: pf-host couldn't convert it, or it stopped mid-take
   try {
-    let { place, lanes, lane } = takePlace(p.passes), bytes;
+    let { place, lanes, lane } = takePlace(p.passes, m?.punch), bytes;
     if (p.crashed) { // no passes: its length from the file
       bytes = await jamFile('take', { take: p.take, ext });
-      place = { start: m?.start ?? 0, in: 0, length: (await ctxOf().decodeAudioData(bytes.slice().buffer)).length };
+      ({ place } = takePlace([{ start: m?.start ?? 0, in: 0, length: (await ctxOf().decodeAudioData(bytes.slice().buffer)).length }], m?.punch));
     }
     if (!(place?.length >= RATE / 10)) { // stopped during the count-in
       await jamFile('drop', { take: p.take });

@@ -535,37 +535,47 @@ function draggable(box, w, t, c, ro, lane) {
 }
 // The cycle brace on the ruler's top: drag its body to move it, an end to resize it, or along the empty top to draw a new
 // one (whole bars; the same loop as Loop bars in ⚙). A click on it turns Loop on or off; lower down a click moves the playhead.
+// The punch brace (desktop, Punch on) just under it works the same, in whole beats with Snap, else whole bars; a click on
+// it turns Punch off.
 $('jam-ruler').onpointerdown = (e) => {
-  const ruler = $('jam-ruler'), band = $('jam-loop-band'), r = band.getBoundingClientRect(), left = ruler.getBoundingClientRect().left;
+  const ruler = $('jam-ruler'), left = ruler.getBoundingClientRect().left, y = e.clientY - ruler.getBoundingClientRect().top;
   if (e.button !== 0 || jam.rec) return;
-  const onBand = e.target === band;
-  if (!onBand && e.clientY - ruler.getBoundingClientRect().top > 16) return seekAt(e, ruler);
-  const { from: from0, to: to0 } = jam.loop, x0 = e.clientX, b = px(bar()), at = (x) => Math.max(0, Math.floor((x - left) / b));
-  const mode = !onBand ? 'new' : x0 - r.left < 8 ? 'start' : r.right - x0 < 8 ? 'end' : 'move';
+  const punch = e.target === $('jam-punch-band') || (canEdit() && jam.punch.on && e.target !== $('jam-loop-band') && y > 16 && y <= 25);
+  const band = $(punch ? 'jam-punch-band' : 'jam-loop-band'), r = band.getBoundingClientRect(), onBand = e.target === band;
+  if (!punch && !onBand && y > 16) return seekAt(e, ruler);
+  // the brace as [a, b) in its units from 0: the cycle in bars, the punch in beats (stepped a bar at a time without Snap)
+  const was = punch ? { ...jam.punch } : { ...jam.loop }, a0 = punch ? was.from : was.from - 1, b0 = punch ? was.to : was.to - 1;
+  const u = px(punch ? beat() : bar()), step = punch && !jam.snap ? jam.song?.beats ?? 4 : 1, max = punch ? 999 * (jam.song?.beats ?? 4) : 999;
+  const line = (x) => Math.max(0, Math.round((x - left) / u / step) * step), cell = (x) => Math.max(0, Math.floor((x - left) / u / step) * step);
+  const x0 = e.clientX, mode = !onBand ? 'new' : x0 - r.left < 8 ? 'start' : r.right - x0 < 8 ? 'end' : 'move';
+  const put = (a, b) => {
+    if (punch) jam.punch = { ...jam.punch, from: a, to: b };
+    else jam.loop = { ...jam.loop, from: a + 1, to: b + 1 };
+  };
   let moved = false;
   try { ruler.setPointerCapture(e.pointerId); } catch {}
   ruler.onpointermove = (ev) => {
     if (!moved && Math.abs(ev.clientX - x0) < 3) return;
     moved = true;
-    const n = Math.max(0, Math.round((ev.clientX - left) / b)), d = Math.round((ev.clientX - x0) / b); // the nearest bar line; bars dragged
-    let from = from0, to = to0; // bar numbers from 1; to: the bar after the last
-    if (mode === 'move') { from = Math.max(1, from0 + d); to = from + to0 - from0; }
-    else if (mode === 'start') from = Math.max(1, Math.min(to0 - 1, n + 1));
-    else if (mode === 'end') to = Math.max(from0 + 1, n + 1);
-    else { from = Math.min(at(x0), at(ev.clientX)) + 1; to = Math.max(at(x0), at(ev.clientX)) + 2; }
-    jam.loop = { ...jam.loop, from: Math.min(from, 999), to: Math.min(to, 1000) };
+    let a = a0, b = b0;
+    if (mode === 'move') { a = Math.max(0, a0 + Math.round((ev.clientX - x0) / u / step) * step); b = a + b0 - a0; }
+    else if (mode === 'start') a = Math.min(b0 - 1, line(ev.clientX));
+    else if (mode === 'end') b = Math.max(a0 + 1, line(ev.clientX));
+    else { a = Math.min(cell(x0), cell(ev.clientX)); b = Math.max(cell(x0), cell(ev.clientX)) + step; }
+    put(Math.min(a, max - 1), Math.min(b, max));
     paintLoop();
   };
-  ruler.onpointercancel = () => { // a touch pan: no click, and the cycle stays as it was
+  ruler.onpointercancel = () => { // a touch pan: no click, and the brace stays as it was
     ruler.onpointermove = ruler.onpointerup = ruler.onpointercancel = null;
-    jam.loop = { ...jam.loop, from: from0, to: to0 };
+    if (punch) jam.punch = was; else jam.loop = was;
     loopChanged();
   };
   ruler.onpointerup = () => {
     ruler.onpointermove = ruler.onpointerup = ruler.onpointercancel = null;
     if (!moved && !onBand) return seekAt(e, ruler);
-    if (!moved || mode === 'new') jam.loop.on = mode === 'new' || !jam.loop.on;
-    loopChanged();
+    const brace = punch ? jam.punch : jam.loop;
+    if (!moved || mode === 'new') brace.on = mode === 'new' || !brace.on;
+    if (punch) { paintPunch(); paintTransport(); } else loopChanged();
   };
 };
 

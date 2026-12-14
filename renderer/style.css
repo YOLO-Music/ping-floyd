@@ -894,6 +894,7 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-pill:hover, .jam-tog:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: rgba(255, 255, 255, .04); filter: none; }
 :is(.jam-pill, .jam-tog)[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); border-color: color-mix(in srgb, var(--lc) 60%, transparent); color: var(--lt); }
 #jam-loop { --lc: var(--cyc); --lt: #ffd866; }
+#jam-punch { --lc: var(--led-red); --lt: #ff9b9b; }
 .jam-pill:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; }
 .jam-pill:has(input:disabled) { opacity: .5; cursor: default; }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }
@@ -952,6 +953,12 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-loop-band::before, .jam-loop-band::after { content: ""; position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
 .jam-loop-band::before { left: 0; }
 .jam-loop-band::after { right: 0; }
+/* the punch brace (Punch on): red, just under the cycle; its ends resize it */
+.jam-punch-band { position: absolute; z-index: 2; top: 17px; height: 6px; left: var(--punch-l); width: var(--punch-w); border-radius: 2px; cursor: grab;
+  background: var(--led-red); box-shadow: inset 0 -1px 0 rgba(0, 0, 0, .25); }
+.jam-punch-band::before, .jam-punch-band::after { content: ""; position: absolute; top: -2px; bottom: -2px; width: 8px; cursor: ew-resize; }
+.jam-punch-band::before { left: 0; }
+.jam-punch-band::after { right: 0; }
 .jam-tracks.looping .jam-lane:not(.jam-ruler)::before { content: ""; position: absolute; top: 0; bottom: 0; left: var(--loop-l); width: var(--loop-w);
   background: rgba(255, 255, 255, .025); border-inline: 1px solid color-mix(in srgb, var(--cyc) 40%, transparent); pointer-events: none; }
 
