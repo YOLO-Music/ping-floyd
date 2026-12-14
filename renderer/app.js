@@ -467,15 +467,16 @@ function clickNow() {
 // and in voice again if they were) or GHOST_MS, so calls, tiles, cues, DMs and badges don't flicker. Ghosted: everyone,
 // after our own reconnect; and a friend in our call who drops out of the room while the call itself is still connected
 // (their app is reconnecting: an app that leaves says so first, pagehide). A ghost whose call drops, or who never comes
-// back, goes: then we hang up on them (an older app comes back under a new id and is called anew).
+// back, goes: then we hang up on them (an older app, or the fallback reload, comes back under a new id: its ghost goes as soon as its name is back, and it is called anew).
 function ghosted(list, gone) {
   const g = state.ghosts ??= new Map(), now = Date.now(), raw = new Map(list.map((m) => [m.id, m]));
+  const named = new Map(list.map((m) => [m.name.toLowerCase(), m.id])); // names are unique in a room: theirs under another id is them back anew (a reload)
   const up = (id) => rtc.peers.get(id)?.pc.connectionState === 'connected', had = g.size;
   g.delete(gone); // kicked or banned: hang up at once
   for (const m of state.members) if (m.id !== state.me && m.id !== gone && sameVoice(m) && !raw.has(m.id) && up(m.id) && !g.has(m.id)) g.set(m.id, { m, until: now + GHOST_MS });
   for (const [id, { m, until }] of g) {
     const r = raw.get(id);
-    if ((r && (r.voice || !m.voice)) || now > until || (id === state.me ? m.voice !== state.voice : rtc.peers.has(id) && !up(id))) g.delete(id); // ours: we left or switched meanwhile
+    if ((r && (r.voice || !m.voice)) || (named.get(m.name.toLowerCase()) ?? id) !== id || now > until || (id === state.me ? m.voice !== state.voice : rtc.peers.has(id) && !up(id))) g.delete(id); // ours: we left or switched meanwhile
   }
   clearTimeout(state.ghostTimer);
   // looked at again each second while any is left: a call that dropped (they quit, or were kicked) ends the ghost

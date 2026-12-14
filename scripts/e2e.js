@@ -1578,8 +1578,10 @@ if (require.main !== module) return;
     // A dropped connection comes back in the same page (seamless reconnect): no reload, the same id, the call's same peer
     // connection still connected, Mute, Deafen and Listen as they were (friends must not suddenly hear you) and the mixer's
     // own window simply staying open. Deafen silences Listen too.
-    const deaf = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
-      await new Promise((r) => setTimeout(r, 500)); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return rtc.monitor.gain.value`);
+    // (the fallback's check just closed the mixer: its close event docks it from the mixer's window a moment later)
+    const deaf = await B(`for (let i = 0; i < 50 && mixWin; i++) await new Promise((r) => setTimeout(r, 100));
+      $('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
+      for (let i = 0; i < 50 && !rtc.holds.has('mixer'); i++) await new Promise((r) => setTimeout(r, 100)); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return rtc.monitor.gain.value`);
     await B(`state.ws.close()`);
     let back = null;
     for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
@@ -1588,6 +1590,9 @@ if (require.main !== module) return;
         audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
         listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
     }
+    if (!back) back = { why: await B(`return { mark: window.pageMark, reconnecting: state.reconnecting, me: state.me, idWas: window.idWas, resume: !!state.resume, joined: state.joined,
+      raw: state.rawMembers?.map((m) => [m.id, m.voice]), ghosts: [...(state.ghosts ?? new Map()).keys()], holds: [...rtc.holds], mixer: $('mixer').open,
+      peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState]), error: $('connect-error').textContent }`).catch((e) => 'threw: ' + e.message) };
     if (back) back.pages = (await (await fetch('http://127.0.0.1:9402/json')).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
     if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
     check('a reconnect in the same page (no reload, same id, the call\'s peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer\'s own window open; Deafen silences Listen',
