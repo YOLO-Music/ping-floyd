@@ -1,0 +1,578 @@
+// Voice: joining, voice channels, the voice bar, per-person volume, the call grid and stage, screen share, camera.
+// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
+// - a compact list in the sidebar (computers): name and delay; click a name for their volume;
+// - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;
+//   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers in the call view
+//   (setView). Cameras live only here (screen shares are the big #stage tiles).
+const voiceRows = new Map();
+const voiceTiles = new Map();
+
+function voiceRow(m) {
+  const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
+  const muted = mutedBadge();
+  const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
+  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), muted, latency);
+  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openPerson(m.id); }
+  return { li, av, latency, muted };
+}
+function voiceTile(m) {
+  const me = m.id === state.me;
+  const av = paintAvatar(el('div', { className: 'avatar' }), m.name, state.pics.get(m.id));
+  const video = el('video', { autoplay: true, playsInline: true, muted: true }); // cameras have no sound
+  const latency = el('span', { className: 'latency' });
+  const muted = mutedBadge();
+  const tile = el('figure', { className: 'ptile' }, av, video,
+    el('figcaption', {}, styleName(el('span', { textContent: me ? `${m.name} (you)` : m.name }), m.id, m.name), muted, latency));
+  let flip = null;
+  if (me) {
+    flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
+    flip.onclick = () => flipCamera(flip);
+    tile.append(flip);
+  } else {
+    tile.classList.add('tappable');
+    tile.tabIndex = 0;
+    tile.setAttribute('role', 'button');
+    tile.setAttribute('aria-label', `${m.name}: volume, mute`);
+    tile.onclick = () => openPerson(m.id);
+    tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPerson(m.id); } };
+  }
+  return { tile, av, video, latency, muted, flip };
+}
+// peerId -> camera stream (ours too)
+function cameraStreams() {
+  const cams = new Map();
+  state.media.forEach((m) => { if (m.camera) cams.set(m.peerId, m.stream); });
+  return cams;
+}
+const sameChildren = (box, kids) => kids.length === box.children.length && kids.every((k, i) => box.children[i] === k);
+
+function renderVoice() {
+  const inVoice = state.members.filter(sameVoice); // our channel only; renderVoiceChannels lists the others
+  const here = new Set(inVoice.map((m) => m.id));
+  for (const map of [voiceRows, voiceTiles]) for (const id of map.keys()) if (!here.has(id)) map.delete(id);
+  const cams = cameraStreams();
+  const rows = [], tiles = [];
+  for (const m of inVoice) {
+    if (!voiceRows.has(m.id)) voiceRows.set(m.id, voiceRow(m));
+    if (!voiceTiles.has(m.id)) voiceTiles.set(m.id, voiceTile(m));
+    const row = voiceRows.get(m.id), t = voiceTiles.get(m.id);
+    const ms = state.latency.get(m.id);
+    const speaking = state.speaking.has(m.id);
+    const mutedForMe = m.id !== state.me && person(m.name).muted;
+    row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
+    paintAvatar(t.av, m.name, state.pics.get(m.id));
+    paintAvatar(row.av, m.name, state.pics.get(m.id));
+    row.li.classList.toggle('speaking', speaking);
+    t.tile.classList.toggle('speaking', speaking);
+    row.muted.hidden = t.muted.hidden = !mutedForMe;
+    const cam = cams.get(m.id) ?? null;
+    if (t.video.srcObject !== cam) t.video.srcObject = cam;
+    t.tile.classList.toggle('has-video', !!cam);
+    t.tile.classList.toggle('mirror', !!cam && m.id === state.me && !isBack(cam.getVideoTracks()[0]));
+    if (t.flip) t.flip.hidden = !cam || !state.canFlip;
+    rows.push(row.li);
+    tiles.push(t.tile);
+  }
+  if (!sameChildren(voiceMembers, rows)) voiceMembers.replaceChildren(...rows);
+  $('call-grid').hidden = !tiles.length || !(phoneLayout.matches || state.inVoice);
+  if (!sameChildren($('call-grid'), tiles)) { $('call-grid').replaceChildren(...tiles); fitGrid(); }
+  showCall();
+  if ($('person-dialog').open) showPerson();
+}
+
+// The call area holds the screen shares and the grid; with a share up, the grid is a strip under it (style.css).
+function showCall() {
+  const sharing = !$('stage').hidden;
+  $('call').hidden = !sharing && $('call-grid').hidden;
+  $('call').classList.toggle('sharing', sharing);
+}
+// Like Discord: the column count that gives the biggest tiles with all of them in view (they scroll only past ~120 px).
+function fitGrid() {
+  const g = $('call-grid'), n = g.children.length, gap = 8;
+  const ar = parseFloat(getComputedStyle(g).getPropertyValue('--ar')) || 16 / 9;
+  let best = 0, cols = 1;
+  for (let c = 1; c <= n; c++) {
+    const rows = Math.ceil(n / c);
+    const w = Math.min((g.clientWidth - gap * (c - 1)) / c, ((g.clientHeight - gap * (rows - 1)) / rows) * ar);
+    if (w > best) { best = w; cols = c; }
+  }
+  g.style.setProperty('--cols', cols);
+  g.style.setProperty('--tile-w', `${Math.floor(Math.max(best, 120))}px`);
+}
+new ResizeObserver(fitGrid).observe($('call-grid'));
+// Computers, like Discord: in voice, the main column shows the call (your voice channel) or a text channel's chat, not both stacked
+// (style.css). Joining voice shows the call; a text channel shows its chat. Phones switch with their tabs instead.
+function setView(view) {
+  document.body.dataset.view = view;
+  renderVoiceChannels();
+  renderChannels();
+}
+// iPhone Safari can put only a video itself in full screen (webkitEnterFullscreen), not an element
+const fullScreen = (v) => (v.requestFullscreen ? v.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen?.());
+
+// ---------- voice ----------
+function watchLevel(stream, id) {
+  const actx = rtc.audio();
+  const analyser = actx.createAnalyser();
+  analyser.fftSize = 512;
+  const src = actx.createMediaStreamSource(stream);
+  src.connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize);
+  const timer = setInterval(() => {
+    analyser.getByteTimeDomainData(buf);
+    let peak = 0;
+    for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+    const on = peak > 8; // about -24 dBFS
+    if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); renderVoice(); }
+  }, 100);
+  return () => { clearInterval(timer); src.disconnect(); state.speaking.delete(id); renderVoice(); };
+}
+
+async function joinVoice(channel) {
+  if (state.voice === channel) return setView('call');
+  if (state.inVoice) return switchVoice(channel);
+  if (state.joiningVoice) return; // a double tap would open a second mic that is never stopped
+  rtc.audio().resume(); // inside the tap, before the mic prompt: a browser keeps an engine started later silent
+  state.joiningVoice = true;
+  try {
+    // macOS: with the app's mic access off (or stale after an update: it's ad-hoc signed), Electron records silence
+    // ask(), not alert(): alert() stops the page (the room socket, a reconnect's rejoin, a test driving it) until clicked
+    if (await window.pingFloyd?.micAccess() === false) ask('Ping Floyd may not use your microphone, so friends will hear silence. Allow it in System Settings › Privacy & Security › Microphone, then join again.', 'OK');
+    const mic = await rtc.hold('voice'); // the mixer's running mix if it's open: no rebuild, the interface stays open
+    state.stopMicLevel = watchLevel(mic, state.me);
+  } catch (e) {
+    rtc.release('voice');
+    return alert(`Could not use your microphone: ${e.message}`);
+  } finally {
+    state.joiningVoice = false;
+  }
+  if (!state.voiceChannels.includes(channel)) { // deleted while the mic was opening: the room ignores a join to it
+    $('leave-btn').click();
+    return notice('That voice channel was deleted.');
+  }
+  state.inVoice = true;
+  trayState();
+  state.voice = channel;
+  document.body.classList.add('in-voice');
+  $('voice-bar').hidden = false;
+  send({ t: 'voice', joined: true, channel });
+  setView('call');
+  keepAwake();
+}
+
+// Web app on a phone: keep the screen on during a call, since a phone browser may cut the mic when it sleeps.
+// The lock ends when the page is hidden, so take it again when it comes back.
+let wakeLock = null;
+async function keepAwake() {
+  if (desktop || !state.inVoice || document.visibilityState !== 'visible') return;
+  wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+$('leave-btn').onclick = () => {
+  rtc.leave();
+  state.stopMicLevel?.();
+  state.inVoice = false;
+  trayState();
+  state.voice = false;
+  document.body.classList.remove('in-voice');
+  wakeLock?.release();
+  wakeLock = null;
+  $('voice-bar').hidden = true;
+  send({ t: 'voice', joined: false });
+  setView('chat');
+};
+
+// ---------- voice channels: a room has several (state.voiceChannels, default ['lounge']); calls only within one
+const voiceTitle = (c) => c[0].toUpperCase() + c.slice(1).replace(/[-_]/g, ' '); // "movie-night" -> "Movie night"
+const sameVoice = (m) => !!m && !!state.voice && m.voice === state.voice; // in our voice channel (us too)
+const voiceMembers = $('voice-members'); // our channel's rows (renderVoice); moved under our channel's button
+const voiceLis = new Map(); // channel -> { li, btn, names }, kept so a roster change doesn't steal focus
+// The sidebar list (the Voice tab on phones): each channel, and who's in it. Ours shows the rich rows (delay, muted).
+function renderVoiceChannels() {
+  for (const c of voiceLis.keys()) if (!state.voiceChannels.includes(c)) voiceLis.delete(c);
+  const lis = state.voiceChannels.map((c, i) => {
+    if (!voiceLis.has(c)) {
+      const btn = el('button', { type: 'button', className: 'channel voice-channel', textContent: `🔊 ${voiceTitle(c)}` });
+      btn.onclick = () => { showTab('voice'); joinVoice(c); };
+      voiceLis.set(c, { li: el('li', {}, btn), btn, names: el('ul', { className: 'voice-members' }) });
+    }
+    const { li, btn, names } = voiceLis.get(c);
+    if (i === 0) btn.id = 'voice-channel'; else btn.removeAttribute('id'); // tests know the first one by this id
+    btn.classList.toggle('mine', c === state.voice);
+    btn.setAttribute('aria-current', c === state.voice && document.body.dataset.view === 'call');
+    if (c !== state.voice) names.replaceChildren(...state.members.filter((m) => m.voice === c)
+      .map((m) => el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)), m.name)));
+    const list = c === state.voice ? voiceMembers : names;
+    if (li.lastChild !== list) li.replaceChildren(btn, list);
+    return li;
+  });
+  if (!sameChildren($('voice-channels'), lis)) $('voice-channels').replaceChildren(...lis);
+  $('call-title').textContent = state.voice ? `🔊 ${voiceTitle(state.voice)}` : '';
+  const where = state.voice ? `${voiceTitle(state.voice)} / ${$('room-name').textContent}` : '';
+  if ($('voice-where').textContent !== where) $('voice-where').textContent = where; // the voice bar's second line
+}
+// Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
+function switchVoice(channel) {
+  rtc.syncPeers([]);
+  state.voice = channel;
+  send({ t: 'voice', joined: true, channel });
+  renderVoice();
+  setView('call');
+}
+$('add-voice').onclick = () => {
+  showTab('chat');
+  setView('chat');
+  $('chat-input').value = '/newvoice ';
+  $('chat-input').focus();
+  showSuggest();
+};
+
+// Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume.
+let people = {};
+try {
+  const saved = JSON.parse(localStorage.people ?? '{}');
+  for (const [name, p] of Object.entries(saved ?? {})) {
+    const level = (v) => Math.min(1, Math.max(0, Number.isFinite(+v) ? +v : 1));
+    people[name] = { volume: level(p?.volume), muted: !!p?.muted, shareVolume: level(p?.shareVolume), shareMuted: !!p?.shareMuted };
+  }
+} catch { people = {}; } // bad saved value: everyone at 100%
+const person = (name) => ({ volume: 1, muted: false, shareVolume: 1, shareMuted: false, ...people[name] });
+function setPerson(name, change) {
+  people[name] = { ...person(name), ...change };
+  localStorage.people = JSON.stringify(people);
+  state.media.forEach(applyVolume);
+}
+// What you hear of one stream: Deafen wins, then that person's mute and volume (for a screen share: the share's own).
+function applyVolume(m) {
+  if (m.camera || m.el?.dataset.local) return; // cameras have no sound; never play our own shared audio back to us
+  const p = person(nameOf(m.peerId));
+  const [muted, volume] = m.tile ? [p.shareMuted, p.shareVolume] : [p.muted, p.volume];
+  const v = state.deafened || muted ? 0 : volume;
+  if (m.gain) m.gain.gain.value = v;
+  else { m.el.volume = v; m.el.muted = v === 0; }
+}
+$('mute-btn').onclick = toggleMute;
+
+// iPhone: loudspeaker (on, the default) or earpiece. Replays friends' voices through the other path (see onRemoteStream).
+state.speaker = localStorage.speaker !== 'off';
+$('speaker-btn').hidden = !iphone;
+const showSpeaker = () => setToggle($('speaker-btn'), state.speaker,
+  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)']);
+showSpeaker();
+$('speaker-btn').onclick = () => {
+  state.speaker = !state.speaker;
+  localStorage.speaker = state.speaker ? 'on' : 'off';
+  showSpeaker();
+  [...state.media].forEach(([id, m]) => { if (!m.tile && !m.camera) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
+};
+$('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); };
+
+async function swapMic(change) {
+  try {
+    const mic = await change();
+    if (mic && state.inVoice) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); } // your speaking light
+  } catch (err) {
+    (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window
+  }
+}
+$('stereo').onchange = (e) => {
+  if (!e.target.checked) { rtc.inputs.forEach((x) => delete x.music); saveInputs(); } // a DAW strip's music mode turned off by hand
+  swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
+};
+
+// ---------- remote media ----------
+rtc.onRemoteStream = (peerId, stream) => {
+  const existing = state.media.get(stream.id);
+  const hasVideo = stream.getVideoTracks().length > 0;
+  if (existing && (existing.camera || existing.el?.tagName === 'VIDEO' || !hasVideo)) return; // (iPhone audio has no element)
+  if (existing) removeMedia(stream.id); // an audio-only stream gained video: show it as a tile
+
+  if (hasVideo && rtc.remoteKinds.get(stream.id) === 'camera') {
+    state.media.set(stream.id, { camera: true, stream, peerId }); // shown in their tile in the call grid
+    return renderVoice();
+  } else if (hasVideo) {
+    addTile(stream.id, stream, `${nameOf(peerId)}'s screen`, peerId);
+  } else if (iphone && state.speaker) {
+    // iPhone/iPad: an <audio> element plays from the earpiece during a call (WebKit bug 230902); Web Audio plays
+    // from the loudspeaker. So the Speaker button picks the path. Android has no choice: it uses the loudspeaker.
+    const gain = new GainNode(rtc.audio());
+    const src = rtc.actx.createMediaStreamSource(stream);
+    src.connect(gain).connect(rtc.actx.destination);
+    const stop = () => { src.disconnect(); gain.disconnect(); };
+    state.media.set(stream.id, { gain, stop, stream, peerId, stopLevel: watchLevel(stream, peerId) });
+  } else {
+    const el = document.createElement('audio');
+    el.autoplay = true;
+    el.srcObject = stream;
+    routeOutput(el);
+    $('audio-sink').append(el);
+    state.media.set(stream.id, { el, stream, peerId, stopLevel: watchLevel(stream, peerId) });
+  }
+  applyVolume(state.media.get(stream.id));
+};
+rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
+rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
+
+function addTile(key, stream, label, peerId, { local = false } = {}) {
+  const tile = document.createElement('figure');
+  tile.className = 'tile';
+  const video = document.createElement('video');
+  video.autoplay = true;
+  video.playsInline = true;
+  video.srcObject = stream;
+  video.muted = local; // never play our own shared audio back to us; others: applyVolume
+  if (!local) routeOutput(video);
+  if (local) video.dataset.local = '1';
+  video.title = 'Click for full screen';
+  video.onclick = () => fullScreen(video);
+  const cap = document.createElement('figcaption');
+  cap.textContent = label;
+  tile.append(video, cap);
+  if (!local) tile.append(shareSound(peerId));
+  $('stage').append(tile);
+  $('stage').hidden = false;
+  showCall();
+  state.media.set(key, { el: video, tile, peerId });
+  return tile;
+}
+
+// The volume and mute on a share's tile: only what you hear of that share, not their voice.
+function shareSound(peerId) {
+  const name = () => nameOf(peerId);
+  const mute = el('button', { type: 'button', className: 'share-mute' });
+  const volume = el('input', { type: 'range', min: 0, max: 100, step: 5, className: 'share-volume', title: 'Stream volume' });
+  volume.setAttribute('aria-label', 'Stream volume');
+  const show = () => {
+    const p = person(name());
+    volume.value = Math.round(p.shareVolume * 100);
+    setIcon(mute, p.shareMuted ? 'volume-x' : 'volume-2', p.shareMuted ? 'Unmute stream' : 'Mute stream');
+    setPressed(mute, p.shareMuted);
+  };
+  mute.onclick = () => { setPerson(name(), { shareMuted: !person(name()).shareMuted }); show(); };
+  volume.oninput = () => { setPerson(name(), { shareVolume: volume.value / 100, shareMuted: false }); show(); };
+  show();
+  return el('div', { className: 'share-sound' }, mute, volume);
+}
+
+function removeMedia(key) {
+  const m = state.media.get(key);
+  if (!m) return;
+  m.stopLevel?.();
+  m.stop?.();
+  if (m.camera) { state.media.delete(key); return renderVoice(); }
+  if (!m.el) return state.media.delete(key);
+  m.el.srcObject = null;
+  (m.tile ?? m.el).remove();
+  state.media.delete(key);
+  $('stage').hidden = !$('stage').children.length;
+  showCall();
+}
+
+// ---------- screen share ----------
+let selectedSource = null;
+
+$('share-btn').onclick = async () => {
+  if (rtc.share) return rtc.stopShare();
+  selectedSource = null;
+  $('share-start').disabled = true;
+  $('share-error').textContent = '';
+  $('sources').replaceChildren();
+  $('share-dialog').showModal();
+  if (!desktop) { $('share-start').disabled = false; return; } // Go live opens the browser's own picker
+  try {
+    const sources = await window.pingFloyd.listSources();
+    if (!sources.length) {
+      $('share-error').textContent = 'No screens or windows to share. If a system picker opened, choose a screen there. On macOS, allow Screen Recording for Ping Floyd in System Settings.';
+    }
+    $('sources').replaceChildren(...sources.map((s) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'source';
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', 'false');
+      const img = document.createElement('img');
+      img.src = s.thumb;
+      img.alt = '';
+      const span = document.createElement('span');
+      span.textContent = s.name;
+      b.append(img, span);
+      b.onclick = () => {
+        selectedSource = { id: s.id, name: s.name };
+        $('sources').querySelectorAll('.source').forEach((x) => x.setAttribute('aria-selected', x === b));
+        $('share-start').disabled = false;
+      };
+      return b;
+    }));
+  } catch (e) {
+    $('share-error').textContent = `Could not list screens: ${e.message}. On macOS, allow Screen Recording in System Settings.`;
+  }
+};
+
+$('share-start').onclick = async () => {
+  $('share-start').disabled = true; // a second click would start a second share that Stop never ends
+  try {
+    const stream = await rtc.startShare(selectedSource, {
+      height: Number($('res').value) || null,
+      fps: Number($('fps').value),
+      motion: $('optimize').value === 'motion',
+      sound: $('share-sound').checked,
+    });
+    addTile('local-share', stream, 'Your screen', state.me, { local: true });
+    setToggle($('share-btn'), true, ['screen-share-off', 'Stop sharing'], []);
+    $('share-dialog').close();
+  } catch (e) {
+    $('share-error').textContent = `Could not start sharing: ${e.message}`;
+    $('share-start').disabled = false;
+  }
+};
+
+rtc.onShareEnded = () => {
+  removeMedia('local-share');
+  setToggle($('share-btn'), false, [], ['screen-share', 'Share screen']);
+};
+
+// ---------- camera ----------
+// Computers pick a camera by device (a Mac also lists a nearby iPhone: Continuity Camera). Phones pick front or back,
+// since they list several back lenses by name. The dialog's preview stream is the one sent, so the camera opens once.
+const phoneCameras = !desktop && matchMedia('(pointer: coarse)').matches;
+let cameraPrefs = {};
+try { cameraPrefs = JSON.parse(localStorage.camera ?? '{}') ?? {}; } catch {}
+if (![480, 720, 1080].includes(cameraPrefs.height)) cameraPrefs.height = 720;
+$('camera-res').value = cameraPrefs.height;
+let preview = null; // the dialog's camera, until Turn on hands it to rtc
+let previewTurn = 0; // only the newest open wins when the choice changes quickly
+
+const stopPreview = () => { preview?.getTracks().forEach((t) => t.stop()); preview = null; $('camera-preview').srcObject = null; };
+const isBack = (track) => track?.getSettings().facingMode === 'environment';
+function cameraError(e) {
+  if (e.name === 'NotAllowedError') return desktop && /Mac/.test(navigator.platform)
+    ? 'Camera access is off. Allow Ping Floyd in System Settings → Privacy & Security → Camera.'
+    : 'Camera access was blocked. Allow the camera for this site in your browser\'s settings.';
+  if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'No camera found.';
+  if (e.name === 'NotReadableError') return 'The camera is busy in another app, or turned off.';
+  if (e.name === 'AbortError') return 'The camera didn\'t start in time. Close other apps that use it, then pick it again.';
+  return `Could not open the camera: ${e.message}`;
+}
+function cameraChoice() {
+  const v = $('camera-device').value;
+  const height = Number($('camera-res').value);
+  if (phoneCameras) return { facing: v || cameraPrefs.facing || 'user', height };
+  return { deviceId: v || cameraPrefs.deviceId || '', height };
+}
+
+async function fillCameras() {
+  if (phoneCameras) {
+    const facing = isBack(preview?.getVideoTracks()[0]) ? 'environment' : cameraPrefs.facing ?? 'user';
+    return $('camera-device').replaceChildren(new Option('Front', 'user', false, facing === 'user'), new Option('Back', 'environment', false, facing === 'environment'));
+  }
+  const current = preview?.getVideoTracks()[0]?.getSettings().deviceId;
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  $('camera-device').replaceChildren(...cams.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId, false, d.deviceId === current)));
+}
+
+// One open at a time: opening a webcam again before the last open finished timed out ("Timeout starting video source",
+// Logitech BRIO on Windows); queued opens that a newer choice replaced are skipped.
+let cameraQueue = Promise.resolve();
+function showPreview() {
+  const turn = ++previewTurn;
+  return (cameraQueue = cameraQueue.then(() => openPreview(turn)));
+}
+async function openPreview(turn) {
+  if (turn !== previewTurn || !$('camera-dialog').open) return;
+  stopPreview(); // phones can't open a second camera while one is open
+  $('camera-start').disabled = true;
+  $('camera-error').textContent = '';
+  try {
+    const stream = await rtc.openCamera(cameraChoice());
+    if (turn !== previewTurn || !$('camera-dialog').open) return stream.getTracks().forEach((t) => t.stop());
+    preview = stream;
+    $('camera-preview').srcObject = stream;
+    $('camera-preview').classList.toggle('back', isBack(stream.getVideoTracks()[0]));
+    $('camera-start').disabled = false;
+    await fillCameras(); // device names show only once the camera is allowed
+  } catch (e) {
+    if (turn === previewTurn) $('camera-error').textContent = cameraError(e);
+  }
+}
+
+$('camera-btn').onclick = async () => {
+  if (rtc.camera) return rtc.stopCamera();
+  $('camera-device').replaceChildren();
+  $('camera-dialog').showModal();
+  await fillCameras();
+  showPreview();
+};
+$('camera-device').onchange = showPreview;
+$('camera-res').onchange = showPreview;
+$('camera-dialog').onclose = () => { previewTurn++; stopPreview(); };
+
+$('camera-start').onclick = () => {
+  if (!preview) return;
+  const track = preview.getVideoTracks()[0];
+  cameraPrefs = phoneCameras ? { facing: isBack(track) ? 'environment' : 'user', height: Number($('camera-res').value) }
+    : { deviceId: track.getSettings().deviceId ?? '', height: Number($('camera-res').value) };
+  localStorage.camera = JSON.stringify(cameraPrefs);
+  const stream = rtc.startCamera(preview);
+  preview = null; // rtc owns it now
+  showLocalCamera(stream);
+  setToggle($('camera-btn'), true, ['video-off', 'Stop camera'], []);
+  $('camera-dialog').close();
+};
+
+function showLocalCamera(stream) {
+  state.media.set('local-camera', { camera: true, local: true, stream, peerId: state.me }); // your own tile shows it
+  state.canFlip = phoneCameras;
+  if (!phoneCameras) navigator.mediaDevices.enumerateDevices().then((ds) => { state.canFlip = ds.filter((d) => d.kind === 'videoinput').length > 1; renderVoice(); });
+  renderVoice();
+}
+
+// Phones: front <-> back. Computers: the next camera in the list.
+async function flipCamera(btn) {
+  const height = cameraPrefs.height;
+  const track = rtc.camera?.stream.getVideoTracks()[0];
+  const now = phoneCameras ? { facing: isBack(track) ? 'environment' : 'user', height } : { deviceId: track?.getSettings().deviceId, height };
+  let next;
+  if (phoneCameras) next = { facing: now.facing === 'user' ? 'environment' : 'user', height };
+  else {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const i = cams.findIndex((d) => d.deviceId === now.deviceId);
+    next = { deviceId: cams[(i + 1) % cams.length]?.deviceId ?? '', height };
+  }
+  btn.disabled = true;
+  try {
+    const stream = await rtc.switchCamera(next, now);
+    if (stream) {
+      cameraPrefs = { ...next };
+      localStorage.camera = JSON.stringify(cameraPrefs);
+    }
+  } catch (e) {
+    alert(cameraError(e));
+  } finally {
+    btn.disabled = false;
+  }
+  const own = voiceTiles.get(state.me);
+  if (own) own.video.srcObject = null; // same stream, new track: renderVoice sets it again so every browser picks it up
+  renderVoice();
+}
+
+rtc.onCameraEnded = () => {
+  removeMedia('local-camera');
+  setToggle($('camera-btn'), false, [], ['video', 'Camera']);
+};
+
+setInterval(async () => {
+  if (!state.inVoice) { state.latencyLog.clear(); return state.latency.clear(); }
+  for (const [id, peer] of rtc.peers) {
+    const ms = await rtc.latency(peer).catch(() => null);
+    if (ms == null) continue;
+    state.latency.set(id, ms);
+    const log = state.latencyLog.get(id) ?? [];
+    log.push({ t: Date.now(), ms });
+    while (Date.now() - log[0].t > LOG_MS) log.shift();
+    state.latencyLog.set(id, log);
+  }
+  for (const map of [state.latency, state.latencyLog]) for (const id of map.keys()) if (!rtc.peers.has(id)) map.delete(id);
+  renderVoice();
+}, 2000);

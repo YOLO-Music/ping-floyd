@@ -595,7 +595,7 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
 });
 
 test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark theme (4.5:1)", () => {
-  const app = fs.readFileSync(path.join(__dirname, 'renderer/app.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, 'renderer/people.js'), 'utf8');
   const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
   const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(colors), NAME_COLORS);

@@ -1,0 +1,246 @@
+// Sounds: join/leave cues, the Beth easter egg, the soundboard.
+// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// ---------- join / leave sounds ----------
+// While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
+// with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
+let cueCtx = null;
+function playCue(kind, ctx) {
+  if (!ctx) {
+    ctx = cueCtx ??= new AudioContext();
+    if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
+    ctx.resume();
+  }
+  const t = ctx.currentTime + 0.03;
+  if (kind === 'beth') fanfare(ctx, t);
+  else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
+  else {
+    thump(ctx, t, { freq: 75, drop: 0.6, decay: 0.32, band: 260, gain: 0.7 }); // the door hits the frame
+    thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
+  }
+}
+// Ta-ta-ta-taaa: a C major arpeggio on soft brass (two detuned saws through a low-pass), quiet, ~1.5 s
+function fanfare(ctx, t) {
+  for (const [at, freq, len] of [[0, 523.25, 0.12], [0.13, 659.25, 0.12], [0.26, 783.99, 0.12], [0.39, 1046.5, 0.9]]) {
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(0, t + at);
+    g.gain.linearRampToValueAtTime(0.08, t + at + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + at + len + 0.15);
+    const lp = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 2400 });
+    lp.connect(g).connect(ctx.destination);
+    for (const detune of [-8, 8]) {
+      const o = new OscillatorNode(ctx, { type: 'sawtooth', frequency: freq, detune });
+      o.connect(lp);
+      o.start(t + at);
+      o.stop(t + at + len + 0.2);
+    }
+  }
+}
+
+// ---------- Beth is gay ----------
+// A running joke Beth loves (BETH in beth.js): a live message saying so gets a rainbow, and everyone looking gets
+// confetti, a banner and a fanfare (not while deafened), at most every 10 s. All of it is removed after 3 s.
+let bethAt = 0;
+function bethParty(li) {
+  if (li) li.classList.add('beth'); // false: it arrived in another channel
+  if (document.hidden || Date.now() - bethAt < 10000) return;
+  bethAt = Date.now();
+  const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: '🏳️‍🌈 BETH IS GAY 🏳️‍🌈' }));
+  party.setAttribute('aria-hidden', 'true'); // the message itself is already in the chat
+  const colors = ['#e40303', '#ff8c00', '#ffed00', '#008026', '#004dff', '#750787'];
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) for (let i = 0; i < 90; i++) {
+    const bit = el('i');
+    bit.style.left = `${Math.random() * 100}%`;
+    bit.style.background = colors[i % colors.length];
+    bit.style.animationDelay = `${Math.random() * 0.4}s`;
+    bit.style.setProperty('--dx', `${(Math.random() - 0.5) * 200}px`);
+    bit.style.setProperty('--r', `${(Math.random() - 0.5) * 1440}deg`);
+    party.append(bit);
+  }
+  ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(party); // a modal (top layer) would hide it
+  setTimeout(() => { party.remove(); if (!state.inVoice) cueCtx?.suspend(); }, 3000); // no audio clock left running for chat-only readers
+  if (!state.deafened && !jamTaking()) playCue('beth'); // never into a take
+}
+// One hit: a low sine that dies away (the wood's body) plus a band of noise (the contact)
+function thump(ctx, t, { freq, drop = 0.8, decay, band, q = 2, gain }) {
+  const out = new GainNode(ctx, { gain });
+  out.connect(ctx.destination);
+  const fade = (peak, len) => {
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(peak, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    g.connect(out);
+    return g;
+  };
+  const body = new OscillatorNode(ctx, { frequency: freq });
+  body.frequency.exponentialRampToValueAtTime(freq * drop, t + decay);
+  body.connect(fade(0.9, decay));
+  body.start(t);
+  body.stop(t + decay + 0.05);
+  const noise = new AudioBufferSourceNode(ctx, { buffer: noiseOf(ctx) });
+  noise.connect(new BiquadFilterNode(ctx, { type: 'bandpass', frequency: band, Q: q })).connect(fade(1.2, decay * 0.4));
+  noise.start(t);
+  noise.stop(t + decay);
+}
+const noises = new WeakMap();
+function noiseOf(ctx) {
+  if (!noises.has(ctx)) {
+    const buf = new AudioBuffer({ length: ctx.sampleRate / 2, sampleRate: ctx.sampleRate });
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    noises.set(ctx, buf);
+  }
+  return noises.get(ctx);
+}
+
+// ---------- soundboard: the room's shared board of MyInstants sounds (rules.js) ----------
+// A tap sends {t:'sound'}; the room server relays it to everyone in your voice channel (you too), and each app plays
+// the MP3 straight from myinstants.com in an <audio> (the site sends no CORS headers, so Web Audio would hear silence),
+// routed to your chosen output like friends' voices. Search results can be previewed (only you hear them) and added.
+const SOUND_MAX = 3; // playing at once; the oldest stops for a new one
+const SOUND_MS = 15000; // longer sounds are cut
+const playing = new Set();
+let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 0.5;
+function playSound(url, name) {
+  if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
+  const audio = new Audio(url);
+  audio.url = url; // .src may be normalized
+  audio.volume = soundVolume;
+  routeOutput(audio);
+  audio.onended = () => stopSound(audio);
+  // shown in the soundboard only: nothing about sounds goes to chat
+  audio.onerror = () => { if (playing.has(audio) && $('sound-dialog').open) $('sound-error').textContent = `Couldn't play ${name}.`; stopSound(audio); };
+  audio.timer = setTimeout(() => stopSound(audio), SOUND_MS);
+  playing.add(audio);
+  audio.play().catch(() => {}); // a failed load also fires onerror
+  paintPlaying();
+}
+function stopSound(audio) {
+  playing.delete(audio);
+  clearTimeout(audio.timer);
+  audio.pause();
+  paintPlaying();
+}
+const stopSounds = () => playing.forEach(stopSound);
+const isPlaying = (url) => [...playing].some((a) => a.url === url);
+// Tiles and previews show what's playing; Stop shows only then
+function paintPlaying() {
+  $('sound-stop').hidden = !playing.size;
+  document.querySelectorAll('#sound-dialog [data-url]').forEach((b) => b.classList.toggle('playing', isPlaying(b.dataset.url)));
+  document.querySelectorAll('#sound-results .sb-preview').forEach((b) => {
+    b.textContent = isPlaying(b.dataset.url) ? '■' : '▶';
+  });
+}
+function gotSound(msg) {
+  if (!state.inVoice || state.deafened || person(nameOf(msg.from)).muted) return; // Mute for me covers their sounds too
+  playSound(msg.url, msg.name);
+}
+$('leave-btn').addEventListener('click', stopSounds);
+$('deafen-btn').addEventListener('click', () => state.deafened && stopSounds()); // after its own handler flipped it
+
+let soundEditing = false;
+function renderBoard() {
+  $('sound-board').classList.toggle('editing', soundEditing);
+  $('sound-edit').setAttribute('aria-pressed', soundEditing);
+  $('sound-edit').textContent = soundEditing ? 'Done' : 'Edit';
+  $('sound-edit').hidden = !state.board.length;
+  $('sound-board').replaceChildren(...state.board.map((s) => {
+    const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
+    play.dataset.url = s.url;
+    play.style.setProperty('--c', colorOf(s.name));
+    play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
+    const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
+    remove.setAttribute('aria-label', remove.title);
+    remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
+    return el('div', { className: 'sound' }, play, remove);
+  }));
+  if (!state.board.length) {
+    soundEditing = false;
+    const find = el('button', { type: 'button', className: 'sb-pill', textContent: 'Find sounds' });
+    find.onclick = () => soundTab('add');
+    $('sound-board').append(el('div', { className: 'sb-empty' }, el('p', { textContent: 'No sounds yet.' }), find));
+  }
+  paintPlaying();
+  if (shownSounds) showSounds(shownSounds); // Add / Added
+}
+function soundTab(tab) {
+  const add = tab === 'add';
+  $('sound-tab-board').setAttribute('aria-selected', !add);
+  $('sound-tab-add').setAttribute('aria-selected', add);
+  $('sound-board-view').hidden = add;
+  $('sound-add-view').hidden = !add;
+  $('sound-error').textContent = '';
+  if (add) {
+    if (soundQuery === null) findSounds(''); // MyInstants' top list
+    if (!phoneLayout.matches) $('sound-search').focus(); // a phone keyboard would cover the results
+  }
+}
+$('sound-tab-board').onclick = () => soundTab('board');
+$('sound-tab-add').onclick = () => soundTab('add');
+$('sound-edit').onclick = () => { soundEditing = !soundEditing; renderBoard(); };
+
+const soundCache = new Map(); // search -> results, for this session
+let soundQuery = null;
+let soundTimer = 0;
+let shownSounds = null; // the results on screen
+function findSounds(q) {
+  soundQuery = q;
+  $('sound-error').textContent = '';
+  if (soundCache.has(q)) return showSounds(soundCache.get(q));
+  shownSounds = null;
+  $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'Searching…' }));
+  send({ t: 'sounds', q });
+}
+function gotSounds(msg) {
+  if (msg.results) soundCache.set(msg.q, msg.results);
+  if (msg.q !== soundQuery || !$('sound-dialog').open) return;
+  if (!msg.results) { shownSounds = null; $('sound-results').replaceChildren(); $('sound-error').textContent = msg.error; return; }
+  showSounds(msg.results);
+}
+function showSounds(results) {
+  shownSounds = results;
+  if (!results.length) return $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'No sounds found.' }));
+  $('sound-results').replaceChildren(...results.map((s) => {
+    const added = state.board.some((b) => b.url === s.url);
+    const preview = el('button', { type: 'button', className: 'sb-preview', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+    preview.dataset.url = s.url;
+    preview.setAttribute('aria-label', preview.title);
+    preview.onclick = () => (isPlaying(s.url) ? [...playing].filter((a) => a.url === s.url).forEach(stopSound) : playSound(s.url, s.name));
+    const add = el('button', { type: 'button', className: added ? 'sb-add added' : 'sb-add', textContent: added ? '✓ Added' : '+ Add', disabled: added, title: `Add ${s.name} to the board` });
+    add.setAttribute('aria-label', add.title);
+    add.onclick = () => { add.disabled = true; send({ t: 'board', do: 'add', ...s }); };
+    return el('li', {}, preview, el('span', { textContent: s.name, title: s.name }), add);
+  }));
+  paintPlaying();
+}
+$('sound-btn').onclick = () => {
+  $('sound-search').value = '';
+  $('sound-volume').value = Math.round(soundVolume * 100);
+  soundEditing = false;
+  soundQuery = null;
+  shownSounds = null;
+  renderBoard();
+  $('sound-dialog').showModal(); // first: a closed dialog's search box can't take focus
+  soundTab(state.board.length ? 'board' : 'add'); // an empty board: straight to finding some
+};
+$('sound-dialog').addEventListener('close', () => { soundEditing = false; });
+$('sound-volume').oninput = () => {
+  soundVolume = $('sound-volume').value / 100;
+  localStorage.soundVolume = soundVolume;
+  playing.forEach((a) => { a.volume = soundVolume; });
+};
+$('sound-stop').onclick = stopSounds;
+// wait for a pause in typing: searches are rationed on the room server
+$('sound-search').oninput = () => {
+  clearTimeout(soundTimer);
+  const q = $('sound-search').value.trim().toLowerCase();
+  soundTimer = setTimeout(() => findSounds(q.length >= 2 ? q : ''), 600);
+};
+$('sound-search').onkeydown = (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); // the dialog form would close
+  clearTimeout(soundTimer);
+  const q = $('sound-search').value.trim().toLowerCase();
+  findSounds(q.length >= 2 ? q : '');
+};
+
+// Every strip has a fader and its own Mute, except a lone plain input: it is sent as-is

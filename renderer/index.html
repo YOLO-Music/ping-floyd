@@ -56,7 +56,7 @@
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
-  <main id="connect" class="connect joining"><!-- .joining until app.js knows there's no room to open: no flash of the form -->
+  <main id="connect" class="connect joining"><!-- .joining until boot.js knows there's no room to open: no flash of the form -->
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>
       <p class="tagline">Is there anybody out there?</p>
@@ -582,9 +582,16 @@
   <script src="native-pick.js"></script>
   <script src="beth.js"></script>
   <script src="app.js"></script>
+  <script src="admin.js"></script>
+  <script src="chat.js"></script>
+  <script src="files.js"></script>
+  <script src="people.js"></script>
+  <script src="voice.js"></script>
+  <script src="soundboard.js"></script>
   <script src="jam-pass.js"></script>
   <script src="jam.js"></script>
   <script src="jam-timeline.js"></script>
   <script src="jam-play.js"></script>
+  <script src="boot.js"></script>
 </body>
 </html>

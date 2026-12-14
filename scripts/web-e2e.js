@@ -754,7 +754,7 @@ const shot = async (t, name) => {
     check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest', JSON.stringify(stay));
     // Cancel during a launch's auto-join: the form, nothing retrying, and no auto-join on the next reload
     await B.run('delete sessionStorage.left'); await B.cdp('Page.enable'); // for the new-document script
-    const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after app.js starts the join
+    const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after boot.js starts the join
       window.cancelled = { joining: $('connect').classList.contains('joining') }; $('connect-cancel').click(); Object.assign(window.cancelled, { retry: !!sessionStorage.retry, focus: document.activeElement.id }); }); return new W(url); }` });
     const cancelled = await relaunch(B);
     await B.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
