@@ -16,7 +16,6 @@ function renderSong() {
   const s = jam.song;
   if (!s) return;
   const ro = !canEdit(), focused = jview().document.activeElement;
-  for (const [k, id] of jam.armed) if (!s.tracks.some((t) => t.id === id) || !rtc.inputs.some((i) => armKey(i) === k)) jam.armed.delete(k); // a deleted track's or removed strip's route
   for (const [id, v] of [['jam-name', s.name], ['jam-bpm', s.bpm], ['jam-beats', s.beats]]) if (focused !== $(id)) $(id).value = v;
   $('jam-name').readOnly = ro;
   $('jam-bpm').readOnly = $('jam-beats').readOnly = ro || songBusy() || !!jam.rec; // the grid under a take
@@ -27,7 +26,7 @@ function renderSong() {
   layout();
   paintLoop();
   const rows = s.tracks.map((t, i) => {
-    const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
+    const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro, rec);
@@ -150,8 +149,9 @@ function trackRow(t, i, ro, rec) {
     const r = toggle('r', 'R', `Record ${here ? stripName(here) : 'your next take'} onto this track (else a new track)${many ? ': pick the input' : ''}`, `Record onto ${name}`, !!here, () => {
       const armed = armedStrips(), on = routedHere(t); // as they are now
       if (armed.length < 2) return armed[0] && route(armed[0], on ? null : t.id);
-      openMenu(r, [...recStrips().map((i) => [`Record ${stripName(i)} here`, () => route(i, t.id)]), ...(on ? [['Disarm', () => route(on, null)]] : [])]);
-    }, held && !here);
+      openMenu(r, [...recStrips().filter((i) => i !== on).map((i) => [`Record ${stripName(i)} here`, () => route(i, t.id)]),
+        ...(on ? [[`${stripName(on)} onto a new track`, () => route(on, null)], [`Disarm ${stripName(on)}`, () => { armStrip(on, false); renderSong(); paintTransport(); }]] : [])]);
+    }, held && !here || !armedStrips().length || !!jam.rec); // mid-take the routes stay as they were
     if (many) r.setAttribute('aria-haspopup', 'menu');
     ctl.append(r);
   }

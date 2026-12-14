@@ -174,7 +174,7 @@ function paintTransport() {
 // to its own track, all from the same start; none picked: the first Low latency strip, else the first strip. A track's R
 // routes a strip onto that track (jam.armed; a menu of strips once two are armed): its take lands there, else on a new track.
 const recStrips = () => (desktop ? rtc.inputs.filter((i) => i.type !== 'guitar' || rtc.part(i)?.native) : []);
-const armKey = (i) => i.key ?? i; // a browser strip has no key: the input itself (rtc.inputs keeps its objects)
+const armKey = (i) => i; // the input itself: rtc.inputs keeps its objects (Low latency on/off edits one in place; its key is new)
 const stripName = (i) => i.name || `Input ${rtc.inputs.indexOf(i) + 1}`;
 // the track a strip's take lands on (undefined: a new one)
 const routeOf = (i) => { const id = jam.armed.get(armKey(i)); return jam.song?.tracks.some((t) => t.id === id) ? id : undefined; };
@@ -184,7 +184,7 @@ const routedHere = (t) => armedStrips().find((i) => routeOf(i) === t.id); // the
 function lateWhy(i) {
   if (i.type) return '';
   const label = state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === (i.id || 'default'))?.label ?? i.label;
-  return !i.app && lowLatencyFirst(label) ? `${stripName(i)} isn't Low latency: you'll hear yourself late (~70 ms), and takes may land a few ms off. Turn on Low latency in the mixer for tight takes.`
+  return !i.app && (lowLatencyFirst(label) || dawLowLatency(label, nativeState.devices ?? [])) ? `${stripName(i)} isn't Low latency: you'll hear yourself late (~70 ms), and takes may land a few ms off. Turn on Low latency in the mixer for tight takes.`
     : `Recording from ${stripName(i)} through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late.`;
 }
 // arming a strip turns the default's arm into picks first

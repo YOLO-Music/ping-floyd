@@ -1739,7 +1739,7 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
 
 test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
   const { routeStrip } = require('./renderer/jam-pass');
-  const mic = { name: 'Mic' }; // a browser strip's key is its input object
+  const mic = { name: 'Mic' }; // keys are the input objects (jam-play.js armKey); strings stand in for the others here
   let r = routeStrip(new Map(), 'g1', 't1');
   r = routeStrip(r, mic, 't2');
   assert.deepEqual([...r], [['g1', 't1'], [mic, 't2']]);
