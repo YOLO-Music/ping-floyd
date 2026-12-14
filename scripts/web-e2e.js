@@ -771,15 +771,18 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
           filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height) }`);
       await shot(B, name);
     }
-    // at 720 px with two R arms (a guitar and a mic): the modes may wrap under, but every control stays on screen and in the bar
-    const arms = await B.run(`$('jam-arms').append(...['R1', 'R2'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t })));
+    // at 720 px with three R arms (the desktop's strips) and the LCD saying count-in: still one row, every control on screen
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 420, deviceScaleFactor: 1, mobile: false });
+    await sleep(300);
+    const arms = await B.run(`const was = $('jam-bar').textContent; $('jam-arms').append(...['R1', 'R2', 'R3'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t }))); $('jam-bar').textContent = 'count-in';
       const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
-      const r = { n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), height: Math.round(bar.height) };
+      const r = { n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
+      $('jam-bar').textContent = was;
       $('jam-arms').replaceChildren(); return r`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(300);
-    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with two R arms every control (⚙ too) stays on screen',
-      Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.n >= 12, JSON.stringify({ fits, arms }));
+    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
+      Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.oneRow && arms.n >= 13, JSON.stringify({ fits, arms }));
     await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
