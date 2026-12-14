@@ -543,7 +543,7 @@ async function exportChecks(A) {
   check('jam export: MP3 192 decodes in Chromium, the song\'s length within a frame (past the decoder delay), SNR > 30 dB against the WAV',
     /^Saved “E2E song\.mp3”/.test(mp3.status) && dec.rate === 48000 && tail >= 0 && tail < 1152 && snr > 30, JSON.stringify({ mp3, tail, snr: snr.toFixed(1) }));
   const stems = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
-    $('jam-add-track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
+    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
   const st = await ex('stems', 'wav16');
   await A(`${WAIT} send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[1].id }); for (let t = 0; t < 8000 && jam.song.tracks.length > 1; t += 100) await wait(100)`);
   const files = fs.readdirSync(dir).sort(), stem = files.includes('E2E song - Backing.wav') && fs.readFileSync(path.join(dir, 'E2E song - Backing.wav'));
@@ -626,10 +626,49 @@ async function dropChecks(A, hostDir) {
   const plainOk = r.plain?.name === 'E2E song - Backing - bar 1.wav' && r.plain.size === 44 + 48000 * 2 && fs.existsSync(plainFile) && fs.statSync(plainFile).size === r.plain.size;
   const w = fs.existsSync(wavFile) && fs.readFileSync(wavFile), wavOk = !!w && w.readUInt16LE(22) === 2 && w.readUInt16LE(34) === 24 && w.readUInt32LE(40) === r.impLength * 6;
   check('jam drop: a WAV dropped on a lane lands on that track at the nearest beat (2.3 → 2, Snap) with a ghost while dragging; below the tracks a new track; a text file and a picture only say so (nothing in chat)',
-    r.lane.ghost && r.lane.cancelled && r.onTrack?.join() === '2,48000' && r.below.ghost && r.newTrack?.join() === 'Below,4' && /WAV, AIFF, FLAC, Ogg or MP3 only/.test(r.text) && /Pictures go in chat/.test(r.pic)
+    r.lane.ghost && r.lane.cancelled && r.onTrack?.join() === '2,48000' && r.below.ghost && r.newTrack?.join() === 'Below,4' && /WAV, AIFF, FLAC, Ogg, MP3 or MIDI only/.test(r.text) && /Pictures go in chat/.test(r.pic)
       && r.chatAfter === r.chat && r.sharedAfter === r.shared && r.ghostGone && r.cleaned, JSON.stringify(r));
   check('jam drag out: main makes the file first (the untouched drop\'s grip: a copy of its cached file, not imported again when let go over the song; the edited import: a WAV 24 of its window), and refuses an unknown id',
     plainOk && wavOk && r.plainClip[0] === true && /own region/.test(r.own) && r.clipsAfterOwn === 2 && /gone/.test(r.refused), JSON.stringify({ plain: r.plain, wav: r.wav, plainOk, wavOk, plainClip: r.plainClip, own: r.own, clipsAfterOwn: r.clipsAfterOwn, refused: r.refused }));
+}
+
+// MIDI files (synthetic DragEvents, as dropChecks): a .mid below the tracks makes an instrument track per part (channel
+// 10: Drums), its region at the drop point and a bar long; one on an instrument track's lane lands on it at the beat; the
+// grip of a MIDI region makes a .mid of it (main's dragFile {mid}) that reads back as its notes. + Track's menu.
+async function midiChecks(A, hostDir) {
+  const r = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+    const drop = (target, x, y, f) => { const dt = new DataTransfer(); dt.items.add(f);
+      for (const type of ['dragover', 'drop']) target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true })); };
+    const groove = [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100];
+    const file = (name, parts) => new File([writeMid(parts, jam.song.bpm, jam.song.beats)], name);
+    const r = {}, n0 = jam.song.tracks.length, b = beat(), q = document.querySelector('#jam-rows .jam-lane').getBoundingClientRect();
+    $('jam-add-track').click(); r.menu = [...menu.querySelectorAll('button')].map((x) => x.textContent).join(); menu.hidePopover();
+    const last = [...document.querySelectorAll('#jam-rows .jam-row')].at(-1).getBoundingClientRect();
+    drop($('jam-fill').querySelector('.jam-lane'), q.left + px(4 * b), Math.min($('jam-tracks').getBoundingClientRect().bottom - 4, last.bottom + 20),
+      file('Groove.mid', [{ name: 'Kit', channel: 9, notes: groove }, { name: '', channel: 0, notes: [0, 1920, 60, 90] }]));
+    await until(() => jam.song.tracks.length === n0 + 2);
+    const [kit, keys] = jam.song.tracks.slice(n0), k0 = kit?.clips[0];
+    r.made = [kit?.name, kit?.sound?.kind, keys?.name, keys?.sound?.kind, k0?.start / b, k0?.length / b, JSON.stringify(k0?.notes) === JSON.stringify(groove), k0?.stale].join();
+    r.status = $('jam-status').textContent;
+    const lane = document.querySelector('#jam-rows .jam-row[data-id="' + kit.id + '"] .jam-lane'), lq = lane.getBoundingClientRect();
+    drop(lane, lq.left + px(6.3 * b), lq.top + 20, file('Fill.mid', [{ name: 'Fill', channel: 9, notes: groove }]));
+    await until(() => jam.song.tracks.find((t) => t.id === kit.id).clips.length === 2);
+    const fill = jam.song.tracks.find((t) => t.id === kit.id).clips[1], box = () => document.querySelector('[data-f="clip-' + fill.id + '"]');
+    r.onLane = [fill?.start / b, jam.song.tracks.length - n0].join();
+    await wait(300); r.drawn = !!box()?.drawn?.notes && /^MIDI region by .*, 4 notes/.test(box()?.getAttribute('aria-label'));
+    box().parentElement.querySelector('.jam-grip').click(); await until(() => /^Ready/.test($('jam-status').textContent));
+    r.mid = [...jam.drags.values()].find((v) => v?.name?.endsWith('.mid')); jamStatus('');
+    r.refused = await window.pingFloyd.jamFile('dragFile', { name: 'x', mid: new Uint8Array([1, 2, 3, 4]) }).then(() => 'accepted', (e) => e.message);
+    for (const t of [kit, keys]) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id });
+    await until(() => jam.song.tracks.length === n0); r.cleaned = jam.song.tracks.length === n0; return r`);
+  const file = r.mid && path.join(hostDir, 'jam-drag', String(r.mid.id), r.mid.name);
+  const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
+  check('jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file\'s name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)',
+    r.menu === 'Audio track,Keys (instrument),Bass (instrument),Pad (instrument),Drums (instrument)' && r.made === 'Kit,drums,Groove,keys,4,4,true,true' && /2 new instrument tracks/.test(r.status)
+      && r.onLane === '6,2' && r.drawn && r.cleaned, JSON.stringify(r));
+  check('jam MIDI drag out: a region\'s grip makes a .mid (main checks it is one) that reads back as its notes on channel 10',
+    /\.mid$/.test(r.mid?.name ?? '') && back && JSON.stringify(back.parts.map((p) => [p.channel, p.notes])) === JSON.stringify([[9, [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100]]]) && /isn't a MIDI file/.test(r.refused),
+    JSON.stringify({ mid: r.mid, back: back && back.parts, refused: r.refused }));
 }
 
 async function jamChecks(A, B, hostDir) {
@@ -703,6 +742,7 @@ async function jamChecks(A, B, hostDir) {
     move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
   await exportChecks(A);
   await dropChecks(A, hostDir);
+  await midiChecks(A, hostDir);
   // any input records (no Low latency strip: the song plays in Web Audio on its own context, mapped to the mixer's by
   // output timestamps): a second strip whose
   // "mic" is a click the context makes (rtc.openInput patched for it), its R alone armed, Record from bar 2 with a bar of
@@ -939,7 +979,7 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { tracks: jam.song.tracks.length - n, keys: lastTake.takes.map((t) => t.key === rtc.inputs[0].key || t.key === rtc.inputs[1].key).join(),
       at: lastTake.takes.map((t) => t.passes[0].start - t.passes[0].in + t.latencySamples), lengths: clips.map((c) => c?.length), by: clips.map((c) => c?.by).join(), lock: $('jam-lock').textContent, status: $('jam-status').textContent });
     // strip 2 routed onto an empty track by that track's R (two armed: a menu), strip 1 onto a new track; the lock holds only that track
-    $('jam-add-track').click(); await until(() => jam.song.tracks.length === n + 3);
+    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === n + 3);
     const onto = jam.song.tracks.at(-1).id, R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${onto}"] .jam-tog.r\`);
     await until(R); r.popup = R().getAttribute('aria-haspopup'); R().click(); await until(() => menu.matches(':popover-open'));
     const items = [...menu.querySelectorAll('button')]; r.menu = items.map((b) => b.textContent);

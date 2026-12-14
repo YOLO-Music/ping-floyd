@@ -121,6 +121,15 @@ function dropStart(x, pps, beat, snap) {
   return Math.round(snap ? Math.round(at / beat) * beat : at);
 }
 
+// A MIDI region's tick t (PPQ 480 a beat, from its start) in 48 kHz samples at bpm (rules.js ticksOf is the inverse)
+const tickSamples = (bpm, t) => Math.round(t * 6000 / bpm);
+// the notes a MIDI region plays: those starting in its window [0, length), each cut at its end (a trim hides the rest)
+function notesHeard(c, bpm) {
+  const L = Math.round(c.length * bpm / 6000), n = c.notes ?? [], o = [];
+  for (let i = 0; i < n.length; i += 4) if (n[i] >= 0 && n[i] < L) o.push(n[i], Math.min(n[i + 1], L - n[i]), n[i + 2], n[i + 3]);
+  return o;
+}
+
 // ---------- editing (jam-timeline.js)
 // A clip's window with one edge dragged to timeline sample `to`: {start, in, length}. The left edge moves start and in
 // together. Bounded by what was recorded: a loop take's playing pass (past it the file holds the next pass, out of time),
@@ -128,8 +137,9 @@ function dropStart(x, pps, beat, snap) {
 function trimmed(c, edge, to, min = 480) {
   const lane = c.lanes?.[c.lane], end = c.start + c.length;
   min = Math.min(min, c.length);
-  const lo = lane ? Math.min(c.in, lane.in) : 0;
-  const hi = lane ? Math.max(c.in + c.length, lane.in + lane.length) : c.end ?? c.in + c.length;
+  const lo = c.notes ? -Infinity : lane ? Math.min(c.in, lane.in) : 0;
+  // a MIDI region renders anew: any length, and its start may go back past its bounce (rules.js clamps in at 0)
+  const hi = c.notes ? Infinity : lane ? Math.max(c.in + c.length, lane.in + lane.length) : c.end ?? c.in + c.length;
   if (edge === 'start') {
     const start = Math.round(Math.min(end - min, Math.max(to, 0, c.start - (c.in - lo))));
     return { start, in: c.in + start - c.start, length: end - start };
@@ -215,4 +225,4 @@ function routeStrip(routes, key, track) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined') module.exports = { tickSamples, notesHeard, routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

@@ -956,6 +956,22 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       return { n: takes.length, top: takes[0]?.getAttribute('aria-label'), drawn: takes.every((x) => x.drawn && x.wave.canvas.width > 0), noDel: !row().querySelector('.jam-take-del'), pressed: takes[0]?.getAttribute('aria-pressed') }`);
     check('jam take folder with a take recorded over it: each lane drawn from its own file, the new one playing and named by its recorder, read-only (no delete on the web)',
       overFolder.n === 4 && overFolder.top === 'Take 4 of 4 by cat, playing' && overFolder.drawn && overFolder.noDel && overFolder.pressed === 'true', JSON.stringify(overFolder));
+    // an instrument track (read-only here): its MIDI regions drawn as notes, one not bounced yet, one bounced but out of date
+    const midi = await B.run(`const R = 48000, bpm = 96, bar = R * 60 / bpm * 4, beat = [];
+      for (let i = 0; i < 16; i++) beat.push(i * 240, 200, [36, 42, 38, 42][i % 4], 70 + (i % 4) * 15);
+      const clips = [{ id: 1, by: 'bob', ts: 0, start: 0, in: 0, length: Math.round(2 * bar), notes: beat, v: 1, stale: true },
+        { id: 2, by: 'bob', ts: 0, start: Math.round(3 * bar), in: 24000, length: Math.round(bar), notes: [0, 1920, 60, 90, 0, 1920, 64, 90, 0, 1920, 67, 90], v: 3, stale: true, blob: 'bm', ext: 'flac', size: 1, end: 24000 + Math.round(bar) }];
+      openSong('shotmidi', { id: 'shotmidi', name: 'Groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9,
+        tracks: [{ id: 'm1', name: 'Groove', by: 'bob', gain: 1, pan: 0, stereo: true, mute: false, sound: { kind: 'drums' }, clips }] });
+      $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 400));
+      const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')];
+      const lit = (b) => { const cv = b.wave.canvas, d = cv.width && cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let i = 3; d && i < d.length; i += 4) if (d[i]) n++; return n; };
+      return { labels: boxes.map((b) => b.getAttribute('aria-label')), names: boxes.map((b) => b.querySelector('.jam-clip-name').textContent), lit: boxes.map(lit),
+        stale: boxes.map((b) => b.classList.contains('stale')), who: document.querySelector('#jam-rows .jam-who').textContent, noR: !document.querySelector('#jam-rows .jam-tog.r'), playable: playable(jam.song)[0].length }`);
+    await sleep(200); await shot(B, 'web-10i-jam-midi-computer.png');
+    check('jam instrument track (read-only on the web): MIDI regions drawn as their notes, "Not bounced yet" and "Out of date" said and striped; the header names the sound, no R; only the bounced one plays',
+      midi.labels.join('|') === 'MIDI region by bob, 16 notes, 5.0 s, not bounced yet|MIDI region by bob, 3 notes, 2.5 s, out of date' && midi.names.join('|') === 'Groove · Not bounced yet|Groove · Out of date'
+        && midi.lit.every((n) => n > 50) && midi.stale.join() === 'true,true' && midi.who === 'Drums · bob' && midi.noR && midi.playable === 1, JSON.stringify(midi));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',

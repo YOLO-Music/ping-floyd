@@ -1864,6 +1864,14 @@ test('jam editing: trims stay inside what was recorded; undo and redo (as the ro
   assert.deepEqual(trimmed(c, 'start', 200000), { start: 95520, in: 71520, length: 480 }, 'never shorter than 10 ms');
   assert.deepEqual(trimmed(c, 'end', 200000), { start: 48000, in: 24000, length: 72000 }, 'not past the file');
   assert.deepEqual(trimmed({ ...c, start: 1000 }, 'start', -5000), { start: 0, in: 23000, length: 49000 }, 'not before the song');
+  // a MIDI region renders anew: past its bounce's end, and its start back past the file's (the room clamps in at 0)
+  const m = { ...c, notes: [0, 480, 60, 100] };
+  assert.deepEqual(trimmed(m, 'end', 200000), { start: 48000, in: 24000, length: 152000 });
+  assert.deepEqual(trimmed(m, 'start', 0), { start: 0, in: -24000, length: 96000 });
+  // what a region plays (and draws and exports) at 120 BPM: notes starting in its window, cut at its end; hidden ones not
+  const { tickSamples, notesHeard } = require('./renderer/jam-pass');
+  assert.deepEqual([tickSamples(60, 960), tickSamples(120, 480)], [96000, 24000]);
+  assert.deepEqual(notesHeard({ length: 48000, notes: [-480, 960, 60, 100, 0, 480, 62, 90, 900, 480, 64, 80, 960, 10, 65, 70] }, 120), [0, 480, 62, 90, 900, 60, 64, 80]);
   // a loop take's pass: the next pass's audio follows it in the file, so the pass is the bound
   const loop = { id: 2, blob: 'l', start: 0, in: 100000, length: 100000, lanes: [{ start: 0, in: 0, length: 100000 }, { start: 0, in: 100000, length: 100000 }], lane: 1 };
   assert.deepEqual(trimmed(loop, 'end', 300000), { start: 0, in: 100000, length: 100000 });

@@ -1,4 +1,4 @@
-/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, nativeState, ownerKey, applyMicState */
+/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, nativeState, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -10,6 +10,9 @@
 // Positions are 48 kHz samples, as in pf-host. main.js keeps the files (jamFile: by blob or take id, never a path).
 const RATE = 48000;
 const TRACKS = 16, CLIPS = 128, LANES = 32; // rules.js JAM: a song's tracks (pf-host's) and takes, a take folder's takes
+const NOTES = 4096, PPQ = 480; // rules.js JAM: a MIDI region's notes, ticks a beat
+const SOUNDS = ['keys', 'bass', 'pad', 'drums']; // rules.js JAM.SOUNDS: pf-host's built-in instruments
+const soundName = (s) => (s.kind === 'plugin' ? s.name : s.kind[0].toUpperCase() + s.kind.slice(1));
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
 const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
 // an import with a Drive (importFile decodes it whole): WAV/FLAC/AIFF up to 500 MB (~0.7 GB of float32 for a WAV 24,
@@ -236,7 +239,13 @@ $('jam-name').onchange = () => canEdit() && jam.song && editSong({ name: $('jam-
 $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ bpm: Number($('jam-bpm').value) });
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
 $('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
-$('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
+// + Track: an audio track, or an instrument track playing a built-in sound (its MIDI regions bounced by pf-host)
+function addTrackMenu(anchor) {
+  if (!jam.song || !canEdit()) return;
+  const add = (sound) => send({ t: 'jam', do: 'addtrack', song: jam.song.id, ...(sound && { sound: { kind: sound } }) });
+  openMenu(anchor, [['Audio track', () => add()], ...SOUNDS.map((k) => [`${soundName({ kind: k })} (instrument)`, () => add(k)])]);
+}
+$('jam-add-track').onclick = () => addTrackMenu($('jam-add-track'));
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
 // a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256, or older items by my name, or I'm
 // an admin; a take folder: every take recorded over it too
@@ -724,11 +733,13 @@ async function moveTake(song, t, c, f, m) { // f: one of c's files (filesOf)
   }
   jamStatus('');
 }
-// Import a file onto a track (none: a new track named after the file) at timeline sample `start`, after checking that it
-// decodes here
+// Import a file onto a track (none, or an instrument track: a new track named after the file) at timeline sample `start`,
+// after checking that it decodes here; a .mid: importMid
 async function importFile(file, track, start = 0) {
   const ext = file.name.split('.').pop().toLowerCase();
-  if (!JAM_EXTS.includes(ext)) throw new Error('WAV, AIFF, FLAC, Ogg or MP3 only.');
+  if (MID_EXTS.includes(ext)) return importMid(file, track, start);
+  if (!JAM_EXTS.includes(ext)) throw new Error('WAV, AIFF, FLAC, Ogg, MP3 or MIDI only.');
+  if (jam.song.tracks.find((t) => t.id === track)?.sound) track = undefined; // audio goes on an audio track
   // shortcut: the file is decoded whole in the page (a 1 GB WAV is ~2.5 GB of float32 and kills it, dropping the call), so
   // with a Drive's 1 GB imports still stop at IMPORT_MAX (MP3/Ogg IMPORT_MAX_LOSSY); decode in pieces (or in main) to
   // import bigger files
@@ -747,6 +758,37 @@ async function importFile(file, track, start = 0) {
   if (!engineOn()) jam.buffers.set(blob, Promise.resolve(buf));
   jamStatus('');
   renderSong();
+}
+// A .mid onto the timeline at `start`: onto an instrument track, one region of all its notes; anywhere else, a new
+// instrument track per part (channel 10: Drums, else Keys; named by its track's name, else the file's), each in one
+// `midi` change. An empty song takes the file's tempo and meter first. A region ends on the bar after its last note.
+const MID_EXTS = ['mid', 'midi'];
+async function importMid(file, track, start = 0) {
+  if (file.size > SMF_MAX) throw new Error(`${file.name} is over 1 MB.`);
+  const mid = parseMid(new Uint8Array(await file.arrayBuffer())), parts = mid.parts.filter((p) => p.notes.length);
+  if (!parts.length) throw new Error(`${file.name} has no notes.`);
+  const s = jam.song, onto = s.tracks.find((t) => t.id === track && t.sound), base = file.name.replace(/\.[^.]+$/, '');
+  let { bpm, beats } = s;
+  if (!s.tracks.some((t) => t.clips.length) && (mid.bpm || mid.beats)) { // nothing placed yet: the groove's own tempo
+    bpm = Math.min(300, Math.max(30, Math.round(mid.bpm ?? bpm)));
+    beats = Math.min(12, Math.max(1, mid.beats ?? beats));
+    if (bpm !== s.bpm || beats !== s.beats) editSong({ bpm, beats });
+  }
+  const region = (notes) => {
+    const per = PPQ * beats;
+    let end = 0;
+    for (let i = 0; i < notes.length; i += 4) end = Math.max(end, notes[i] + notes[i + 1]);
+    return { start, length: tickSamples(bpm, Math.max(1, Math.ceil(end / per)) * per) };
+  };
+  if (onto) {
+    const notes = parts.flatMap((p) => Array.from({ length: p.notes.length / 4 }, (_, i) => p.notes.slice(i * 4, i * 4 + 4))).sort((a, b) => a[0] - b[0] || a[2] - b[2]).flat();
+    if (notes.length > NOTES * 4) throw new Error(`${file.name} has ${notes.length / 4} notes: a region holds ${NOTES}.`);
+    send({ t: 'jam', do: 'midi', song: s.id, track: onto.id, ...region(notes), notes });
+  } else {
+    for (const p of parts) send({ t: 'jam', do: 'midi', song: s.id, name: p.name || base, sound: { kind: p.channel === 9 ? 'drums' : 'keys' }, ...region(p.notes), notes: p.notes });
+  }
+  const left = [...(mid.dropped ?? [])];
+  jamStatus(`${onto ? `Onto ${onto.name}` : `${parts.length} new instrument track${parts.length === 1 ? '' : 's'}`}${left.length ? `; left out: ${left.join(', ')}` : ''}.`);
 }
 $('jam-import').onchange = (e) => {
   const file = e.target.files[0];
@@ -792,8 +834,8 @@ $('jam-dialog').addEventListener('drop', async (e) => {
   if (!canEdit()) return jamStatus(desktop ? "Wait for the take: nothing in this song can change while they record." : 'Import files in the desktop app.');
   const rec = recOn(place.track); // said before decoding the file
   if (rec) return jamStatus(`${rec === 'You' ? 'You are' : `${rec} is`} recording on that track: drop it on another track, or below them for a new one.`);
-  const audio = files.filter((f) => JAM_EXTS.includes(f.name.split('.').pop().toLowerCase()));
-  if (!audio.length) return jamStatus(files.every((f) => f.type.startsWith('image/')) ? 'Pictures go in chat: drop them there.' : 'WAV, AIFF, FLAC, Ogg or MP3 only.');
+  const audio = files.filter((f) => [...JAM_EXTS, ...MID_EXTS].includes(f.name.split('.').pop().toLowerCase()));
+  if (!audio.length) return jamStatus(files.every((f) => f.type.startsWith('image/')) ? 'Pictures go in chat: drop them there.' : 'WAV, AIFF, FLAC, Ogg, MP3 or MIDI only.');
   try {
     for (const [k, f] of audio.entries()) await importFile(f, k ? undefined : place.track, place.start); // one at a time: the room's tickets
     if (audio.length < files.length) jamStatus(`Only audio goes on the timeline: ${files.length - audio.length} other file${files.length - audio.length === 1 ? '' : 's'} left out.`);

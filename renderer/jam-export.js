@@ -1,4 +1,4 @@
-/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile, barOf, cacheOf, jamWin, state, rtc */
+/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile, barOf, cacheOf, jamWin, state, rtc, writeMid, notesHeard */
 // ---------- the jam room's Export (desktop): the song mixed offline exactly as Web Audio plays it (playable(), the
 // same track chain, gains, fades, mute and your solo), then main encodes and saves it (jamFile export: WAV 24/16, MP3
 // 320/192; the page never names a path). Stems: a file per track with audio in the range, each at its own gain and pan
@@ -99,6 +99,7 @@ function dragGrip(t, c) {
     const key = keyOf(), name = nameOf();
     if (!jam.drags.has(key)) {
       jam.drags.set(key, (async () => {
+        if (c.notes) return jamFile('dragFile', { name, mid: writeMid([{ name: t.name, channel: t.sound?.kind === 'drums' ? 9 : 0, notes: notesHeard(c, jam.song.bpm) }], jam.song.bpm, jam.song.beats) }); // a MIDI region: the notes it plays
         if (plainClip(c)) { await cacheOf(c); return jamFile('dragFile', { name, blob: c.blob, ext: c.ext }); }
         const channels = await mixdown({ from: c.start, to: c.start + c.length, only: t.id }, { tracks: [{ ...t, gain: 1, pan: 0, stereo: true, mute: false, clips: [c] }] });
         return jamFile('dragFile', { name, channels });
@@ -108,7 +109,7 @@ function dragGrip(t, c) {
     return jam.drags.get(key);
   };
   let timer = 0;
-  g.onpointerenter = () => { if (plainClip(c) || c.length <= HOVER_MAX) timer = setTimeout(ready, 150); }; // a copy is cheap; not every pointer passing by
+  g.onpointerenter = () => { if (c.notes || plainClip(c) || c.length <= HOVER_MAX) timer = setTimeout(ready, 150); }; // a copy is cheap; not every pointer passing by
   g.onpointerleave = () => clearTimeout(timer);
   g.ondragstart = (e) => {
     e.preventDefault(); // main's OS drag instead, with a file
