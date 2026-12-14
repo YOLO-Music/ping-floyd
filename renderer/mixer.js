@@ -105,8 +105,9 @@ function choosePreset(mics, unusedMic) {
       set: (input) => Object.assign(input, { ns: 'standard', nsMusic: 'standard', gate: false }) },
     rtc.nativeOk && { key: 'instrument', title: 'Instrument / Low latency', about: 'Guitar, bass or keys on an audio interface: you hear yourself in a few ms, with plug-ins.', id: onInterface,
       set: (input) => (fits ? asGuitar(input) : Object.assign(input, off)) },
-    { key: 'vocal', title: 'Vocal', about: `A mic you sing into: no noise suppression or gate, so notes aren't cut.${rtc.nativeOk ? ' Low latency on an interface.' : ''}`, id: rtc.nativeOk ? onInterface : realMic,
-      set: (input) => (lowFirst(input.id) ? asGuitar(input) : Object.assign(input, off)) },
+    // vocal: Low latency with no amp, sent with your voice (not the guitar track: main.js), on the interface's next input
+    { key: 'vocal', title: 'Vocal', about: `A mic you sing into: no noise suppression or gate, so notes aren't cut.${rtc.nativeOk ? ' Low latency on an interface, sent with your voice.' : ''}`, id: rtc.nativeOk ? onInterface : realMic,
+      set: (input) => (Object.assign(input, { vocal: true }), lowFirst(input.id) ? asGuitar(input) : Object.assign(input, off)) },
     // a DAW's stereo out, no voice processing: music mode (input.music holds it on while the strip is there, rtc.getMic)
     (desktop || mics.some((d) => VIRTUAL.test(d.label))) && { key: 'daw', title: 'DAW / Music', about: `Your DAW or a music app through a virtual cable: stereo, no voice processing.${talkers && !rtc.stereo ? ' It turns on music mode, so your talking mic loses echo cancelling: wear headphones.' : ''}`, id: () => unusedMic((l) => VIRTUAL.test(l)),
       set: (input) => {
@@ -405,13 +406,13 @@ function popMixer() {
 // whole, down to 120 px; past that the wells scroll, and only when even they are at their least do the faders go to 80 px.
 // Up to 200 px in the web dialog (as before), 440 px in the mixer's own window, which the user sizes.
 function fitFaders() {
-  const m = $('mixer'), lane = $('strips');
+  const m = $('mixer'), lane = $('strips'), h = (e) => e.getBoundingClientRect().height; // fractional: whole px (offsetHeight) left a well 0.28 px short, so a scrollbar
   if (!m.open) return;
   m.classList.add('measuring'); m.style.setProperty('--fh', '120px');
-  const pad = parseFloat(getComputedStyle(lane).paddingTop), room = lane.clientHeight - 2 * pad;
+  const cs = getComputedStyle(lane), room = h(lane) - (lane.offsetHeight - lane.clientHeight) - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   const strips = [...lane.querySelectorAll(':scope > .strip:not(.add)')];
-  const need = Math.max(0, ...strips.map((x) => x.offsetHeight)); // each whole, its fader at 120
-  const least = Math.max(0, ...strips.map((x) => x.offsetHeight - (x.querySelector('.strip-top')?.offsetHeight ?? 0) + 48)); // its well at 48
+  const need = Math.max(0, ...strips.map(h)); // each whole, its fader at 120
+  const least = Math.max(0, ...strips.map((x) => h(x) - (x.querySelector('.strip-top')?.getBoundingClientRect().height ?? 0) + 48)); // its well at 48
   m.classList.remove('measuring');
   const fh = need <= room ? Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 440 : 200) : Math.max(80, Math.min(120, 120 + room - least));
   m.style.setProperty('--fh', `${Math.floor(fh)}px`);
@@ -571,7 +572,8 @@ function trimSettings(input, i, n, set) {
   const db = trimOf(input.trim), value = el('small', { textContent: trimText(db) });
   const slot = setSlot(set.pop, `Input ${n} trim`, { ariaLabel: `Input ${n} trim: ${trimText(db)}`, title: 'Trim: the input\'s level, before everything else' }, !!db, 'Trim', value);
   const out = el('output', { value: trimText(db), ariaHidden: 'true' });
-  const slider = el('input', { type: 'range', min: -24, max: 24, step: 0.5, value: db, ariaLabel: `Input ${n} trim`, ariaValueText: trimText(db), title: 'Up for a quiet input, down for a hot one. Double-click: 0 dB' });
+  const slider = el('input', { type: 'range', min: -24, max: 24, step: 0.5, value: db, ariaLabel: `Input ${n} trim`, ariaValueText: trimText(db),
+    title: `Up for a quiet input, down for a hot one. Double-click: 0 dB${rtc.direct() ? '. Any trim takes this mic off Direct (a little delay).' : ''}` });
   slider.oninput = () => { rtc.setTrim(i, +slider.value); out.value = slider.ariaValueText = value.textContent = trimText(trimOf(slider.value)); slot.querySelector('.led').classList.toggle('on', !!trimOf(slider.value)); saveInputs(); };
   slider.onchange = () => { if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer); }; // a lone mic off or back onto the direct path: once let go
   slider.ondblclick = () => { slider.value = 0; slider.oninput(); slider.onchange(); };

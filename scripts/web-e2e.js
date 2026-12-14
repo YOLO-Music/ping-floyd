@@ -46,6 +46,10 @@ const check = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? '
 // polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
 const waitFor = async (t, expr, ms = 10000) => { for (const end = Date.now() + ms; ; await sleep(100)) { const v = await t.run(expr).catch(() => null); if (v || Date.now() > end) return v; } };
 
+// the hosts the tabs answer themselves (CDP Fetch); statusChecks adds GitHub's and answers them with ghStub(url)
+const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }];
+let ghStub = null;
+
 async function tab(port) {
   for (let i = 0; i < 60; i++) {
     try {
@@ -57,7 +61,10 @@ async function tab(port) {
         ws.on('message', (raw) => {
           const m = JSON.parse(raw);
           // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
-          if (m.method === 'Fetch.requestPaused') {
+          const stub = m.method === 'Fetch.requestPaused' && ghStub?.(m.params.request.url); // the release dashboard's GitHub
+          if (stub) ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: stub.status ?? 200,
+            responseHeaders: Object.entries(stub.headers ?? {}).map(([name, value]) => ({ name, value: String(value) })), body: Buffer.from(stub.body).toString('base64') } }));
+          else if (m.method === 'Fetch.requestPaused') {
             const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/') || m.params.request.url.includes('/jam/blob/riff-fake'); // a made-up riff's audio
             const gone = m.params.request.url.startsWith('https://example.com/gone'); // a picture that's gone: 404
             ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: gone ? 404 : 200,
@@ -76,7 +83,7 @@ async function tab(port) {
         };
         await cdp('Runtime.enable');
         await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
-        await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }] });
+        await cdp('Fetch.enable', { patterns: FETCHED });
         return { cdp, run, errors };
       }
     } catch {}
@@ -89,6 +96,74 @@ const shot = async (t, name) => {
   await sleep(250); // past the appear animations (200 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
+
+// The release dashboard (status.html) at 390 px with GitHub and the deployed index.html answered by the tab: Live when
+// the versions match and nothing runs, each section from the stubbed answers (API text as text, quiet and cancelled runs
+// hidden), Deploying… and Publishing release… while a Release run is active, then the rate-limit message on a 403.
+async function statusChecks(t) {
+  const now = Date.now(), iso = (minsAgo) => new Date(now - minsAgo * 60e3).toISOString(), gh = 'https://github.com/awgibson/ping-floyd';
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Resource', 'Cache-Control': 'no-store' };
+  const reset = Math.floor(now / 1000) + 1800, R = 'repos/awgibson/ping-floyd/';
+  const run = (id, title, status, conclusion, mins) => ({ id, name: 'Release', display_title: title, status, conclusion, html_url: `${gh}/actions/runs/${id}`, run_started_at: iso(mins), updated_at: iso(mins - 1), head_branch: 'main' });
+  const job = (name, status, conclusion = null) => ({ name, status, conclusion });
+  const runs = [run(11, 'Release 0.2.40', 'completed', 'success', 150), run(12, 'Quiet merge', 'completed', 'success', 30), run(13, 'Cancelled one', 'completed', 'cancelled', 20)];
+  const api = {
+    [`${R}releases/latest`]: { tag_name: 'v0.2.40', html_url: `${gh}/releases/tag/v0.2.40`, published_at: iso(120), body: 'Fixed:\n- One thing.\n<b>not html</b>' },
+    [`${R}actions/workflows/release.yml/runs`]: { workflow_runs: runs },
+    [`${R}actions/workflows/deploy.yml/runs`]: { workflow_runs: [] },
+    [`${R}actions/runs/11/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'success'), job('deploy / deploy', 'completed', 'success'), job('release', 'completed', 'success')] },
+    [`${R}actions/runs/12/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'skipped'), job('release', 'completed', 'skipped')] },
+    [`${R}actions/runs/14/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (macos-26)', 'completed', 'success'), job('deploy / deploy', 'in_progress'), job('release', 'queued')] },
+    [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/awgibson/ping-floyd/main/changes/status-page.md' }],
+    [`${R}pulls`]: [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }],
+  };
+  let limited = false, web = '0.2.40';
+  const asked = [];
+  ghStub = (url) => {
+    if (url === `${SITE}/`) return { headers: { 'Content-Type': 'text/html' }, body: `<meta name="version" content="${web}">\n<meta name="build" content="abc1234">` };
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { headers: { ...cors, 'Content-Type': 'text/plain' }, body: 'New:\n- A release page.' };
+    if (!url.startsWith('https://api.github.com/')) return null;
+    asked.push(new URL(url).pathname);
+    if (limited) return { status: 403, headers: { ...cors, 'X-RateLimit-Remaining': 0, 'X-RateLimit-Reset': reset, 'Content-Type': 'application/json' }, body: '{"message":"API rate limit exceeded"}' };
+    const data = api[new URL(url).pathname.slice(1)];
+    return { status: data ? 200 : 404, headers: { ...cors, 'X-RateLimit-Remaining': 55, 'X-RateLimit-Reset': reset, 'X-RateLimit-Resource': 'core', 'Content-Type': 'application/json' }, body: JSON.stringify(data ?? { message: 'Not Found' }) };
+  };
+  const read = `const q = (s) => document.querySelector(s);
+    return { live: q('#live .pill')?.textContent, facts: q('#live .facts')?.textContent, notes: q('#live .notes')?.textContent, bold: !!q('#live .notes b'),
+      runs: [...document.querySelectorAll('#runs > li')].map((li) => li.textContent), next: q('#next').textContent, open: q('#open').textContent, italic: !!q('#open i'),
+      updated: q('#updated').textContent, overflow: document.documentElement.scrollWidth }`;
+  // Refresh with the cache emptied (Refresh alone keeps answers under 30 s old), until the headline says `want`
+  const again = async (want) => {
+    await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
+    return waitFor(t, `const p = document.querySelector('#live .pill')?.textContent; if (p !== ${JSON.stringify(want)}) return null; ${read}`);
+  };
+  await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await t.cdp('Fetch.enable', { patterns: [...FETCHED, { urlPattern: 'https://api.github.com/*' }, { urlPattern: 'https://raw.githubusercontent.com/*' }, { urlPattern: `${SITE}/`, resourceType: 'Fetch' }] });
+  await t.cdp('Page.navigate', { url: `${SITE}/status.html` });
+  const got = await waitFor(t, `if (!document.querySelector('#open li a')) return null; ${read}`, 15000);
+  await shot(t, 'web-13-status-phone.png');
+  check('release dashboard: Live when the web version matches the latest release and nothing runs; build, notes as text; fits 390 px',
+    got?.live === 'Live' && /0\.2\.40 · build abc1234/.test(got.facts) && /v0\.2\.40 · 2 h ago/.test(got.facts) && got.notes.includes('<b>not html</b>') && !got.bold && got.overflow <= 390, JSON.stringify(got));
+  check('release dashboard: the last release with its jobs (a merge\'s version check and a cancelled run hidden, no jobs call for the cancelled), the changes/ fragment, the draft PR as text',
+    got?.runs.length === 1 && /Release 0\.2\.40/.test(got.runs[0]) && /✓ build Windows/.test(got.runs[0]) && /✓ deploy/.test(got.runs[0]) && !asked.some((p) => p.includes('/runs/13/'))
+    && /New/.test(got.next) && /A release page\./.test(got.next) && /Draft#7 A draft <i>thing<\/i>/.test(got.open) && !got.italic && /55 GitHub calls left/.test(got.updated), JSON.stringify({ got, asked }));
+  runs.unshift(run(14, 'Release 0.2.41', 'in_progress', null, 10)); // release.yml: build, deploy, then publish
+  const deploying = await again('Deploying…');
+  web = '0.2.41';
+  const publishing = await again('Publishing release…');
+  await shot(t, 'web-13b-status-publishing-phone.png');
+  check('release dashboard: Deploying… while a Release run is active, Publishing release… once the web has the new version',
+    !!deploying && !!publishing && /Release 0\.2\.41/.test(publishing.runs[0]) && /… deploy/.test(publishing.runs[0]) && /◷ release/.test(publishing.runs[0]), JSON.stringify({ deploying, publishing }));
+  runs.shift(); // the run is gone from the list, the web still ahead: a manual deploy
+  const ahead = await again('Web is newer');
+  check('release dashboard: "Web is newer" only with no Release run active', !!ahead, JSON.stringify(ahead));
+  limited = true;
+  await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
+  const note = await waitFor(t, `const n = document.getElementById('note'); return !n.hidden && n.textContent`);
+  check('release dashboard: GitHub\'s rate limit says when to try again', /^GitHub's rate limit is reached; try again at \d{1,2}:\d{2}/.test(note ?? ''), note);
+  ghStub = null;
+  await t.cdp('Fetch.enable', { patterns: FETCHED });
+}
 
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
@@ -178,7 +253,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
       lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
     // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
-    await B.run(`$('messages').style.maxHeight = '120px'; $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
+    // (a frame between: a box that shrinks while at the bottom stays at the bottom)
+    await B.run(`$('messages').style.maxHeight = '120px'; await new Promise((r) => setTimeout(r, 100)); $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
     await A.run(`$('chat-input').value = 'jump check'; $('chat-form').requestSubmit();`);
     await waitFor(B, `return state.history.general.some((m) => m.text === 'jump check')`);
     const jump = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const b = $('jump-btn'), box = $('messages');
@@ -409,15 +485,15 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
     const recd = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
       window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; return new Uint8Array(5000).fill(0xff); } };
-      startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
+      const box = $('messages'); box.scrollTop = box.scrollHeight; await wait(100); startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
       await until(() => riff.take?.bytes); const t = riff.take;
-      return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff') }`);
+      return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff'), pinned: box.scrollHeight - box.scrollTop - box.clientHeight < 2 }`);
     await shot(B, 'web-0d-riff-preview.png');
     recd.sent = await B.run(`const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await new Promise((r) => setTimeout(r, 50)); return f(); };
       sendRiff(); const sent = await until(() => !riff.take); delete window.pingFloyd; return sent`);
     const posted = await waitFor(A, `const m = Object.values(state.history).flat().findLast((x) => x.riff && x.riff.size === 5000); return m && { text: m.text, length: m.riff.length, peaks: m.riff.peaks.length }`);
-    check('the riff recorder: 2 s of the mix (mono from a mono mic) into the preview, the hold released; Send posts it through the room',
-      recd.started && recd.got?.[0] === 'riff' && recd.got[1] === 1 && Math.abs(recd.got[2] / 48000 - recd.length) < 0.01 && recd.length > 1.8 && recd.length < 2.6 && recd.peaks === 100 && !recd.held && recd.preview && recd.sent
+    check('the riff recorder: 2 s of the mix (mono from a mono mic) into the preview (the chat kept at the bottom above its bar), the hold released; Send posts it through the room',
+      recd.started && recd.got?.[0] === 'riff' && recd.got[1] === 1 && Math.abs(recd.got[2] / 48000 - recd.length) < 0.01 && recd.length > 1.8 && recd.length < 2.6 && recd.peaks === 100 && !recd.held && recd.preview && recd.pinned && recd.sent
       && posted?.text === '🎸 Riff (0:02)' && Math.abs(posted.length - recd.length) < 0.06 && posted.peaks === 100, JSON.stringify({ recd, posted }));
 
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
@@ -1083,7 +1159,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await B.run(`window.dockAt = [$('mixer').parentNode, $('mixer').nextSibling]; popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); $('mixer').close();
         document.body.append($('mixer')); for (const c of document.body.children) if (c !== $('mixer')) { c.dataset.was = c.style.display; c.style.display = 'none'; }
         document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
-      for (const [w, h, size] of [[480, 380, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
+      for (const [w, h, size] of [[480, 410, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
         await shot(B, `web-5g-mixer-window-${size}.png`);
       }
@@ -1360,6 +1436,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
       && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
       && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
+    await statusChecks(A);
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
