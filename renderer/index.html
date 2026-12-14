@@ -29,7 +29,9 @@
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
-    <symbol id="i-bell-ring" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></symbol>
+    <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="i-bell-ring"viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></symbol>
     <symbol id="i-ear" viewBox="0 0 24 24"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/></symbol>
     <symbol id="i-phone-off" viewBox="0 0 24 24"><path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/></symbol>
     <symbol id="i-sliders-vertical" viewBox="0 0 24 24"><path d="M10 8h4"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M17 16h4"/><path d="M19 12V3"/><path d="M19 21v-5"/><path d="M3 14h4"/><path d="M5 10V3"/><path d="M5 21v-7"/></symbol>
@@ -132,6 +134,7 @@
           <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
           <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
           <span class="version"></span>
+          <button id="dnd-btn" type="button" class="me-mixer" aria-pressed="false"></button>
           <button id="mixer-open" type="button" class="me-mixer desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
           <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
         </div>
@@ -400,6 +403,8 @@
       </label>
       <label>About me <textarea id="profile-about" maxlength="190" rows="3"></textarea></label>
       <p class="hint">Everyone in the room sees these.</p>
+      <label class="share-sound"><input id="msg-sound" type="checkbox"> Message sound (only for you)</label>
+      <label class="share-sound desktop-only"><input id="jam-alerts" type="checkbox"> Notify me when someone adds a take or track</label>
       <label>Chat font (only for you)
         <select id="chat-font">
           <option value="">Default</option>
@@ -596,6 +601,7 @@
   <script src="highlight.js"></script>
   <script src="native-pick.js"></script>
   <script src="beth.js"></script>
+  <script src="alerts.js"></script>
   <script src="app.js"></script>
   <script src="admin.js"></script>
   <script src="chat.js"></script>

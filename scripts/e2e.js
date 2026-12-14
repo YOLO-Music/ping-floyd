@@ -981,6 +981,25 @@ if (require.main !== module) return;
       hits[0]?.querySelector('.search-go').click(); r.closed = !$('search-dialog').open; r.flash = !!$('messages').querySelector('.flash'); return r`);
     check('search finds the message; a result opens it highlighted', found.open && found.hits === 1 && found.first?.startsWith('hey @Bob') && found.closed && found.flash, JSON.stringify(found));
 
+    // Notifications: bob's window "in the background" (hasFocus false) on the call view; Notification is a recorder, so no
+    // real toast. A mention badges, flashes and notifies; the channel set to Nothing doesn't; Do Not Disturb keeps only the badge.
+    await B(`window.toasts = []; window.Notification = class { constructor(t) { toasts.push(t); } static permission = 'granted'; };
+      document.hasFocus = () => false; setView('call');`);
+    const alertStep = async (text, setup) => {
+      const before = await B(`${setup ?? ''}; return window.pingFloyd.alertTest()`);
+      await A(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+      await sleep(500);
+      return B(`const t = await window.pingFloyd.alertTest(); return { count: t.count, flashed: t.flashes - ${before.flashes}, toasts: toasts.splice(0).length, unread: !!document.querySelector('#channels .unread') }`);
+    };
+    const mention = await alertStep('@bob ping');
+    const nothing = await alertStep('@bob again', `levels.general = 'none'; paintUnread()`);
+    const dnd = await alertStep('@bob third', `levels.general = 'mentions'; $('dnd-btn').click()`);
+    const cleared = await B(`$('dnd-btn').click(); delete document.hasFocus; setView('chat'); document.querySelector('#channels .channel').click(); await new Promise((r) => setTimeout(r, 300));
+      return { count: (await window.pingFloyd.alertTest()).count, dnd: localStorage.dnd ?? null, bell: $('notify-btn').getAttribute('aria-label') }`);
+    check('notifications: a mention in the background badges (1), flashes and notifies; Nothing: no badge, flash or toast; Do Not Disturb: the badge (3) only; reading clears it',
+      mention.count === 1 && mention.flashed === 1 && mention.toasts === 1 && nothing.count === 0 && nothing.flashed === 0 && nothing.toasts === 0 && nothing.unread
+        && dnd.count === 3 && dnd.flashed === 0 && dnd.toasts === 0 && cleared.count === 0 && cleared.dnd === null && /#general: Only @mentions/.test(cleared.bell), JSON.stringify({ mention, nothing, dnd, cleared }));
+
     const dpr = await A(`return devicePixelRatio`);
     await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
     await sleep(300);

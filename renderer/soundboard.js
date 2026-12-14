@@ -12,11 +12,23 @@ function playCue(kind, ctx) {
   }
   const t = ctx.currentTime + 0.03;
   if (kind === 'beth') fanfare(ctx, t);
+  else if (kind === 'message') [[0, 880], [0.08, 1320]].forEach(([at, freq]) => blip(ctx, t + at, freq)); // a soft two-note ping
   else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
   else {
     thump(ctx, t, { freq: 75, drop: 0.6, decay: 0.32, band: 260, gain: 0.7 }); // the door hits the frame
     thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
   }
+}
+// A sine with a 5 ms attack and a quick decay (the message sound: chat.js raise)
+function blip(ctx, t, freq) {
+  const g = new GainNode(ctx, { gain: 0 });
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(0.12, t + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+  const o = new OscillatorNode(ctx, { frequency: freq });
+  o.connect(g).connect(ctx.destination);
+  o.start(t);
+  o.stop(t + 0.3);
 }
 // Ta-ta-ta-taaa: a C major arpeggio on soft brass (two detuned saws through a low-pass), quiet, ~1.5 s
 function fanfare(ctx, t) {

@@ -726,6 +726,7 @@ button.me-name:hover { background: var(--bg-3); }
 button.me-mixer { background: none; color: var(--muted); padding: 4px; } /* the mixer outside voice (desktop) */
 button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .me-mixer .icon { width: 16px; height: 16px; }
+button.me-mixer[aria-pressed="true"] { color: var(--red); } /* Do Not Disturb on */
 
 /* ---------- profiles: a picture beside each message (Discord-style), name colors and fonts, the profile dialog */
 .messages { font-family: var(--chat-font); } /* your own chat font; unset: the app's */

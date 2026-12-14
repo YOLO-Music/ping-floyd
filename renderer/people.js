@@ -175,6 +175,8 @@ function openProfile() {
   $('profile-font').value = p.font ?? '';
   $('profile-about').value = p.about ?? '';
   $('chat-font').value = localStorage.chatFont ?? '';
+  $('msg-sound').checked = localStorage.msgSound !== 'off';
+  $('jam-alerts').checked = localStorage.jamAlerts !== 'off';
   previewProfile();
   $('profile-dialog').showModal();
 }
@@ -184,6 +186,7 @@ $('profile-dialog').oninput = () => { // kept as you go; sent when the dialog cl
   const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
   localStorage.profile = JSON.stringify(p);
   if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
+  for (const [id, key] of [['msg-sound', 'msgSound'], ['jam-alerts', 'jamAlerts']]) if ($(id).checked) delete localStorage[key]; else localStorage[key] = 'off';
   applyChatFont();
   previewProfile();
   if (state.joined) { profiles.set(state.me, p); restyleNames(); }
@@ -293,8 +296,9 @@ function gotDm(m) {
   if (m.from === peer) c.name = m.name;
   c.msgs.push(m);
   if (state.dm === peer) appendDm(m);
-  if (!dmVisible(peer) && m.from === peer) c.unread = true;
+  if (!dmVisible(peer) && m.from === peer) c.unread = (c.unread || 0) + 1; // how many: the badge's number
   renderDms();
+  if (m.from === peer) raise(m, { dm: true, here: dmVisible(peer) && !away(), title: `${m.name} (direct message)`, tag: `dm-${peer}`, open: () => openDm(peer) });
 }
 // The list (sidebar; the drawer on phones), and the title and message box while one is open.
 let shownDm = null;
@@ -317,6 +321,7 @@ function renderDms() {
   paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
+  $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
