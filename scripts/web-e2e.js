@@ -12,6 +12,9 @@ const CHROME = process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Ap
 const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);
 const SITE = `http://127.0.0.1:${P(8799)}`;
 const SHOTS = process.env.SHOTS;
+// B, the computer, has a mouse: headless Chrome has no pointing device ((pointer: none), so Share hid itself; CDP's
+// setEmulatedMedia ignores pointer and hover), so its Chrome gets Blink's own settings: pointer fine (4), hover (2)
+const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const TINY_GIF = 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // 1×1
@@ -95,7 +98,7 @@ const shot = async (t, name) => {
     for (const port of [P(9511), P(9512)]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
-        '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' }));
+        '--no-first-run', '--no-default-browser-check', ...(port === P(9512) ? [MOUSE] : []), 'about:blank'], { stdio: 'ignore' }));
     }
     const [A, B] = [await tab(P(9511)), await tab(P(9512))];
     for (const t of [A, B]) {

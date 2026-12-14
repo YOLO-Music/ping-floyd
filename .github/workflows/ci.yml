@@ -39,3 +39,117 @@ jobs:
           xvfb-run -a node scripts/mp3-check.js
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
+
+  # Docs-only pull requests (.md, .claude/) skip the e2e jobs below. A job skipped by its `if` counts as passed, so
+  # they can become required checks later; never filter with `paths` (a required check that never runs stays pending).
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      app: ${{ steps.f.outputs.app }}
+    steps:
+      - id: f
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          app=true
+          if [ -n "$PR" ]; then
+            files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+            grep -q -v -E '\.md$|^\.claude/' <<<"$files" || app=false
+          fi
+          echo "app=$app" | tee -a "$GITHUB_OUTPUT"
+
+  # npm run e2e:web: wrangler dev and two headless Chrome tabs (Chrome is on the runner image), muted
+  web-e2e:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - id: electron
+        run: echo "v=$(node -p "require('./package-lock.json').packages['node_modules/electron'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4 # web-e2e.js loads e2e.js, which loads electron
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ steps.electron.outputs.v }}
+      - run: npm ci && cd server && npm ci
+      - name: Web e2e
+        shell: bash # -o pipefail: tee keeps the run's exit code
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        run: |
+          mkdir -p "$SHOTS"
+          node scripts/web-e2e.js 2>&1 | tee "$RUNNER_TEMP/web-e2e.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/web-e2e.log
+            ${{ runner.temp }}/shots
+
+  # npm run e2e: two muted app copies under Xvfb, PulseAudio with a null sink for the output lists. Linux has no
+  # pf-host (nativeChecks skip) and shares video only. A run that fails is tried once more; its FAILs stay as warnings.
+  e2e-linux:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - id: electron
+        run: echo "v=$(node -p "require('./package-lock.json').packages['node_modules/electron'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ steps.electron.outputs.v }}
+      - run: npm ci
+      - name: Audio server with a null sink; Chromium's sandbox allowed (Ubuntu 24.04 restricts user namespaces)
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ci
+          pactl set-default-sink ci
+      - name: Desktop e2e (muted copies; one retry)
+        shell: bash
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        run: |
+          mkdir -p "$SHOTS"
+          for i in 1 2; do
+            log="$RUNNER_TEMP/e2e-$i.log"
+            # a file, not a pipe: Electron copies outlive a cut
+            timeout 1500 xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/e2e.js > "$log" 2>&1 && { cat "$log"; exit 0; }
+            cat "$log"
+            grep '^FAIL' "$log" | sed "s/^/::warning::attempt $i: /" || true
+            pkill -f "$PWD/node_modules/electron/dist/electron" || true # a cut run's copies would hold port 7777
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-linux
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/e2e-*.log
+            ${{ runner.temp }}/shots
