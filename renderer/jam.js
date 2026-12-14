@@ -1,4 +1,4 @@
-/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, nativeState, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -298,6 +298,7 @@ async function record() {
       // with Punch at the punch-in, after a pre-roll (the count-in, at least a bar), and the take is cut to the punch (takePlace)
       const punch = rec.punch = jam.punch.on ? punchRange() : undefined;
       const from = punch ? punch.start : jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos();
+      if (punch && engPlaying()) engState(await ncall('jam.stop')); // playing: from the pre-roll, as from a stop
       const at = Math.round(engPlaying() ? nowPos() : from); // where the take starts (a punch-in: where it is)
       if (!engPlaying()) engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (rec.cancel) return;
@@ -307,6 +308,11 @@ async function record() {
       if (rec.cancel) return void (await ncall('jam.arm', { off: true }));
       // for a take pf-host never finishes (it stopped): which song and track (the armed one for the first), and where it started
       rec.takes.forEach((t, k) => { localStorage[`jamTake:${t.take}`] = JSON.stringify({ song: rec.song, track: k ? undefined : rec.track, start: at, punch }); });
+      // the auto punch-out: half a second, a positive Recording offset and the armed strips' slowest plug-ins past the punch-out
+      if (punch && punchEnds(punch, jam.loop.on ? loopRange() : null)) {
+        const lat = (nativeState.stats?.strips ?? []).filter((s) => rec.takes.some((t) => t.key === s.key)).map((s) => s.latencySamples || 0);
+        rec.punchAt = punch.end + RATE / 2 + Math.max(0, offsetMs() * RATE / 1000) + Math.max(0, ...lat);
+      }
       engState(await ncall('jam.record', { on: true }));
       rec.started = true;
     });
@@ -317,17 +323,20 @@ async function record() {
   if (!rec.started) return giveUp('');
   rec.state = 'recording';
   paintTransport();
+  // checked on a timer, not frames: a minimized window gets none
+  if (rec.punchAt) rec.timer = setInterval(() => (jam.rec !== rec || rec.state !== 'recording' ? clearInterval(rec.timer) : nowPos() > rec.punchAt && punchOut()), 100);
   if (rec.cancel) stopRecording(); // Cancel came as it started
 }
 async function stopRecording() {
   if (jam.rec?.state === 'locking') { jam.rec.cancel = true; return; } // record() stops at its next step
+  if (jam.rec?.state === 'stopping') return eng(async () => engState(await ncall('jam.stop'))).catch(engError); // punched out: playing stops
   if (!jam.rec || jam.rec.state !== 'recording') return;
   jam.rec.state = 'stopping';
   paintTransport();
   await eng(async () => engState(await ncall('jam.stop'))).catch(engError); // take.done follows
 }
-// Punch out (no Loop): the take ends, playing goes on. shortcut: half a second past the punch-out (the round trip and
-// plug-ins are far less), as the playhead is seen here; takePlace cuts it exactly. A pf-host command if it must be sooner.
+// The auto punch-out (rec.punchAt): the take ends, playing goes on. shortcut: past the punch-out by a margin, as the playhead
+// is seen here; takePlace cuts it exactly. A pf-host command if it must be sooner.
 async function punchOut() {
   jam.rec.state = 'stopping';
   paintTransport();

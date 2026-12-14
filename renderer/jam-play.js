@@ -106,7 +106,6 @@ function frame() {
   jam.raf = 0;
   paintHead();
   if (jamPlaying() || jam.rec) followHead(Math.max(0, nowPos()));
-  if (jam.rec?.state === 'recording' && jam.rec.punch && !jam.loop.on && nowPos() > jam.rec.punch.end + RATE / 2) punchOut();
   // the transport stops at the end of the last clip (not while looping or recording)
   if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) { stopPlayback(); seek(0); }
   if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = jview().requestAnimationFrame(frame);

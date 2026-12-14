@@ -3,6 +3,9 @@
 // Stop are shorter). { place, lanes?, lane? }, or { place: undefined } with no passes (stopped during the count-in).
 // punch {start, end} (timeline samples): each pass cut to it (what was played outside it stays in the file, unplayed);
 // a pass that misses it goes.
+// Whether a punched take ends itself at the punch-out: not when the punch overlaps a running loop (then every pass is a
+// retake of it, until Stop). punch, loop: {start, end}; loop null while Loop is off.
+const punchEnds = (punch, loop) => !loop || punch.end <= loop.start || punch.start >= loop.end;
 function takePlace(passes, punch) {
   const cut = (p) => {
     if (!punch) return p;
@@ -123,4 +126,4 @@ function remapPart(song, r, stacks) {
   return true;
 }
 
-if (typeof module !== 'undefined') module.exports = { takePlace, playable, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart };
+if (typeof module !== 'undefined') module.exports = { takePlace, punchEnds, playable, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart };
