@@ -30,6 +30,8 @@ const whose = (id) => (id === state.me ? 'Your' : `${nameOf(id)}'s`); // app.js 
 // ---------- the click for everyone: {t:'click', id, bpm, beats, at} from the room (also on joining a channel where one
 // runs; without bpm: none). Played on jam-play.js's context (your output, as the song's own click): monitor only.
 function gotClick(msg) {
+  const k = together.click, bar = k && k.beats * 60000 / k.bpm, d = k && (msg.at - k.at) / bar;
+  if (k && msg.bpm === k.bpm && msg.beats === k.beats && Math.abs(d - Math.round(d)) * bar < 1) return; // ours again on its own grid (a reconnect): its scheduled beats stand
   together.click = msg.bpm ? msg : null;
   clearInterval(together.timer);
   if (together.click) {

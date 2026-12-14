@@ -333,7 +333,7 @@ async function record() {
   if (rec.cancel) return giveUp('', false);
   // the lock: the armed track (the first strip's take lands there) and a take per strip (the others: a new track each)
   rec.asked = true;
-  send({ t: 'jam', do: 'lock', song: song.id, tracks: rec.track === undefined ? [] : [rec.track], takes: strips.length });
+  send(rec.lockMsg = { t: 'jam', do: 'lock', song: song.id, tracks: rec.track === undefined ? [] : [rec.track], takes: strips.length }); // again after a reconnect (app.js resumed)
   if (!(await waitFor(() => myLock() || rec.refused || rec.cancel, 5000)) || !myLock() || rec.cancel) {
     return giveUp(rec.cancel || $('jam-status').textContent ? '' : 'Couldn\'t start recording: the room server didn\'t answer.');
   }
@@ -636,6 +636,7 @@ async function takeToFile(p) {
 // A ticket over the socket (the server checks the lock, size, room and member budgets, the ration), then the bytes over HTTP
 // a jam message the room answers with a jamTicket of the same req
 async function roomAsk(msg, ms = 15000) {
+  await waitFor(online, 60000); // reconnecting: asked once the room is back (a take's upload waits rather than fails)
   const req = jam.nextReq++;
   const answer = new Promise((res, rej) => { jam.reqs.set(req, res); setTimeout(() => rej(new Error('The room server did not answer. Try again.')), ms); });
   send({ t: 'jam', req, ...msg });

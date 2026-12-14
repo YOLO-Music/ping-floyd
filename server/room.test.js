@@ -1265,3 +1265,67 @@ test('playing together: the room clock answers (rate limited per member), click 
   assert.match(await noticeLike(a, /Slow down/), /playing together/);
   [a, b, c].forEach((x) => x.ws.close());
 });
+
+test('seamless reconnect: the same id back for its secret, over a socket not closed yet and after the room restarts (sockets gone, storage kept); never for an id in use, a wrong secret or junk; ids go on past it; a rejoin\'s click', { timeout: 120000 }, async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-resume-'));
+  const start = () => unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persistTo: dir, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  let w = await start();
+  try {
+    const at = (port) => (name, resume) => { const c = client('resumes', { port }); c.send({ t: 'join', name, password: 'pw', ...(resume !== undefined && { resume }) }); return c; };
+    let join = at(w.port);
+    const a = join('alice'), wa = await a.next('welcome');
+    const b = join('bob'), wb = await b.next('welcome');
+    assert.match(wa.resume, /^[\w-]{36}$/);
+    // a blip the room hasn't noticed: the new socket gets the id and a new secret, the old one is closed and out of the roster
+    const a2 = join('alice', { id: wa.id, secret: wa.resume }), wa2 = await a2.next('welcome');
+    assert.equal(wa2.id, wa.id);
+    assert.notEqual(wa2.resume, wa.resume);
+    await a.closed;
+    let roster;
+    do roster = (await b.next('members')).members; while (roster.length !== 2 || b.inbox.some((m) => m.t === 'members'));
+    assert.deepEqual(roster.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
+    // the spent secret, another member's id, a wrong secret, junk: a new id, nobody thrown out
+    for (const resume of [{ id: wa.id, secret: wa.resume }, { id: wb.id, secret: wa2.resume }, { id: wa.id, secret: 'x'.repeat(36) }, { id: 1e308, secret: wa2.resume }, { id: wa.id, secret: 7 }, 'junk', null]) {
+      const x = join('mallory', resume), wx = await x.next('welcome');
+      assert.ok(wx.id > wb.id, JSON.stringify(resume));
+      x.ws.close();
+    }
+    // alice runs a click in the lounge
+    const click = { bpm: 120, beats: 4, at: Date.now() + 400 };
+    a2.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await a2.next('click');
+    a2.send({ t: 'click', ...click });
+    await a2.next('click');
+    // another blip: the new socket keeps her voice channel and click, so bob's roster never shows her out of voice
+    await sleep(300);
+    b.inbox.length = 0; // the rosters so far
+    const a2b = join('alice', { id: wa.id, secret: wa2.resume }), wa2b = await a2b.next('welcome');
+    await a2.closed;
+    await new Promise((r) => setTimeout(r, 300));
+    const seen = b.inbox.filter((m) => m.t === 'members').map((m) => m.members.find((x) => x.id === wa.id)?.voice);
+    assert.ok(seen.length && seen.every((v) => v === 'lounge'), JSON.stringify(seen));
+    b.send({ t: 'voice', joined: true, channel: 'lounge' });
+    assert.equal((await b.next('click')).bpm, 120); // hers, kept in the new socket
+    b.send({ t: 'voice', joined: false });
+
+    // the room restarts (as a deploy does): every socket goes, the storage stays
+    await w.stop();
+    await Promise.all([a2b.closed, b.closed]);
+    w = await start();
+    join = at(w.port);
+    const b2 = join('bob', { id: wb.id, secret: wb.resume }), wb2 = await b2.next('welcome');
+    const a3 = join('alice', { id: wa.id, secret: wa2b.resume }), wa3 = await a3.next('welcome');
+    assert.deepEqual([wa3.id, wb2.id], [wa.id, wb.id]);
+    const d = join('dave'), wd = await d.next('welcome');
+    assert.ok(wd.id > wb.id + 7, 'ids go on past every one given out');
+    // the click the room forgot: each app sends its own with its voice; the first back in the lounge sets it, the others get that
+    b2.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 90, beats: 3, at: Date.now() } }); // first back: his
+    assert.equal((await b2.next('click')).bpm, 90);
+    a3.send({ t: 'voice', joined: true, channel: 'lounge', click: { ...click, id: wa.id } });
+    assert.equal((await a3.next('click')).bpm, 90); // bob was back first: the lounge's click is his
+    d.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 1000, beats: 3, at: Date.now() } }); // junk ignored: the lounge's
+    assert.equal((await d.next('click')).bpm, 90);
+    [a3, b2, d].forEach((x) => x.ws.close());
+  } finally { await w.stop(); }
+});

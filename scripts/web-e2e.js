@@ -2,7 +2,7 @@
 // muted) at iPhone size open it, join, chat and talk. Tab A claims to be an iPhone (Speaker button, Web Audio path).
 // Chrome: set CHROME if it isn't in the usual place. Screenshots: set SHOTS to a folder.
 const path = require('path'), fs = require('fs'), os = require('os');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const WebSocket = require(path.join(ROOT, 'node_modules', 'ws'));
 const { TONE } = require('./e2e.js');
@@ -85,13 +85,22 @@ const shot = async (t, name) => {
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
 
+// wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
+const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
+const startWrangler = () => spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', PERSIST,
+  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`],
+  { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
+const stopWrangler = (w) => {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(w.pid), '/t', '/f'], { stdio: 'ignore' });
+  else try { process.kill(-w.pid); } catch {}
+};
+const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) return true; } catch {} await sleep(500); } return false; };
+
 (async () => {
-  const wrangler = spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')),
-    '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`],
-    { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
+  let wrangler = startWrangler();
   const procs = [];
   try {
-    for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) break; } catch {} await sleep(500); }
+    await siteUp();
     for (const port of [P(9511), P(9512)]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
@@ -507,6 +516,32 @@ const shot = async (t, name) => {
     await sleep(3000);
     const energy = await B.run(`let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`);
     check('voice audio arrives', energy > 0.1, `energy ${energy.toFixed(2)}`);
+    // Seamless reconnect: the room server restarts mid-call (as a deploy: every socket goes, the storage stays). Calls are
+    // peer to peer: no reload, the same RTCPeerConnection stays connected and B keeps hearing A; "Reconnecting…" shows,
+    // both come back under their own ids, and chat works after.
+    const BIN = `let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`;
+    for (const t of [A, B]) await t.run(`window.pageMark = 1; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me;
+      new MutationObserver(() => { if (!$('reconnecting').hidden) window.sawReconnecting = true; }).observe($('reconnecting'), { attributes: true })`);
+    const e0 = await B.run(BIN);
+    stopWrangler(wrangler);
+    await waitFor(B, `return state.reconnecting > 0`, 15000);
+    await sleep(1500);
+    const eGap = await B.run(BIN);
+    wrangler = startWrangler();
+    await siteUp();
+    const backBoth = `return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0`;
+    await waitFor(A, backBoth, 60000); await waitFor(B, backBoth, 60000);
+    const back = {};
+    for (const [t, k] of [[A, 'A'], [B, 'B']]) back[k] = await t.run(`const pc = [...rtc.peers.values()][0]?.pc;
+      return { mark: window.pageMark, samePc: !!pc && pc === window.pcWas, state: pc?.connectionState, peers: rtc.peers.size, sameId: state.me === window.idWas,
+        saw: !!window.sawReconnecting, banner: !$('reconnecting').hidden, inVoice: state.inVoice }`);
+    await sleep(1000);
+    const eAfter = await B.run(BIN);
+    await A.run(`$('chat-input').value = 'said after the restart'; $('chat-form').requestSubmit()`);
+    const chatBack = await waitFor(B, `return $('messages').textContent.includes('said after the restart')`);
+    check('room server restart mid-call: no reload, the same peer connection stays connected, B hears A through it, "Reconnecting…" shown then gone, same ids, chat works after',
+      ['A', 'B'].every((k) => back[k].mark === 1 && back[k].samePc && back[k].state === 'connected' && back[k].peers === 1 && back[k].sameId && back[k].saw && !back[k].banner && back[k].inVoice)
+        && eGap > e0 && eAfter > eGap && chatBack, JSON.stringify({ back, e0, eGap, eAfter, chatBack }));
     // playing together (together.js): each tab's room clock agrees with the room (on localhost the room's Date.now() is
     // ours) and with the other's; a click A starts reaches B, which schedules each beat at the same room time as A
     await waitFor(A, 'return together.synced'); await waitFor(B, 'return together.synced');
@@ -1283,8 +1318,7 @@ const shot = async (t, name) => {
     procs.forEach((p) => p.kill());
     klipy.close();
     instants.close();
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(wrangler.pid), '/t', '/f'], { stdio: 'ignore' });
-    else try { process.kill(-wrangler.pid); } catch {}
+    stopWrangler(wrangler);
     await sleep(1500);
   }
   console.log(results.every(Boolean) ? 'all checks passed' : `${results.filter((r) => !r).length} check(s) failed`);

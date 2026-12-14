@@ -245,6 +245,7 @@ $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
+  if (!online()) return notice('Reconnecting to the room… Your message stays in the box: send it once it\'s back.');
   if (!runCommand(text.trim())) { send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() }); lastSent = { text, at: Date.now() }; }
   $('chat-input').value = '';
   sessionStorage.removeItem(draftKey()); // not saveDraft: in a DM it would keep the channel's sent draft

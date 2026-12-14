@@ -6,7 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice } = require('./rules');
+const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -96,12 +96,24 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const stored = Object.values(history).flat();
   let nextId = 1 + Math.max(0, ...stored.map((m) => m.from ?? 0));
   let nextMsg = 1 + Math.max(0, ...stored.map((m) => m.id ?? 0)); // message ids (deletes leave a tombstone: never reused)
+  // Seamless reconnect: id -> the SHA-256 of the secret its last welcome gave (rules.js resumeOf). In memory: a host that
+  // quit and came back knows none, so its friends' apps start clean (reload) as before. The newest 500 kept.
+  const resumes = new Map();
+  // { id, voice, click }, or null: a new id. A blip the host hasn't noticed yet: that socket leaves quietly (one id, one
+  // member), handing over its voice channel and click, so friends never see it out of voice (their apps would hang up)
+  const resumed = (r) => {
+    if (!(r = resumeOf(r)) || !resumes.has(r.id) || !crypto.timingSafeEqual(hash(r.secret), resumes.get(r.id))) return null;
+    const old = members.get(r.id);
+    if (old) { members.delete(r.id); old.ws.close(); }
+    return { id: r.id, voice: old?.voice ?? false, click: old?.click };
+  };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
   const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
   const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
-  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) }));
+  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) }))
+    .sort((a, b) => a.id - b.id); // join order (a resumed id keeps its place), like the room server
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
@@ -207,6 +219,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       send(target.ws, { t: 'error', msg: `${me.name} removed you from the room.` });
       target.ws.close();
       members.delete(msg.id);
+      resumes.delete(msg.id); // no way back under that id
       pushRoster();
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${target.name}.` });
     }
@@ -276,13 +289,19 @@ function startHost({ port = 7777, host, password, dataFile }) {
           return ws.close();
         }
         fails.delete(ip);
-        id = nextId++;
+        const back = resumed(msg.resume);
+        id = back?.id ?? nextId++; // the same id back for its secret, else a new one
+        nextId = Math.max(nextId, id + 1);
+        const resume = crypto.randomUUID(); // a new secret each welcome
+        resumes.delete(id); // re-inserted last: the Map's order is the age the cap goes by
+        resumes.set(id, hash(resume));
+        if (resumes.size > 500) resumes.delete(resumes.keys().next().value);
         const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
         const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
-        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: false, admin: LOOPBACK.includes(ip), ip, jamKey,
+        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, admin: LOOPBACK.includes(ip), ip, jamKey,
           ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }) });
         send(ws, {
-          t: 'welcome', id, channels: Object.keys(history), voiceChannels,
+          t: 'welcome', id, resume, channels: Object.keys(history), voiceChannels,
           history: fitHistory(Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board,
           jams: jamList(jams), jamKey,
         });
@@ -290,7 +309,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       }
 
       const me = members.get(id);
-      if (!me) return; // removed by an admin; its socket is closing
+      if (me?.ws !== ws) return; // removed by an admin (its socket is closing), or its id resumed on a newer socket
       if (isChat(msg, Object.keys(history))) {
         const error = limit(me, chatTimes, LIMITS.message);
         if (error) return notice(ws, error);
@@ -300,7 +319,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (voice === undefined) return;
         me.voice = voice;
         if (!voice) me.clip = false; // the clip buffer ends with voice
-        me.click = voice ? [...members.values()].find((m) => m !== me && m.voice === voice && m.click)?.click : undefined; // the channel's running click
+        // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it)
+        const there = voice ? [...members.values()].filter((m) => m !== me && m.voice === voice) : [];
+        me.click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), id) ?? undefined : undefined);
         send(ws, me.click ?? { t: 'click' });
         pushRoster();
       } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
@@ -389,7 +410,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       }
     });
     ws.on('close', () => {
-      if (id !== null && members.delete(id)) pushRoster();
+      if (id !== null && members.get(id)?.ws === ws && members.delete(id)) pushRoster(); // not a newer socket's that resumed the id
     });
   });
 

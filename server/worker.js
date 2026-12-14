@@ -6,10 +6,11 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
+const RESUMES = 500; // resume rows kept (the newest ids): connected members' and ones that may still come back
 
 const REPO = 'awgibson/ping-floyd';
 
@@ -89,6 +90,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, profile TEXT);
       CREATE TABLE IF NOT EXISTS jam_songs (id TEXT PRIMARY KEY, song TEXT);
       CREATE TABLE IF NOT EXISTS jam_chunks (blob TEXT, n INTEGER, data BLOB, PRIMARY KEY (blob, n)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS resumes (id INTEGER PRIMARY KEY, hash TEXT); -- seamless reconnect: each id's resume secret, hashed
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
       CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
       CREATE INDEX IF NOT EXISTS chat_riffs ON chat (n) WHERE json_extract(msg, '$.riff') IS NOT NULL`); // only riffs: riffs()
@@ -144,8 +146,10 @@ export class Room extends DurableObject {
       if (voice === undefined) return;
       const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
-      // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere
-      const click = voice && this.members(ws).find((m) => m.voice === voice && m.click)?.click;
+      // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere; a
+      // reconnecting app's own when nobody else is there yet (a restarted room forgot it)
+      const there = voice ? this.members(ws).filter((m) => m.voice === voice) : [];
+      const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), me.id) : null);
       const { click: _, clip, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
       ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(voice && clip && { clip }) });
       this.send(ws, click ?? { t: 'click' });
@@ -380,15 +384,22 @@ export class Room extends DurableObject {
     }
     this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
     const iceServers = await this.ice(); // before taking an id, so no roster reaches this socket ahead of its welcome
-    const id = ((await this.ctx.storage.get('nextId')) ?? 1);
-    await this.ctx.storage.put('nextId', id + 1);
+    // seamless reconnect: the same id back for its secret (resumes keeps the hash from that id's welcome on, so a restarted
+    // room still knows it), else a new id
+    const back = await this.resumed(msg.resume);
+    const next = (await this.ctx.storage.get('nextId')) ?? 1;
+    const id = back?.id ?? next;
+    if (id >= next) await this.ctx.storage.put('nextId', id + 1); // an id is never given out twice
+    const resume = crypto.randomUUID(); // a new secret each welcome
+    this.sql('INSERT OR REPLACE INTO resumes VALUES (?, ?)', id, await sha(resume));
+    if (id % 50 === 0) this.sql('DELETE FROM resumes WHERE id <= (SELECT id FROM resumes ORDER BY id DESC LIMIT 1 OFFSET ?)', RESUMES);
     // an admin's app keeps its key per room (localStorage) and sends it with every join
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
     const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
     const jamKey = crypto.randomUUID(); // lets this member download the room's jam audio while connected
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
-    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }) });
+    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }) });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = fitHistory(Object.fromEntries(channels.map((c) => [c, this.sql(
@@ -404,8 +415,25 @@ export class Room extends DurableObject {
       JSON.stringify([...jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob), ...this.riffs().map((r) => r.blob)])); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
-    this.send(ws, { t: 'welcome', id, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
+    this.send(ws, { t: 'welcome', id, resume, channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
     this.pushRoster();
+  }
+
+  // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.
+  // Its old socket, if the room hasn't seen it close yet (a network blip), leaves the roster quietly (one id, one member),
+  // handing over its voice channel and click, so friends' rosters never show it out of voice (their apps would hang up).
+  // The app re-sends its voice, clip flag and record lock itself. Else undefined: a new id.
+  async resumed(r) {
+    if (!(r = resumeOf(r))) return;
+    const row = this.sql('SELECT hash FROM resumes WHERE id = ?', r.id)[0];
+    if (!row || row.hash !== await sha(r.secret)) return;
+    let was = {};
+    for (const m of this.members().filter((x) => x.id === r.id)) {
+      was = m;
+      m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
+      try { m.ws.close(1000, 'resumed'); } catch {}
+    }
+    return { id: r.id, voice: was.voice ?? false, click: was.click };
   }
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
@@ -617,6 +645,7 @@ export class Room extends DurableObject {
       case 'kick': case 'ban':
         if (msg.do === 'ban') this.sql('INSERT OR IGNORE INTO bans VALUES (?)', them.ip);
         tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
+        this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
         this.reject(tws, `${me.name} removed you from the room.`);
         this.pushRoster(tws);
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${them.name}.` });

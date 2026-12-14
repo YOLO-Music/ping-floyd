@@ -1555,21 +1555,24 @@ if (require.main !== module) return;
       check('stop camera: back to her initial; the grid stays while in voice, like Discord', await B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`));
     }
 
-    // A dropped connection reloads and rejoins: Mute, Deafen and Listen stay as they were (friends must not suddenly hear
-    // you). Deafen silences Listen too.
-    const deaf = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click(); return rtc.monitor.gain.value`);
+    // A dropped connection comes back in the same page (seamless reconnect): no reload, the same id, the call's same peer
+    // connection still connected, Mute, Deafen and Listen as they were (friends must not suddenly hear you) and the mixer's
+    // own window simply staying open. Deafen silences Listen too.
+    const deaf = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
+      await new Promise((r) => setTimeout(r, 500)); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return rtc.monitor.gain.value`);
     await B(`state.ws.close()`);
-    await sleep(2000);
-    B = await page(9402);
     let back = null;
-    for (let i = 0; i < 40 && !back; i++, await sleep(250)) {
-      back = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && { mixer: $('mixer').open, popped: $('mixer').ownerDocument !== document, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
+    for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
+      back = await B(`const pc = [...rtc.peers.values()][0]?.pc; return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0 && rtc.holds.has('mixer') && {
+        mark: window.pageMark, sameId: state.me === window.idWas, samePc: !!pc && pc === window.pcWas, pc: pc?.connectionState, mixer: $('mixer').open, sameWin: !!mixWin && mixWin === window.mixWas && !mixWin.closed,
+        audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
         listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
     }
-    if (back) back.pages = (await (await fetch('http://127.0.0.1:9402/json')).json()).filter((t) => t.type === 'page').length; // the old page's mixer window closed
+    if (back) back.pages = (await (await fetch('http://127.0.0.1:9402/json')).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
     if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
-    check('a reconnect keeps Mute, Deafen, Listen and the open mixer (in its own window; its audio running without a tap); Deafen silences Listen', deaf === 0 && back?.mixer && back.popped && back.pages === 2 && back.audio === 'running' && back.muted && back.deafened && back.sending === false && back.listen
-      && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
+    check('a reconnect in the same page (no reload, same id, the call\'s peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer\'s own window open; Deafen silences Listen',
+      deaf === 0 && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
+      && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
 
     await B(`$('leave-btn').click()`);
     await sleep(800);
