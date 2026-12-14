@@ -1,24 +1,37 @@
 # Builds the native guitar engine (pf-host) with npm run native:build: Windows x64 (MSVC, Ninja), macOS universal.
-# The CMake build dir (JUCE's checkout and its compiled modules included) is cached, so a rebuild compiles pf-host.cpp
-# and links. Used by release.yml and native-mac.yml; run it after actions/checkout and npm ci.
+# The finished binary is cached by its sources, so a release that doesn't touch the engine skips the build (2–6.5 min).
+# Otherwise the CMake build dir (JUCE's checkout and its compiled modules included) is restored, so a rebuild compiles
+# pf-host.cpp and links. Used by release.yml and native-mac.yml (they share both caches); run it after actions/checkout
+# and npm ci.
 name: pf-host
-description: Build pf-host (Windows or macOS) with a cached JUCE and build dir
+description: Build pf-host (Windows or macOS), or restore it when its sources are unchanged
 runs:
   using: composite
   steps:
-    # The runner image is in the key: link-time-optimized objects only link with the compiler that made them, and an
-    # image update can bring a new MSVC or Xcode. CMakeLists.txt holds the JUCE version (GIT_TAG).
-    - id: image
-      shell: bash
-      run: echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache@v4
+    # pf-host.cpp, CMakeLists.txt (the JUCE version, flags) and the build scripts: everything the binary is made from
+    - id: bin
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: native-monitor/engine/build/out
-        key: pf-host-${{ steps.image.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}
-    - if: runner.os == 'Windows'
-      uses: ilammy/msvc-dev-cmd@v1 # cl, link and VS's CMake and Ninja on PATH; build.cmd then skips vcvars64
-    - if: runner.os == 'macOS'
+        path: native-monitor/engine/build/out/pf-host_artefacts/Release
+        key: pf-host-bin-${{ runner.os }}-${{ hashFiles('native-monitor/engine/*') }}
+    - if: runner.os == 'Windows' && steps.bin.outputs.cache-hit != 'true'
+      uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0: cl, link and VS's CMake and Ninja on PATH; build.cmd then skips vcvars64
+    - if: runner.os == 'macOS' && steps.bin.outputs.cache-hit != 'true'
       shell: bash
       run: brew install ninja
-    - shell: bash
+    # The compiler is in the build dir's key: link-time-optimized objects only link with the compiler that made them
+    # (the runner image's version changes weekly; its compiler rarely). CMakeLists.txt holds the JUCE version (GIT_TAG).
+    - id: cc
+      if: steps.bin.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then cc="msvc-${VCToolsVersion:?msvc-dev-cmd sets it}"; else cc=$(clang --version | sed -n 1p); fi
+        echo "id=$ImageOS-${cc//[^A-Za-z0-9.]/-}" >> "$GITHUB_OUTPUT"
+    - if: steps.bin.outputs.cache-hit != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native-monitor/engine/build/out
+        key: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}
+    - if: steps.bin.outputs.cache-hit != 'true'
+      shell: bash
       run: npm run native:build

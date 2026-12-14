@@ -1,0 +1,36 @@
+# Re-runs a Release or Native engine (macOS) run whose job never got a runner: GitHub cancels a job that waited too
+# long with "The job was not acquired by Runner of type hosted even after multiple attempts" (macOS arm64 capacity;
+# timeout-minutes doesn't count queue time). Only that message counts, so runs you cancel and other failures are left
+# alone. At most twice (attempts 2 and 3). "Re-run failed jobs" also re-runs the jobs that were skipped after it
+# (release, deploy). Runs from the default branch's copy of this file.
+name: Re-run jobs that got no runner
+
+on:
+  workflow_run:
+    workflows: [Release, 'Native engine (macOS)']
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    if: contains(fromJSON('["failure","cancelled"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ github.event.workflow_run.id }}
+          N: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          for j in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/attempts/$N/jobs" --paginate \
+                     --jq '.jobs[] | select((.conclusion == "failure" or .conclusion == "cancelled") and (.runner_name // "") == "") | .id'); do
+            if gh api "repos/$GITHUB_REPOSITORY/check-runs/$j/annotations" --jq '.[].message' | grep -q 'not acquired'; then
+              echo "Job $j never got a runner: re-running the run's failed jobs (attempt $((N + 1)))."
+              gh run rerun "$ID" --failed -R "$GITHUB_REPOSITORY"
+              exit 0
+            fi
+          done
+          echo "Nothing to re-run: no job failed for want of a runner."

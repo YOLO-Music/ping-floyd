@@ -4,7 +4,9 @@
 name = "ping-floyd"
 main = "worker.js"
 compatibility_date = "2026-12-01"
-workers_dev = false
+# workers.dev too (ping-floyd.<subdomain>.workers.dev): deploy.yml polls /busy there, since the zone's bot protection
+# answers GitHub's runners 403 at ping.shittydev.com. The custom domain stays the address everyone uses.
+workers_dev = true
 routes = [{ pattern = "ping.shittydev.com", custom_domain = true }]
 
 # The web app (phones, browsers): the desktop app's own pages, served at https://ping.shittydev.com/. Files are

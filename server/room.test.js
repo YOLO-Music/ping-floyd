@@ -411,6 +411,18 @@ test('/update/<file> redirects to that file of the latest GitHub release; only p
   assert.equal((await at('/update/')).status, 404);
 });
 
+test('on workers.dev only /busy answers (the deploy polls it there); rooms, updates and OAuth are 404', async () => {
+  const dev = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', localUpstream: 'ping-floyd.x.workers.dev', experimental: { disableExperimentalWarning: true } });
+  try {
+    const at = (p) => fetch(`http://127.0.0.1:${dev.port}${p}`, { redirect: 'manual' });
+    assert.deepEqual(await (await at('/busy')).json(), { inVoice: 0 });
+    for (const p of ['/room/ok', '/update/latest.yml', '/oauth/google']) {
+      const res = await at(p);
+      assert.deepEqual([res.status, await res.text()], [404, 'Not here.'], p);
+    }
+  } finally { await dev.stop(); }
+});
+
 test('GIF search: members only, no key = a clear error; with a key: KLIPY results trimmed, cached, rationed', async () => {
   const stranger = client('gifs');
   await stranger.send({ t: 'gifs', q: 'cat' }); // not joined: ignored (it would be a join attempt)
