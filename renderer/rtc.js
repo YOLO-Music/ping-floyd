@@ -171,6 +171,7 @@ const rtc = {
       throw e;
     }
     nat?.node?.connect(gbus.gain); // only now: a changed device's old PCM goes in rebuildMic's same task, never both on the bus
+    nat?.vnode?.connect(bus.gain); // pf-host's voice bus (vocal strips) is a voice: on the voice track, not the guitar's
     return { stream: bus.dest.stream, parts, jam, bus, gbus, pcm: nat?.pcm };
   },
   // gain 0.25 -> soft clip (`out`) -> a stereo destination (mono inputs land in the center, stereo inputs stay stereo);
@@ -742,7 +743,11 @@ Object.assign(rtc, {
 // pf-host, in the driver's callback. Hear yourself plays on the interface's outputs at the driver's latency (no browser in
 // that path). What friends hear (the strips with Send on, after their faders, and the backing track or jam song) comes
 // here once as PCM into the Add app worklet, straight onto the bus (rtc.nat), at unity: the faders, Send and Mute are
-// pf-host's (its strip's set: rtc.strip). One interface at a time (one helper). main.js keeps each strip's rack per input.key.
+// pf-host's (its strip's set: rtc.strip). One interface at a time (one helper), plus one other input device beside it (the
+// aux device: a strip on a device other than the interface's, e.g. a laptop's mic; pf-host drift-corrects it into the
+// interface's clock, so its takes land in time). A vocal strip (input.vocal, the Vocal preset) with amp None is on pf-host's
+// second call bus, which comes in as its own PCM node onto the voice bus (rtc.bus): friends' Mute guitars never mutes
+// singing. main.js keeps each strip's rack per input.key.
 Object.assign(rtc, {
   legacyState: async () => null, // (input) -> a state saved before main.js kept them; native-strip.js sets it
   legacyDone: () => {}, // the old states moved: native-strip.js deletes them
@@ -756,14 +761,16 @@ Object.assign(rtc, {
   // Opens the interface of the first strip with one and gives pf-host the strips on it (main answers a repeated open from
   // what's running, and a strips list incrementally: a strip added or removed leaves the others alone). `was` (rtc.nat), the
   // PCM on air, is kept while the device is the same. A strip on another interface (or none) is refused: it gets its own
-  // error. -> { pcm: { node, stop }, node, open, strips: { key: { rack, missing, error } }, errors: Map }
+  // error. -> { pcm: { node, vnode, stop }, node, vnode, open, strips: { key: { rack, missing, error } }, errors: Map }
   async openNatives(inputs, was) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
     const native = window.pingFloyd.native;
     const first = inputs.find((i) => i.native?.device)?.native, { type = 'ASIO', device, buffer = 64, output } = first ?? {};
     if (!device) throw new Error('Pick your interface');
-    const errors = new Map(), on = inputs.filter((i) => i.native?.device === device);
-    for (const i of inputs) if (!on.includes(i)) errors.set(i, `One interface at a time: your other strips are on ${device}. Pick it here too.`);
+    // another device (not an ASIO driver: one at a time) is the aux device: the first one met, one at a time
+    const aux = inputs.find((i) => i.native?.device && i.native.device !== device && i.native.type !== 'ASIO')?.native.device;
+    const errors = new Map(), on = inputs.filter((i) => i.native?.device && [device, aux].includes(i.native.device));
+    for (const i of inputs) if (!on.includes(i)) errors.set(i, `One interface${aux ? ' and one other input' : ''} at a time: your other strips are on ${device}${aux ? ` and ${aux}` : ''}. Pick ${aux ? 'one' : 'it'} here too.`);
     const shared = type === 'WASAPI' ? this.wasapiShared(first) : undefined;
     const open = await native.call('open', { type, device, buffer, ...(output && { output }), ...(shared !== undefined && { shared }) }); // output: an input-only device's playback
     this.wasapiSharedSent = shared;
@@ -774,14 +781,17 @@ Object.assign(rtc, {
       pcm = { how, stop: () => { // 'close': the worklet closes its port, so main stops posting to it
         if (pcm.closed) return;
         pcm.closed = true;
-        pcm.node?.port.postMessage('close'); pcm.node?.disconnect();
+        for (const n of [pcm.node, pcm.vnode]) { n?.port.postMessage('close'); n?.disconnect(); }
         if (--this.nativeUsers === 0) { this.wasapiSharedSent = undefined; native.call('close').catch(() => {}); }
       } };
     }
     try {
-      const { strips } = await native.call('strips', { list: on.map((i) => ({ key: i.key, channel: i.channel })) });
+      if (aux) await native.call('aux', { device: aux }).catch((e) => on.filter((i) => i.native.device === aux).forEach((i) => errors.set(i, `${aux}: ${e.message}`)));
+      else await native.call('aux', { off: true }); // none any more: the mic is let go
+      const live = on.filter((i) => !errors.has(i));
+      const { strips } = await native.call('strips', { list: live.map((i) => ({ key: i.key, channel: i.channel, ...(i.native.device === aux && { aux: true }), ...(i.vocal && { vocal: true }) })) });
       let moved = false;
-      for (const i of on) {
+      for (const i of live) {
         const s = strips[i.key];
         const old = !s.restored && !s.missing && !s.error && await this.legacyState(i).catch(() => null);
         if (old) { await native.call('setState', { key: i.key, state: old }); moved = true; }
@@ -791,9 +801,14 @@ Object.assign(rtc, {
         await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
         pcm.node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
         const key = `native${++this.appKeys}`;
-        await this.pcmInto(pcm.node, key, () => native.pcm(key));
+        await this.pcmInto(pcm.node, key, () => native.pcm(key, 0));
       }
-      return { pcm, node: pcm.node, open, strips, errors };
+      if (!pcm.vnode && live.some((i) => i.vocal)) { // the voice bus, once a vocal strip needs it (silent while it's on the guitar track)
+        pcm.vnode = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
+        const key = `native${++this.appKeys}`;
+        await this.pcmInto(pcm.vnode, key, () => native.pcm(key, 1));
+      }
+      return { pcm, node: pcm.node, vnode: pcm.vnode, open, strips, errors };
     } catch (e) {
       if (pcm !== was) pcm.stop();
       throw e;
