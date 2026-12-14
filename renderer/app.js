@@ -52,7 +52,9 @@ const state = {
   stopMicLevel: null,
 };
 
-const send = (msg) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(msg));
+// joined and connected: not while reconnecting (a message then would be lost; the welcome re-sends what the room must know)
+const online = () => !state.reconnecting && state.ws?.readyState === 1;
+const send = (msg) => online() && (state.ws.send(JSON.stringify(msg)), true);
 const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? 'someone';
 
 // ---------- zoom: the select, or Ctrl/Cmd + = - 0 like Discord ----------
@@ -223,13 +225,24 @@ function connect(address) {
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey(),
-    ...(isRoom(address) && localStorage.account && { account: localStorage.account }) })); // signed in (account.js): only to the room server, never a friend's host
+    ...(state.reconnecting && { resume: state.resume }),
+    ...(isRoom(address) && localStorage.account && { account: localStorage.account }) })); // signed in (account.js): only to the room server, never a friend's host // our member id back, so calls keyed by it go on
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);
     if (state.ws !== ws) return; // replaced by a newer attempt
     if (state.joined) {
-      // Start clean: reload, then join again (and rejoin voice) from sessionStorage, which lasts until the app closes.
+      // Seamless reconnect (a room server restart, a network blip): calls are peer to peer and go on, so only the room's
+      // socket comes back, in this page, asking for our id back (state.resume); the welcome re-sends what the room forgot.
+      // 1, 2, 4 … 60 s, as the retry below.
+      if (state.resume) {
+        const n = state.reconnecting = (state.reconnecting ?? 0) + 1;
+        $('reconnecting').hidden = false;
+        state.retryTimer = setTimeout(() => connect(address), Math.min(60, 2 ** (n - 1)) * 1000);
+        return;
+      }
+      // An older server (no resume): start clean: reload, then join again (and rejoin voice) from sessionStorage, which
+      // lasts until the app closes.
       saveRetry(address);
       return location.reload();
     }
@@ -279,7 +292,16 @@ function handle(msg) {
       renderChannels();
       renderMessages();
       return;
-    case 'welcome':
+    case 'welcome': {
+      // a reconnect in this page (ws.onclose) must get our id back, for its secret: calls, DMs and the roster are keyed by
+      // it. Anything else (an older server, a secret the room didn't know, a restarted host handing out the same id anew):
+      // start clean, as before seamless reconnects
+      const back = !!state.reconnecting;
+      if (back && !(msg.resumed && msg.id === state.me)) { saveRetry(state.address); state.ws = null; return location.reload(); }
+      state.reconnecting = 0;
+      state.room = state.ws; // our joined socket (pagehide; state.ws is nulled before some reloads)
+      $('reconnecting').hidden = true;
+      state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address, $('password').value);
       delete sessionStorage.left;
@@ -301,17 +323,19 @@ function handle(msg) {
       renderChannels();
       renderMessages();
       renderRail();
-      if (!phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open)
+      if (!back && !phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open); a reconnect leaves focus where it is
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       syncClock(); // the room clock (together.js)
-      state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
+      // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
+      state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic])]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
-      gotProfiles(msg.profiles);
+      gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
       window.gotJams?.(...state.jamStart);
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
       renderVoiceChannels();
+      if (back) { resumed(); stopRetry(); return; }
       { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster, as muted, deafened
         // and listening as before (saveRetry)
         const { voice: v, muted, deafened, listen = [], mixer, song } = JSON.parse(sessionStorage.retry ?? '{}');
@@ -325,8 +349,11 @@ function handle(msg) {
       }
       stopRetry();
       return;
+    }
     case 'members': {
       for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
+      state.rawMembers = msg.members;
+      msg = { ...msg, members: ghosted(msg.members, msg.gone) }; // who is reconnecting, as they were
       rosterChanged(msg.members);
       // cues and calls: only people in our own voice channel
       const was = new Set(state.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
@@ -368,8 +395,9 @@ function handle(msg) {
     case 'signal':
       if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
       // calls only with people in our voice channel: anyone else must not get our mic by sending an offer. The room must
-      // have us there too: until it does, an offer is a late one from before our switch
-      return [msg.from, state.me].every((id) => sameVoice(state.members.find((m) => m.id === id))) && rtc.handleSignal(msg.from, msg.data);
+      // have us there too: until it does, an offer is a late one from before our switch. The sender as the room has it,
+      // never a ghost (someone not back yet can't be sending)
+      return sameVoice(state.rawMembers?.find((m) => m.id === msg.from)) && sameVoice(state.members.find((m) => m.id === state.me)) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
     case 'dm':
@@ -413,6 +441,51 @@ function handle(msg) {
 }
 
 rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
+
+// ---------- seamless reconnect (ws.onclose): after the welcome that gave our id back, the room is told again what it forgot
+// (a restarted room knows only its storage: the voice channel, the click, the clip flag, a take's record lock; the welcome
+// itself re-sends the picture and profile and re-syncs the clock), and the song we have open is asked for again.
+const GHOST_MS = 20000; // friends not back yet stay as they were this long (their apps retry after 1, 2, 4 … s)
+function resumed() {
+  if (jam.rec?.lockMsg) send(jam.rec.lockMsg); // before voice: the roster that has us back in voice has it too
+  if (state.voice && !state.voiceChannels.includes(state.voice)) { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
+  else if (state.voice) {
+    send({ t: 'voice', joined: true, channel: state.voice, ...(together.click && { click: clickNow() }) });
+    if (clip.on) clipAgain();
+  }
+  if ($('jam-dialog').open && jam.openId) send({ t: 'jam', do: 'open', song: jam.openId }); // changes made meanwhile
+  // The roster fills up again as everyone's app comes back and re-sends its voice: until then everyone is ghosted (ghosted
+  // below). Our own clip flag must come from the room (clipAgain).
+  const until = Date.now() + GHOST_MS;
+  state.ghosts = new Map(state.members.map((m) => [m.id, { until, m: m.id === state.me ? { ...m, voice: state.voice, clip: false } : m }]));
+}
+// our running click on its own grid, at the bar nearest now: the room takes a start within 10 s (rules.js togetherOf)
+function clickNow() {
+  const k = together.click, bar = k.beats * 60000 / k.bpm;
+  return { bpm: k.bpm, beats: k.beats, id: k.id, at: k.at + Math.round((roomNow() - k.at) / bar) * bar };
+}
+// A roster (raw, as the room sent it) with ghosts: members not back yet kept as they were, until they are back (in the room,
+// and in voice again if they were) or GHOST_MS, so calls, tiles, cues, DMs and badges don't flicker. Ghosted: everyone,
+// after our own reconnect; and a friend in our call who drops out of the room while the call itself is still connected
+// (their app is reconnecting: an app that leaves says so first, pagehide). A ghost whose call drops, or who never comes
+// back, goes: then we hang up on them (an older app, or the fallback reload, comes back under a new id: its ghost goes as soon as its name is back, and it is called anew).
+function ghosted(list, gone) {
+  const g = state.ghosts ??= new Map(), now = Date.now(), raw = new Map(list.map((m) => [m.id, m]));
+  const named = new Map(list.map((m) => [m.name.toLowerCase(), m.id])); // names are unique in a room: theirs under another id is them back anew (a reload)
+  const up = (id) => rtc.peers.get(id)?.pc.connectionState === 'connected', had = g.size;
+  g.delete(gone); // kicked or banned: hang up at once
+  for (const m of state.members) if (m.id !== state.me && m.id !== gone && sameVoice(m) && !raw.has(m.id) && up(m.id) && !g.has(m.id)) g.set(m.id, { m, until: now + GHOST_MS });
+  for (const [id, { m, until }] of g) {
+    const r = raw.get(id);
+    if ((r && (r.voice || !m.voice)) || (named.get(m.name.toLowerCase()) ?? id) !== id || now > until || (id === state.me ? m.voice !== state.voice : rtc.peers.has(id) && !up(id))) g.delete(id); // ours: we left or switched meanwhile
+  }
+  clearTimeout(state.ghostTimer);
+  // looked at again each second while any is left: a call that dropped (they quit, or were kicked) ends the ghost
+  if (g.size) state.ghostTimer = setTimeout(() => handle({ t: 'members', members: state.rawMembers }), 1000);
+  // all back: an offer made while the room was away never arrived (a share started meanwhile): again
+  else if (had) rtc.peers.forEach((p) => p.pc.signalingState === 'have-local-offer' && rtc.sendSignal(p.id, { description: p.pc.localDescription }));
+  return g.size ? [...list.filter((m) => !g.has(m.id)), ...[...g.values()].map((x) => x.m)].sort((a, b) => a.id - b.id) : list; // join order, as the servers send it
+}
 
 // ---------- room switcher: your rooms in a rail like Discord's servers (computers), in the drawer (phones) ----------
 // Switching reloads into the other room through the reconnect path (sessionStorage.retry), so nothing of this room
@@ -548,4 +621,8 @@ function dock(node, w) {
   document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog')); // ask() may have moved it there
   w.close();
 }
-addEventListener('pagehide', () => { mixWin?.close(); jamWin?.close(); }); // a reload (reconnect) or quit: main.js closes them too
+addEventListener('pagehide', () => {
+  mixWin?.close(); jamWin?.close(); // a reload or quit: main.js closes them too
+  // leaving (quit, leave or switch rooms, an update): friends hang up now, not after a reconnect's grace (ghosted)
+  if (state.inVoice && state.room?.readyState === 1) state.room.send(JSON.stringify({ t: 'voice', joined: false }));
+});

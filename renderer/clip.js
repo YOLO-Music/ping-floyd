@@ -57,6 +57,13 @@ async function clipOn() {
   clipSay('');
   paintClip();
 }
+// a reconnect (app.js resumed): the room may have forgotten the flag; as at clipOn, it must show it again within
+// CLIP_CONFIRM_MS or the buffer stops
+function clipAgain() {
+  Object.assign(clip, { shown: false, since: Date.now() });
+  send({ t: 'clip', on: true });
+  paintClip();
+}
 function clipOff() {
   if (!clip.on) return;
   clip.on = false;
