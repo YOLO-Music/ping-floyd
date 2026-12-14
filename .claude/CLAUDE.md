@@ -11,6 +11,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 - Prefer the `gh` CLI for GitHub work. Repo: https://github.com/awgibson/ping-floyd (public since 2026-12-13).
 - **On a Mac?** Start with `.claude/notes/mac-test-plan.md`: what to run and look at there (much was only tested on Windows).
 - Never push to `main`: it requires pull requests (the "main protec" ruleset, 0 approvals). Work on a branch, open a PR and merge it with `gh pr merge`.
+- **Pull requests** start from `.github/pull_request_template.md`: what changed and why, then a checklist (a ponytail review, `npm test`, `npm run e2e` one at a time, CHANGELOG.md left to the release PR, no Beth in docs). Nothing to install (no git hooks).
 - **Release notes live in `CHANGELOG.md`** (plain words for the friends, newest first): merged work collects under `## Unreleased`; the release PR (the version bump) renames it to `## <version> (<date>)`, and release.yml posts that section as the GitHub release notes. Feature PRs leave the changelog alone (parallel PRs would conflict); whoever makes the release PR writes it from the merged PRs.
 
 ## Architecture (read these files first)
