@@ -3,6 +3,7 @@
 A small Discord-style desktop app for a handful of friends (musicians). It has peer-to-peer voice, screen/app share, an input mixer and text chat. It runs on Mac, Windows and Linux from one Electron codebase. It started on a Mac; the owner may continue on a Windows PC, so this file is the handoff. The detailed history of what was measured and why is in `.claude/notes/history.md`. Read it before changing networking or audio code.
 
 ## What the owner wants
+- **Open source under MIT** (owner, 2026-12-14), except pf-host (`native-monitor/`, AGPL-3.0, its own program).
 - High-quality voice, with an optional stereo/music mode. Low latency matters: they play guitar.
 - Share a screen or a single app, with resolution/framerate options and the app's sound.
 - Basic text channels.
