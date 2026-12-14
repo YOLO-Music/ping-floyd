@@ -14,7 +14,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced } from '../renderer/sync.js';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../rules.js';
-import { scenesFrom, presetsFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
+import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 
 // PBKDF2-SHA256: 100,000 is Cloudflare's production ceiling (workerd issue #1346: BoringSSL can't be interrupted, so the
 // count is capped up front; local workerd takes more). Measured ~30-40 ms a hash in local workerd (accounts.test.js
@@ -82,6 +82,7 @@ const CHECK = {
   // mixer scenes and strip presets: renderer/presets.js's own checks (known keys, clamped, capped), kept as they clean up
   scenes: (v) => json(v, SCENES_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(scenesFrom(v)) : undefined)),
   stripPresets: (v) => json(v, PRESETS_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(presetsFrom(v)) : undefined)),
+  presetsGone: (v) => json(v, 4096, (a) => (Array.isArray(a) ? JSON.stringify(goneFrom(v)) : undefined)), // deleted ones' ids
   'adminKey:': only(/^[\w-]{8,64}$/),
   'notify:': (v) => json(v, 2048, (o) => (isObj(o) && Object.entries(o).every(([k, l]) => k.length <= 40 && ['all', 'mentions', 'none'].includes(l)) ? v : undefined)),
 };

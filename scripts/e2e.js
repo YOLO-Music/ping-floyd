@@ -419,19 +419,24 @@ async function nativeChecks(X, Y, xPid, dir) {
       back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && typeof saved.pre[0].uid === 'string' && !('slot' in saved.pre[0]), JSON.stringify({ back, saved: saved.pre }));
     // a scene with this Low latency strip (scenes.js): its rack (the effect, bypassed, with its state, and the amp's) copied
     // into userData/presets/<id>.json; the effect removed, then the scene loaded: a new strip key whose rack has the
-    // effect back from that copy, the old key's rack file gone (written, not run in the session that made it)
+    // effect back from that copy, the old key's rack file gone; the load asks first (a Low latency strip: its plug-in
+    // tweaks can't be compared); main refuses a bad id, a bad strip key and a map onto a live strip (written, not run in
+    // the session that made it)
     const scene = await X(`${WAIT} localStorage.scenes = '[]'; const key0 = rtc.inputs[0].key, until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); return f(); };
       $('scenes-open').click(); $('scene-name').value = 'Rig'; $('scene-save').click(); await until(() => /Saved/.test($('scenes-status').textContent));
       const id = savedScenes()[0]?.id; $('scenes-dialog').close();
       await rackDo(rtc.inputs[0], 'remove', { slot: rtc.part(rtc.inputs[0]).native.rack.pre[0]?.slot }); renderMixer();
       const removed = rtc.part(rtc.inputs[0]).native.rack.pre.length;
-      $('scenes-open').click(); $('scene-list').querySelector('button.preset').click(); await wait(200); if ($('confirm-dialog').open) $('confirm-yes').click();
+      const refuse = (args) => window.pingFloyd.native.call('preset', args).then(() => 'taken', (e) => 'refused');
+      const refused = [await refuse({ do: 'save', id: '../x', keys: [key0] }), await refuse({ do: 'load', id, map: [[key0, '../b']] }), await refuse({ do: 'load', id, map: [[key0, key0]] })].join();
+      $('scenes-open').click(); $('scene-list').querySelector('button.preset').click(); await wait(200);
+      const asked = $('confirm-dialog').open && $('confirm-text').textContent; if (asked) $('confirm-yes').click();
       await until(() => /Loaded/.test($('scenes-status').textContent)); await rtc.rebuilding; await until(() => rtc.part(rtc.inputs[0])?.native?.rack?.pre.length);
-      const r = { id, key0, key: rtc.inputs[0].key, removed, pre: rtc.part(rtc.inputs[0])?.native?.rack?.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), status: $('scenes-status').textContent };
+      const r = { id, key0, key: rtc.inputs[0].key, removed, refused, asked, pre: rtc.part(rtc.inputs[0])?.native?.rack?.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), status: $('scenes-status').textContent };
       $('scenes-dialog').close(); localStorage.scenes = '[]'; return r`);
     const blob = (() => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'presets', `${scene.id}.json`), 'utf8')).racks[scene.key0]; } catch { return null; } })();
-    check('scene: a Low latency strip\'s rack and plug-in states saved in userData/presets, and loaded back onto a new strip key (the effect, bypassed, again)',
-      blob?.pre?.[0]?.uid === saved.pre[0].uid && typeof blob.pre[0].state === 'string' && typeof blob.amp === 'string' && scene.removed === 0 && scene.key && scene.key !== scene.key0
+    check('scene: a Low latency strip\'s rack and plug-in states saved in userData/presets, and loaded back onto a new strip key (the effect, bypassed, again), asked first; main refuses a bad id, key or a live strip',
+      scene.refused === 'refused,refused,refused' && /effects/.test(scene.asked) && blob?.pre?.[0]?.uid === saved.pre[0].uid && typeof blob.pre[0].state === 'string' && typeof blob.amp === 'string' && scene.removed === 0 && scene.key && scene.key !== scene.key0
         && scene.pre === `${rack.name}:true` && fs.existsSync(path.join(dir, 'racks', `${scene.key}.json`)) && !fs.existsSync(path.join(dir, 'racks', `${scene.key0}.json`)), JSON.stringify({ scene, blob: !!blob }));
   }
   await multiChecks(X, Y, xPid);

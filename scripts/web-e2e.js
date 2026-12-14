@@ -1203,14 +1203,18 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('scenes-open').click(); [...$('scene-list').querySelectorAll('button.preset')].find((b) => b.textContent.includes('Away')).click();
       r.askedAgain = await yes(); await until(() => /Loaded "Away"/.test($('scenes-status').textContent)); await rtc.rebuilding;
       Object.assign(r, { away: rtc.inputs.map((i) => i.id).join(), awayStatus: $('scenes-status').textContent, mic: !!rtc.mic });
+      // loaded twice at once (arrowing through a select): one load; and no question right after a clean load (scene.last)
+      let again = 0; const real2 = rtc.restartMic; rtc.restartMic = function (...a) { again++; return real2.apply(this, a); };
+      const awayId = savedScenes().find((s) => s.name === 'Away').id; await Promise.all([loadScene(awayId), loadScene(awayId)]); rtc.restartMic = real2;
+      Object.assign(r, { again, quiet: !$('confirm-dialog').open });
       $('scenes-dialog').close(); localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
       await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false })); return { ...r, micId: mic.deviceId }`);
     check('scenes: saved from the master strip, everything changed, loaded back (asked once over an unsaved mix) in one rebuild, Protect too',
       scn.open && scn.saved === 'Gig' && scn.listed && scn.asked && scn.back && scn.protect && scn.builds === 1 && scn.status === 'Loaded "Gig".' && scn.parts === 2, JSON.stringify(scn));
     check('strip presets: input 1\'s settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)',
       scn.preset === 'Vox chain' && scn.offered === 'Load preset…|Vox chain' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox', JSON.stringify(scn));
-    check('a scene with a missing device keeps it (the missing-device path), finds another by its name, leaves a Low latency strip out and says so; the mix builds',
-      scn.askedAgain && scn.away === `gone-device,${scn.micId}` && /Left out \(not on this device\): Gtr\./.test(scn.awayStatus) && scn.mic, JSON.stringify(scn));
+    check('a scene with a missing device keeps it (the missing-device path), finds another by its name, leaves a Low latency strip out and says so; the mix builds; loaded twice at once: one load, not asked right after a load',
+      scn.askedAgain && scn.again === 1 && scn.quiet && scn.away === `gone-device,${scn.micId}` && /Left out \(not on this device\): Gtr\./.test(scn.awayStatus) && scn.mic, JSON.stringify(scn));
     // a strip's settings: its Noise slot opens a popover on screen (390 px) with focus on the suppression pick; a render (a
     // gate turned on: the mix rebuilt) keeps it open with focus on the gate; a real Escape closes it back on the slot
     const sets = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), pop = () => $('strips').querySelector('.strip-pop');
@@ -1564,18 +1568,23 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('acct-saved').click(); r.after = $('acct-recovery').textContent; r.status = $('us-sync-status').textContent;
       $('account-dialog').close();
       openProfile(); document.querySelector('input[name="name-color"][value="teal"]').click(); $('profile-dialog').close();
-      saveRoom('synced-room', 'pw9'); return r`);
+      saveRoom('synced-room', 'pw9');
+      localStorage.scenes = JSON.stringify([{ id: crypto.randomUUID(), name: 'Ann gig', at: 1, inputs: [{ id: '', gain: 1 }] }]);
+      localStorage.presetsGone = '["00000000-0000-4000-8000-000000000001"]'; return r`); // deleted on A: B's copy mustn't come back
     check('account: sign up from User settings (a guest until then), the recovery code shown once, only the token and sync stamps kept',
       up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
-    const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && !Object.values(s).some((x) => x[2]) && s`, 15000);
+    const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && s.scenes?.[1] === syncHash(localStorage.scenes) && !Object.values(s).some((x) => x[2]) && s`, 15000);
     check('account: a change goes up by itself (stamped, then sent)', !!pushed, JSON.stringify(pushed && Object.keys(pushed)));
     const guestB = await B.run(`return { rooms: savedRooms().map((r) => r.address).join(), color: myProfile().color ?? '', link: $('account-open').textContent, key: localStorage.ownerKey }`);
+    // B's own scenes: one the account lacks (kept, united after A's) and one A deleted (gone)
+    await B.run(`localStorage.scenes = JSON.stringify([{ id: '00000000-0000-4000-8000-000000000001', name: 'Deleted', inputs: [{ id: '' }] }, { id: '00000000-0000-4000-8000-000000000002', name: 'Bob mix', inputs: [{ id: '' }] }])`);
     await B.run(`$('account-open').click(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit()`);
     // B has rooms the account hasn't: asked before they go up (yes here)
     const addAsk = await waitFor(B, `return $('confirm-dialog').open && $('confirm-text').textContent`);
     await B.run(`$('confirm-yes').click()`);
     const synced = await waitFor(B, `if (!localStorage.account || myProfile().color !== 'teal' || document.readyState !== 'complete' || !/ann-acct/.test($('account-open').textContent)) return null; // after its reload
-      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent, key: localStorage.ownerKey, old: localStorage.ownerKeysOld }`, 20000);
+      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent, key: localStorage.ownerKey, old: localStorage.ownerKeysOld, scenes: savedScenes().map((s) => s.name).join() }`, 20000);
+    check('account: scenes are united on sign-in (the account\'s first, then this device\'s), minus the ones deleted elsewhere', synced?.scenes === 'Ann gig,Bob mix', JSON.stringify(synced));
     const keyA = await A.run('return localStorage.ownerKey');
     check('account: signing in on another device asks before adding its rooms, then brings the name color, the name and the rooms (its own kept), the account\'s jam key (its own kept as an older one), the link says who',
       /^Add this device's rooms and admin keys to this account\?/.test(addAsk) && synced?.key === keyA && JSON.parse(synced?.old ?? '[]')[0] === guestB.key && /movie-night-3/.test(guestB.rooms) && guestB.color !== 'teal' && /optional/.test(guestB.link) && synced && /synced-room/.test(synced.rooms) && /webtest2/.test(synced.rooms)

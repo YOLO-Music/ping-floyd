@@ -83,3 +83,21 @@ test('presetOnto: the strip keeps its source, takes the processing; a Low latenc
   assert.equal(on.input.key, 'g3');
   assert.deepStrictEqual(on.racks, [['k-gtr', 'g3', 'g2']], 'its rack onto the new key, the old strip\'s channels kept');
 });
+
+test('listUnion: the account\'s first, then this device\'s it lacks, minus the deleted; caps and sizes kept', () => {
+  const s = (n, name = `S${n}`) => ({ id: id(n), name, at: n, inputs: [{ id: '' }] });
+  const names = (text) => JSON.parse(text).map((x) => x.name).join();
+  assert.equal(names(P.listUnion(JSON.stringify([s(1, 'Renamed'), s(2)]), JSON.stringify([s(1), s(3), s(4)]), 'scenes', [id(4)])), 'Renamed,S2,S3');
+  assert.equal(P.listUnion(null, 'junk', 'scenes'), '[]');
+  assert.equal(names(P.listUnion(undefined, JSON.stringify([s(5)]), 'scenes')), 'S5', 'nothing on the account: this device\'s go up');
+  const many = Array.from({ length: 20 }, (_, n) => s(n + 10));
+  assert.equal(JSON.parse(P.listUnion(JSON.stringify(many), '[]', 'scenes')).length, P.SCENES_MAX);
+  const big = Array.from({ length: 12 }, (_, n) => ({ ...s(n + 40), inputs: Array.from({ length: 24 }, () => ({ id: 'x'.repeat(100), label: 'y'.repeat(100) })) }));
+  assert.ok(P.listUnion(JSON.stringify(big), '[]', 'scenes').length <= P.SCENES_CHARS, 'never past what an account takes');
+  const p = { id: id(7), name: 'Crunch', strip: { type: 'guitar', key: 'k1' } };
+  assert.equal(names(P.listUnion('[]', JSON.stringify([p]), 'stripPresets')), 'Crunch');
+  assert.deepStrictEqual(P.goneFrom(JSON.stringify([id(1), id(1), '../x', 3])), [id(1)]);
+  assert.deepStrictEqual(JSON.parse(P.goneUnion(JSON.stringify([id(1), id(2)]), JSON.stringify([id(3), id(1)]))), [id(3), id(1), id(2)], 'this device\'s first');
+  assert.equal(JSON.parse(P.goneUnion(JSON.stringify(Array.from({ length: 150 }, (_, n) => id(n))), '[]')).length, P.GONE_MAX);
+  assert.ok(P.goneUnion(JSON.stringify(Array.from({ length: 150 }, (_, n) => id(n))), '[]').length <= 4096, 'fits the server\'s check');
+});

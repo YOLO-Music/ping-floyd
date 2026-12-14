@@ -4,7 +4,8 @@
 // a plain script that also sets module.exports. Plug-in states never live here: on desktop main keeps a scene's racks in
 // userData/presets/<id>.json (native-host.js), referred to by each strip's key.
 const SCENES_MAX = 12, PRESETS_MAX = 24, SCENE_INPUTS = 24;
-const SCENES_CHARS = 24576, PRESETS_CHARS = 12288; // localStorage.scenes / stripPresets as JSON: they sync inside an account's 64 KB
+const SCENES_CHARS = 12288, PRESETS_CHARS = 6144; // localStorage.scenes / stripPresets as JSON: they sync inside an account's 64 KB
+const GONE_MAX = 100; // localStorage.presetsGone: the ids deleted on any device (synced), so a sync never brings one back
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // An input's saved fields (mixer.js) and their kinds: a number is a string's most characters, [lo, hi] a number range,
 // a list of strings the values allowed, true a boolean. Listen and Solo are never kept (Hear on speakers would feed back).
@@ -56,6 +57,19 @@ function savedList(text, check, max) {
 }
 const scenesFrom = (text) => savedList(text, sceneOf, SCENES_MAX);
 const presetsFrom = (text) => savedList(text, presetOf, PRESETS_MAX);
+const goneFrom = (text) => [...new Set(savedList(text, (id) => (UUID.test(id) ? { id } : null), GONE_MAX).map((x) => x.id))];
+// Two devices' tombstones (this device's first: its own deletions are the newest it knows), as JSON
+const goneUnion = (remote, local) => JSON.stringify([...new Set([...goneFrom(local), ...goneFrom(remote)])].slice(0, GONE_MAX));
+// The account's scenes (or presets: kind 'stripPresets') and this device's, united so a sync never loses one: the
+// account's first, then this device's that it lacks, minus the deleted ids (gone), within the caps; as JSON
+function listUnion(remote, local, kind, gone = []) {
+  const [from, max, chars] = kind === 'scenes' ? [scenesFrom, SCENES_MAX, SCENES_CHARS] : [presetsFrom, PRESETS_MAX, PRESETS_CHARS];
+  const all = from(remote);
+  for (const x of from(local)) if (!all.some((y) => y.id === x.id)) all.push(x);
+  const list = all.filter((x) => !gone.includes(x.id)).slice(0, max);
+  while (list.length && JSON.stringify(list).length > chars) list.pop();
+  return JSON.stringify(list);
+}
 
 // What a scene keeps of the live inputs (the key: its rack in main's copy) and a fingerprint without the keys: the same
 // mix as a saved scene, so a recall over it loses nothing
@@ -103,4 +117,4 @@ function presetOnto(input, preset, newKey) {
   return { input: out, racks: key ? [[key, out.key, input.key]] : [] };
 }
 
-if (typeof module !== 'undefined') module.exports = { SCENES_MAX, PRESETS_MAX, SCENES_CHARS, PRESETS_CHARS, UUID, inputOf, sceneOf, presetOf, scenesFrom, presetsFrom, sceneInputs, mixSig, presetFrom, lowOf, presetFits, deviceFor, recallScene, presetOnto };
+if (typeof module !== 'undefined') module.exports = { SCENES_MAX, PRESETS_MAX, SCENES_CHARS, PRESETS_CHARS, GONE_MAX, UUID, inputOf, sceneOf, presetOf, scenesFrom, presetsFrom, goneFrom, goneUnion, listUnion, sceneInputs, mixSig, presetFrom, lowOf, presetFits, deviceFor, recallScene, presetOnto };

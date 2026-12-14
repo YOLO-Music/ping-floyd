@@ -165,6 +165,8 @@ test('settings: mixer scenes and strip presets are cleaned by renderer/presets.j
   const junk = await call('settings', { token, set: { scenes: { v: '{"a":1}', t: t + 1 }, stripPresets: { v: `[${'"x",'.repeat(5000)}"x"]`, t: t + 1 } } }, ip);
   assert.deepStrictEqual(junk.skipped.sort(), ['scenes', 'stripPresets']);
   assert.equal(JSON.parse(junk.settings.scenes.v).length, 1, 'the good one stays');
+  const gone = await call('settings', { token, set: { presetsGone: { v: JSON.stringify([id, '../x', id, 5]), t: t + 2 } } }, ip);
+  assert.deepStrictEqual(JSON.parse(gone.settings.presetsGone.v), [id], 'deleted ids: uuids only, once');
 });
 
 
