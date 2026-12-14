@@ -433,8 +433,7 @@ const rtc = {
     pc.onnegotiationneeded = async () => {
       try {
         peer.makingOffer = true;
-        await pc.setLocalDescription();
-        this.sendSignal(id, { description: pc.localDescription });
+        if (await this.setLocal(pc)) this.sendSignal(id, { description: pc.localDescription });
       } catch (e) {
         console.error('negotiation failed', e);
       } finally {
@@ -475,6 +474,22 @@ const rtc = {
     this.onPeerClosed(id);
   },
 
+  // Our own offer/answer gets mungeOpus too: Chrome's Opus decoder takes its channel count from the local description's
+  // stereo=1, so without it every friend heard us in mono. False when a remote offer came in meanwhile (handleSignal answers it).
+  async setLocal(pc) {
+    const want = pc.signalingState === 'stable' ? 'stable' : 'have-remote-offer';
+    const d = await (want === 'stable' ? pc.createOffer() : pc.createAnswer());
+    if (pc.signalingState !== want) return false;
+    try {
+      await pc.setLocalDescription({ type: d.type, sdp: mungeOpus(d.sdp) });
+    } catch (e) {
+      if (pc.signalingState !== want) return false; // glare: their offer landed while ours was set, not a refused edit
+      console.warn('stereo SDP refused', e); // a browser that refuses an edited local SDP still gets a call (in mono)
+      await pc.setLocalDescription();
+    }
+    return true;
+  },
+
   async handleSignal(from, { description, candidate, reset, label }) {
     if (reset) return this.closePeer(from);
     // may arrive before we have a peer for them (they start the call): keep it by stream id
@@ -491,10 +506,7 @@ const rtc = {
         peer.ignoreOffer = !peer.polite && collision;
         if (peer.ignoreOffer) return;
         await pc.setRemoteDescription({ type: description.type, sdp: mungeOpus(description.sdp) });
-        if (description.type === 'offer') {
-          await pc.setLocalDescription();
-          this.sendSignal(from, { description: pc.localDescription });
-        }
+        if (description.type === 'offer' && (await this.setLocal(pc))) this.sendSignal(from, { description: pc.localDescription });
         this.tune(peer);
       } else if (candidate) {
         await pc.addIceCandidate(candidate).catch((e) => { if (!peer.ignoreOffer) throw e; });
