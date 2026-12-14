@@ -52,10 +52,16 @@ jobs:
         run: |
           # /busy over the Worker's workers.dev address (workers_dev in wrangler.toml): the zone's bot protection answers
           # GitHub's runners 403 at ping.shittydev.com. The account's subdomain from the API with the deploy token;
-          # ping.shittydev.com if that lookup fails.
+          # ping.shittydev.com if that lookup fails, or if workers.dev doesn't answer yet (the first deploy turns it on).
           if sub=$(curl -fsS --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
                      "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -er .result.subdomain); then
+            echo "::add-mask::$sub"
             busy="https://ping-floyd.$sub.workers.dev/busy"
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$busy" || true)
+            if [ "$code" != 200 ]; then
+              echo "::warning::workers.dev answered /busy $code (not deployed there yet?); polling ping.shittydev.com/busy (Cloudflare may answer it 403)."
+              busy=https://ping.shittydev.com/busy
+            fi
           else
             busy=https://ping.shittydev.com/busy
             echo "::warning::Couldn't look up the workers.dev subdomain; polling $busy (Cloudflare may answer it 403)."
