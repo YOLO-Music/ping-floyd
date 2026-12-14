@@ -246,7 +246,7 @@ test('an unreadable history file is kept aside, not overwritten', async () => {
   assert.ok(!fs.existsSync(`${file}.tmp`) && !fs.existsSync(`${file}.quit`)); // saves go through a temp file and a rename
 });
 
-test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently', () => {
+test('mungeOpus adds stereo, cbr + 10 ms params to every opus fmtp line, idempotently', () => {
   const sdp = [
     'm=audio 9 UDP/TLS/RTP/SAVPF 111 63',
     'a=rtpmap:111 opus/48000/2',
@@ -255,14 +255,16 @@ test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently
     'a=fmtp:63 111/111',
     'm=audio 9 UDP/TLS/RTP/SAVPF 111',
     'a=rtpmap:111 opus/48000/2',
-    'a=fmtp:111 minptime=10;useinbandfec=1',
+    'a=fmtp:111 minptime=10;useinbandfec=1;cbr=0',
     'a=ptime:20',
     '',
   ].join('\r\n');
   const once = mungeOpus(sdp);
-  assert.match(once, /a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/);
-  // both audio sections (mic + shared audio) get identical params, or bundled negotiation fails
-  assert.equal(once.match(/stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/g).length, 2);
+  // cbr=1: a constant rate (the owner: no auto adjusting), also over a remote's own cbr=0
+  assert.match(once, /a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=510000;cbr=1\r\na=ptime:10\r\n/);
+  assert.match(once, /a=fmtp:111 minptime=10;useinbandfec=1;cbr=1;stereo=1;sprop-stereo=1;maxaveragebitrate=510000\r\na=ptime:10\r\n/);
+  // both audio sections (mic + shared audio) get the same params, or bundled negotiation fails
+  assert.equal(once.match(/a=fmtp:111 [^\r]*/g).map((l) => l.split(';').sort().join()).filter((l, i, a) => l === a[0]).length, 2);
   assert.equal(once.match(/a=ptime/g).length, 2);
   assert.match(once, /a=fmtp:63 111\/111\r\n/);
   assert.equal(mungeOpus(once), once);

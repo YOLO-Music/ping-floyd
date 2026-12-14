@@ -1042,6 +1042,26 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('audio quality: Max by default; High, Data saver and Max set each sender\'s maxBitrate (voice, instrument), both pickers and the saved choice follow; speech 128 on Max, music on the voice track 510 (High 320), Max everything 510; the packet-loss hint suggests the next step',
       quality.start === 'max' && quality.high === '96000,320000,high,high' && quality.saver === '64000,128000,saver,saver' && quality.max === '128000,510000,max,max'
         && quality.music === '510000,320000' && quality.guitarOnly === 128000 && quality.byHand === 510000 && quality.maxAll === '510000,true,on' && quality.maxAllOff === 128000 && quality.hint === 'Audio to friends is losing packets: try High.' && quality.mirror && quality.cleared, JSON.stringify(quality));
+    // Fixed bitrate (cbr=1 in mungeOpus): over 10 s each sender sends its chosen rate, the fake mic's beeps and a sine alike;
+    // muted, both send nothing (tune: enc.active), and unmuting resumes on the same connection with no new offer
+    const fixed = await B.run(`${W} await wait(1000); const p = [...rtc.peers.values()][0], senders = { voice: p.micSender, guitar: p.guitarSender };
+      const mid = (s) => p.pc.getTransceivers().find((t) => t.sender === s)?.mid ?? null;
+      const sent = async () => { const o = {}; (await p.pc.getStats()).forEach((s) => { if (s.type === 'outbound-rtp' && s.kind === 'audio') o[s.mid] = s; }); return o; };
+      const kbps = (x, y) => (x && y ? Math.round(((y.bytesSent - x.bytesSent) * 8) / (y.timestamp - x.timestamp)) : null);
+      const want = Object.fromEntries(Object.entries(senders).map(([k, s]) => [k, s.getParameters().encodings[0].maxBitrate / 1000]));
+      const a = await sent(); await wait(10000); const b = await sent(), r = {};
+      for (const [k, s] of Object.entries(senders)) r[k] = { kbps: kbps(a[mid(s)], b[mid(s)]), want: want[k] };
+      const pc = p.pc, sdp = pc.localDescription.sdp; toggleMute(); await wait(1000); const c = await sent(); await wait(2000); const d = await sent();
+      for (const [k, s] of Object.entries(senders)) r[k].muted = kbps(c[mid(s)], d[mid(s)]);
+      toggleMute(); await wait(1000); const e = await sent(); await wait(2000); const f = await sent();
+      for (const [k, s] of Object.entries(senders)) r[k].back = kbps(e[mid(s)], f[mid(s)]);
+      r.same = p.pc === pc && pc.connectionState === 'connected' && pc.localDescription.sdp === sdp;
+      return r`);
+    const nearRate = (x, want) => want > 0 && x != null && Math.abs(x - want) <= want * 0.1;
+    check('fixed bitrate: the voice and guitar senders each send their chosen rate (±10%) over 10 s',
+      nearRate(fixed.voice.kbps, fixed.voice.want) && nearRate(fixed.guitar.kbps, fixed.guitar.want), JSON.stringify(fixed));
+    check('fixed bitrate: muted sends nothing (no padded silence), unmuted sends the chosen rate again, no renegotiation',
+      fixed.same && [fixed.voice, fixed.guitar].every((x) => x.muted != null && x.muted < 2 && nearRate(x.back, x.want)), JSON.stringify(fixed));
     const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
       const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
       const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;
