@@ -1,5 +1,5 @@
-# Checks every pull request before merge (release.yml only tests after a merge). Linux only: no Electron binary,
-# no pf-host (its tests skip when it isn't built); native-mac.yml covers the Mac engine.
+# Checks every pull request before merge (release.yml only tests after a merge). Linux only: no pf-host (its tests skip
+# when it isn't built; native-mac.yml covers the Mac engine); Electron's binary only for the MP3 decode check.
 name: CI
 on:
   pull_request:
@@ -33,5 +33,9 @@ jobs:
         run: |
           npm ci
           npm test
+      - name: MP3 encoder decoded by Chromium (muted Electron under Xvfb)
+        run: |
+          node node_modules/electron/install.js
+          xvfb-run -a node scripts/mp3-check.js
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
