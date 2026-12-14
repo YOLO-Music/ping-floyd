@@ -1,7 +1,8 @@
 # Changelog
 
 What changed in each release, in plain words. The release workflow posts a version's section as its GitHub release
-notes. Work in progress collects under **Unreleased**; the release PR renames it to the new version.
+notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
+**Unreleased**) into the new version's section here.
 
 ## 0.2.40 (2026-12-14)
 
