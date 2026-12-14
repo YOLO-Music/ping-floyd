@@ -922,7 +922,8 @@ test('jam track locks: two record at once, each on their own track; the other\'s
   const s = (await until(b, 'jamSong', (m) => m.song.name === 'Duet')).song.id;
   b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Guitar' });
   a.send({ t: 'jam', do: 'addtrack', song: s, name: 'Drums' });
-  const [gtr, drums] = (await until(b, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks;
+  const tracks = (await until(b, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks; // added at once from two sockets: either may land first
+  const gtr = tracks.find((t) => t.name === 'Guitar'), drums = tracks.find((t) => t.name === 'Drums');
   b.send({ t: 'jam', do: 'lock', song: s, tracks: [gtr.id], takes: 1 });
   a.send({ t: 'jam', do: 'lock', song: s, tracks: [drums.id], takes: 2 });
   const both = await until(a, 'members', (m) => m.members.filter((x) => x.rec).length === 2);
