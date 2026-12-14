@@ -1,4 +1,4 @@
-/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, nativeState, ownerKey, applyMicState */
+/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, nativeState, applyMicState, audioOf */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -12,6 +12,7 @@ const RATE = 48000;
 const TRACKS = 16, CLIPS = 128, LANES = 32; // rules.js JAM: a song's tracks (pf-host's) and takes, a take folder's takes
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
 const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
+const IMPORT_MAX = 200 * 2 ** 20; // an import with a Drive (importFile decodes it whole: ~0.3 GB of float32 for a 200 MB WAV 24, plus its bytes twice)
 const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS
 const HEAD_W = 248; // the track heads column (computers), as in style.css
 const jam = {
@@ -215,13 +216,9 @@ $('jam-beats').onchange = () => canEdit() && jam.song && editSong({ beats: Numbe
 $('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
 $('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
-// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256, or older items by my name, or I'm
+// a song, track or take I may delete (the servers' rule): its byKey is the SHA-256 of the key I joined with (app.js ownerKeyFor), or older items by my name, or I'm
 // an admin; a take folder: every take recorded over it too
-const mine = (x) => desktop && (amAdmin() || ((x.byKey ? x.byKey === jam.byKey : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
-crypto.subtle.digest('SHA-256', new TextEncoder().encode(ownerKey())).then((h) => {
-  jam.byKey = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
-  if (jam.song) { jam.rows.clear(); $('jam-rows').replaceChildren(); renderSong(); }
-});
+const mine = (x) => desktop && (amAdmin() || ((x.byKey ? x.byKey === state.byKey : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
 
 // ---------- audio files: from the local disk cache (desktop) or the room server, decoded once
 async function fetchBlob(c) {
@@ -322,7 +319,7 @@ async function record() {
   const saveMeta = () => strips.forEach((i, k) => {
     const pf = rec.takes?.find((t) => t.key === i.key)?.take, take = pf ?? rec.web?.find((w) => w.input === i)?.take;
     const start = pf ? rec.at : Math.max(0, rec.at - (rec.lead ?? 0)); // a browser take's file starts with the count-in
-    if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ song: rec.song, track: k ? undefined : rec.track, start, punch });
+    if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ room: roomId(state.address), song: rec.song, track: k ? undefined : rec.track, start, punch });
   });
   try {
     if (engineOn()) {
@@ -538,8 +535,12 @@ async function saveTake(p, m) {
       return jamStatus('Stopped before the take began.');
     }
     jamStatus('Uploading your take…');
-    const into = m?.track === undefined ? undefined : overTake(m.song ?? jam.openId, m.track, lanes ?? [place]);
-    const blob = await upload(m?.song ?? jam.openId, { track: m?.track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
+    let blob = m?.blob; // in the room already (its keep failed): only the keep again, never a second copy
+    if (!blob) {
+      const into = m?.track === undefined ? undefined : overTake(m.song ?? jam.openId, m.track, lanes ?? [place]);
+      blob = await upload(m?.song ?? jam.openId, { track: m?.track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
+      localStorage[`jamTake:${p.take}`] = JSON.stringify({ ...m, blob });
+    }
     await jamFile('keep', { take: p.take, blob, ext });
     localStorage.removeItem(`jamTake:${p.take}`);
     jamStatus(p.dropped > 0 ? 'Saved, but your disk fell behind: the take has gaps, and what came after a gap is out of time.'
@@ -560,23 +561,49 @@ function overTake(song, track, passes) {
   const best = t?.clips.reduce((b, c) => (over(c) > (b ? over(b) : 0) ? c : b), undefined);
   return best && (best.lanes?.length ?? 1) + passes.length <= LANES ? best.id : undefined;
 }
-// Takes main still has (an upload failed, or pf-host stopped mid-take) for the open song: offered to upload or discard
+// Takes main still has (an upload failed, or pf-host stopped mid-take) for the open song: offered to upload or discard.
+// One whose song is gone (deleted meanwhile; an older app's take names no room: this one) shows in any open song, to save to a file.
+const songGone = (m) => !!m?.song && (m.room ?? roomId(state.address)) === roomId(state.address) && !jam.list.some((s) => s.id === m.song);
 async function checkPending() {
   if (!desktop || !jam.song) return paintPending();
   const all = await jamFile('pending').catch(() => []);
-  jam.pending = all.filter((p) => (takeMeta(p.take)?.song ?? jam.openId) === jam.openId);
+  jam.pending = all.filter((p) => (takeMeta(p.take)?.song ?? jam.openId) === jam.openId || songGone(takeMeta(p.take)));
   paintPending();
 }
 function paintPending() {
   const p = jam.pending.find((x) => !jam.uploading.has(x.take) && !jam.queued.has(x.take) && !jam.rec?.takes?.some((t) => t.take === x.take));
+  const gone = songGone(takeMeta(p?.take));
   $('jam-pending').hidden = !p || !jam.song;
-  $('jam-pending-text').textContent = !p ? '' : `Your last take wasn't uploaded${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
-  $('jam-pending-up').onclick = () => p && saveTake(p, takeMeta(p.take) ?? { song: jam.openId });
+  $('jam-pending-text').textContent = !p ? '' : `${gone ? 'A take of a song that isn\'t in this room any more' : 'Your last take'} wasn't uploaded${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
+  $('jam-pending-up').textContent = gone ? 'Save to a file' : 'Upload your last take';
+  $('jam-pending-up').onclick = () => p && (gone ? takeToFile(p) : saveTake(p, takeMeta(p.take) ?? { song: jam.openId }));
   $('jam-pending-drop').onclick = () => p && ask('Discard your last take? It is deleted from this computer.', 'Discard', async () => {
     await jamFile('drop', { take: p.take }).catch(() => {});
     localStorage.removeItem(`jamTake:${p.take}`);
     checkPending();
   });
+}
+// A take whose song is gone: a WAV 24 where you choose (Export's save dialog), then off this computer's list; canceled, it stays
+async function takeToFile(p) {
+  if (jam.uploading.has(p.take)) return;
+  jam.uploading.add(p.take);
+  paintPending();
+  try {
+    jamStatus('Saving your take…');
+    const b = await jamFile('take', { take: p.take, ext: p.ext === 'wav' ? 'wav' : 'flac' });
+    const buf = await ctxOf().decodeAudioData(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+    const r = await jamFile('export', { name: 'Take', format: 'wav24', channels: audioOf(buf).slice(0, 2) });
+    if (r.canceled) return jamStatus('');
+    await jamFile('drop', { take: p.take });
+    localStorage.removeItem(`jamTake:${p.take}`);
+    jamStatus(`Saved “${r.saved}”. `);
+    $('jam-status').append(el('button', { type: 'button', className: 'link', textContent: 'Show in folder', onclick: () => jamFile('reveal') }));
+  } catch (e) {
+    jamStatus(`Your take wasn't saved to a file: ${e.message}`);
+  } finally {
+    jam.uploading.delete(p.take);
+    checkPending();
+  }
 }
 // A ticket over the socket (the server checks the lock, size, room and member budgets, the ration), then the bytes over HTTP
 // a jam message the room answers with a jamTicket of the same req
@@ -672,7 +699,11 @@ async function moveTake(song, t, c, f, m) { // f: one of c's files (filesOf)
 async function importFile(file, track, start = 0) {
   const ext = file.name.split('.').pop().toLowerCase();
   if (!JAM_EXTS.includes(ext)) throw new Error('WAV, AIFF, FLAC, Ogg or MP3 only.');
-  if (file.size > (state.drive?.linked ? 2 ** 30 : JAM_FILE_MAX)) throw new Error(state.drive?.linked ? 'A file can be up to 1 GB.' : 'A file can be up to 50 MB.');
+  // shortcut: the file is decoded whole in the page (a 1 GB WAV is ~2.5 GB of float32 and kills it, dropping the call), so
+  // with a Drive's 1 GB imports still stop at IMPORT_MAX, and MP3/Ogg (~10× smaller than their audio) at the room's 50 MB;
+  // decode in pieces (or in main) to import bigger files
+  const max = state.drive?.linked && !['mp3', 'ogg'].includes(ext) ? IMPORT_MAX : JAM_FILE_MAX;
+  if (file.size > max) throw new Error(`${file.name} is over ${max / 2 ** 20} MB, too big to import here.`);
   jamStatus('Checking the file…');
   const bytes = new Uint8Array(await file.arrayBuffer());
   const buf = await ctxOf().decodeAudioData(bytes.slice().buffer).catch(() => { throw new Error(`${file.name} doesn't play here.`); });

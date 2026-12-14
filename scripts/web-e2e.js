@@ -302,7 +302,7 @@ const shot = async (t, name) => {
       $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await until(() => /Password changed/.test($('settings-status').textContent));
       r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
       $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit();
-      r.back = savedRoom('webtest')?.password; $('set-unban').click(); await until(() => /banned can join/.test($('settings-status').textContent)); r.unban = $('settings-status').textContent;
+      await until(() => savedRoom('webtest')?.password === 'pw'); r.back = savedRoom('webtest')?.password; $('set-unban').click(); /* saved once the room accepts it */ await until(() => /banned can join/.test($('settings-status').textContent)); r.unban = $('settings-status').textContent;
       r.voice = $('set-voice-section').hidden === !Array.isArray(state.voiceChannels);
       $('settings-dialog').close(); tab('chat'); return r`);
     check('phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
@@ -1025,6 +1025,22 @@ const shot = async (t, name) => {
     await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`); await sleep(3000);
     const backB = await where(B);
     check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
+    // mid-take (a stand-in jam.rec: the web app can't record), a switch or Leave asks to stop the take first and doesn't
+    // reload; an unsent riff is named in the question
+    const midTake = await B.run(`window.stay = 1; const q = () => { const t = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return t; };
+      jam.rec = { state: 'recording' }; switchRoom('webtest2', 'pw2'); const r = { sw: q() }; $('leave-room').click(); r.leave = q(); jam.rec = null;
+      riff.take = {}; switchRoom('webtest2', 'pw2'); r.riff = q(); riff.take = null;
+      await new Promise((res) => setTimeout(res, 500)); return { ...r, stay: window.stay === 1, room: state.address }`);
+    check('switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff is named before a switch',
+      /^Stop recording\?/.test(midTake.sw) && /^Stop recording\?/.test(midTake.leave) && /Your unsent riff will be lost/.test(midTake.riff) && midTake.stay && midTake.room === 'webtest', JSON.stringify(midTake));
+    // a half-typed message (and its channel) survives a reload (a new web version); a "Slow down" refusal keeps the text
+    await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click();
+      const t = $('chat-input'); t.value = 'half typed'; t.dispatchEvent(new Event('input')); window.stale = true; setTimeout(reloadForUpdate)`);
+    const draft = await waitFor(B, `if (window.stale || $('app').hidden) return null; return { text: $('chat-input').value, channel: state.channel }`, 15000);
+    const slow = await B.run(`const t = $('chat-input'); for (let i = 1; i <= 12; i++) { t.value = 'burst ' + i; $('chat-form').requestSubmit(); }
+      for (let i = 0; i < 50 && !t.value; i++) await new Promise((res) => setTimeout(res, 100)); const r = t.value; t.value = ''; t.dispatchEvent(new Event('input')); return r`);
+    check('chat: a half-typed message and its channel survive a reload; a "Slow down" refusal puts the text back', draft?.text === 'half typed' && draft.channel === 'random' && slow === 'burst 12',
+      JSON.stringify({ draft, slow }));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`); await sleep(3000);
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);

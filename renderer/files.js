@@ -24,13 +24,14 @@ $('file-input').onchange = () => {
   $('file-input').value = '';
   if (file) sendFile(file);
 };
-// Drop a file anywhere on the window to send it, like the paperclip. Every drop is cancelled either way: left alone,
+// Drop a file anywhere on the window to send it, like the paperclip (not on an open dialog). Every drop is cancelled either way: left alone,
 // the window would open the file in place of the app (the call drops).
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', () => dropping(0), true); // capture: the outline goes even when a handler stops the drop
 addEventListener('drop', (e) => {
   e.preventDefault();
   if (e.target.closest?.('#jam-dialog')) return; // the jam room takes audio files itself
+  if (document.querySelector('dialog:modal')) return; // dropped on a dialog (your picture on the profile): never posted to the channel
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
 });
@@ -42,7 +43,7 @@ function dropping(n) {
   $('messages').parentElement.dataset.drop = `#${state.channel}`;
   document.body.classList.toggle('dropping', n > 0);
 }
-addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm && !e.target.closest?.('#jam-dialog')) dropping(drags + 1); }); // the song takes its own drops (jam.js)
+addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm && !document.querySelector('dialog:modal')) dropping(drags + 1); }); // not over a dialog: the song takes its own drops (jam.js)
 addEventListener('dragleave', (e) => { // WebKit gives no relatedTarget inside the window too: out means the pointer is past an edge
   const out = !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight);
   if (drags) dropping(out ? 0 : drags - 1);
@@ -129,7 +130,7 @@ async function downloadFile(from, id, b, name, done) {
     if (typeof data === 'string') {
       try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
       // the file must be the one the chat shows: a modified sender could post photo.jpg and send photo.jpg.exe
-      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || (name && meta.name !== name)) return fail('Download went wrong');
+      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || meta.name !== name) return fail('Download went wrong'); // no name line: no download
       return meta.size === 0 && finish();
     }
     if (!meta) return fail('Download went wrong');
@@ -153,7 +154,7 @@ async function fileSignal(from, f) {
   if (typeof f.want === 'string') return serveFile(from, f);
   const d = downloads.get(f.xfer);
   if (!d) return;
-  if (f.error) return d.fail(f.error === 'gone' ? 'No longer shared' : 'Download went wrong');
+  if (f.error) return d.fail(f.error === 'gone' ? 'No longer shared' : f.error === 'busy' ? 'They\'re sending other files' : 'Download went wrong');
   try { await d.pc.setRemoteDescription(f.description); } catch { d.fail("Couldn't connect"); }
 }
 
@@ -165,13 +166,19 @@ async function fileSignal(from, f) {
 const FILE_RATE_IN_CALL = 300 * 1024; // bytes per second, without pings
 const PACE = { start: 64 * 1024, min: 16 * 1024, max: 4 << 20, queued: 25 }; // bytes/s; ms of extra round trip
 const nextRate = (rate, extraMs) => (extraMs > PACE.queued ? Math.max(PACE.min, rate * 0.7) : Math.min(PACE.max, rate * 1.25));
+// At most SERVE_MAX transfers served at once: each is an RTCPeerConnection, and near Chrome's ~500 new calls fail
+const SERVE_MAX = 8, serving = new Set();
 async function serveFile(from, { want, xfer, description, voice, pings }) {
   const file = sharedFiles.get(want);
   if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
+  if (serving.size >= SERVE_MAX) return rtc.sendSignal(from, { file: { xfer, error: 'busy' } });
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
+  serving.add(pc);
+  const close = () => { serving.delete(pc); pc.close(); };
+  setTimeout(() => /^(new|connecting)$/.test(pc.connectionState) && close(), 30000); // never connected: the asker gave up after 20 s
   pc.ondatachannel = ({ channel: dc }) => {
     dc.bufferedAmountLowThreshold = 1 << 20;
-    dc.onclose = () => pc.close(); // they have it all, or gave up
+    dc.onclose = close; // they have it all, or gave up
     const go = async () => {
       try {
         dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
@@ -197,18 +204,18 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
             dc.send(buf.slice(i, i + CHUNK));
           }
         }
-      } catch { pc.close(); } // the channel closed under us
+      } catch { close(); } // the channel closed under us
     };
     if (dc.readyState === 'open') go(); else dc.onopen = go;
   };
-  pc.onconnectionstatechange = () => pc.connectionState === 'failed' && pc.close();
+  pc.onconnectionstatechange = () => pc.connectionState === 'failed' && close();
   try {
     await pc.setRemoteDescription(description);
     await pc.setLocalDescription();
     await gathered(pc);
     rtc.sendSignal(from, { file: { xfer, description: pc.localDescription } });
   } catch {
-    pc.close();
+    close();
     rtc.sendSignal(from, { file: { xfer, error: 'failed' } });
   }
 }

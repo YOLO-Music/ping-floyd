@@ -204,7 +204,15 @@ function urlFor(address) {
 // A room admin's key, kept per room: the room server knows admins only by it.
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
 // who made what (jam songs and takes), per install: 32 random url-safe characters; the servers keep only its hash
-const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
+const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const ownerKey = () => (localStorage.ownerKey ??= b64url(crypto.getRandomValues(new Uint8Array(24))));
+// The raw key goes only to the room server. Any other host (a friend's relay: a modified one could log the key and delete
+// your songs and takes on the room server with it) gets HMAC-SHA256(key, its host): stable there, useless anywhere else.
+async function ownerKeyFor(url) {
+  if (url.startsWith(`${SERVER}/room/`)) return ownerKey();
+  const enc = new TextEncoder(), k = await crypto.subtle.importKey('raw', enc.encode(ownerKey()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64url(await crypto.subtle.sign('HMAC', k, enc.encode(new URL(url).host))); // 43 characters: rules.js ownerKeyOf takes 22–64
+}
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
 $('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
@@ -219,7 +227,12 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey() }));
+  ws.onopen = async () => {
+    const owner = await ownerKeyFor(urlFor(address));
+    // the servers' byKey for what I make here (jam.js mine), known before the welcome
+    state.byKey = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: owner }));
+  };
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);
@@ -256,12 +269,17 @@ function handle(msg) {
       localStorage[keyFor(state.address)] = msg.key;
       return;
     case 'drive': // the room's Google Drive for jam audio (server/drive.js): its status, or the sign-in page for an admin
-      if (msg.url) { window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; } // desktop: main opens the browser
-      else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
+      if (msg.url) { // only Google's sign-in, and only after our Link click: a server must not pop pages in our browser
+        if (!state.driveAsked || !msg.url.startsWith('https://accounts.google.com/')) return;
+        state.driveAsked = false;
+        window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; // desktop: main opens the browser
+      } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
       window.paintMove?.(); // an open song's Move to Google Drive button
       return renderAdmin();
     case 'notice':
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
+      chatNotice(msg.text); // a refused message: back in the box
+      passwordNotice(msg.text);
       return notice(msg.text);
     case 'channels':
       state.channels = msg.channels;
@@ -281,6 +299,7 @@ function handle(msg) {
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.history = msg.history;
+      restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
       $('connect').hidden = true;
@@ -419,7 +438,8 @@ function renderRail() {
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
       e.preventDefault();
-      ask(`Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}` : '.'}`, 'Forget', () => {
+      if (address === here && jam.rec) return closeSong();
+      ask(`Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`, 'Forget', () => {
         forgetRoom(address);
         if (address === here) leaveRoom(); else renderRail();
       });
@@ -437,12 +457,16 @@ function switchRoom(address, password) {
     state.ws = null; // so this room's socket closing during the reload doesn't rejoin it (ws.onclose)
     location.reload();
   };
-  if (state.inVoice) askLeaveCall(roomId(state.address), go); else go();
+  if (jam.rec) return closeSong(); // mid-take: it asks to stop first (the take is kept and uploads), as the quick switcher does
+  const lose = unsent();
+  if (state.inVoice || lose) ask(`${state.inVoice ? `You'll leave the call in ${roomId(state.address)}.` : `Switch to ${address}?`}${lose}`, state.inVoice ? 'Leave call' : 'Switch', go);
+  else go();
 }
-const askLeaveCall = (room, then) => ask(`You'll leave the call in ${room}.`, 'Leave call', then);
+// what a reload loses that lives only in this page, said in the question
+const unsent = () => `${riff.rec || riff.take ? ' Your unsent riff will be lost.' : ''}${clip.grab ? ' Your clip will be lost.' : ''}`;
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
-function leaveRoom() { sessionStorage.left = 1; state.ws = null; location.reload(); }
-$('leave-room').onclick = () => ask(`Leave ${$('room-name').textContent}?${state.inVoice ? " You'll leave the call too." : ''}`, 'Leave', leaveRoom);
+function leaveRoom() { if (jam.rec) return closeSong(); sessionStorage.left = 1; state.ws = null; location.reload(); }
+$('leave-room').onclick = () => (jam.rec ? closeSong() : ask(`Leave ${$('room-name').textContent}?${state.inVoice ? " You'll leave the call too." : ''}${unsent()}`, 'Leave', leaveRoom));
 $('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
 $('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
 $('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };

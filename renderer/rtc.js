@@ -744,7 +744,6 @@ Object.assign(rtc, {
 // here once as PCM into the Add app worklet, straight onto the bus (rtc.nat), at unity: the faders, Send and Mute are
 // pf-host's (its strip's set: rtc.strip). One interface at a time (one helper). main.js keeps each strip's rack per input.key.
 Object.assign(rtc, {
-  legacyState: async () => null, // (input) -> a state saved before main.js kept them; native-strip.js sets it
   wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; native-strip.js sets it (the same hint during a jam take)
   wasapiSharedSent: undefined, // the hint the open device got (undefined: none open)
   nativeOk: false, // pf-host is in this build (native-strip.js asks main.js)
@@ -779,11 +778,6 @@ Object.assign(rtc, {
     }
     try {
       const { strips } = await native.call('strips', { list: on.map((i) => ({ key: i.key, channel: i.channel })) });
-      for (const i of on) {
-        const s = strips[i.key];
-        const old = !s.restored && !s.missing && !s.error && await this.legacyState(i).catch(() => null);
-        if (old) await native.call('setState', { key: i.key, state: old });
-      }
       if (!pcm.node) {
         await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
         pcm.node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
