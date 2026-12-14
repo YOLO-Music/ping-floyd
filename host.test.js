@@ -268,7 +268,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   let Proc;
   const vm = require('vm');
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
-    AudioWorkletProcessor: class { constructor() { this.port = { sent: [], postMessage(m) { this.sent.push(m); } }; } },
+    AudioWorkletProcessor: class { constructor() { this.port = { sent: [], postMessage(m, t) { this.sent.push(structuredClone(m, { transfer: t })); } }; } },
     registerProcessor: (_name, cls) => { Proc = cls; },
     Int16Array, Float32Array,
   });
@@ -1791,5 +1791,99 @@ test('playing together: time answered (rate limited), click and play relayed to 
   for (let i = 0; i < 10; i++) a.send({ t: 'play' }); // a was at 3 of 10 per 10 s
   assert.match(await noticeLike(a, /Slow down/), /playing together/);
   [a, b, c].forEach((x) => x.ws.close());
+  await host.close();
+});
+
+test('clip ring (renderer/clip-ring.js): 16-bit mono, wraps, answers its last n oldest first in pieces from process(); clips line up on the context clock; WAV 16', () => {
+  const { ringPut, ringRead, clipAlign, wav16 } = require('./renderer/clip-ring');
+  const ring = new Int16Array(5);
+  let w = ringPut(ring, 0, [Float32Array.of(0.5, 2, -2), Float32Array.of(-0.5, 2, -2)], 3); // (L + R) / 2, clamped
+  assert.deepEqual([...ring.subarray(0, 3)], [0, 32767, -32767]);
+  w = ringPut(ring, w, [Float32Array.of(0.25, 0.5, 1)], 3); // mono: L alone; wraps past the end
+  assert.equal(w, 1);
+  assert.deepEqual([...ring], [32767, 32767, -32767, 8192, 16384]);
+  assert.deepEqual([...ringRead(ring, 2, 4)], [-32767, 8192, 16384, 32767]); // across the wrap
+  assert.deepEqual([...ringRead(ring, w + 5, 5)], [32767, -32767, 8192, 16384, 32767]); // any index past the end wraps
+  w = ringPut(ring, 0, undefined, 2); // nothing connected: silence keeps time
+  assert.deepEqual([...ring.subarray(0, 2)], [0, 0]);
+
+  // the worklet itself (stand-ins for its globals): a whole-ring answer while it keeps recording comes in pieces, one per
+  // quantum, read before that quantum's write, so it is exactly the ring as it was when asked
+  let Proc;
+  const g = { AudioWorkletProcessor: class { constructor() { this.port = { sent: [], postMessage(m) { this.sent.push(m); } }; } },
+    registerProcessor: (_n, cls) => { Proc = cls; }, currentFrame: 0, Int16Array, Math };
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/clip-ring.js'), 'utf8'), g);
+  const frames = 60000, proc = new Proc({ processorOptions: { frames } });
+  const block = (v) => { proc.process([[new Float32Array(128).fill(v)]]); g.currentFrame += 128; };
+  for (let i = 0; i < 500; i++) block(((i % 200) - 100) / 128); // 64,000 frames: the ring has wrapped
+  const asked = g.currentFrame, want = new Int16Array(frames);
+  for (let k = 0; k < frames; k++) { const i = Math.floor((asked - frames + k) / 128); want[k] = Math.round((((i % 200) - 100) / 128) * 32767); }
+  proc.port.onmessage({ data: 1e9 }); // more than it holds: all of it
+  for (let i = 0; i < 5; i++) block(0.9); // writes go on meanwhile
+  const pieces = proc.port.sent;
+  assert.deepEqual(pieces.map((m) => [m.at, m.pcm.length, m.total, m.end]), [[0, 24000, frames, asked], [24000, 24000, frames, asked], [48000, 12000, frames, asked]]);
+  const got = new Int16Array(frames);
+  pieces.forEach((m) => got.set(m.pcm, m.at));
+  assert.deepEqual(got, want);
+  proc.port.sent.length = 0;
+  proc.port.onmessage({ data: 256 });
+  block(0);
+  assert.deepEqual([...proc.port.sent[0].pcm], new Array(128).fill(29490).concat(new Array(128).fill(29490))); // 0.9: the 5 blocks above
+  proc.port.onmessage({ data: 'stop' });
+  assert.equal(proc.process([[]]), false);
+
+  // three rings asked a block apart: a ends at frame 1000 (10 samples), b one block later (1128: 128 more), c joined late
+  const a = { end: 1000, pcm: Int16Array.from({ length: 10 }, (_, i) => i + 1) };
+  const b = { end: 1128, pcm: Int16Array.from({ length: 138 }, (_, i) => 100 + i) };
+  const c = { end: 1000, pcm: Int16Array.of(7, 8) };
+  const { length, pcm } = clipAlign([a, b, c], 6);
+  assert.equal(length, 6);
+  assert.deepEqual([...pcm[0]], [5, 6, 7, 8, 9, 10]);
+  assert.deepEqual([...pcm[1]], [104, 105, 106, 107, 108, 109]); // b's last 128 are after the window: dropped, same instants as a
+  assert.deepEqual([...pcm[2]], [0, 0, 0, 0, 7, 8]); // a late joiner: silence first, so every track starts at 0
+  assert.equal(pcm[0].buffer, a.pcm.buffer); // already full length: a view, not a copy
+  assert.equal(clipAlign([a, c], 60).length, 10); // no longer than the longest stream
+  assert.equal(clipAlign([{ end: 5, pcm: new Int16Array(0) }], 60).length, 0);
+
+  const wav = wav16(Int16Array.of(1, -2, 300));
+  const d = new DataView(wav.buffer);
+  assert.equal(Buffer.from(wav.subarray(0, 4)).toString(), 'RIFF');
+  assert.equal(d.getUint32(4, true), 36 + 6);
+  assert.equal(Buffer.from(wav.subarray(8, 16)).toString(), 'WAVEfmt ');
+  assert.deepEqual([d.getUint16(20, true), d.getUint16(22, true), d.getUint32(24, true), d.getUint32(28, true), d.getUint16(32, true), d.getUint16(34, true)], [1, 1, 48000, 96000, 2, 16]);
+  assert.equal(d.getUint32(40, true), 6);
+  assert.deepEqual([d.getInt16(44, true), d.getInt16(46, true), d.getInt16(48, true)], [1, -2, 300]);
+  assert.equal(wav.length, 50);
+});
+
+test('clip buffer: the roster shows clip only while in voice, and the voice channel is told; leaving voice or the room ends it', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  for (const [x, n] of [[a, 'alice'], [b, 'bob']]) { await x.join(n, 'pw'); await x.next('welcome'); }
+  const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  b.send({ t: 'voice', joined: true, channel: 'lounge' }); // bob in the call: he is told
+  a.send({ t: 'clip', on: true }); // not in voice: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined);
+  a.send({ t: 'clip', on: 'yes' }); // junk: ignored
+  a.send({ t: 'clip', on: true });
+  assert.equal((await alice((m) => m.clip)).voice, 'lounge');
+  assert.equal(await noticeLike(b, /clip buffer/), 'alice turned on the clip buffer: the last few minutes of this call can be saved.');
+  assert.equal(a.inbox.some((m) => m.t === 'notice'), false); // not to herself
+  a.send({ t: 'voice', joined: false });
+  assert.equal((await alice((m) => !m.voice)).clip, undefined); // leaving voice ends it
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined); // and it stays off on the way back
+  a.send({ t: 'clip', on: true });
+  await alice((m) => m.clip);
+  a.send({ t: 'clip', on: false });
+  await alice((m) => !m.clip);
+  a.send({ t: 'clip', on: true });
+  await alice((m) => m.clip);
+  a.ws.close();
+  let left;
+  do left = (await b.next('members')).members; while (left.some((m) => m.name === 'alice')); // the roster drops it with its member
+  b.ws.close();
   await host.close();
 });

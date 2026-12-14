@@ -82,6 +82,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .voice-members .latency, .ptile .latency { margin-left: 6px; font-size: 11px; color: var(--muted); }
 .muted-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
 .muted-badge .icon { width: 14px; height: 14px; }
+.clip-badge { margin-left: 4px; font-size: 12px; color: var(--danger-text); white-space: nowrap; } /* the roster's clip: they keep the call to clip */
 
 /* The call, like Discord: screen shares big (#stage), and one tile per person in voice (camera, or a colored initial;
    green ring while they talk). No share: the tiles fill the space (fitGrid in voice.js picks the columns). While someone
@@ -1138,4 +1139,5 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 /* playing together (together.js): the voice bar's Click for everyone popover, above its button */
 .together-pop { position-area: top span-right; margin: 0 0 6px; }
 .together-title { margin: 0 0 10px; font-weight: 600; }
+#clip-pop .jam-pill { margin: 0 6px 10px 0; }
 .voice-bar .buttons #together-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green, #23a55a) 18%, transparent); color: var(--text); }

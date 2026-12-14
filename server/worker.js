@@ -6,7 +6,7 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles, riffChange, riffAdd, togetherOf } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -121,7 +121,7 @@ export class Room extends DurableObject {
   }
   pushRoster(except) {
     const members = this.members(except);
-    const msg = { t: 'members', members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...(recOf(m) && { rec: recOf(m) }) })) };
+    const msg = { t: 'members', members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...(recOf(m) && { rec: recOf(m) }), ...(m.voice && m.clip && { clip: true }) })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -144,11 +144,18 @@ export class Room extends DurableObject {
       if (voice === undefined) return;
       // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere
       const click = voice && this.members(ws).find((m) => m.voice === voice && m.click)?.click;
-      const { click: _, ...rest } = me;
-      ws.serializeAttachment(click ? { ...rest, voice, click } : { ...rest, voice });
+      const { click: _, clip, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
+      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(voice && clip && { clip }) });
       this.send(ws, click ?? { t: 'click' });
       this.pushRoster();
       if (voice && me.room) await registry(this.env).note(me.room);
+    } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
+      if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
+      const { clip: _, ...rest } = me;
+      ws.serializeAttachment(msg.on ? { ...rest, clip: true } : rest);
+      this.pushRoster();
+      // said in the channel too: apps without the badge show notices
+      if (msg.on) this.members(ws).filter((m) => m.voice === me.voice).forEach((m) => this.send(m.ws, { t: 'notice', text: clipNotice(me.name) }));
     } else if (msg.t === 'avatar') {
       const pic = avatarOf(msg.pic);
       const now = Date.now();

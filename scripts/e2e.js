@@ -951,6 +951,47 @@ async function togetherChecks(A, B) {
   await A(`${WAIT} rtc.openInput = window.realOpenT; ${REOPEN} await rtc.restartMic(); await wait(300)`);
 }
 
+// Clip that (clip.js), both in voice: alice turns the clip buffer on from ✂ (bob sees "● clip buffer on" on her tile),
+// they talk 3 s (the fake mics' beeps), the Clip that hotkey (main's handler, the tray's path: #clip-btn) keeps ~3 s of
+// her mix and bob's voice, lined up; Save as a jam song makes a song (not opened) with a track per person (alice, bob),
+// each a WAV clip of the clip's length from 0, uploaded through the host (saved, the clip is gone); clipped again, Make it
+// a riff puts the sum in the riff bar (an MP3 from main), discarded. Off: the badge goes. The song is deleted again.
+async function clipChecks(A, B) {
+  const UNTIL = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
+  const badge = (on) => B(`${UNTIL} const b = () => [...document.querySelectorAll('#call-grid .ptile')].find((x) => /alice/.test(x.textContent))?.querySelector('.clip-badge');
+    return await until(() => b() && b().hidden === ${!on}) && (b().hidden || b().textContent)`);
+  const a = await A(`${UNTIL} window.clipWas = [state.muted, state.deafened]; [state.muted, state.deafened] = [false, false]; applyMicState();
+    $('clipbuf-btn').click(); const r = { open: $('clip-pop').matches(':popover-open') }; $('clip-on').click();
+    r.on = await until(() => clip.on && clip.rings.size === 2); r.pressed = $('clipbuf-btn').getAttribute('aria-pressed');
+    r.mine = [...(clip.rings.get(state.me)?.srcs.keys() ?? [])].map((t) => t.id).join(); r.guitar = rtc.guitar?.getAudioTracks()[0].id; return r`); // nativeChecks left a (silent) guitar track when pf-host is built
+  const shown = await badge(true);
+  await sleep(3000);
+  const got = await A(`${UNTIL} $('clip-len').value = '30'; const pf = window.pingFloyd, songs = new Set(jam.list.map((s) => s.id));
+    await pf.keys({ clip: 'CommandOrControl+Shift+F12' }); await pf.keys(undefined, 'clip'); const g = await until(() => clip.grab); await pf.keys({ clip: null });
+    const r = { length: g?.length, names: g?.parts.map((p) => p.name).sort().join(), what: $('clip-what').textContent };
+    $('clip-song').click(); r.saved = await until(() => /^Saved as|^Couldn't/.test($('clip-status').textContent), 30000) && $('clip-status').textContent;
+    r.opened = !!jam.song; const id = jam.list.find((s) => !songs.has(s.id))?.id;
+    if (id) { openSong(id); await until(() => jam.song?.id === id && jam.song.tracks.length === 2 && jam.song.tracks.every((t) => t.clips.length));
+      r.tracks = jam.song.tracks.map((t) => ({ name: t.name, ext: t.clips[0]?.ext, start: t.clips[0]?.start, length: t.clips[0]?.length })).sort((x, y) => x.name.localeCompare(y.name));
+      $('jam-dialog').close(); send({ t: 'jam', do: 'delsong', song: id }); r.deleted = await until(() => !jam.list.some((s) => s.id === id)); }
+    r.cleared = !clip.grab; // saved: the clip is gone, so clip again for the riff
+    $('clip-btn').click(); const g2 = await until(() => clip.grab);
+    $('clip-riff').click(); await until(() => riff.take?.bytes, 15000);
+    r.riff = { want: g2 && Math.min(g2.length, RIFF_SECONDS * 48000) / 48000, length: riff.take?.length, bytes: riff.take?.bytes?.length, bar: !$('riff-bar').hidden, status: $('clip-status').textContent };
+    $('riff-discard').click(); setView('call');
+    $('clip-on').click(); r.off = !clip.on && !clip.rings.size && $('clipbuf-btn').getAttribute('aria-pressed') === 'false'; $('clip-pop').hidePopover();
+    [state.muted, state.deafened] = window.clipWas; applyMicState(); return r`);
+  const gone = await badge(false);
+  const len = got.length / 48000;
+  check('clip that: ✂ opens the popover and turns the buffer on (a ring for alice\'s mix, one for bob); bob sees "● clip buffer on" on her tile, gone when she turns it off',
+    a.open && a.on && a.pressed === 'true' && shown === '● clip buffer on' && gone === true && got.off, JSON.stringify({ a, shown, gone, off: got.off }));
+  check('clip that: alice\'s ring takes her mix and, when she has one, her guitar track', a.mine.split(',').length === (a.guitar ? 2 : 1) && (!a.guitar || a.mine.includes(a.guitar)), JSON.stringify(a));
+  check('clip that: the hotkey keeps ~3 s of both, lined up; Save as a jam song makes a song (not opened) with a WAV track per person from 0, each the clip\'s length',
+    len > 2.5 && len < 6 && got.cleared && got.names === 'alice,bob' && /^Saved as “Clip /.test(got.saved) && !got.opened && got.deleted
+      && got.tracks?.map((t) => t.name).join() === 'alice,bob' && got.tracks.every((t) => t.ext === 'wav' && t.start === 0 && t.length === got.length), JSON.stringify(got));
+  check('clip that: Make it a riff puts everyone summed (≤ 60 s) in the riff bar as an MP3 from main', got.riff.bar && got.riff.bytes > 1000 && Math.abs(got.riff.length - got.riff.want) < 0.01, JSON.stringify(got.riff));
+}
+
 // The mixer without voice (desktop): A opens it from the footer while out of voice and its mix runs: Listen is heard, and
 // a Guitar strip opens pf-host's null device and hears itself. Joining voice uses that mix (no rebuild, the interface
 // stays open); Send off or a strip's Mute keeps a strip out of what B hears (a lone input leaves the direct path for Send
@@ -1406,6 +1447,7 @@ if (require.main !== module) return;
     await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
     for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
     await togetherChecks(A, B);
+    await clipChecks(A, B);
 
     // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
     const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');

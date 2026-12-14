@@ -62,9 +62,9 @@ function trayMenu() {
     { label: 'Quit Ping Floyd', click: () => app.quit() },
   ]));
 }
-// ---------- global hotkeys: Mute and Deafen from any app. globalShortcut gives keydown only (no push-to-talk: the page's
+// ---------- global hotkeys: Mute, Deafen and Clip that from any app. globalShortcut gives keydown only (no push-to-talk: the page's
 // own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
-const KEY_DEFAULTS = { mute: null, deafen: null }; // opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
+const KEY_DEFAULTS = { mute: null, deafen: null, clip: null }; // clip: Clip that (renderer/clip.js). Opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
 const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
 const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 let hotkeys = {}; // action: '' registered, else why not
@@ -324,7 +324,7 @@ app.whenReady().then(() => {
 
   ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened, inVoice: !!s?.inVoice }; trayMenu(); });
   ipcMain.on('show-window', showWindow); // a chat notification clicked while in the tray
-  // keys {mute, deafen}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
+  // keys {mute, deafen, clip}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
   // pressing that registered hotkey does (the e2e can't send OS keys)
   ipcMain.handle('keys', (_e, keys, fire) => {
     if (keys !== undefined) {

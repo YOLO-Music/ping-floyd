@@ -57,6 +57,7 @@
     <symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
     <symbol id="i-timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol>
+    <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
@@ -127,6 +128,7 @@
             <button id="speaker-btn" aria-pressed="true" title="Loudspeaker" aria-label="Loudspeaker" hidden><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></button>
             <button id="sound-btn" class="sound-btn" title="Soundboard" aria-label="Soundboard"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
             <button id="together-btn" class="desktop-only" popovertarget="together-pop" aria-pressed="false" title="Click for everyone: one metronome, in time for all of you" aria-label="Click for everyone"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></button>
+            <button id="clipbuf-btn" class="desktop-only" popovertarget="clip-pop" aria-pressed="false" title="Clip that: keep the last minutes of the call, save a moment" aria-label="Clip that"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></button>
             <button id="mixer-btn" class="mixer-btn" title="Mixer: inputs, guitar, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
             <button id="leave-btn" class="danger" title="Leave" aria-label="Leave"><svg class="icon" aria-hidden="true"><use href="#i-phone-off"/></svg></button>
           </div>
@@ -137,6 +139,21 @@
           <label class="jam-pop-row"><span>Beats per bar</span><input id="together-beats" type="number" min="1" max="12" step="1" value="4"></label>
           <button id="together-go" type="button" class="jam-pill">Start for everyone</button>
           <p id="together-status" class="hint" role="status"></p>
+        </div>
+        <div id="clip-pop" class="jam-pop together-pop" popover><!-- clip.js -->
+          <p class="together-title">Clip that</p>
+          <label class="jam-pop-row"><span>Keep the last</span><select id="clip-minutes"><option value="2">2 min</option><option value="3">3 min</option><option value="4">4 min</option><option value="5">5 min</option></select></label>
+          <button id="clip-on" type="button" class="jam-pill" aria-pressed="false">Turn the clip buffer on</button>
+          <p id="clip-about" class="hint"></p>
+          <label class="jam-pop-row"><span>Clip length</span><select id="clip-len"><option value="30">30 s</option><option value="60">1 min</option><option value="120">2 min</option><option value="0">All of it</option></select></label>
+          <button id="clip-btn" type="button" class="jam-pill">Clip that</button>
+          <div id="clip-got" hidden>
+            <p id="clip-what" class="hint"></p>
+            <button id="clip-song" type="button" class="jam-pill">Save as a jam song</button>
+            <button id="clip-riff" type="button" class="jam-pill">Make it a riff</button>
+            <button id="clip-drop" type="button" class="secondary">Discard</button>
+          </div>
+          <p id="clip-status" class="hint" role="status"></p>
         </div>
         <div class="update" role="status" hidden></div>
         <div class="me-row">
@@ -683,6 +700,8 @@
   <script src="jam-play.js"></script>
   <script src="jam-export.js"></script>
   <script src="together.js"></script>
+  <script src="clip-ring.js"></script>
+  <script src="clip.js"></script>
   <script src="shortcuts.js"></script>
   <script src="boot.js"></script>
 </body>

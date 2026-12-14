@@ -496,6 +496,30 @@ const shot = async (t, name) => {
       JSON.stringify({ a: ka?.heard.slice(0, 2), b: kb?.heard.slice(0, 2) }));
     await B.run("send({ t: 'click' })"); // anyone stops it
     check('click for everyone: anyone stops it for all', !!(await waitFor(A, 'return !together.click', 3000)));
+    // Clip that (clip.js: desktop only, but its buffer runs in a browser): bob turns it on, ann sees "● clip buffer on" on
+    // his tile; once the roster shows it the rings start (none before), and 2.5 s later Clip that holds his mix's ring and ann's received voice (the tone), lined up, the tone heard;
+    // off, the badge goes
+    const clipBadge = (on) => waitFor(A, `const t = [...document.querySelectorAll('#call-grid .ptile')].find((x) => /bob/.test(x.textContent));
+      const b = t?.querySelector('.clip-badge'); return !!b && b.hidden === ${!on} && (b.hidden || b.textContent)`, 5000);
+    await B.run("$('clip-pop').showPopover(); await clipOn(); return clip.on");
+    const clipOnBadge = await clipBadge(true);
+    await waitFor(B, 'return clip.rings.size === 2', 5000);
+    await sleep(2500);
+    const grab = await B.run(`$('clip-len').value = '30'; await clipThat(); const g = clip.grab;
+      return g && { length: g.length, rings: clip.rings.size, parts: g.parts.map((p) => ({ name: p.name, n: p.pcm.length, peak: p.pcm.reduce((m, v) => Math.max(m, Math.abs(v)), 0) })) }`);
+    await B.run("clipOff(); clip.grab = null; $('clip-pop').hidePopover()");
+    const ann = grab?.parts.find((p) => p.name === 'ann');
+    check('clip buffer: ann sees "● clip buffer on" on bob\'s tile; Clip that holds bob\'s mix and ann\'s voice, ~2.5 s, lined up, ann\'s tone in it; off, the badge goes',
+      clipOnBadge === '● clip buffer on' && grab?.rings === 2 && grab.length > 2 * 48000 && grab.length < 4 * 48000 && grab.parts.every((p) => p.n === grab.length) && ann?.peak > 1000
+        && await clipBadge(false), JSON.stringify({ clipOnBadge, grab }));
+    // consent: a room server that never shows the flag (an older one; here bob's socket drops it) gets no rings, and the
+    // buffer turns itself off with a reason
+    const unshown = await B.run(`const ws = state.ws, real = ws.send; ws.send = (s) => (JSON.parse(s).t === 'clip' ? undefined : real.call(ws, s));
+      $('clip-pop').showPopover(); await clipOn(); let rings = 0; const t0 = Date.now();
+      while (clip.on && Date.now() - t0 < 8000) { rings = Math.max(rings, clip.rings.size); await new Promise((r) => setTimeout(r, 100)); }
+      delete ws.send; const r = { on: clip.on, rings, ms: Date.now() - t0, status: $('clip-status').textContent }; $('clip-pop').hidePopover(); return r`);
+    check('clip buffer: a room that doesn\'t show it to friends gets no rings, and it turns itself off after ~5 s, saying why',
+      !unshown.on && unshown.rings === 0 && unshown.ms > 4000 && /can't show the clip buffer/.test(unshown.status), JSON.stringify(unshown));
     // A is the "iPhone" (user agent only: desktop Chrome can't play a WebRTC stream through Web Audio alone, so the
     // sound itself is checked on B's normal path and must be heard on a real iPhone)
     const ios = await A.run(`const remote = () => [...state.media.values()].find((x) => x.peerId !== state.me);
@@ -776,6 +800,15 @@ const shot = async (t, name) => {
     const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
       const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
       const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;
+    // the clip buffer's rings take the guitar track too: bob's own ring his mix and his guitar, ann's ring of bob his voice and guitar
+    await Promise.all([A, B].map((t) => t.run('await clipOn(); return clip.on')));
+    const ringOf = (t, who) => waitFor(t, `const r = clip.rings.get(${who}); return r?.srcs.size === 2 && [...r.srcs.keys()].map((k) => k.id)`, 6000);
+    const rings = { bob: await ringOf(B, 'state.me'), ann: await ringOf(A, "state.members.find((m) => m.name === 'bob')?.id") };
+    rings.guitar = await B.run('return rtc.guitar.getAudioTracks()[0].id');
+    rings.annHasGuitar = await A.run(`${GTR} return !!clip.rings.get(g?.peerId)?.srcs.has(g?.stream.getAudioTracks()[0])`);
+    await Promise.all([A, B].map((t) => t.run('clipOff()')));
+    check('clip buffer with a guitar track: your ring takes your mix and your guitar, a friend\'s ring their voice and their guitar',
+      rings.bob?.length === 2 && rings.bob.includes(rings.guitar) && rings.ann?.length === 2 && rings.annHasGuitar, JSON.stringify(rings));
     const gtr = await A.run(`${GTR} const r = { kind: rtc.remoteKinds.get(g?.stream.id), id: g?.stream.id, webAudio: !!g?.gain, voice: !!v, ring: !!g?.stopLevel };
       openPerson(g.peerId); r.row = !$('person-guitar').hidden; const vol = $('person-guitar-volume'), t = $('person-guitar-mute');
       vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), $('person-guitar-out').textContent].join();
