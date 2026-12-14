@@ -284,12 +284,17 @@ async function nativeChecks(X, Y, xPid, dir) {
   await vocalChecks(X, heard);
   // pf-host's PCM goes main → MessagePort → worklet, not through the page's main thread: X's UI stalls leave no gap at Y
   // zeroed after the handler has drained any 'dry' queued before (the strip's start)
-  await X(`${WAIT} window.dry = 0; rtc.part(rtc.inputs[0]).node.port.onmessage = (e) => { if (e.data === 'dry') window.dry++; }; await wait(100); window.dry = 0;`);
+  // then 1.5 s idle (how often a loaded machine alone starves it: its ~10 ms of slack after a 10 ms chunk) and 1.5 s of stalls
+  const idle = await X(`${WAIT} window.dry = 0; rtc.part(rtc.inputs[0]).node.port.onmessage = (e) => { if (e.data === 'dry') window.dry++; }; await wait(100); window.dry = 0;
+    await wait(1500); const n = window.dry; window.dry = 0; return n`);
   const s0 = await energy();
   await X(`${WAIT} for (let k = 0; k < 5; k++) { const end = performance.now() + 200; while (performance.now() < end); await wait(100); }`); // 5 × 200 ms busy
   const stalled = (await energy()) - s0, dry = await X('return window.dry');
-  check('native guitar: 200 ms stalls of the page\'s main thread leave no gap for friends (the worklet never runs dry; energy at Y holds)',
-    dry === 0 && stalled > sent * 0.8, `dry ${dry}, energy +${stalled.toFixed(4)} in ≥1.5 s of stalls vs +${sent.toFixed(4)} in 1.5 s`);
+  // A path through the page's thread runs dry once per stall (200 ms ≫ its 20 ms buffer: 5+, energy ~⅓), as a test harness
+  // that forwards the chunks there showed; the port into the worklet showed as many dries with and without stalls (0–2 per
+  // 1.5 s on a loaded machine). So fewer dries than stalls, with the energy held, passes.
+  check('native guitar: 200 ms stalls of the page\'s main thread leave no gap for friends (fewer worklet dries than stalls; energy at Y holds)',
+    dry < 5 && stalled > sent * 0.8, `dry ${dry} in the stalls, ${idle} in 1.5 s idle; energy +${stalled.toFixed(4)} in ≥1.5 s of stalls vs +${sent.toFixed(4)} in 1.5 s`);
   const LISTEN = `$('strips').querySelector('section[aria-label="Input 1"] .lamp.listen')`;
   const hear = await X(`${WAIT} ${LISTEN}.click(); await wait(200); const r = { listen: rtc.inputs[0].listen, pressed: ${LISTEN}.getAttribute('aria-pressed') };
     ${LISTEN}.click(); return r`);
@@ -1151,6 +1156,11 @@ async function anytimeChecks(A, B) {
     const opened = async () => (await window.pingFloyd.native.call('stats')).open;`;
   const energy = async () => (await B(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
+  // B's energy once a toggle's tail has drained (packets in flight and B's jitter buffer, deeper on a loaded machine: one
+  // run read 0.0061 where passing runs read 0.0004-0.003): 250 ms slices until one is quiet, at most 2 s, then gained().
+  // A leak never goes quiet, so it is still measured in full. k: the loud slices before the quiet one; the checks take
+  // k ≤ 3 (quiet within 1 s), so a mute or Send off that acts late (a slow ramp, the next rebuild) still fails.
+  const silence = async () => { let k = 0; for (; k < 8; k++) { const e0 = await energy(); await sleep(250); if ((await energy()) - e0 < 0.0003) break; } return { e: await gained(), k }; };
   const connected = async () => { for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100); return A(STATE); };
   const native = await A('return rtc.nativeOk');
   await A(`$('leave-btn').click()`);
@@ -1186,10 +1196,10 @@ async function anytimeChecks(A, B) {
   if (native) {
     const on = await gained();
     const hush = await A(`${UNTIL} ${SEND} return { send: rtc.inputs[0].send, pressed: q('to call').getAttribute('aria-pressed'), saved: JSON.parse(localStorage.inputs)[0].send, rms: await level(), listen: rtc.inputs[0].listen }`);
-    const off = await gained();
+    const off = await silence();
     await A(`${UNTIL} ${SEND}`);
     check('guitar Send off: B stops hearing it (its PCM is muted in the voice bus); the strip still plays and hears itself',
-      on > 0.005 && off < 0.005 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen, JSON.stringify({ on, off, hush }));
+      on > 0.005 && off.e < 0.005 && off.k <= 3 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen, JSON.stringify({ on, off, hush }));
     await A(`$('leave-btn').click()`);
     const left = await A(`${UNTIL} return { inVoice: state.inVoice, same: rtc.mic === mic0, users: rtc.nativeUsers, device: await opened(), rms: await level(), listen: rtc.inputs[0].listen }`);
     A(`$('voice-channel').click()`);
@@ -1207,27 +1217,27 @@ async function anytimeChecks(A, B) {
   const hushed = await A(`${UNTIL} const t = rtc.mic.getAudioTracks()[0]; $('strips').querySelector('[aria-label="Input 1 to call"]').click();
     const now = { enabled: t.enabled, onAir: rtc.mic.getAudioTracks()[0] === t }; await rtc.rebuilding; await wait(300);
     rtc.setListen(0, true); return { now, direct: rtc.direct(), send: rtc.inputs[0].send, listen: await heard() }`);
-  const voiceOff = await gained();
+  const voiceOff = await silence();
   check('Send off: a lone voice input leaves the direct path, B hears nothing of it, Listen still hears it',
-    direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && hushed.now.onAir && hushed.now.enabled === false && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff < 0.005,
+    direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && hushed.now.onAir && hushed.now.enabled === false && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff.e < 0.005 && voiceOff.k <= 3,
     JSON.stringify({ direct, voiceOn, hushed, voiceOff }));
   // (b) Send toggled while a mix is being built: the new mix gets it (two strips, the second muted: a Web Audio mix)
   const race = await A(`${UNTIL} ${SEND} rtc.inputs.push({ id: '', gain: 1, muted: true }); await rtc.restartMic();
     const real = rtc.getMic; rtc.getMic = async function () { const r = await real.call(this); rtc.getMic = real; $('strips').querySelector('[aria-label="Input 1 to call"]').click(); return r; };
     await rtc.restartMic(); await rtc.rebuilding; await wait(300);
     return { send: rtc.inputs[0].send, gain: rtc.part(rtc.inputs[0])?.send?.gain.value, direct: rtc.direct() }`);
-  const raceOff = await gained();
+  const raceOff = await silence();
   // (c) a browser strip's Mute in that 2-input mix: only friends stop hearing it (like Send off); its meter and Listen go on
   await A(`${UNTIL} ${SEND}`);
   const muteOn = await gained();
   const mute = await A(`${UNTIL} $('strips').querySelector('section[aria-label="Input 1"] .lamp.mute').click(); await wait(300); rtc.setListen(0, true);
     return { muted: rtc.inputs[0].muted, send: rtc.inputs[0].send, pressed: $('strips').querySelector('section[aria-label="Input 1"] .lamp.mute').getAttribute('aria-pressed'),
       direct: rtc.direct(), rms: await level(), listen: await heard() }`);
-  const muteOff = await gained();
+  const muteOff = await silence();
   await A(`${UNTIL} rtc.inputs.pop(); rtc.inputs[0].send = true; rtc.inputs[0].muted = false; await rtc.restartMic(); renderMixer();`);
-  check('Send toggled during a rebuild: the new mix has it off and B hears nothing', race.send === false && race.gain === 0 && !race.direct && raceOff < 0.005, JSON.stringify({ race, raceOff }));
+  check('Send toggled during a rebuild: the new mix has it off and B hears nothing', race.send === false && race.gain === 0 && !race.direct && raceOff.e < 0.005 && raceOff.k <= 3, JSON.stringify({ race, raceOff }));
   check('a browser strip\'s Mute: B hears nothing of it, its meter and Listen still get it',
-    muteOn > 0.005 && muteOff < 0.005 && mute.muted && mute.send === true && mute.pressed === 'true' && !mute.direct && mute.rms > -40 && mute.listen > 0,
+    muteOn > 0.005 && muteOff.e < 0.005 && muteOff.k <= 3 && mute.muted && mute.send === true && mute.pressed === 'true' && !mute.direct && mute.rms > -40 && mute.listen > 0,
     JSON.stringify({ muteOn, mute, muteOff }));
   // (d) a strip added or removed in place (the persistent bus): the first input a 330 Hz tone (sent direct, then taken into
   // the mix as a clone of its track), the added ones silent and muted, opens counted. Only the new device opens, the first
@@ -1735,7 +1745,11 @@ if (require.main !== module) return;
     const deaf = await B(`for (let i = 0; i < 50 && mixWin; i++) await new Promise((r) => setTimeout(r, 100));
       $('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
       for (let i = 0; i < 50 && !rtc.holds.has('mixer'); i++) await new Promise((r) => setTimeout(r, 100)); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return [rtc.monitor.gain.value, mixWin ? (mixWin.closed ? 'closed' : 'open') : null]`);
-    await B(`state.ws.close()`);
+    // A's rosters from here to the Leave (time, id:voice, A's ghosts after it), printed with the Leave check
+    await A(`window.rlog = []; const h = handle; handle = (msg) => { const r = h(msg); if (msg.t === 'members') rlog.push([Math.round(performance.now()), msg.members.map((m) => m.id + ':' + m.voice).join(' '), [...state.ghosts.keys()].join()]); return r; }`);
+    // until its onclose has run, the page still reads as before the close and the check below passed at once (about half
+    // the Linux CI runs): its Leave then went on the dead socket, so A kept B's ghost and the call (the Leave check failed)
+    const closing = await B(`${WAIT} state.ws.close(); for (let i = 0; i < 100 && !state.reconnecting; i++) await wait(20); return state.reconnecting`);
     let back = null;
     for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
       back = await B(`const pc = [...rtc.peers.values()][0]?.pc; return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0 && rtc.holds.has('mixer') && {
@@ -1749,14 +1763,14 @@ if (require.main !== module) return;
     if (back) back.pages = (await (await fetch('http://127.0.0.1:9402/json')).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
     if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
     check('a reconnect in the same page (no reload, same id, the call\'s peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer\'s own window open; Deafen silences Listen',
-      deaf.join() === '0,open' && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
-      && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
+      closing >= 1 && deaf.join() === '0,open' && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
+      && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ closing, deaf, back }));
 
     // right after that reconnect, a deliberate Leave hangs up at once for the others (never kept as reconnecting)
     await B(`$('leave-btn').click()`);
     await sleep(800);
     const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
-      bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice }`);
+      bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
     check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
 
     // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
