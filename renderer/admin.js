@@ -54,9 +54,17 @@ function runCommand(text) {
   else admin(cmd.name, { name: arg });
   return true;
 }
+// our own reconnects need the new password: saved once the room says it changed (a refusal keeps the old one)
+let newPassword = null;
 function changePassword(password) {
+  newPassword = password;
   admin('password', { password });
-  if (amAdmin()) { $('password').value = password; saveRoom(state.address, password); } // our own reconnects need the new one
+}
+function passwordNotice(text) {
+  if (newPassword === null || !text.startsWith('Password changed.')) return;
+  $('password').value = newPassword;
+  saveRoom(state.address, newPassword);
+  newPassword = null;
 }
 // kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a ban or dropping your own admin
 function act(what, m, done) {
@@ -188,7 +196,7 @@ $('set-password-form').onsubmit = (e) => {
 };
 $('set-unban').onclick = () => admin('unban');
 $('set-drive-link').onclick = () => {
-  if (!state.drive?.linked) return send({ t: 'drive', do: 'link' });
+  if (!state.drive?.linked) { state.driveAsked = true; return send({ t: 'drive', do: 'link' }); }
   ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));
 };
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
