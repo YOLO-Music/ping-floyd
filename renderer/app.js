@@ -876,6 +876,8 @@ function popOut(node, kind, title, gone) {
   d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: document.querySelector('link[rel="stylesheet"]').href })); // a file, not <style>: the CSP
   d.body.className = `${kind}-window`;
   d.addEventListener('keydown', zoomKeys);
+  for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
+  w.addEventListener('blur', () => pttUp('key'));
   for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows

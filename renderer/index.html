@@ -56,6 +56,7 @@
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
     <symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
   <main id="connect" class="connect joining"><!-- .joining until boot.js knows there's no room to open: no flash of the form -->
@@ -136,6 +137,7 @@
           <span class="version"></span>
           <button id="dnd-btn" type="button" class="me-mixer" aria-pressed="false"></button>
           <button id="mixer-open" type="button" class="me-mixer desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+          <button id="keys-open" type="button" class="me-mixer" title="Keyboard shortcuts (and MIDI pedal)" aria-label="Keyboard shortcuts" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg></button>
           <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
         </div>
       </div>
@@ -524,6 +526,42 @@
     </section>
   </dialog>
 
+  <!-- keybinds (shortcuts.js): the shortcuts and their settings (Ctrl/⌘ + /), and the quick switcher (Ctrl/⌘ + K) -->
+  <dialog id="keys-dialog" class="card settings-dialog" aria-labelledby="keys-title">
+    <header class="settings-head">
+      <div class="settings-top">
+        <h2 id="keys-title">Keyboard shortcuts</h2>
+        <button id="keys-close" type="button" class="link" aria-label="Close keyboard shortcuts">×</button>
+      </div>
+      <p id="keys-status" class="hint" role="status"></p>
+    </header>
+    <section aria-labelledby="keys-app-title">
+      <h3 id="keys-app-title">In the app</h3>
+      <dl id="keys-list" class="keys-list"></dl>
+    </section>
+    <section class="desktop-only" aria-labelledby="keys-global-title">
+      <h3 id="keys-global-title">Hotkeys (work in any app)</h3>
+      <ul id="keys-global" class="set-list"></ul>
+      <p class="hint">Off until you set them: click one, then press the keys (Esc cancels). Try Ctrl+Shift+M and Ctrl+Shift+D (⌘⇧M and ⌘⇧D on a Mac). They work while another app has focus, and that app won't get them.</p>
+    </section>
+    <section aria-labelledby="keys-ptt-title">
+      <h3 id="keys-ptt-title">Push-to-talk</h3>
+      <ul id="keys-ptt" class="set-list"></ul>
+      <p class="hint">Push-to-talk works while Ping Floyd is focused (also the mixer's and the song's windows): mute yourself, then hold the key to talk.</p>
+    </section>
+    <section class="desktop-only" aria-labelledby="keys-midi-title">
+      <h3 id="keys-midi-title">MIDI pedal</h3>
+      <label>Device <select id="midi-device"><option value="">None</option></select></label>
+      <ul id="keys-midi" class="set-list"></ul>
+      <p class="hint">Click Learn, then press the pedal (any footswitch or sustain pedal on a MIDI interface). It works while Ping Floyd is in the background, push-to-talk too.</p>
+    </section>
+  </dialog>
+  <dialog id="switcher" class="card switcher" aria-label="Quick switcher">
+    <input id="switcher-input" role="combobox" aria-expanded="true" aria-controls="switcher-list" aria-autocomplete="list" aria-label="Go to a room, channel, person or song" placeholder="Where to?" autocomplete="off" maxlength="60">
+    <ul id="switcher-list" role="listbox" aria-label="Matches"></ul>
+    <p class="hint">↑ ↓ to pick, Enter to go, Esc to close</p>
+  </dialog>
+
   <!-- the page's own "are you sure?": test tools can't click native confirm() -->
   <dialog id="confirm-dialog" class="card confirm-dialog">
     <form method="dialog">
@@ -600,6 +638,7 @@
   <script src="rtc.js"></script>
   <script src="highlight.js"></script>
   <script src="native-pick.js"></script>
+  <script src="keys.js"></script>
   <script src="beth.js"></script>
   <script src="alerts.js"></script>
   <script src="app.js"></script>
@@ -614,6 +653,7 @@
   <script src="jam-timeline.js"></script>
   <script src="jam-play.js"></script>
   <script src="jam-export.js"></script>
+  <script src="shortcuts.js"></script>
   <script src="boot.js"></script>
 </body>
 </html>
