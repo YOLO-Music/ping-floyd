@@ -607,7 +607,7 @@ async function jamChecks(A, B, hostDir) {
     return { open: $('jam-dialog').open, list: jam.list.length, users: rtc.nativeUsers }`);
   await sleep(500);
   check('jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
-    files === 4 && !gone.open && gone.list === 0 && fs.readdirSync(jamDir).length === 0 && gone.users === 0
+    files === 5 /* the import, the loop take, two strips' takes, the punch take */ && !gone.open && gone.list === 0 && fs.readdirSync(jamDir).length === 0 && gone.users === 0
       && !(await A(`return [...document.querySelectorAll('#messages li')].some((li) => /E2E song|take/i.test(li.textContent))`)) && !(await B(`return $('jam-dialog').open || jam.list.length`)), JSON.stringify({ files, gone, after: fs.readdirSync(jamDir).length }));
 }
 
