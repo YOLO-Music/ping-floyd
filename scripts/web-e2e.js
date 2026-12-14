@@ -737,6 +737,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     shared.after = await waitFor(A, `return !together.play && !jamPlaying() && rtc.playsFor`, 5000);
     shared.b = await B.run(`return [rtc.playsFor, $('jam-plays-for').value, !!together.play].join()`);
     await A.run(`$('jam-dialog').open && $('jam-close').click()`);
+    // a pick never outlives the channel: Into the call, Leave: Just me, no track send; picked again out of voice, joining resets it too
+    const leftPick = await B.run(`setPlaysFor('call'); $('leave-btn').click(); return [rtc.playsFor, rtc.trackSend].join()`);
+    const rejoinedPick = await B.run(`setPlaysFor('call'); $('voice-channel').click(); for (let i = 0; i < 100 && !state.inVoice; i++) await new Promise((r) => setTimeout(r, 100)); return [state.inVoice, rtc.playsFor, rtc.trackSend].join()`);
+    await waitFor(A, `return [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected')`, 15000);
+    check('jam: the Song\'s Plays for goes back to Just me (no track send) on Leave and on joining voice', leftPick === 'me,false' && rejoinedPick === 'true,me,false', JSON.stringify({ leftPick, rejoinedPick }));
     check('jam: the Song plays for Everyone: picked in the jam bar (Into the call disabled without a Low latency input), Play starts it on a web listener (Everyone meanwhile, no track send); Stop stops it for all and the listener goes back to Just me',
       shared.options === 'me,call-,all' && shared.picked === 'all' && shared.a.joined && shared.a.playing && shared.a.playsFor === 'all' && shared.a.send === false && shared.after === 'me' && shared.b === 'all,all,false', JSON.stringify(shared));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);

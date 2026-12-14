@@ -333,7 +333,7 @@ function nativeTop(input, n, slots) {
 
 // ---------- backing track (native guitar)
 // A song to play along to, picked in main's file dialog and played by pf-host after the rack: on your monitor outputs,
-// and in the call delayed by your round trip, so friends hear it in time with your playing ("Track synced").
+// and in the call delayed by your interface's round trip (a few ms), so friends hear it in time with your playing ("In sync").
 let trackLines = []; // refresh the time, position and sync readout from pf-host's track events (4x a second)
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 async function trackDo(args, file) {
@@ -341,10 +341,10 @@ async function trackDo(args, file) {
   renderMixer();
 }
 // The Song's Plays for (rtc.playsFor), the same picker in the Song strip and the jam bar (#jam-plays-for): Into the call
-// needs pf-host (it delays the song by your round trip), Everyone needs a voice channel
+// needs pf-host (it delays the song by your interface's round trip, a few ms), Everyone needs a voice channel
 function playsForPick(sel) {
   const opts = [['me', 'Just me', 'Only you hear the song'],
-    ['call', 'Into the call', rtc.nativeUsers ? 'Friends hear your copy through the call, about 45 ms late, in line with your playing' : 'Needs a Low latency input'],
+    ['call', 'Into the call', rtc.nativeUsers ? 'Friends hear your copy through the call, delayed by your interface\'s round trip (a few ms), in line with your playing' : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']];
   sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
     disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
@@ -358,13 +358,14 @@ function songStrip() {
   const pick = playsForPick(el('select', { className: 'tape', ariaLabel: 'Song plays for' }));
   const low = rtc.inputs.some((x) => x.type === 'guitar'); // the backing track plays in pf-host
   const sync = el('span', { className: 'track-sync', title: 'Friends get the song this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
-  const synced = rtc.playsFor === 'call' && nativeState.track?.syncMs != null; // pf-host delays it by your round trip
+  const synced = rtc.playsFor === 'call' && nativeState.track?.syncMs != null; // pf-host delays it by your interface's round trip (a few ms)
   const line = () => { sync.textContent = `In sync (+${nativeState.track.syncMs.toFixed(1)} ms)`; };
   if (synced) { line(); trackLines.push(line); } // at once: a paused track sends no events
   return el('section', { className: 'strip song', ariaLabel: 'Song' }, el('div', { className: 'strip-head' }, el('b', { textContent: 'Song' })),
     el('div', { className: 'strip-top' }, ...(jam.song ? [el('p', { className: 'hint', textContent: `Jam song: ${jam.song.name}` })] : []),
       low ? trackStrip() : el('p', { className: 'hint', textContent: 'A backing track plays with a Low latency input.' }),
-      el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'FOR' }), pick), ...(synced ? [sync] : [])));
+      el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'FOR' }), pick), ...(synced ? [sync] : []),
+      ...(rtc.playsFor === 'all' && nativeState.track?.loaded ? [el('p', { className: 'hint', textContent: 'Everyone plays the jam song; your backing track stays yours (Into the call sends it).' })] : [])));
 }
 function trackStrip() {
   const t = nativeState.track, button = (props, text) => el('button', { type: 'button', textContent: text, ...props });

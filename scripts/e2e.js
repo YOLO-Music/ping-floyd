@@ -336,7 +336,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const seek = q('Backing track position'); seek.value = 3; seek.dispatchEvent(new Event('change')); await until(() => nativeState.track.pos >= 3 || nativeState.track.pos < 1); r.seeked = nativeState.track.pos >= 3 || nativeState.track.pos < 1;
     const vol = q('Backing track volume'); vol.value = 0.5; vol.dispatchEvent(new Event('input')); await until(() => nativeState.track.volume === 0.5); r.volume = nativeState.track.volume;
     q('Backing track play').click(); await until(() => !nativeState.track.playing);
-    // the Song's Plays for: Into the call turns pf-host's track Send on (the round trip readout shows), Just me off; never saved
+    // the Song's Plays for: Into the call turns pf-host's track Send on (the "In sync" readout shows), Just me off; never saved
     const pick = q('Song plays for');
     r.options = [...pick.options].map((o) => o.value + (o.disabled ? '-' : '')).join();
     await set('Song plays for', 'call', () => rtc.trackSend === true && $('strips').querySelector('.track-sync')?.textContent);
@@ -346,7 +346,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.'); rtc.inputs.pop(); renderMixer();
     return r`);
   check('backing track: no HEAR select; the track plays on your monitor with Hear off; the empty row', !track.hearSelect && track.monitorHearOff === 'false,true' && track.empty === '+ Backing track' && track.emptyFor === 'me', JSON.stringify(track));
-  check('Song strip: Plays for Just me by default; Into the call (a Low latency input is on; Everyone needs voice) sends the track, Just me stops it; nothing saved', track.options === 'me,call,all-' && !track.saved, JSON.stringify(track));
+  check('Song strip: Plays for Just me by default; Into the call (a Low latency input is on) sends the track, Just me stops it; nothing saved', track.options === 'me,call,all' && !track.saved, JSON.stringify(track));
   check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; Into the call shows "In sync (+N ms)"; the Hear yourself hint; the App strip hint',
     track.row === 6 && track.name === path.basename(process.env.PF_TEST_TRACK) && track.listenHint && track.playing === 'true,Backing track play' && /^In sync \(\+2\.7 ms\)$/.test(track.sync)
       && /^0:0\d \/ 0:06$/.test(track.time) && track.loop === 'true' && track.seeked && track.volume === 0.5 && track.appHint, JSON.stringify(track));

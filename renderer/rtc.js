@@ -816,7 +816,7 @@ Object.assign(rtc, {
     return part;
   },
   // The Song (pf-host's track bus: the backing track and the jam song) plays for 'me', 'call' (into the call, delayed by
-  // your round trip so it lines up with your playing) or 'all' (every app in your voice channel plays its own copy, in
+  // your interface's round trip (a few ms) so it lines up with your playing) or 'all' (every app in your voice channel plays its own copy, in
   // sync: together.js; so never through the call too). The Song strip's and the jam bar's Plays for; not saved: back to
   // 'me' on leaving or switching voice channel, so a private song never goes out by itself.
   playsFor: 'me',
