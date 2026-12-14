@@ -185,8 +185,8 @@ $('settings-btn').onclick = () => {
   renderAdmin();
 };
 // every dialog's × (not the mixer's or the song's: they close their own way). type="button", not the form's submit: Enter in
-// a field submits with the form's first submit button, and the × comes first
-for (const x of document.querySelectorAll('.dialog-x:not(#mixer *, #jam-dialog *)')) x.addEventListener('click', () => x.closest('dialog').close());
+// a field submits with the form's first submit button, and the × comes first. The reply bar's × (#reply-cancel) is in no dialog
+for (const x of document.querySelectorAll('.dialog-x:not(#mixer *, #jam-dialog *)')) x.addEventListener('click', () => x.closest('dialog')?.close());
 const addFrom = (input, what) => (e) => { e.preventDefault(); admin(what, { name: $(input).value }); $(input).value = ''; };
 $('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
 $('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');
