@@ -1,6 +1,6 @@
 // The native guitar engine's supervisor (moved out of main.js): pf-host, its strips, racks, mixes, crash restarts, the
 // plug-in scan, its PCM ports, and the jam room's commands to it. main.js calls ipc() in app.whenReady.
-const { app, BrowserWindow, dialog, ipcMain, MessageChannelMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -49,10 +49,17 @@ const RACK_KEY = /^[\w-]{1,64}$/;
 const SIDES = ['pre', 'post'];
 const rackFile = (key) => path.join(app.getPath('userData'), 'racks', `${key}.json`);
 const pluginsFile = () => path.join(app.getPath('userData'), 'plugins.json');
+// file -> the JSON writeJson last put there: every rebuild saves each rack (rackView), almost always unchanged, and a
+// sync write on main's thread (it forwards pf-host's PCM) for nothing. Anything else that writes or deletes one forgets it.
+const written = new Map();
 function writeJson(f, value) { // never a half-written file
+  const text = JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v));
+  if (written.get(f) === text) return;
+  written.delete(f); // a failed write below leaves it unknown
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(`${f}.tmp`, JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v)));
+  fs.writeFileSync(`${f}.tmp`, text);
   fs.renameSync(`${f}.tmp`, f);
+  written.set(f, text);
 }
 const stripOf = (key) => native.strips.find((s) => s.key === key);
 const keyOf = (id) => native.strips.find((s) => s.id === id)?.key;
@@ -99,7 +106,7 @@ function scanOnce(skip) {
       hang();
     });
     p.on('error', () => resolve({ done: false }));
-    p.on('exit', () => { clearTimeout(timer); resolve({ done, found, current }); });
+    p.on('close', () => { clearTimeout(timer); resolve({ done, found, current }); }); // not 'exit': it can come before stdout's last chunk (its done)
   });
 }
 async function scanPlugins() {
@@ -303,6 +310,7 @@ const presetFile = (id) => path.join(app.getPath('userData'), 'presets', `${id}.
 const readRack = (key) => fs.promises.readFile(rackFile(key), 'utf8').then(JSON.parse).catch(() => null);
 const presetKeys = (a, n) => (Array.isArray(a) && a.length <= 16 && a.every((k) => Array.isArray(k) ? k.length <= n && k.every((x) => RACK_KEY.test(String(x))) : RACK_KEY.test(String(k))) ? a : null);
 async function writeJsonAsync(f, value) { // never a half-written file, off main's thread's way
+  written.delete(f);
   await fs.promises.mkdir(path.dirname(f), { recursive: true });
   const text = JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v));
   if (text.length > PRESET_MAX) throw new Error('Too big to save (plug-in states over 16 MB).');
@@ -442,6 +450,7 @@ async function nativeRun(cmd, args = {}) {
   if (cmd === 'forget') { // the strip was removed
     if (!RACK_KEY.test(String(args.key))) throw new Error('Bad guitar strip key.');
     native.strips = native.strips.filter((s) => s.key !== args.key); // pf-host drops it with the page's next strip list
+    written.delete(rackFile(args.key));
     return fs.promises.rm(rackFile(args.key), { force: true });
   }
   if (cmd === 'setState') { // a state saved by an older version (the page's IndexedDB): once, into a strip with no saved rack
@@ -566,13 +575,20 @@ function takeDone(m) {
   return { ...rest, ...done[0], takes: done };
 }
 // A take with no take.done (pf-host or the app stopped mid-take): its WAV is all but ~the last second (pf-host rewrites
-// the header every second). Pending as { take, ext, crashed: true }; nothing on disk: forgotten.
+// the header every second). Pending as { take, ext, crashed: true }; nothing on disk, or a header only (armed, never
+// recorded: under 4 KB): forgotten. Never throws: nativeExit calls it before it restarts pf-host.
+const TAKE_EMPTY = 4096;
 function strand(take) {
   const flac = takeFile(take), wav = takeFile(take, 'wav');
   try { fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true }); } catch {} // pf-host's FLAC cut short: the .flac.wav beside it is the take
   try { if (fs.existsSync(`${flac}.wav`)) fs.renameSync(`${flac}.wav`, wav); } catch (e) { console.warn('jam: take rename', e.message); }
-  const ext = fs.existsSync(flac) ? 'flac' : fs.existsSync(wav) ? 'wav' : null;
-  if (ext) native.takes.set(take, { take, ext, size: fs.statSync(takeFile(take, ext)).size, crashed: true }); else native.takes.delete(take);
+  for (const ext of ['flac', 'wav']) {
+    let size;
+    try { size = fs.statSync(takeFile(take, ext)).size; } catch { continue; } // none
+    if (size >= TAKE_EMPTY) return void native.takes.set(take, { take, ext, size, crashed: true });
+    try { fs.rmSync(takeFile(take, ext), { force: true }); } catch {}
+  }
+  native.takes.delete(take);
 }
 // A render pf-host finished: the page gets its render id and the file's extension, not its path (r-<render>.flac, or
 // .flac.wav when pf-host couldn't convert it: renamed r-<render>.wav)
@@ -738,8 +754,8 @@ function ipc() {
   let fxBusy = null;
   ipcMain.handle('fx-install', (e) => {
     if (!NATIVE_EXE) throw new Error('The native guitar engine isn\'t in this build.');
-    return fxBusy ??= fxInstall.install({ progress: (text) => e.sender.send('fx-progress', text) }).finally(() => { fxBusy = null; });
+    return fxBusy ??= fxInstall.install({ fetch: (u, o) => net.fetch(u, o), progress: (text) => e.sender.send('fx-progress', text) }).finally(() => { fxBusy = null; });
   });
 }
 
-module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, ipc, strike };
+module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, ipc, strike, writeJson };

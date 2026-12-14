@@ -8,6 +8,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { execFileSync, spawnSync } = require('child_process');
 const mac = require('./mac-update');
+const { download } = require('./download'); // mac-update.js's and fx-install.js's
 
 // v0.2.34's latest-mac.yml, as released
 const YML = `version: 0.2.34
@@ -63,13 +64,13 @@ test('download: redirects, size and sha512 checked; prepare cleans up', async (t
   const file = path.join(dir, 'f.dmg');
 
   const seen = [];
-  await mac.download(fetch, `${base}/ok.dmg`, file, item, (p) => seen.push(p));
+  await download(`${base}/ok.dmg`, file, { ...item, onProgress: (p) => seen.push(p) });
   assert.ok(fs.readFileSync(file).equals(body));
   assert.strictEqual(seen.at(-1), 100);
-  await assert.rejects(mac.download(fetch, `${base}/ok.dmg`, file, { ...item, sha512: crypto.createHash('sha512').update('x').digest('base64') }), /checksum/);
-  await assert.rejects(mac.download(fetch, `${base}/big.dmg`, file, item), /bigger/);
-  await assert.rejects(mac.download(fetch, `${base}/short.dmg`, file, item), /smaller|checksum/);
-  await assert.rejects(mac.download(fetch, `${base}/gone.dmg`, file, item), /HTTP 404/);
+  await assert.rejects(download(`${base}/ok.dmg`, file, { ...item, sha512: crypto.createHash('sha512').update('x').digest('base64') }), /checksum/);
+  await assert.rejects(download(`${base}/big.dmg`, file, item), /bigger/);
+  await assert.rejects(download(`${base}/short.dmg`, file, item), /smaller|checksum/);
+  await assert.rejects(download(`${base}/gone.dmg`, file, item), /HTTP 404/);
 
   // a refused download leaves neither the work folder nor a staged app behind
   const app = path.join(dir, 'Apps', 'Ping Floyd.app'), work = path.join(dir, 'work');
@@ -85,8 +86,8 @@ test('download: a stalled server is given up on', async (t) => {
   t.after(() => { server.closeAllConnections(); server.close(); });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  await assert.rejects(mac.download(fetch, `http://127.0.0.1:${server.address().port}/x.dmg`, path.join(dir, 'f'),
-    { size: 5000, sha512: 'x' }, () => {}, 300), /stalled/);
+  await assert.rejects(download(`http://127.0.0.1:${server.address().port}/x.dmg`, path.join(dir, 'f'),
+    { size: 5000, sha512: 'x', idleMs: 300 }), /stalled/);
 });
 
 // The swap script with fake codesign and open (first in PATH): runs on Linux and macOS CI

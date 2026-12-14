@@ -1316,6 +1316,7 @@ public:
         render = nullptr; // stops it (its file deleted) before the plug-ins go
         closeAux(); // its null clock reads the engine
         closeDevice();
+        engine->jam.disarm(); // armed, never recorded: no header-only file for the next launch to offer as a take
         editors.clear();
         engine->setStrips ({});
         engine->transport.setSource (nullptr);

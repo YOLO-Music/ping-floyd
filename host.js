@@ -8,8 +8,10 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
-const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
+const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
+const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
+const IDLE_MS = 75000, JOIN_MS = 10000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const requirePassword = (p) => {
@@ -27,6 +29,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   let history = Object.fromEntries(CHANNELS.map((c) => [c, []])); // its keys are the channels, in order
   // The voice channels go in the same file under "!voice", a key no text channel can have (files from before have none).
   let voiceChannels = VOICE_CHANNELS;
+  // flush()'s rename at the last quit failed (a virus scanner holding chat.json): its .quit is the newest chat
+  try { JSON.parse(fs.readFileSync(`${dataFile}.quit`, 'utf8')); fs.renameSync(`${dataFile}.quit`, dataFile); } catch {}
   try {
     ({ '!voice': voiceChannels = VOICE_CHANNELS, ...history } = JSON.parse(fs.readFileSync(dataFile, 'utf8')));
   } catch (e) {
@@ -109,7 +113,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
-  const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
+  const broadcast = (msg) => { const text = JSON.stringify(msg); members.forEach((m) => m.ws.readyState === 1 && m.ws.send(text)); }; // stringified once
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
   const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
   const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) }))
@@ -121,13 +125,21 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
   const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(); // ip -> recent times (LIMITS)
-  const timeTimes = new Map(); // member id -> recent clock round trips (LIMITS.time)
+  const timeTimes = new Map(), signalTimes = new Map(); // member id -> recent clock round trips, relayed signals (LIMITS)
+  const stateTimes = new Map(), searchTimes = new Map(); // ip -> voice, clip and song opens (LIMITS.state); searches
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
   // machine, admin): the desktop e2e's copies host on loopback too.
   const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map();
-  const limit = (me, times, l) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, me.ip, l));
+  const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
+  const timeMaps = [dmTimes, renameTimes, togetherTimes, timeTimes, signalTimes, stateTimes, searchTimes, jamUploads, chatTimes, changeTimes, jamEdits];
+  const forget = (id) => { // a member left: its own counts, and every count older than the longest window (a minute)
+    timeTimes.delete(id); signalTimes.delete(id);
+    const old = Date.now() - 60000;
+    for (const m of timeMaps) for (const [k, t] of m) if (!(t.at(-1) > old)) m.delete(k);
+    for (const [k, t] of soundAt) if (t < old) soundAt.delete(k);
+  };
   const jamTickets = new Map(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
 
   // ---------- jam room: the same rules as the room server (rules.js); songs in chat.json, audio in jamDir (riffs' too)
@@ -145,6 +157,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (gone.length) pushRoster();
   }
   function jam(ws, me, msg) {
+    if (msg.do === 'open' && limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
     if (msg.do === 'open') return send(ws, { t: 'jamSong', song: jams.find((s) => s.id === msg.song) ?? { id: String(msg.song).slice(0, 40), deleted: true } });
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
@@ -269,11 +282,21 @@ function startHost({ port = 7777, host, password, dataFile }) {
     broadcast({ t: 'chat', msg: entry });
   }
 
+  // Sockets that went silent (a laptop that slept, a dropped network: no close ever comes) or never joined are dropped
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    wss.clients.forEach((ws) => { if (now - ws.seen > IDLE_MS || (!ws.joined && now - ws.opened > JOIN_MS)) ws.terminate(); });
+  }, 5000);
+  sweep.unref();
+
   wss.on('connection', (ws, req) => {
     const ip = req.socket.remoteAddress;
     let id = null;
+    ws.opened = ws.seen = Date.now();
     ws.on('error', () => ws.terminate()); // e.g. a message over maxPayload; unhandled, it would crash the host
-    ws.on('message', (raw) => {
+    ws.on('message', (raw, binary) => {
+      ws.seen = Date.now();
+      if (!binary && raw.length === 4 && String(raw) === 'ping') return ws.send('pong'); // the app's keepalive (the room server auto-answers it)
       let msg;
       try { msg = JSON.parse(raw); } catch { return; }
       if (!msg || typeof msg !== 'object') return;
@@ -295,6 +318,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           return ws.close();
         }
         fails.delete(ip);
+        ws.joined = true;
         const back = resumed(msg.resume);
         id = back?.id ?? nextId++; // the same id back for its secret, else a new one
         nextId = Math.max(nextId, id + 1);
@@ -325,6 +349,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'voice') {
         const voice = voiceOf(msg, voiceChannels, jams.map((s) => s.id));
         if (voice === undefined) return;
+        if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
         const ownPlay = me.voice === voice && me.play; // alone after a reconnect: its own
         me.voice = voice;
         if (!voice) me.clip = false; // the clip buffer ends with voice
@@ -338,6 +363,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         pushRoster();
       } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
         if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
+        if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error); // each turn-on tells the channel
         me.clip = msg.on;
         pushRoster();
         if (msg.on) members.forEach((m) => { if (m !== me && m.voice === me.voice) notice(m.ws, clipNotice(me.name)); }); // apps without the badge show notices
@@ -361,6 +387,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         me.profile = profileOf(msg.profile);
         broadcast({ t: 'profile', id, profile: me.profile });
       } else if (msg.t === 'signal' && members.has(msg.to)) {
+        if (limit(me, signalTimes, LIMITS.signal, id)) return; // per member, silently: housemates share an address
         send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
       } else if (msg.t === 'admin') {
         admin(me, msg);
@@ -372,6 +399,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
         me.typedAt = Date.now();
         members.forEach((m) => m.id !== id && send(m.ws, { t: 'typing', id, channel: msg.channel }));
       } else if (msg.t === 'search' && searchQuery(msg.q)) {
+        const error = limit(me, searchTimes, SEARCH);
+        if (error) return send(ws, { t: 'search', q: searchQuery(msg.q), error });
         const q = searchQuery(msg.q).toLowerCase();
         const found = Object.values(history).flat().filter((e) => !e.deleted && e.text?.toLowerCase().includes(q));
         send(ws, { t: 'search', q: searchQuery(msg.q), results: found.sort((a, b) => b.ts - a.ts).slice(0, SEARCH_MAX).map(searchHit) });
@@ -423,7 +452,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       }
     });
     ws.on('close', () => {
-      if (id !== null && members.get(id)?.ws === ws && members.delete(id)) pushRoster(); // not a newer socket's that resumed the id
+      if (id !== null && members.get(id)?.ws === ws && members.delete(id)) { forget(id); pushRoster(); } // not a newer socket's that resumed the id
     });
   });
 
@@ -431,7 +460,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     setPassword: (p) => { password = requirePassword(p); }, // affects new joins; people already in stay
     ready: new Promise((res, rej) => { server.once('listening', res); server.once('error', rej); }),
     flush, // the app quitting: unsaved chat written now
-    close: () => { flush(); return Promise.all([saving, new Promise((res) => { members.forEach((m) => m.ws.terminate()); wss.close(); server.close(res); server.closeAllConnections(); })]); },
+    close: () => { flush(); clearInterval(sweep); return Promise.all([saving, new Promise((res) => { members.forEach((m) => m.ws.terminate()); wss.close(); server.close(res); server.closeAllConnections(); })]); },
   };
 }
 

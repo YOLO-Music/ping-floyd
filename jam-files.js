@@ -1,6 +1,6 @@
 // The jam room's files on disk (moved out of main.js): the jam-file IPC (cache, takes, export, drag) and the paths and
 // checks native-host.js uses for pf-host's jam commands. main.js calls setup() in app.whenReady.
-const { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -75,7 +75,7 @@ async function jamFiles(cmd, a, e) {
   }
   if (cmd === 'drive') { // to the room's Google Drive from disk: only a session URL Google's upload API made (the room got it)
     if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
-    return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a));
+    return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a), { fetch: (u, o) => net.fetch(u, o) }); // the system proxy
   }
   if (cmd === 'export') return jamExport(a, e);
   if (cmd === 'saveTake') return saveTake(a);
