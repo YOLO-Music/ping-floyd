@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -22,14 +22,75 @@ const PORT = 7777;
 let host = null;
 let picked = null; // { id, name } chosen in our share picker
 
+// ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
+let win = null, tray = null, quitting = false;
+let trayMic = {}; // { muted, deafened, inVoice } as the page shows them (applyMicState, join/leave voice)
+const prefsFile = () => path.join(app.getPath('userData'), 'tray.json');
+let prefs = {}; // { closeQuits, hinted }
+try { prefs = JSON.parse(fs.readFileSync(prefsFile(), 'utf8')); } catch {} // none yet
+const savePrefs = (changes) => { prefs = { ...prefs, ...changes }; try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)); } catch {} };
+function showWindow() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+function trayMenu() {
+  tray?.setContextMenu(Menu.buildFromTemplate([ // Linux shows only this menu (no click events there)
+    { label: 'Open Ping Floyd', click: showWindow },
+    { label: trayMic.muted ? 'Unmute' : 'Mute', click: () => win?.webContents.send('tray', 'mute') },
+    { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
+    ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
+    { type: 'separator' },
+    { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
+    { type: 'separator' },
+    { label: 'Quit Ping Floyd', click: () => app.quit() },
+  ]));
+}
+function createTray() {
+  const big = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon-512.png'));
+  const icon = big.resize({ width: 16, height: 16, quality: 'best' });
+  icon.addRepresentation({ scaleFactor: 2, buffer: big.resize({ width: 32, height: 32, quality: 'best' }).toPNG() }); // HiDPI
+  tray = new Tray(icon);
+  tray.setToolTip('Ping Floyd');
+  tray.on('click', showWindow); // Windows (mac opens the menu)
+  trayMenu();
+}
+app.on('before-quit', () => { quitting = true; }); // tray Quit, Cmd+Q, quitAndInstall, mac's Restart to update
+app.on('activate', showWindow); // mac: the Dock icon
+// A second launch shows this one. Packaged only: dev runs `npm start` twice (and the e2e two copies) on purpose.
+const second = app.isPackaged && !app.requestSingleInstanceLock();
+if (second) app.quit();
+app.on('second-instance', showWindow);
+// Hidden in the tray (or minimized), timers (pings, watchdog, latency poll, file pacing) keep their pace. Not
+// backgroundThrottling: false, which also keeps the page "visible" (chat would count as read, no unread badges).
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+
 function createWindow() {
-  const win = new BrowserWindow({
+  win = new BrowserWindow({
     width: 1280, height: 800, minWidth: 900, minHeight: 600,
     backgroundColor: '#1e1f22',
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   win.setMenuBarVisibility(false);
+  win.on('close', (e) => {
+    if (quitting || prefs.closeQuits) return;
+    e.preventDefault();
+    // an update only installs on a real quit, and a tray app rarely gets one: out of voice, X restarts into it
+    if (update.state === 'ready' && !trayMic.inVoice) return restartToUpdate();
+    // Linux: no reliable tray (stock GNOME has no AppIndicator, Electron can't tell), so stay on the taskbar
+    if (process.platform === 'linux') return win.minimize();
+    for (const w of BrowserWindow.getAllWindows()) if (w !== win) w.close(); // a popped-out window isn't left floating
+    win.hide();
+    if (process.platform === 'win32' && !prefs.hinted) {
+      tray?.displayBalloon({ title: 'Ping Floyd is still running in the tray', content: 'Right-click its icon to quit.' });
+      savePrefs({ hinted: true });
+    }
+  });
   win.webContents.on('did-start-loading', () => { // page reloads on disconnect
+    trayMic = {}; // the new page starts unmuted until it says otherwise
+    trayMenu();
     [...captures.keys()].forEach(stopCapture);
     if (native.open) nativeRun('editor', { show: false }).then(() => nativeRun('close')).catch(() => {}); // the page reopens it if it rejoins voice
   });
@@ -48,6 +109,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (second) return; // quitting: the running copy shows its window
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
   // Win/Linux hide the menu bar but its shortcuts still fire (Ctrl+R reload drops the call). Mac keeps it for Cmd+C/V.
   else Menu.setApplicationMenu(null);
@@ -130,13 +192,14 @@ app.whenReady().then(() => {
   // ours, never the page's.
   ipcMain.handle('install-update', () => {
     if (update.url) return shell.openExternal(update.url);
-    if (update.state !== 'ready') return;
-    if (process.platform !== 'darwin') return autoUpdater.quitAndInstall(true, true);
-    macRestart = true; // will-quit starts the swap
-    app.quit();
+    if (update.state === 'ready') restartToUpdate();
   });
 
+  ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened, inVoice: !!s?.inVoice }; trayMenu(); });
+  ipcMain.on('show-window', showWindow); // a chat notification clicked while in the tray
+
   createWindow();
+  createTray();
   const check = () => checkForUpdates().catch((e) => console.warn('update check', e.message));
   check();
   setInterval(check, 30 * 60 * 1000); // an app left open finds a release within half an hour (a small file; releases come often)
@@ -183,6 +246,13 @@ let update = { current: app.getVersion() };
 function setUpdate(changes) {
   update = { ...update, ...changes };
   BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));
+  trayMenu(); // Restart to update
+}
+// Restart to update (footer button, tray, or X out of voice): silent install, then relaunch
+function restartToUpdate() {
+  if (process.platform !== 'darwin') return autoUpdater.quitAndInstall(true, true);
+  macRestart = true; // will-quit starts the swap
+  app.quit();
 }
 autoUpdater.on('update-available', (info) => setUpdate({ state: 'downloading', next: info.version, percent: 0 }));
 autoUpdater.on('download-progress', (p) => setUpdate({ percent: Math.floor(p.percent) }));

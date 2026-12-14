@@ -978,7 +978,7 @@ function notify(m) {
   let n;
   try { n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` }); }
   catch { return; } // Android Chrome throws: it shows notifications only from a service worker
-  n.onclick = () => { window.focus(); openChannel(m.channel, m.ts); n.close(); };
+  n.onclick = () => { window.focus(); window.pingFloyd?.showWindow(); openChannel(m.channel, m.ts); n.close(); };
 }
 function askToNotify() {
   if (desktop || !('Notification' in window) || Notification.permission !== 'default' || localStorage.notifyAsked) return;
@@ -1968,6 +1968,7 @@ async function joinVoice(channel) {
     return notice('That voice channel was deleted.');
   }
   state.inVoice = true;
+  trayState();
   state.voice = channel;
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
@@ -1989,6 +1990,7 @@ $('leave-btn').onclick = () => {
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
+  trayState();
   state.voice = false;
   document.body.classList.remove('in-voice');
   wakeLock?.release();
@@ -2074,7 +2076,13 @@ function applyMicState() {
   setPressed($('master-mute'), state.muted || state.deafened);
   state.media.forEach(applyVolume);
   window.paintLock?.(); // the jam room's "muted in voice while recording"
+  trayState();
 }
+// main's tray: Mute/Deafen labels, and whether X may restart into a ready update (not in voice)
+function trayState() {
+  window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened, inVoice: state.inVoice });
+}
+window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute/Deafen: the buttons' own handlers
 
 // Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
 // Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume.
