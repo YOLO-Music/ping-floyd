@@ -657,6 +657,7 @@ test('direct messages reach only the two of them, are never stored; strangers an
   const d = client();
   await d.join('dave', 'pw');
   assert.doesNotMatch(JSON.stringify(await d.next('welcome')), /psst/);
+  for (let i = 0; i < 100 && !fs.existsSync(df); i++) await new Promise((r) => setTimeout(r, 20)); // saved async: a slow runner hadn't written it yet
   assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
   for (let i = 0; i < 10; i++) a.send({ t: 'dm', to: wb.id, text: `m${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many messages at once.');
