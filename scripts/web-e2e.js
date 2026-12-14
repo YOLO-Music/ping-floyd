@@ -758,7 +758,19 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const backIn = (await talking(A, 1)) && (await talking(B, 1));
     check('jam voice: Leave jam voice goes back to Lounge; a latecomer gets the song bob plays for the jam voice and joins it in step; back in there they talk',
       /^Join jam voice/.test(backOut) && late?.song && Math.abs(late.pos - bobPos) < 0.1 * 48000 && backIn, JSON.stringify({ backOut, late, bobPos, backIn }));
+    // one metronome (together.js): while the song plays for everyone Click for everyone is refused; in the jam voice the click
+    // is the song's tempo and meter (its fields locked), and follows a change to the song
+    const refused = await A.run(`$('together-bpm').value = 150; sendClick(); await new Promise((r) => setTimeout(r, 500));
+      return { click: together.click, status: $('together-status').textContent, go: $('together-go').disabled }`);
     await B.run(`send({ t: 'play' })`);
+    await waitFor(A, 'return !together.play');
+    await A.run('sendClick()');
+    const songClick = await waitFor(B, `return together.click?.bpm === 100 && together.click.beats === 4 && $('together-bpm').disabled && together.click`);
+    await B.run(`send({ t: 'jam', do: 'edit', song: jam.song.id, bpm: 110 })`);
+    const followed = await waitFor(B, 'return together.click?.bpm === 110 && together.click');
+    await A.run(`send({ t: 'click' })`);
+    check('one metronome: Click for everyone is refused while a song plays for everyone; in a jam voice it is the song\'s tempo and follows a change to it',
+      !refused.click && /playing for everyone/.test(refused.status) && refused.go && !!songClick && !!followed && (await waitFor(B, 'return !together.click')), JSON.stringify({ refused, songClick, followed }));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li:not(.notice)')].some((li) => /jam/i.test(li.textContent))`)));
