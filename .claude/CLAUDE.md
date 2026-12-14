@@ -210,7 +210,7 @@ GIFs verified (2026-12-12, Linux cloud session) against a fake KLIPY: server tes
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
 - Linux on a real Wayland desktop (the PipeWire portal picker).
 - Self-update on Linux (AppImage), and clicking the mac Download button (it shows and its URL resolves: history.md, first real-Mac session).
-- The mac in-app updater on a real Mac (CI only: a GitHub runner, a local feed): /Applications owned by an admin, a standard user, the live feed's redirects, and macOS's handling of a replaced bundle (Dock icon, mic permission kept).
+- The mac in-app updater for an /Applications owned by an admin and a standard user. Verified on a real Mac (2026-12-14, Mac, the live feed): 0.2.39 → 0.2.40 staged ~9 s after launch, Restart to update relaunched in ~2 s, a plain quit swapped without relaunching, no quarantine, signature valid, mic permission kept (`granted`); the Dock icon after the swap not looked at.
 - The web app on real phones (iPhone Safari, Android Chrome), including voice with the screen locked, the home-screen install, and the iPhone loudspeaker fix (the owner heard friends only from the earpiece on iPhone Safari before it). Verified only in headless Chrome at 390×844 (2026-12-12): join, chat, voice with audio, mixer, leave, no page errors.
 
 ## Backlog / ideas discussed (not started)
