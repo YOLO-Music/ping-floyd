@@ -348,11 +348,13 @@ function handle(msg) {
       return;
     case 'profile':
       return gotProfile(msg);
-    case 'chat':
+    case 'chat': {
       state.history[msg.msg.channel].push(msg.msg);
-      if (msg.msg.channel === state.channel && !state.dm) appendMessage(msg.msg);
+      const li = msg.msg.channel === state.channel && !state.dm && appendMessage(msg.msg);
       noteChat(msg.msg);
+      if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
       return;
+    }
     case 'signal':
       if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
       // calls only with people in our voice channel: anyone else must not get our mic by sending an offer. The room must
@@ -515,6 +517,7 @@ function appendMessage(m) {
   messageTools(li, m);
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+  return li;
 }
 
 // ---------- images and GIFs in chat ----------
@@ -2177,11 +2180,54 @@ function playCue(kind, ctx) {
     ctx.resume();
   }
   const t = ctx.currentTime + 0.03;
-  if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
+  if (kind === 'beth') fanfare(ctx, t);
+  else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
   else {
     thump(ctx, t, { freq: 75, drop: 0.6, decay: 0.32, band: 260, gain: 0.7 }); // the door hits the frame
     thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
   }
+}
+// Ta-ta-ta-taaa: a C major arpeggio on soft brass (two detuned saws through a low-pass), quiet, ~1.5 s
+function fanfare(ctx, t) {
+  for (const [at, freq, len] of [[0, 523.25, 0.12], [0.13, 659.25, 0.12], [0.26, 783.99, 0.12], [0.39, 1046.5, 0.9]]) {
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(0, t + at);
+    g.gain.linearRampToValueAtTime(0.08, t + at + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + at + len + 0.15);
+    const lp = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 2400 });
+    lp.connect(g).connect(ctx.destination);
+    for (const detune of [-8, 8]) {
+      const o = new OscillatorNode(ctx, { type: 'sawtooth', frequency: freq, detune });
+      o.connect(lp);
+      o.start(t + at);
+      o.stop(t + at + len + 0.2);
+    }
+  }
+}
+
+// ---------- Beth is gay ----------
+// A running joke Beth loves (BETH in beth.js): a live message saying so gets a rainbow, and everyone looking gets
+// confetti, a banner and a fanfare (not while deafened), at most every 10 s. All of it is removed after 3 s.
+let bethAt = 0;
+function bethParty(li) {
+  if (li) li.classList.add('beth'); // false: it arrived in another channel
+  if (document.hidden || Date.now() - bethAt < 10000) return;
+  bethAt = Date.now();
+  const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: '🏳️‍🌈 BETH IS GAY 🏳️‍🌈' }));
+  party.setAttribute('aria-hidden', 'true'); // the message itself is already in the chat
+  const colors = ['#e40303', '#ff8c00', '#ffed00', '#008026', '#004dff', '#750787'];
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) for (let i = 0; i < 90; i++) {
+    const bit = el('i');
+    bit.style.left = `${Math.random() * 100}%`;
+    bit.style.background = colors[i % colors.length];
+    bit.style.animationDelay = `${Math.random() * 0.4}s`;
+    bit.style.setProperty('--dx', `${(Math.random() - 0.5) * 200}px`);
+    bit.style.setProperty('--r', `${(Math.random() - 0.5) * 1440}deg`);
+    party.append(bit);
+  }
+  document.body.append(party);
+  setTimeout(() => party.remove(), 3000);
+  if (!state.deafened) playCue('beth');
 }
 // One hit: a low sine that dies away (the wood's body) plus a band of noise (the contact)
 function thump(ctx, t, { freq, drop = 0.8, decay, band, q = 2, gain }) {

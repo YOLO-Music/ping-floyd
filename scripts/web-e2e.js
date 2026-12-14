@@ -123,6 +123,12 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     await waitFor(B, `return $('messages').textContent.includes('hello from a phone')`);
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
+    // the Beth easter egg: a live "beths gay" throws the other tab a party (banner, confetti, a rainbow on the message), gone after 3 s
+    await A.run(`$('chat-input').value = 'beths gay'; $('chat-form').requestSubmit();`);
+    const party = await waitFor(B, `const b = document.querySelector('.beth-banner'); return b && { banner: b.textContent, bits: document.querySelectorAll('.beth-party i').length, rainbow: !!document.querySelector('#messages li.beth') }`);
+    await sleep(3500);
+    const partyGone = await B.run(`return !document.querySelector('.beth-party') && !!document.querySelector('#messages li.beth')`);
+    check('"beths gay" gets a party on the other tab, removed after 3 s', party?.banner.includes('BETH IS GAY') && party.bits > 0 && party.rainbow && partyGone, JSON.stringify({ party, partyGone }));
     await shot(B, 'web-0-computer.png');
 
     // code: Enter inside an open ``` fence doesn't send (a new line, like Discord); closed, it sends; friends see colors and Copy

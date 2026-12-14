@@ -1009,3 +1009,11 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   assert.deepEqual([got.lane, got.place, got.lanes.length, got.lanes[0]], [2, { start: 0, in: 170400, length: 115200 }, 4, { start: 60000, in: 0, length: 55200 }]);
   assert.equal(takePlace([p(0, 0, 115200), p(0, 115200, 115200)]).lane, 1);
 });
+
+test('the Beth easter egg: the ways people say it, not names or words that only start the same', () => {
+  const { BETH } = require('./renderer/beth');
+  for (const s of ['beth is gay', 'beths gay', "beth's gay", 'beth’s gay', 'beth is so gay', 'Beth is sooo very gay', 'beth iz gay',
+    'beth = gay', 'beth=gay', 'BETH IS GAY!!!', 'gay beth', 'lol beth is totally gayyy', 'beth gay']) assert.ok(BETH.test(s), s);
+  for (const s of ["bethany's gaye", 'bethgay', 'elizabeth is gay', 'beth is not gay', "beth isn't gay", 'gay bethany',
+    "beth's gaming", 'beth is great', 'beth is gaye', 'gaye beth']) assert.ok(!BETH.test(s), s);
+});
