@@ -520,6 +520,17 @@ async function multiChecks(X, Y, xPid) {
     rtc.setTrim(0, 6); const after = await peak(); rtc.setTrim(0, 0); renderMixer(); return { before, after, slot: !!q('Input 1 trim: 0 dB') }`);
   check('guitar strips: Trim is pf-host\'s input gain (post-fader +6 dB, the input\'s own peak unchanged), its slot on the strip',
     Math.abs(trimmed.after.peak - trimmed.before.peak - 6) < 1 && Math.abs(trimmed.after.in - trimmed.before.in) < 1 && trimmed.slot, JSON.stringify(trimmed));
+  // reordered (moveInput: the grip's and the keys' path): the two Low latency strips swap places with no rebuild; each keeps
+  // its pf-host strip (rack, input channel, monitor pair: by its key), and so after a rebuild, and the interface's settings
+  // stay on the strip that opened it (firstGuitar = rtc.mainNative); then back
+  const order = await X(`${PRE} const [a, b] = rtc.inputs, rm = rtc.restartMic, parts = rtc.mixParts, rack = (x) => [rtc.part(x).native.rack.inputs, rtc.part(x).native.rack.outputs].join('/');
+    const racks = [rack(a), rack(b)].join(); let builds = 0; rtc.restartMic = (...x) => { builds++; return rm.apply(rtc, x); };
+    moveInput(b, 0); await wait(300); rtc.restartMic = rm;
+    const r = { order: rtc.inputs[0] === b && rtc.inputs[1] === a, builds, parts: rtc.mixParts === parts, ch: [q('Input 1 input channels')?.value, q('Input 2 input channels')?.value].join(), first: firstGuitar(a) && !firstGuitar(b) };
+    await swapMic(() => rtc.restartMic()); renderMixer(); r.after = [rack(a), rack(b)].join() === racks && firstGuitar(a) && rtc.mainNative(rtc.inputs) === a.native;
+    moveInput(a, 0); await swapMic(() => rtc.restartMic()); renderMixer(); r.back = rtc.inputs[0] === a && [rack(a), rack(b)].join() === racks; return r`);
+  check('guitar strips reordered: no rebuild, the parts stay; each keeps its rack, input channel and monitor pair, after a rebuild too, the interface\'s settings stay on the first, and back',
+    order.order && order.builds === 0 && order.parts && order.ch === '1,0' && order.first && order.after && order.back, JSON.stringify(order));
   // privacy through a crash: strip 1 sent but at -100 dB (the PCM part stays open), strip 2 at +18 with Send off; pf-host
   // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
   await X(`${PRE} rtc.setGain(0, 0); rtc.setTrim(1, 6); renderMixer(); await wait(300);`); // strip 2 also trimmed +6 dB: its trim must come back after the restart
@@ -966,7 +977,7 @@ async function jamChecks(A, B, hostDir) {
     r.want = JSON.stringify([{ lane: 0, from: 0 }, { lane: 1, from: Math.round(b) - c.start }, { lane: 0, from: Math.round(2 * b) - c.start }]);
     await until(() => JSON.stringify(clip().comp) === r.want); r.comp = JSON.stringify(clip().comp);
     r.lit = row().querySelectorAll('.jam-take[data-lane="1"] .jam-comp').length + ',' + row().querySelectorAll('.jam-take[data-lane="0"] .jam-comp').length;
-    const key = () => JSON.stringify([jam.song.id, playable(jam.song)]);
+    const key = () => engKey(jam.song);
     await until(() => jam.eng?.key === key()); r.engine = jam.eng?.key === key() && playable(jam.song)[1].length === 3;
     await until(() => !jam.editWait); row().querySelector('.jam-take[data-lane="1"] .jam-take-head').click();
     await until(() => clip().lane === 1 && !clip().comp); r.whole = [clip().lane, clip().comp ?? null, row().querySelector('.jam-take[data-lane="1"]').getAttribute('aria-pressed')].join();
@@ -1005,7 +1016,7 @@ async function jamChecks(A, B, hostDir) {
       newest: c.lane >= n && c.blob === c.lanes[c.lane].blob && c.blob !== first && c.ext === 'flac', comp: c.comp ?? null, status: $('jam-status').textContent, blob: c.blob };
     r.cached = (await window.pingFloyd.jamFile('has', { clips: filesOf(c).map(({ blob, ext }) => ({ blob, ext })) })).length;
     send({ t: 'jam', do: 'clip', song: jam.song.id, track: jam.song.tracks[1].id, clip: c.id, comp: [{ lane: 0, from: 0 }, { lane: c.lane, from: Math.round(beat()) }] });
-    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.[1] ?? []).map((p) => p.blob))].sort().join();
+    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.find(([id]) => id === jam.song.tracks[1].id)?.[1] ?? []).map((p) => p.blob))].sort().join();
     await until(() => clip().comp && loaded() === blobs.slice().sort().join(), 10000); r.engine = loaded() === blobs.slice().sort().join(); return r`);
   // meanwhile (track locks) bob is refused on her armed track (its takes, its R) and moves the Backing take there and back:
   // alice sees it at once, her pf-host waits for the end of the take (a reload mid-take would fail: her status stays empty)

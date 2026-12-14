@@ -286,8 +286,9 @@ function nativeRow(input, i, ms) {
 // A vocal with no amp goes to friends on your voice track (main.js busOf), not the guitar track
 const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Instr. off) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
 
-// The backing track sits on the first guitar strip (pf-host has one, on its track bus)
-const firstGuitar = (input) => rtc.inputs.find((x) => x.type === 'guitar') === input;
+// The strip that shows the interface's settings (its buffer, output, monitor pair): the one whose device pf-host opens
+// (rtc.mainNative), not the first by place, so a reorder moves neither the settings nor the device
+const firstGuitar = (input) => !!input.native && input.native === rtc.mainNative(rtc.inputs.filter((x) => x.type === 'guitar'));
 
 // The guitar's input (one, or a stereo pair kept stereo) or the output pair you hear it on, by the driver's names
 function routePick(input, n, rack, which) {

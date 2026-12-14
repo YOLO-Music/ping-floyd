@@ -821,6 +821,21 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       marks.markers === '[{"at":8,"name":"Chorus"}]' && /whole beat/.test(marks.status) && marks.name === 'Chorus' && Math.abs(marks.x - marks.want) <= 1 && marks.shown && marks.pos && marks.pop && marks.items === 'Share in chat' && marks.ro
         && marks.text === `📍 Chorus in “Web jam” jam:${jamId}@3` && marks.closed && linked.label === '♫ Open at bar 3' && /📍 Chorus in “Web jam”/.test(linked.text) && linked.open && linked.song === jamId && linked.bar === 3 && linked.markers === 1,
       JSON.stringify({ marks, linked }));
+    // the track order, a song edit (rules.js 'order'): bob's bad order is refused with a notice; moveTrack (the grip's path)
+    // puts Keys first while bob plays it (Web Audio: the same play, no restart), and ann's song opens in that order (read-only: no grips); Keys deleted again after
+    const ordered = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), until = async (f) => { for (let k = 0; k < 50 && !f(); k++) await wait(100); return f(); };
+      send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'Keys' }); await until(() => jam.song.tracks.length === 2);
+      const [, keys] = jam.song.tracks, r = {};
+      send({ t: 'jam', do: 'order', song: jam.song.id, tracks: [keys.id, keys.id] }); await until(() => /changed meanwhile/.test($('jam-status').textContent)); r.refused = $('jam-status').textContent;
+      $('jam-play').click(); await until(() => jam.playing); const playing = jam.playing;
+      moveTrack(keys, 0); r.said = $('jam-status').textContent; await until(() => jam.song.tracks[0].id === keys.id); await wait(300);
+      r.kept = !!playing && jam.playing === playing; $('jam-play').click(); r.stopped = !jam.playing;
+      r.order = jam.song.tracks.map((t) => t.name).join(); r.rows = [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join(); return r`);
+    const orderSeen = await A.run(`document.querySelector('#jams .jam-song').click(); for (let i = 0; i < 50 && jam.song?.tracks.length !== 2; i++) await new Promise((r) => setTimeout(r, 100));
+      const r = { rows: [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join(), grips: document.querySelectorAll('#jam-rows .jam-grip').length }; $('jam-close').click(); return r`);
+    await B.run(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[0].id }); for (let i = 0; i < 50 && jam.song.tracks.length !== 1; i++) await new Promise((r) => setTimeout(r, 100));`);
+    check('jam track order: a bad order is refused with a notice; a move mid-play keeps playing (no restart) and reaches the other tab in that order (no grips read-only)',
+      /changed meanwhile/.test(ordered.refused) && /moved to place 1 of 2/.test(ordered.said) && ordered.kept && ordered.stopped && ordered.order === 'Keys,Drone' && ordered.rows === 'Keys,Drone' && orderSeen.rows === 'Keys,Drone' && orderSeen.grips === 0, JSON.stringify({ ordered, orderSeen }));
     // Web Audio mixes like pf-host: pan a balance (centre unity), mono (L + R) / 2 at unity (not 3 dB down), a clip's fades
     const mixRule = await A.run(`const render = async (stereo, pan) => {
         const ctx = new OfflineAudioContext(2, 128, 48000), buf = new AudioBuffer({ numberOfChannels: 2, length: 128, sampleRate: 48000 });
@@ -1298,6 +1313,36 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     bus.base = await across('await wait(1);');
     bus.third = await across(`return step(() => rtc.inputs.push({ id: '', gain: 1, muted: true }))`);
     bus.removed = await across(`return step(() => rtc.inputs.splice(1, 1))`);
+    // reordered (tone, silent): input 1 dragged by its grip (real touches) past input 2, then ← on its grip, then Enter on it
+    // and Enter on its menu's Move right (real keys): each saved in that order, the focus kept on the moved strip, said; no device opens and no
+    // rebuild (the parts, bus and sent track stay; no gap on the bus), B's energy holds
+    bus.reorder = { e0: await energyB(), t0: Date.now() };
+    await A.run(`${BUS} window.moved = { mic: rtc.mic, parts: rtc.mixParts, inputs: [...rtc.inputs], track: sent(), stop: watch(), builds: 0, rm: rtc.restartMic }; window.opens = 0;
+      rtc.restartMic = (...x) => { moved.builds++; return moved.rm.apply(rtc, x); }; renderMixer();`);
+    const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
+      return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
+    await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
+    for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + (grip.to - grip.x) * i / 5, y: grip.y }] });
+    bus.reorder.mid = await A.run(`return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging') }`);
+    await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(200);
+    const ORDER = `const [a, b] = moved.inputs, saved = JSON.parse(localStorage.inputs).map((x) => !!x.muted).join(), at = (x) => rtc.inputs.indexOf(x);
+      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: $('mixer-status').textContent }`;
+    bus.reorder.dragged = await A.run(ORDER);
+    await A.run(`$('strips').querySelector('[aria-label="Move input 2"]').focus()`);
+    for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
+    await sleep(200); bus.reorder.left = await A.run(ORDER);
+    const enter = async () => { for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' && { text: '\r' }) }); await sleep(200); };
+    await enter(); bus.reorder.menu = await A.run(`return [...document.querySelectorAll('.jam-menu:popover-open button')].map((b) => b.textContent).join() + '|' + document.activeElement?.textContent`);
+    await enter(); bus.reorder.alt = await A.run(ORDER);
+    await sleep(Math.max(0, 1500 - (Date.now() - bus.reorder.t0)));
+    Object.assign(bus.reorder, await A.run(`${BUS} moveInput(moved.inputs[0], 0); rtc.restartMic = moved.rm;
+      return { opens, builds: moved.builds, same: rtc.mic === moved.mic && rtc.mixParts === moved.parts && sent() === moved.track, min: moved.stop() }`));
+    bus.reorder.energy = +((await energyB()) - bus.reorder.e0).toFixed(4);
+    const ro = bus.reorder;
+    check('mixer strips reordered: dragged by the grip (touch, a drop line), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B\'s energy holds',
+      ro.mid.line && ro.mid.dragging && ro.dragged.order === '1,0' && ro.dragged.saved === 'true,false' && /moved to place 2 of 2/.test(ro.dragged.said)
+        && ro.left.order === '0,1' && ro.left.saved === 'false,true' && ro.left.focus === 'Move input 1' && /place 1 of 2/.test(ro.left.said)
+        && ro.menu === 'Move right|Move right' && ro.alt.order === '1,0' && ro.alt.focus === 'Move input 2' && ro.opens === 0 && ro.builds === 0 && ro.same && ro.min > 0.1 && ro.energy > bus.base.energy * 0.8, JSON.stringify(ro));
     // an app joining a lone mic (here none: the browser has no Add app, so a silent strip in error) takes the mic into the
     // mix with a send, on its kept device; removed, direct again; a Low latency strip in error (no pf-host) beside it builds
     bus.app = await A.run(`rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();

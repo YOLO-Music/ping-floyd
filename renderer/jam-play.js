@@ -62,7 +62,7 @@ $('jam-click').onclick = () => { jam.click = !jam.click; localStorage.jamClick =
 // (WASAPI shared has its own: Windows' mixer adds delay exclusive mode doesn't); a browser strip's per device, for what
 // Chromium's reported latencies leave out. ⚙'s field is the first armed strip's.
 const guitarDevice = () => {
-  const g = rtc.inputs.find((i) => i.type === 'guitar');
+  const g = rtc.inputs.find(firstGuitar); // the open interface's strip (rtc.mainNative), whatever its place
   return (g?.native?.device || 'default') + (g && rtc.part(g)?.native?.path === 'WASAPI shared' ? ' (shared)' : '');
 };
 const offsetKey = (i = armedStrips()[0]) => `jamOffset:${!i || i.type === 'guitar' ? guitarDevice() : `${i.app ?? i.label ?? 'default'} (browser)`}`;
@@ -279,7 +279,7 @@ function paintHow() {
   $('jam-how').textContent = !recStrips().length ? 'To record: add an input in the Mixer.'
     : `Record takes ${what}. A take mutes you in voice, so friends don't hear it; otherwise they hear ${engineOn() ? 'you and the song (unless the track or a strip isn\'t sent to the call)' : 'you (the song plays only here: with a Low latency input it can go to the call too)'}.${web.length
       ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Hear plays ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
-      : rtc.inputs.find((i) => i.type === 'guitar')?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${state.drive?.linked ? '' : ` A take can be up to about ${web.length ? 3 : 4} minutes (the room's storage: 50 MB a file; a linked Google Drive allows far more).`}`;
+      : rtc.inputs.find(firstGuitar)?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${state.drive?.linked ? '' : ` A take can be up to about ${web.length ? 3 : 4} minutes (the room's storage: 50 MB a file; a linked Google Drive allows far more).`}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache
@@ -291,12 +291,14 @@ function engState(r) {
   paintTransport();
 }
 function engError(e) { jamStatus(`Low latency engine: ${e.message}`); paintTransport(); }
+// pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
+const engKey = (s, play = playable(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
 const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
   const s = jam.song;
   if (!engineOn() || !s) return false;
-  const play = playable(s), key = JSON.stringify([s.id, play]);
+  const play = playable(s), key = engKey(s, play);
   if (jam.eng?.key !== key && jam.rec?.started) { jam.stale = true; return true; } // pf-host refuses jam.load mid-take, and others' mix waits too: takeEnded
   if (jam.eng?.key !== key) {
     const all = songFiles(), slow = setTimeout(() => jamStatus('Downloading takes…'), 300); // a take folder's retakes too
@@ -316,8 +318,8 @@ async function engineSync() {
   } else await applyEngineMix();
   return true;
 }
-async function applyEngineMix() { // jam.mix is by index: only tracks pf-host has in the same place (one added or deleted mid-take: loaded after it)
-  for (const [i, t] of jam.song.tracks.entries()) if (jam.eng?.ids?.[i] === t.id) await ncall('jam.mix', { track: i, ...mixOf(t) });
+async function applyEngineMix() { // jam.mix is by pf-host's index: each track where it was loaded (reordered since, or one added mid-take: not there till the next load)
+  for (const t of jam.song.tracks) { const k = jam.eng?.ids?.indexOf(t.id) ?? -1; if (k >= 0) await ncall('jam.mix', { track: k, ...mixOf(t) }); }
 }
 // Your take ended (or never began): what others changed meanwhile (gotJamSong left the players alone) reaches them now
 function takeEnded() {

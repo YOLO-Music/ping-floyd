@@ -598,6 +598,31 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
+test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8'), INTERFACE = /focusrite/i;
+  const ctx = { INTERFACE, rtc: null }, rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
+  ctx.rtc = rtc; // native-strip.js's firstGuitar, as written there
+  const firstGuitar = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/native-strip.js'), 'utf8').match(/^const firstGuitar = (.*);\r?$/m)[1]}`, ctx);
+  const strip = (key, device, extra) => ({ key, type: 'guitar', native: { type: 'WASAPI', device, buffer: 128, ...extra } });
+  const a = strip('a', 'Scarlett'), b = strip('b', 'Scarlett', { buffer: 64 }), c = strip('c', 'Focusrite USB');
+  rtc.inputs = [a, b, c];
+  assert.equal(rtc.mainNative(rtc.inputs), a.native); // nothing open yet: the first of its tier
+  rtc.natOpen = { key: 'a', device: 'Scarlett' }; // openNatives opened a's
+  for (const order of [[b, a, c], [c, b, a], [b, c, a]]) {
+    rtc.inputs = order;
+    assert.equal(rtc.mainNative(rtc.inputs), a.native, order.map((x) => x.key).join());
+    assert.deepEqual(rtc.inputs.filter(firstGuitar), [a]);
+  }
+  rtc.inputs = [c, b]; // a removed: a strip on the open device before one on another, whatever its place
+  assert.equal(rtc.mainNative(rtc.inputs), b.native);
+  assert.deepEqual(rtc.inputs.filter(firstGuitar), [b]);
+  rtc.natOpen = { key: 'b', device: 'Scarlett' }; // ASIO still comes first (its tier), wherever it sits
+  const asio = strip('d', 'ASIO4ALL', { type: 'ASIO' });
+  rtc.inputs = [b, c, asio];
+  assert.equal(rtc.mainNative(rtc.inputs), asio.native);
+  assert.deepEqual(rtc.inputs.filter(firstGuitar), [asio]);
+  assert.equal(firstGuitar({ type: 'guitar' }), false); // no native: never
+});
 test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
   const timers = [];
   const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {
@@ -1004,6 +1029,14 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   assert.deepEqual(songs[0].tracks.map((x) => [x.name, x.clips.map((y) => y.blob)]), [['Bass', ['blob-1']], ['Drums', ['blob-2']]]);
   assert.equal(new Set(songs[0].tracks.flatMap((x) => [x.id, ...x.clips.map((y) => y.id)])).size, 4, 'ids are never reused');
   assert.deepEqual(jamList(songs).map((x) => [x.name, x.beats, x.trackCount]), [['Riff', 4, 2]]);
+  // the track order: exactly a permutation of the song's track ids (anyone); each track keeps its clips
+  const [ta, tb] = songs[0].tracks.map((x) => x.id);
+  for (const tracks of [[ta], [ta, ta], [ta, tb, 99], [tb, String(ta)], 'x', null, [{}, {}]]) {
+    assert.match(jamChange(songs, { do: 'order', song: s.id, tracks }, bob).error, /changed meanwhile/, JSON.stringify(tracks));
+  }
+  apply(jamChange(songs, { do: 'order', song: s.id, tracks: [tb, ta] }, bob));
+  assert.deepEqual(songs[0].tracks.map((x) => [x.name, x.clips.map((y) => y.blob)]), [['Drums', ['blob-2']], ['Bass', ['blob-1']]]);
+  apply(jamChange(songs, { do: 'order', song: s.id, tracks: [ta, tb] }, bob));
 
   // deletes: a take by its recorder or an admin; a track with others' takes only by an admin; a song by its maker or an admin
   const drums = songs[0].tracks[1];
