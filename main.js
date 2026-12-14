@@ -234,8 +234,8 @@ app.whenReady().then(() => {
   pruneDragged();
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
   // The default menu's shortcuts fire even hidden: Ctrl/Cmd+R reload drops the call, its zoom isn't the app's (zoomKeys).
-  // Mac keeps Edit (Cmd+C/V/Z in text fields; the page's own keydown goes first) and Cmd+W/Q/H/M, without the View menu.
-  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
+  // Mac keeps Edit (Cmd+C/V/Z in text fields; the page's own keydown goes first) and Cmd+W/Q/H/M, View has only Full Screen (Ctrl+Cmd+F).
+  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'fileMenu' }, { role: 'editMenu' }, { label: 'View', submenu: [{ role: 'togglefullscreen' }] }, { role: 'windowMenu' }]) : null);
 
   // No permission handler: Electron grants all, which the MIDI pedal needs (shortcuts.js). Electron 45 names any Web MIDI
   // request 'midiSysex', so a handler can't refuse only SysEx: the page asks without it (sysexEnabled false), and only our
