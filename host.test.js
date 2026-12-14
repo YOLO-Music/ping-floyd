@@ -1737,6 +1737,18 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
   assert.equal(editStep(song, split, 'undo'), null);
 });
 
+test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
+  const { routeStrip } = require('./renderer/jam-pass');
+  const mic = { name: 'Mic' }; // keys are the input objects (jam-play.js armKey); strings stand in for the others here
+  let r = routeStrip(new Map(), 'g1', 't1');
+  r = routeStrip(r, mic, 't2');
+  assert.deepEqual([...r], [['g1', 't1'], [mic, 't2']]);
+  assert.deepEqual([...routeStrip(r, 'g1', 't3')], [[mic, 't2'], ['g1', 't3']], 'a strip moves to its new track');
+  assert.deepEqual([...routeStrip(r, 'g2', 't1')], [[mic, 't2'], ['g2', 't1']], 'a track takes one strip: g1 goes back to a new track');
+  assert.deepEqual([...routeStrip(r, mic, null)], [['g1', 't1']], 'off');
+  assert.equal(r.size, 2, 'the old map is left alone');
+});
+
 test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the pass, merged, capped) the room takes; a whole take and undo', () => {
   const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('./renderer/jam-pass');
   const { jamChange, JAM } = require('./rules');
@@ -1951,6 +1963,77 @@ test('playing together: time answered (rate limited), click and play relayed to 
   for (let i = 0; i < 10; i++) a.send({ t: 'play' }); // a was at 3 of 10 per 10 s
   assert.match(await noticeLike(a, /Slow down/), /playing together/);
   [a, b, c].forEach((x) => x.ws.close());
+  await host.close();
+});
+
+test('seamless reconnect: the same id back for its secret (also over a socket not closed yet), never for a wrong one or junk; a rejoin\'s click', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const closed = (x) => new Promise((r) => (x.ws.readyState === 3 ? r() : x.ws.once('close', r)));
+  const [a, b] = [client(), client()];
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.match(wa.resume, /^[\w-]{36}$/);
+  a.ws.close();
+  await closed(a);
+  // back after a drop: the same id, a new secret; bob sees one alice
+  const a2 = client();
+  await a2.join('alice', 'pw', { resume: { id: wa.id, secret: wa.resume } });
+  const wa2 = await a2.next('welcome');
+  assert.equal(wa2.id, wa.id);
+  assert.notEqual(wa2.resume, wa.resume);
+  assert.ok(wa2.resumed && !wa.resumed && !wb.resumed);
+  const rosterWhen = async (ok) => { let r; do r = (await b.next('members')).members; while (!ok(r)); return r; };
+  await rosterWhen((r) => r.length === 1); // alice gone
+  assert.deepEqual((await rosterWhen((r) => r.length === 2)).map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
+  // the old secret is spent; a wrong one, another member's id or junk: a new id, and nobody is thrown out
+  for (const resume of [{ id: wa.id, secret: wa.resume }, { id: wb.id, secret: wa2.resume }, { id: wa.id, secret: 'x'.repeat(36) }, { id: 'x', secret: wa2.resume }, 'junk', null]) {
+    const x = client();
+    await x.join('mallory', 'pw', { resume });
+    const w = await x.next('welcome');
+    assert.ok(![wa.id, wb.id].includes(w.id) && !w.resumed, JSON.stringify(resume));
+    x.ws.close();
+  }
+  // a blip the host hasn't noticed: the newer socket gets the id, the older one is closed and speaks for nobody
+  const a3 = client();
+  await a3.join('alice', 'pw', { resume: { id: wa.id, secret: wa2.resume } });
+  assert.equal((await a3.next('welcome')).id, wa.id);
+  await closed(a2);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(b.inbox.filter((m) => m.t === 'members').at(-1).members.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
+  // ids go on past every one given out
+  const d = client();
+  await d.join('dave', 'pw');
+  const { id: dId, resume: dResume } = await d.next('welcome');
+  assert.ok(dId > wb.id + 5);
+  // a rejoin's running click (re-timed to now): the channel's when nobody else is there; else the channel's own (none)
+  const at = Date.now() - 2000;
+  a3.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 120, beats: 4, at, id: wb.id } });
+  assert.deepEqual(await a3.next('click'), { t: 'click', bpm: 120, beats: 4, at, id: wb.id });
+  b.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 90, beats: 3, at } });
+  assert.deepEqual(await b.next('click'), { t: 'click', bpm: 120, beats: 4, at, id: wb.id }); // alice's, not bob's
+  d.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 1000, beats: 3, at } }); // junk: the channel's
+  assert.equal((await d.next('click')).bpm, 120);
+  // a deliberate leave after a resume: everyone's next roster has her out of voice at once (their apps hang up)
+  b.inbox.length = 0;
+  a3.send({ t: 'voice', joined: false });
+  assert.equal((await rosterWhen((r) => r.find((m) => m.id === wa.id)?.voice === false)).find((m) => m.id === wb.id).voice, 'lounge');
+  // kicked: the roster names who went (apps hang up at once), and the secret no longer gives that id back
+  a3.send({ t: 'admin', do: 'unadmin', id: dId }); // everyone here is an admin (this machine)
+  await d.next('notice');
+  await new Promise((r) => setTimeout(r, 100));
+  b.inbox.length = 0;
+  a3.send({ t: 'admin', do: 'kick', id: dId });
+  const kicked = await b.next('members');
+  assert.ok(kicked.gone === dId && !kicked.members.some((m) => m.id === dId), JSON.stringify(kicked));
+  await closed(d);
+  const d2 = client();
+  await d2.join('dave', 'pw', { resume: { id: dId, secret: dResume } });
+  const wd2 = await d2.next('welcome');
+  assert.ok(wd2.id !== dId && !wd2.resumed);
+  [a3, b, d2].forEach((x) => x.ws.close());
   await host.close();
 });
 

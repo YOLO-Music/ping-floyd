@@ -393,8 +393,8 @@ function rosterChanged(members) {
   let redraw = false;
   for (const [id, c] of dms) {
     const name = now.get(id)?.name ?? c.name;
-    if (name === c.name && (c.left || now.has(id))) continue;
-    Object.assign(c, { name, left: c.left || !now.has(id) });
+    if (name === c.name && c.left === !now.has(id)) continue;
+    Object.assign(c, { name, left: !now.has(id) }); // back under the same id after a reconnect: open again
     redraw ||= id === state.dm;
   }
   renderDms();

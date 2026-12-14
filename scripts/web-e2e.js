@@ -2,16 +2,21 @@
 // muted) at iPhone size open it, join, chat and talk. Tab A claims to be an iPhone (Speaker button, Web Audio path).
 // Chrome: set CHROME if it isn't in the usual place. Screenshots: set SHOTS to a folder.
 const path = require('path'), fs = require('fs'), os = require('os');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const WebSocket = require(path.join(ROOT, 'node_modules', 'ws'));
-const { TONE } = require('./e2e.js');
+// a copy of e2e.js's TONE (keep them alike): requiring e2e.js loads Electron, which CI's web e2e doesn't install
+const TONE = `const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination();
+  o.connect(d); o.start(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
 const CHROME = process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
 // PF_PORT_OFFSET=<n> shifts every port, so several runs (parallel agents) don't collide
 const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);
 const SITE = `http://127.0.0.1:${P(8799)}`;
 const SHOTS = process.env.SHOTS;
+// B, the computer, has a mouse: headless Chrome has no pointing device ((pointer: none), so Share hid itself; CDP's
+// setEmulatedMedia ignores pointer and hover), so its Chrome gets Blink's own settings: pointer fine (4), hover (2)
+const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const TINY_GIF = 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // 1×1
@@ -85,17 +90,26 @@ const shot = async (t, name) => {
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
 
+// wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
+const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
+const startWrangler = () => spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', PERSIST,
+  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`],
+  { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
+const stopWrangler = (w) => {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(w.pid), '/t', '/f'], { stdio: 'ignore' });
+  else try { process.kill(-w.pid); } catch {}
+};
+const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) return true; } catch {} await sleep(500); } return false; };
+
 (async () => {
-  const wrangler = spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')),
-    '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`],
-    { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
+  let wrangler = startWrangler();
   const procs = [];
   try {
-    for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) break; } catch {} await sleep(500); }
+    await siteUp();
     for (const port of [P(9511), P(9512)]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
-        '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' }));
+        '--no-first-run', '--no-default-browser-check', ...(port === P(9512) ? [MOUSE] : []), 'about:blank'], { stdio: 'ignore' }));
     }
     const [A, B] = [await tab(P(9511)), await tab(P(9512))];
     for (const t of [A, B]) {
@@ -507,6 +521,43 @@ const shot = async (t, name) => {
     await sleep(3000);
     const energy = await B.run(`let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`);
     check('voice audio arrives', energy > 0.1, `energy ${energy.toFixed(2)}`);
+    // Seamless reconnect: the room server restarts mid-call (as a deploy: every socket goes, the storage stays). Calls are
+    // peer to peer: no reload, the same RTCPeerConnection stays connected and B keeps hearing A; "Reconnecting…" shows,
+    // both come back under their own ids, and chat works after.
+    const BIN = `let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`;
+    for (const t of [A, B]) await t.run(`window.pageMark = 1; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me;
+      new MutationObserver(() => { if (!$('reconnecting').hidden) window.sawReconnecting = true; }).observe($('reconnecting'), { attributes: true })`);
+    const e0 = await B.run(BIN);
+    stopWrangler(wrangler);
+    await waitFor(B, `return state.reconnecting > 0`, 15000);
+    await sleep(1500);
+    const eGap = await B.run(BIN);
+    wrangler = startWrangler();
+    await siteUp();
+    const backBoth = `return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0`;
+    await waitFor(A, backBoth, 60000); await waitFor(B, backBoth, 60000);
+    const back = {};
+    for (const [t, k] of [[A, 'A'], [B, 'B']]) back[k] = await t.run(`const pc = [...rtc.peers.values()][0]?.pc;
+      return { mark: window.pageMark, samePc: !!pc && pc === window.pcWas, state: pc?.connectionState, peers: rtc.peers.size, sameId: state.me === window.idWas,
+        saw: !!window.sawReconnecting, banner: !$('reconnecting').hidden, inVoice: state.inVoice }`);
+    await sleep(1000);
+    const eAfter = await B.run(BIN);
+    await A.run(`$('chat-input').value = 'said after the restart'; $('chat-form').requestSubmit()`);
+    const chatBack = await waitFor(B, `return $('messages').textContent.includes('said after the restart')`);
+    check('room server restart mid-call: no reload, the same peer connection stays connected, B hears A through it, "Reconnecting…" shown then gone, same ids, chat works after',
+      ['A', 'B'].every((k) => back[k].mark === 1 && back[k].samePc && back[k].state === 'connected' && back[k].peers === 1 && back[k].sameId && back[k].saw && !back[k].banner && back[k].inVoice)
+        && eGap > e0 && eAfter > eGap && chatBack, JSON.stringify({ back, e0, eGap, eAfter, chatBack }));
+    // a blip of B's alone (A stays), then B's deliberate Leave: A hangs up at once (ghosts are only for a socket that drops)
+    await B.run(`state.ws.close()`);
+    await waitFor(B, `return state.reconnecting > 0`, 5000);
+    await waitFor(A, backBoth, 30000); await waitFor(B, backBoth, 30000);
+    await B.run(`$('leave-btn').click()`);
+    await sleep(800);
+    const hungUp = await A.run(`return { peers: rtc.peers.size, ghosts: state.ghosts?.size, bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers.find((m) => m.name === 'bob')?.voice }`);
+    check('after a reconnect, a deliberate Leave hangs up at once for the others', hungUp.peers === 0, JSON.stringify(hungUp));
+    await B.run(`$('voice-channel').click()`);
+    const rejoined = await waitFor(A, `return [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected')`, 15000);
+    check('and joining voice again connects', !!rejoined);
     // playing together (together.js): each tab's room clock agrees with the room (on localhost the room's Date.now() is
     // ours) and with the other's; a click A starts reaches B, which schedules each beat at the same room time as A
     await waitFor(A, 'return together.synced'); await waitFor(B, 'return together.synced');
@@ -628,6 +679,7 @@ const shot = async (t, name) => {
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
       Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-beats').readOnly,
         dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('record in the desktop app'),
+        noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-tog.late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
         controls: shown.map((e) => e.getAttribute('aria-label') ?? e.textContent).join(), mixLocked: shown.filter((e) => /^(Volume|Pan|Mono|Mute) /.test(e.getAttribute('aria-label'))).every((e) => e.disabled) });
       const head = document.querySelector('#jam-rows .jam-head-cell').getBoundingClientRect(), play = $('jam-play').getBoundingClientRect();
       r.fits = document.documentElement.scrollWidth <= 390 && head.right <= 391 && play.bottom < innerHeight && $('jam-dialog').getBoundingClientRect().width <= 390;
@@ -643,9 +695,9 @@ const shot = async (t, name) => {
     check('jam export: the offline mixdown plays the song as Web Audio does (sample-exact over the song and a window), a stem only its track',
       mixed.len === 96000 && mixed.end === 96000 && mixed.all < 1e-4 && mixed.part[0] === 24000 && mixed.part[1] < 1e-4 && mixed.none === 0, JSON.stringify(mixed));
     const paused = await A.run(`$('jam-play').click(); const r = { stopped: !jam.playing, at: jam.pos }; $('jam-close').click(); r.closed = !$('jam-dialog').open; return r`);
-    check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
+    check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked, no track R or input routing), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
       jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
-        && !/Record|Delete|Import|\+ Track/.test(jamA.controls) && jamA.mixLocked && jamA.fits && jamA.playing && jamA.label === 'Stop' && paused.stopped && paused.at > 0.3 * 48000 && paused.closed, JSON.stringify({ jamA, paused }));
+        && !/Record|Delete|Import|\+ Track/.test(jamA.controls) && jamA.noArm && jamA.mixLocked && jamA.fits && jamA.playing && jamA.label === 'Stop' && paused.stopped && paused.at > 0.3 * 48000 && paused.closed, JSON.stringify({ jamA, paused }));
     // Web Audio mixes like pf-host: pan a balance (centre unity), mono (L + R) / 2 at unity (not 3 dB down), a clip's fades
     const mixRule = await A.run(`const render = async (stereo, pan) => {
         const ctx = new OfflineAudioContext(2, 128, 48000), buf = new AudioBuffer({ numberOfChannels: 2, length: 128, sampleRate: 48000 });
@@ -1283,8 +1335,7 @@ const shot = async (t, name) => {
     procs.forEach((p) => p.kill());
     klipy.close();
     instants.close();
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(wrangler.pid), '/t', '/f'], { stdio: 'ignore' });
-    else try { process.kill(-wrangler.pid); } catch {}
+    stopWrangler(wrangler);
     await sleep(1500);
   }
   console.log(results.every(Boolean) ? 'all checks passed' : `${results.filter((r) => !r).length} check(s) failed`);
