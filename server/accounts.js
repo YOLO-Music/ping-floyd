@@ -1,0 +1,284 @@
+// Optional accounts (.claude/notes/accounts-plan.md, stage 1): a username and password, a recovery code, a session per
+// device, and one settings doc per account that the app syncs between devices (renderer/sync.js says which keys; last
+// write wins per key). Guests never touch any of this. One Durable Object ('accounts', SQLite) holds every account: it
+// is sign-in's single point of failure, never the rooms' or the calls'.
+//
+// Sessions are opaque random tokens (only their SHA-256 is stored), not signed ones: a sign-out takes effect at once, no
+// key to generate, keep or rotate. Rooms don't ask about accounts yet (room membership by account, the plan's stage 2,
+// will: see accounts-plan.md), and host.js (a friend's computer) never gets a token: there a signed-in user is a guest.
+//
+// HTTP: POST /account/<action>, a JSON body sent as text/plain (a "simple" request: no CORS preflight from the desktop
+// app's file: page), the token in the body, never in a URL. No cookies, so `Access-Control-Allow-Origin: *` gives a
+// page elsewhere nothing it doesn't already hold.
+import { DurableObject } from 'cloudflare:workers';
+import { lockoutKey } from './ip.js';
+import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced } from '../renderer/sync.js';
+import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../rules.js';
+
+// PBKDF2-SHA256: 100,000 is Cloudflare's production ceiling (workerd issue #1346: BoringSSL can't be interrupted, so the
+// count is capped up front; local workerd takes more). Measured ~30-40 ms a hash in local workerd (accounts.test.js
+// prints sign-in vs refresh); a Durable Object has 30 s of CPU per request, also on the free plan, so the hashing runs
+// there and the Worker (10 ms) only forwards. Stored with its count, so it can change later.
+const ITERATIONS = 100000;
+const SESSION_MS = 30 * 864e5; // a session lasts 30 days from the app's last launch (refresh)
+const DEVICES = 20; // sessions per account: a sign-in past it ends the least recently used
+const ACCOUNTS_MAX = 5000; // shortcut: a fixed cap against sign-up floods (≤ ~330 MB at 64 KB each); raise it if friends ever reach it
+const BODY_MAX = 3 * SYNC_MAX; // a settings write: its values escaped inside JSON
+const USER = /^[a-z0-9_.-]{3,32}$/;
+const PASSWORD_MIN = 10;
+const SHORT = `A password is ${PASSWORD_MIN} to 256 characters.`;
+const BUSY = 'Sign-in is busy. Try again in a minute.';
+// Rows written are the free plan's scarcest daily budget (~100k, shared by every Durable Object), so writes are rationed:
+const HASHES_PER_MINUTE = 600; // PBKDF2 runs, all addresses together (in memory): sign-in can't be made to burn CPU all day
+const SIGNINS_PER_HOUR = 10; // successful sign-ins, sign-ups and recoveries per address (each writes a session row)
+const SIGNUPS_PER_HOUR = 5; // sign-up attempts per address (a taken username says so: this slows the probing)
+const SIGNUPS_PER_DAY = 50; // new accounts in all: a flood makes sign-up busy for the day, not full for ever
+const WRONG = 'Wrong username or password.'; // the same for an unknown username: no telling which accounts exist
+const LOCKED = 'Too many wrong tries. Wait a minute, then try again.';
+const SIGNED_OUT = 'Signed out. Sign in again.';
+const enc = new TextEncoder();
+const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+const sha = async (s) => b64u(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s))));
+const same = (a, b) => { const x = enc.encode(a), y = enc.encode(b); return x.length === y.length && crypto.subtle.timingSafeEqual(x, y); };
+async function pbkdf2(password, salt, n) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  return b64u(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: n }, key, 256)));
+}
+const hashPassword = async (password) => { const salt = random(16); return `pbkdf2$${ITERATIONS}$${b64u(salt)}$${await pbkdf2(password, salt, ITERATIONS)}`; };
+async function passwordOk(password, stored) {
+  const [, n, salt, hash] = stored.split('$');
+  return same(await pbkdf2(password, unb64u(salt), Number(n)), hash);
+}
+// The recovery code: 20 characters of an alphabet without look-alikes (100 bits), shown once; stored as its SHA-256
+// (that many bits need no slow hash). Typed back in any case, with or without the dashes.
+const CODE = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newCode = () => [...random(20)].map((b) => CODE[b & 31]).join('').match(/.{4}/g).join('-');
+const codeHash = (code) => sha(`recovery:${code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`);
+
+// Strings at the trust boundary: the right type and size, or undefined
+const str = (v, min, max) => (typeof v === 'string' && [...v].length >= min && [...v].length <= max ? v : undefined);
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+const json = (v, max, keep) => { if (v.length > max) return; try { return keep(JSON.parse(v)); } catch {} };
+const only = (re) => (v) => (re.test(v) ? v : undefined);
+// Each synced key's value (a localStorage string) as the app writes it, or undefined (not kept)
+const CHECK = {
+  name: (v) => (v && nameFrom(v) === v ? v : undefined),
+  pic: (v) => (avatarOf(v) === v ? v : undefined),
+  profile: (v) => json(v, 1024, (o) => { const p = profileOf(o); return p && JSON.stringify(p); }),
+  chatFont: only(/^[a-z]{1,20}$/),
+  rooms: (v) => json(v, 4096, (a) => (Array.isArray(a) && a.length <= 10 && a.every((r) => isObj(r) && str(r.address, 1, 100) && typeof r.password === 'string' && r.password.length <= 200)
+    ? JSON.stringify(a.map(({ address, password }) => ({ address, password }))) : undefined)),
+  ownerKey: (v) => ownerKeyOf(v) ?? undefined,
+  notify: only(/^[a-z]{1,12}$/),
+  msgSound: only(/^off$/),
+  jamAlerts: only(/^off$/),
+  dnd: only(/^1$/),
+  people: (v) => json(v, 24576, (o) => (isObj(o) && Object.keys(o).length <= 200 && Object.entries(o).every(([k, p]) => k.length <= 64 && isObj(p)
+    && Object.keys(p).length <= 8 && Object.values(p).every((x) => typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x)))) ? v : undefined)),
+  pttKey: only(/^[\w+]{1,60}$/),
+  'adminKey:': only(/^[\w-]{8,64}$/),
+  'notify:': (v) => json(v, 2048, (o) => (isObj(o) && Object.entries(o).every(([k, l]) => k.length <= 40 && ['all', 'mentions', 'none'].includes(l)) ? v : undefined)),
+};
+for (const k of [...SYNC_KEYS, ...SYNC_PREFIXES]) if (!CHECK[k]) throw new Error(`accounts.js: no check for the synced key ${k}`);
+const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(p))];
+
+const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery'];
+
+// The Worker's part: the path, the size, JSON, then one call to the Accounts object. Never logs a body.
+export async function accountHttp(req, env) {
+  const out = (status, body) => Response.json(body, { status, headers: CORS });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' } });
+  const what = new URL(req.url).pathname.match(/^\/account\/([a-z]{1,20})$/)?.[1];
+  if (!ACTIONS.includes(what) || req.method !== 'POST') return out(404, { error: 'Not found.' });
+  const body = await readJson(req);
+  if (!isObj(body)) return out(400, { error: 'Bad request.' });
+  try {
+    const { status = 200, ...res } = await accounts(env).act(what, body, lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
+    return out(status, res);
+  } catch (e) {
+    console.error('account', what, e?.message); // the message only: bodies hold passwords
+    return out(500, { error: 'The account server failed. Try again.' });
+  }
+}
+async function readJson(req) {
+  if (Number(req.headers.get('Content-Length')) > BODY_MAX) return;
+  let text = '';
+  const dec = new TextDecoder();
+  for (const reader = req.body?.getReader(); reader;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += dec.decode(value, { stream: true });
+    if (text.length > BODY_MAX) { reader.cancel().catch(() => {}); return; }
+  }
+  try { return JSON.parse(text); } catch {}
+}
+
+export class Accounts extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, user TEXT UNIQUE, pass TEXT, recovery TEXT, settings TEXT, created INTEGER);
+      CREATE TABLE IF NOT EXISTS devices (hash TEXT PRIMARY KEY, id TEXT UNIQUE, account TEXT, label TEXT, created INTEGER, last INTEGER, expires INTEGER);
+      CREATE INDEX IF NOT EXISTS devices_by_account ON devices (account, last);
+      CREATE TABLE IF NOT EXISTS fails (key TEXT PRIMARY KEY, n INTEGER, until INTEGER)`);
+  }
+  sql(q, ...args) { return this.ctx.storage.sql.exec(q, ...args).toArray(); }
+
+  async act(what, body, ip) {
+    if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
+    // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day
+    const slow = limited(this.calls ??= new Map(), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
+    if (slow) return { status: 429, error: slow };
+    if (['signup', 'login', 'recover'].includes(what)) return this[what](body, ip);
+    const me = await this.session(body.token);
+    if (!me) return { status: 401, error: SIGNED_OUT };
+    return this[what](body, ip, me);
+  }
+
+  // ---------- lockouts: 5 wrong tries from one address lock it a minute (as room passwords: ip.js), 10 on one
+  // username lock it 15 minutes (so many addresses can't keep guessing one password); a right one clears both
+  locked(keys) { const now = Date.now(); return keys.some((k) => (this.sql('SELECT until FROM fails WHERE key = ?', k)[0]?.until ?? 0) > now); }
+  failed(key, max, ms) {
+    const n = (this.sql('SELECT n FROM fails WHERE key = ?', key)[0]?.n ?? 0) + 1;
+    this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, n >= max ? 0 : n, n >= max ? Date.now() + ms : 0);
+  }
+  // a ration kept in fails (survives a restart): over: max used within the window; spend counts one (a row write)
+  over(key, max) { const r = this.sql('SELECT n, until FROM fails WHERE key = ?', key)[0]; return !!r && r.until > Date.now() && r.n >= max; }
+  spend(key, ms) {
+    const now = Date.now(), r = this.sql('SELECT n, until FROM fails WHERE key = ?', key)[0], live = r && r.until > now;
+    this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, live ? r.n + 1 : 1, live ? r.until : now + ms);
+  }
+  busy() { return limited(this.hashes ??= new Map(), 'all', { n: HASHES_PER_MINUTE, ms: 60000, error: BUSY }); }
+  wrong(ip, user) { this.failed(`ip:${ip}`, 5, 60000); this.failed(`user:${user}`, 10, 15 * 60000); return { status: 403, error: WRONG }; }
+  // a sign-in's credentials: the account, or an error to send. An unknown username costs the same hash as a known one.
+  async credentials(body, ip, proof) {
+    const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
+    const secret = proof === 'code' ? str(body.code, 1, 64) : str(body.password, 1, 256);
+    if (!USER.test(user) || !secret) return { error: { status: 400, error: WRONG } };
+    if (this.locked([`ip:${ip}`, `user:${user}`])) return { error: { status: 429, error: LOCKED } };
+    if (this.busy()) return { error: { status: 429, error: BUSY } };
+    const acct = this.sql('SELECT * FROM accounts WHERE user = ?', user)[0];
+    const ok = proof === 'code' ? same(await codeHash(secret), acct?.recovery ?? '-') && !!acct
+      : (await passwordOk(secret, acct?.pass ?? (this.dummy ??= await hashPassword(b64u(random(16)))))) && !!acct;
+    if (!ok) return { error: this.wrong(ip, user) };
+    this.sql('DELETE FROM fails WHERE key IN (?, ?)', `ip:${ip}`, `user:${user}`);
+    return { acct };
+  }
+  // a new session for a device: the token goes to the app once; only its hash stays
+  newSession(account, label) {
+    const token = b64u(random(32)), now = Date.now();
+    return sha(token).then((hash) => {
+      this.sql('INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, ?)', hash, b64u(random(9)), account, str(label, 1, 40)?.replace(/[\p{Cc}]/gu, ' ') ?? 'A device', now, now, now + SESSION_MS);
+      this.sql(`DELETE FROM devices WHERE account = ? AND hash NOT IN (SELECT hash FROM devices WHERE account = ? ORDER BY last DESC LIMIT ${DEVICES})`, account, account);
+      return token;
+    });
+  }
+  async session(token) {
+    if (typeof token !== 'string' || !/^[\w-]{40,64}$/.test(token)) return null;
+    const hash = await sha(token);
+    const d = this.sql('SELECT d.id AS device, d.account, d.expires, a.user FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?', hash)[0];
+    if (!d) return null;
+    if (d.expires < Date.now()) { this.sql('DELETE FROM devices WHERE hash = ?', hash); return null; }
+    return { ...d, hash };
+  }
+
+  // ---------- actions: each answers an object (status: the HTTP status, 200 when missing)
+  async signup(body, ip) {
+    const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
+    if (!USER.test(user)) return { status: 400, error: 'A username is 3 to 32 letters, digits, dots, dashes or underscores.' };
+    if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
+    if (this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many new accounts from here. Try again in an hour.' };
+    if (this.over('new:all', SIGNUPS_PER_DAY)) return { status: 429, error: 'Sign-up is busy today. Try again tomorrow.' };
+    this.spend(`new:${ip}`, 3600000);
+    // shortcut: a taken username says so (sign-up can't hide it); the hourly ration above is what limits the probing
+    if (this.sql('SELECT 1 FROM accounts WHERE user = ?', user).length) return { status: 409, error: 'That username is taken.' };
+    if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return { status: 503, error: 'No new accounts for now.' };
+    if (this.busy()) return { status: 429, error: BUSY };
+    const id = crypto.randomUUID(), recovery = newCode();
+    this.sql('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?)', id, user, await hashPassword(body.password), await codeHash(recovery), '{}', Date.now());
+    this.spend('new:all', 864e5);
+    return { token: await this.signedIn(id, body.device, ip), user, recovery };
+  }
+  async login(body, ip) {
+    if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' };
+    const { acct, error } = await this.credentials(body, ip, 'password');
+    return error ?? { token: await this.signedIn(acct.id, body.device, ip), user: acct.user };
+  }
+  // a new session, counted in the address's sign-in ration
+  signedIn(account, label, ip) { this.spend(`in:${ip}`, 3600000); return this.newSession(account, label); }
+  // A forgotten password: the recovery code sets a new one, signs out every device, and is replaced (shown once again)
+  async recover(body, ip) {
+    if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
+    if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' };
+    const { acct, error } = await this.credentials(body, ip, 'code');
+    if (error) return error;
+    const recovery = newCode();
+    this.sql('UPDATE accounts SET pass = ?, recovery = ? WHERE id = ?', await hashPassword(body.password), await codeHash(recovery), acct.id);
+    this.sql('DELETE FROM devices WHERE account = ?', acct.id);
+    return { token: await this.signedIn(acct.id, body.device, ip), user: acct.user, recovery };
+  }
+  // On each launch: the session lives 30 more days (the token stays the same: two tabs share it); written at most once a
+  // day per device (each launch writing a row would spend the free plan's daily writes)
+  refresh(body, ip, me) {
+    const now = Date.now();
+    this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ? AND last < ?', now, now + SESSION_MS, me.hash, now - 864e5);
+    return { user: me.user, device: me.device };
+  }
+  // This device (nothing given), another of yours (device: its id), or all of them (all: true)
+  logout(body, ip, me) {
+    if (body.all === true) this.sql('DELETE FROM devices WHERE account = ?', me.account);
+    else if (body.device !== undefined) this.sql('DELETE FROM devices WHERE account = ? AND id = ?', me.account, String(body.device).slice(0, 20));
+    else this.sql('DELETE FROM devices WHERE hash = ?', me.hash);
+    return { ok: true };
+  }
+  devices(body, ip, me) {
+    return { devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })) };
+  }
+  async password(body, ip, me) {
+    if (!str(body.next, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
+    const { error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
+    if (error) return error;
+    this.sql('UPDATE accounts SET pass = ? WHERE id = ?', await hashPassword(body.next), me.account);
+    this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
+    return { ok: true };
+  }
+  // A new recovery code (the old one stops working): only with the password, since the code itself is never kept
+  async recovery(body, ip, me) {
+    const { error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
+    if (error) return error;
+    const recovery = newCode();
+    this.sql('UPDATE accounts SET recovery = ? WHERE id = ?', await codeHash(recovery), me.account);
+    return { recovery };
+  }
+  // Settings: { set: { key: { v: string | null (removed), t: when it changed, ms } } } merges, newest per key wins;
+  // the answer is the whole doc. Keys or values outside the allowlist are left out (skipped), never stored.
+  settings(body, ip, me) {
+    const doc = JSON.parse(this.sql('SELECT settings FROM accounts WHERE id = ?', me.account)[0].settings);
+    if (body.set === undefined) return { settings: doc };
+    if (!isObj(body.set) || Object.keys(body.set).length > 300) return { status: 400, error: 'Bad settings.' };
+    const slow = limited(this.writes ??= new Map(), me.device, { n: 30, ms: 60000, error: 'Slow down: too many settings changes.' });
+    if (slow) return { status: 429, error: slow };
+    const now = Date.now(), skipped = [];
+    // the doc's size kept as it grows: a key that would pass 64 KB, or a prefix's 50th, is skipped alone
+    const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
+    let total = JSON.stringify(doc).length, changed = false;
+    const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p)).length;
+    for (const [k, e] of Object.entries(body.set)) {
+      const v = !isSynced(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined
+        : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;
+      const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever
+      const prefix = SYNC_PREFIXES.find((p) => k.startsWith(p));
+      const grown = total + size(k, { v, t }) - size(k, doc[k]);
+      if (v !== undefined && (doc[k]?.t ?? -1) >= t) continue; // an older change than the one kept
+      if (v === undefined || grown > SYNC_MAX || (prefix && !doc[k] && count(prefix) >= SYNC_PREFIX_MAX)) { skipped.push(k.slice(0, 60)); continue; }
+      doc[k] = { v, t };
+      total = grown;
+      changed = true;
+    }
+    if (changed) this.sql('UPDATE accounts SET settings = ? WHERE id = ?', JSON.stringify(doc), me.account);
+    return { settings: doc, ...(skipped.length && { skipped }) };
+  }
+}

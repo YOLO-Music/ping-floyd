@@ -88,7 +88,11 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 #pic-remove { grid-column: 2; justify-self: start; padding: 0; font-size: var(--fs-sm); }
 .join-btn { padding: 10px 12px; font-weight: 600; }
 /* hosting: a quiet text row under Join, not a second big button */
-.host-btn { justify-self: center; padding: 6px 10px; font-size: var(--fs-md); color: var(--text-2); }
+.host-btn, .account-link { justify-self: center; padding: 6px 10px; font-size: var(--fs-md); color: var(--text-2); }
+.account-link { white-space: normal; text-align: center; }
+/* the account dialog (account.js): the recovery code shown once, the devices as rows */
+.recovery-code { display: block; padding: 10px 12px; background: var(--well); border-radius: var(--r-md); font-size: 18px; letter-spacing: .05em; text-align: center; user-select: all; overflow-wrap: anywhere; }
+.acct-devices { list-style: none; margin: 0; padding: 0; }
 /* opening the last room by itself (launch, reconnect, switch): only the status and Cancel, not the form */
 .connect.joining form > :not(h1, .tagline, #connect-error, #connect-cancel, .update, .version), .connect:not(.joining) #connect-cancel { display: none; }
 .connect.joining #connect-error { color: var(--muted); text-align: center; }
@@ -192,15 +196,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-card .person-id { grid-area: id; min-width: 0; padding-top: 8px; }
 .person-card .hint { margin: 0; }
 .person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
-.person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: var(--fs-md); font-weight: 600; }
-.person-volume input { grid-column: 1 / -1; height: 24px; }
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
-.person-guitar { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 8px; margin-top: 12px; }
-.person-guitar label { display: contents; } /* its text, value and slider join the grid: the value ends where Volume's does, the slider beside Mute */
-.person-guitar input { grid-column: 1; }
-.person-guitar output { justify-self: end; }
-.person-guitar button { width: var(--btn-icon); height: var(--btn-icon); padding: 0; }
-.person-guitar button[aria-pressed="true"] { color: var(--danger-text); }
 .person-admin { margin-right: auto; }
 .person-admin .icon { width: 18px; height: 18px; }
 /* the admin menu: a popover above its ⋯ (anchored by popovertarget) */
@@ -717,6 +713,8 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .lamp-help { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 1px solid var(--line-2); background: none; color: #b5bac1; font-size: 12px; font-weight: 700; }
 .lamp-help:hover { color: var(--text); background: rgba(255, 255, 255, .04); filter: none; }
 .ll-help { max-width: min(440px, calc(100vw - 32px)); box-sizing: border-box; }
+.daw-check meter { display: block; width: 100%; height: 12px; } /* #daw-help's signal check: the new DAW strip's level */
+.daw-check p { margin: 4px 0 8px; font-weight: 600; }
 /* Add input's presets: one button each (the guess is focused), DAW's ? beside it */
 .presets { display: flex; flex-direction: column; gap: 6px; }
 .preset-row { display: flex; align-items: center; gap: 6px; }
@@ -735,7 +733,7 @@ button.preset small { color: var(--muted); font-size: 12px; }
 /* the master: pinned right of the lane behind its divider; its title on top, Stereo and Mute stacked as tall as the lamps */
 .console > .master { flex: 0 0 144px; margin: 16px 16px calc(16px + var(--sb, 0px)); } /* --sb: the lane's scrollbar, so its bottom lines up (mixer.js fitFaders) */
 .master .lamp { flex: none; }
-.master .lamps { grid-template-columns: 1fr; } /* Mute, then Guitars off: as tall as a strip's lamps */
+.master .lamps { grid-template-columns: 1fr; } /* Stereo, then Mute (My ears: Instr. off, then Deafen): as tall as a strip's lamps */
 .mixer .lamp#mixer-guitars-off[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); } /* a lamp here, not the old red button */
 /* the master's notes take the zone the strips' processing has; only a warning when there is one */
 .master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 4px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
@@ -743,6 +741,41 @@ button.preset small { color: var(--muted); font-size: 12px; }
 .mixer-hint[hidden] { display: none; }
 .master-notes > .hint { margin: 0 2px; font-size: 11px; line-height: 1.35; } /* what Send does, where phones see it too */
 .db.ghost { visibility: hidden; } /* holds the dB pill's place (the CSP drops inline styles) */
+/* My ears (voice.js renderEars): pinned beside To call; its well a compact strip per friend in your call, their color a bar on
+   top like an input strip's: Voice and Instrument, each a slider over a hairline of their live level and a mute lamp */
+.console > .master.ears { flex-basis: 184px; margin-left: 0; }
+.ears-list { gap: 8px; }
+.ears-list > .hint { margin: 2px; font-size: 11px; line-height: 1.35; }
+.ear-strip { display: grid; gap: 8px; min-width: 0; padding: 10px 8px 8px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 3px var(--strip-color, transparent), inset 0 0 0 1px var(--line); }
+.ear-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ear-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.ear-ch { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 2px 6px; min-width: 0; }
+.ear-label { color: #b5bac1; font-size: 11px; font-weight: 600; }
+.ear-ch output { color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; }
+.ear-ch .slider { grid-column: 1 / -1; width: 100%; }
+.ear-ch.off { opacity: .5; } /* their instrument is off anyway: their Mute for me, or Instr. off */
+.lamp.ear-mute { width: 24px; height: 24px; padding: 0; }
+.lamp.ear-mute::before { display: none; } /* its icon is the light */
+.ear-mute .icon { width: 14px; height: 14px; }
+.ear-meter { grid-column: 1 / -1; position: relative; height: 3px; margin-top: -2px; border-radius: 2px; overflow: hidden; background: var(--well); }
+.ear-meter :is(i, b) { position: absolute; inset: 0; }
+.ear-meter i { background: linear-gradient(90deg, var(--led-green) 74%, var(--led-amber) 84% 90%, var(--led-red) 96%); }
+.ear-meter b { background: var(--well); transform-origin: right; will-change: transform; }
+/* the quick popover (voice.js openEars): a small .dlg card with their color on top; on a computer beside what was clicked */
+.ears-pop { width: min(320px, calc(100vw - 32px)); box-shadow: inset 0 3px var(--strip-color, transparent), var(--e-3); }
+.ears-pop .dialog-head { margin-bottom: 12px; }
+.ears-pop .dialog-head .avatar { width: 32px; font-size: 14px; }
+.ears-pop h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ears-chans { display: grid; gap: 14px; }
+.ears-pop .ear-label { color: var(--text); font-size: var(--fs-md); }
+.ears-pop .ear-ch output { font-size: var(--fs-sm); }
+.ears-pop .lamp.ear-mute { width: 32px; height: 32px; }
+.ears-pop .ear-mute .icon { width: 16px; height: 16px; }
+.ears-pop .ear-meter { height: 4px; }
+.ears-pop .hint { margin: 12px 0 0; }
+.ears-pop .dialog-buttons { margin-top: 12px; }
+.ears-pop.anchored { position: fixed; inset: auto; margin: 0; } /* left and top: placeEars */
+.ears-pop.anchored::backdrop { background: transparent; } /* a popover, not a page over the call */
 
 /* a strip's settings (mixer.js stripPop): slots on the strip, an LED and a value, that open a popover anchored to it */
 .set-slot { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; height: 28px; padding: 0 6px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line); color: var(--text); font-size: 12px; font-weight: 600; text-align: left; }
@@ -822,7 +855,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .muted-line { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: #fa777c; }
 
 /* the guitar's channel strip (native-strip.js nativeTop), like a DAW strip: IN, PRE inserts, AMP, POST inserts, track, HEAR, in a well */
-.strip.native { flex-basis: 200px; }
+.strip:is(.native, .song) { flex-basis: 200px; }
 .strip-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; padding: 6px; border-radius: 8px; background: var(--well); }
 .ins-label { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .strip-in { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 4px; }
@@ -891,9 +924,20 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   :where(body:not(.mixer-window)) .mixer-head { padding: calc(6px + env(safe-area-inset-top)) 6px 6px 12px; }
   :where(body:not(.mixer-window)) .strips { padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); scroll-snap-type: x mandatory; scroll-padding-inline: 12px; } /* its scrollbar under the strips */
   :where(body:not(.mixer-window)) .strips > .strip { scroll-snap-align: start; }
-  :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
+  :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native, .song) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
   :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(16px + env(safe-area-inset-bottom) + var(--sb, 0px)); } /* the lane's bottom: lamps line up */
   :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.strip-pop, .strip-top) select) { font-size: 16px; }
+  /* My ears: a band under the strips and To call (no room for a third column), its friends side by side */
+  :where(body:not(.mixer-window)) .console { display: grid; grid-template: "lane master" minmax(0, 1fr) "ears ears" auto / minmax(0, 1fr) auto; }
+  :where(body:not(.mixer-window)) .console > .master:not(.ears) { width: 148px; margin-bottom: calc(12px + var(--sb, 0px)); }
+  :where(body:not(.mixer-window)) .console > .master.ears {
+    grid-area: ears; display: grid; grid-template: "t o" auto "l l" minmax(0, 1fr) "k k" auto / auto minmax(0, 1fr); max-height: 42dvh; margin: 0;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line-2); border-radius: 0; box-shadow: none; }
+  :where(body:not(.mixer-window)) .ears > .tape.fixed { grid-area: t; padding-right: 8px; }
+  :where(body:not(.mixer-window)) .ears > #output-device { grid-area: o; }
+  :where(body:not(.mixer-window)) .ears-list { grid-area: l; grid-auto-flow: column; grid-auto-columns: minmax(176px, 1fr); overflow: auto hidden; }
+  :where(body:not(.mixer-window)) .ears > .lamps { grid-area: k; grid-template-columns: 1fr 1fr; }
+  .ears-pop { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); } /* a sheet from the bottom */
 }
 /* touch: 40 px targets */
 @media (pointer: coarse) {
@@ -903,6 +947,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   .tape.fixed { line-height: 40px; } /* the master's title, level with the strips' names */
   .strip-name, .tape, .mixer .strip-top select, .mixer .strip-pop select, .slot, .slot-add, .set-slot, .file-btn, .track-btn, .pop-close { min-height: 40px; }
   .lamp { height: 40px; }
+  .lamp.ear-mute, .ears-pop .lamp.ear-mute { width: 40px; height: 40px; }
   .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
   .slot-led, .slot-menu, .amp-menu, .track-btn { min-width: 40px; }
   .fader { width: 40px; }
@@ -1081,6 +1126,11 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
    track's color with a darker waveform, and an empty row under the tracks to the window's bottom */
 #jams-head { justify-content: flex-start; }
 .jam-song { display: flex; align-items: center; gap: 6px; }
+/* a song's jam voice under it in the list (jam.js jamVoiceItem), indented as its sub-channel; and its Join in the header */
+.jam-voice-item { width: calc(100% - 32px); margin-left: 24px; font-size: var(--fs-md); }
+.jam-voice-item .icon { width: 16px; height: 16px; }
+.jam-voice-item + .voice-members li { padding-left: 42px; }
+.jam-head .jam-voice { margin-right: 4px; }
 .jam-song-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jam-song.unread { color: var(--text); font-weight: 700; }
 .jam-song.unread .jam-song-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
@@ -1118,9 +1168,9 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-key { flex: none; display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; border-radius: var(--r-3); background: var(--raised); color: var(--text); border: 1px solid var(--line-2); }
 .jam-key:hover:not(:disabled) { background: var(--raised-hover); filter: none; }
 .jam-key .icon { width: 18px; height: 18px; margin: 0; fill: currentColor; }
-.jam-together .icon { fill: none; } /* an outline icon */
+.jam-plays-for { flex: none; height: 38px; padding: 0 8px; border-radius: var(--r-3); background: var(--raised); color: var(--text); border: 1px solid var(--line); font-size: 13px; }
 .jam-play { width: 46px; }
-.jam-play:is([aria-label="Stop"], [aria-label="Stop recording"]), .jam-together[aria-pressed="true"] { background: color-mix(in srgb, var(--led-green) 22%, var(--surface)); border-color: color-mix(in srgb, var(--led-green) 60%, transparent); color: #6be39a; }
+.jam-play:is([aria-label="Stop"], [aria-label="Stop recording"]), .jam-plays-for:has(option[value="all"]:checked) { background: color-mix(in srgb, var(--led-green) 22%, var(--surface)); border-color: color-mix(in srgb, var(--led-green) 60%, transparent); color: #6be39a; }
 /* Record: a round key with the red dot, the height of Play; its word ("Record", "Stop", "Saving…": tests read it) is its
    name for screen readers and in its title, not shown */
 .jam-recbox { flex: 1 1 0; display: flex; align-items: center; gap: 6px; }
@@ -1183,7 +1233,6 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--r-3); font-size: var(--fs-md); white-space: nowrap; }
 .jam-pill:hover, .jam-tog:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: rgba(255, 255, 255, .04); filter: none; }
 :is(.jam-pill, .jam-tog)[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); border-color: color-mix(in srgb, var(--lc) 60%, transparent); color: var(--lt); }
-#jam-guitars-off { --lc: var(--led-amber); --lt: #ffc966; } /* a Mute, amber like the mixer's */
 .jam-pill:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .jam-pill:has(input:disabled) { opacity: .5; cursor: default; }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }
@@ -1197,12 +1246,15 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-pop-row > span:first-child { flex: 1; }
 .jam-pop-row :is(input, select) { width: 64px; padding: 5px 6px; font-variant-numeric: tabular-nums; }
 .jam-pop-row select { width: auto; }
+.jam-pop-row input[type=checkbox] { width: auto; margin: 0; accent-color: var(--accent); }
 .jam-pop .hint { margin: -4px 0 10px; }
 /* ⚙: a label column, then the fields at one width, the words between them muted and lined up */
 .jam-settings { width: 320px; }
 .jam-settings .jam-pop-row > span:first-child { flex: 0 0 116px; }
 .jam-settings .jam-pop-row > span:not(:first-child) { flex: none; min-width: 3.2em; text-align: center; }
 .jam-settings .jam-pop-row input { width: 7ch; }
+.jam-notes { display: grid; gap: 4px; margin-bottom: 10px; font-size: var(--fs-md); color: var(--muted); }
+.jam-notes textarea { width: 100%; padding: 6px 8px; font: inherit; color: var(--text); background: var(--bg-3); border: 0; border-radius: var(--r-sm); resize: vertical; white-space: pre-wrap; }
 .jam-how:empty { display: none; }
 .jam-how { margin: 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--muted); }
 .jam-pending { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: var(--fs-md); color: var(--led-amber); }
@@ -1236,8 +1288,15 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-new-track .icon { width: 14px; height: 14px; margin: 0; }
 .jam-lane::after { content: ""; position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--ph, 0); width: 2px; margin-left: -1px; background: #fff; opacity: .85; pointer-events: none; }
 .jam.locked .jam-lane::after { background: var(--led-red); opacity: 1; }
-.jam-ruler { height: 36px; background: var(--well); cursor: pointer; }
-.jam-ruler canvas { position: sticky; display: block; height: 100%; pointer-events: none; }
+.jam-ruler { height: 56px; background: var(--well); cursor: pointer; }
+.jam-ruler canvas { position: sticky; display: block; height: 36px; pointer-events: none; }
+/* markers: a strip under the bar numbers, a flag per marker at its beat (jam-timeline.js paintMarkers) */
+.jam-markers { position: absolute; left: 0; right: 0; top: 36px; bottom: 0; border-top: 1px solid var(--line); }
+.jam-marker { position: absolute; top: 2px; height: 16px; left: calc(var(--x) * var(--pps) * 1px); max-width: 160px; padding: 0 6px 0 5px; border: 0; border-left: 2px solid var(--led-low);
+  border-radius: 0 var(--r-1) var(--r-1) 0; background: var(--raised); color: var(--text); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; }
+.jam-marker:hover { background: var(--raised-hover); }
+.jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
+.jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
 .jam-ruler::before { content: ""; position: absolute; z-index: 4; top: 22px; left: calc(var(--ph, 0px) - 6px); border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; pointer-events: none; }
 .jam.locked .jam-ruler::before { border-top-color: var(--led-red); }
 /* the cycle brace: an outline while Loop is off (never a scrollbar's look), yellow while on; its ends resize it */
@@ -1260,6 +1319,10 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 /* a track's header: chip + name (× on hover) and M S R on the right; the volume (the track's color, its dB in the title);
    then who made it (pan and mono on hover or focus) */
 .jam-title { grid-area: title; display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* the armed track's input meter (desktop): what the next take records, so a silent input shows before the take */
+.jam-in-meter { position: absolute; left: 12px; right: 10px; bottom: 3px; height: 3px; border-radius: 2px; pointer-events: none;
+  background: linear-gradient(90deg, var(--led-green) calc(var(--lv, 0) * 100%), var(--line) 0); }
+.jam-in-meter.hot { background: linear-gradient(90deg, var(--led-red) calc(var(--lv, 0) * 100%), var(--line) 0); }
 .jam-chip { flex: none; width: 14px; height: 14px; padding: 0; border-radius: var(--r-1); background: var(--c); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
 button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--line-2); }
 /* the track's name reads as text until hovered or focused */
@@ -1418,6 +1481,8 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 /* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 480×440 outer) three strips fit */
 .mixer-window .strips { padding-block: 8px; }
 .mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
+.mixer-window .console > .master.ears { flex: 1 1 184px; } /* My ears uses the window's room: its friends side by side */
+.mixer-window .ears-list { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
 /* fitFaders measures each strip at its own height, with the dialog as tall as it may be */
 .mixer.measuring { height: 100vh; }
 .mixer.measuring .strips { align-items: flex-start; }
@@ -1429,3 +1494,8 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .together-title { margin: 0 0 10px; font-weight: 600; }
 #clip-pop .jam-pill { margin: 0 6px 10px 0; }
 #together-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green, #23a55a) 18%, transparent); color: var(--text); }
+.gate-level.clip i { background: var(--led-red); opacity: .8; } /* the trim's input meter: the converter clipped */
+/* Protect's gain reduction (mixer.js grBar): an amber bar down from the top, beside the master meter */
+.master .meter.gr { width: 4px; }
+.meter.gr::before { background: none; }
+.meter.gr i { background: var(--led-amber); transform-origin: top; transform: scaleY(0); will-change: transform; }

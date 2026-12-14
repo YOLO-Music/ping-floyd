@@ -112,6 +112,64 @@ const VIRTUAL = /vb-audio|virtual audio cable|\bcable(-[a-d])? output\b|voicemee
 // A DAW strip on Voicemeeter can be Low latency when pf-host lists Voicemeeter's own ASIO driver (Windows)
 const dawLowLatency = (label, devices) => /voicemeeter/i.test(label ?? '') && devices.some((d) => d.type === 'ASIO' && /voicemeeter.*asio/i.test(d.name));
 
+// ---------- hooking up a DAW (mixer.js's DAW / Music preset and #daw-help, main.js's `daws`, jam-play.js's Measure)
+// An interface's loopback (what it plays, back as an input), by a browser label (Focusrite's "Loopback 1 + 2 (Focusrite USB
+// Audio)") or pf-host's channel names ("Loopback 1", MOTU's "Loopback L", Audient's "Loop-back 1"). Rogue Amoeba's "Loopback
+// Audio" is a virtual device (VIRTUAL). RME's TotalMix loopback reuses the normal input names: not found by name.
+const isLoopback = (label) => /\bloop-?back\b/i.test(label ?? '') && !VIRTUAL.test(label ?? '');
+const dawSource = (label) => VIRTUAL.test(label ?? '') || isLoopback(label); // a device a DAW plays into: not a mic
+// pf-host's input channel names: the first channel of the first loopback pair, else null
+const loopbackPair = (names) => { const c = (names ?? []).findIndex((n, k) => isLoopback(n) && isLoopback(names[k + 1])); return c < 0 ? null : c; };
+// DAWs by their process: Windows' ProcessName ("reaper", "FL64", "Ableton Live 12 Suite"), the Mac's executable path ("/Applications/
+// Logic Pro X.app/Contents/MacOS/Logic Pro X"). main.js answers only these names, never the process list.
+const DAWS = [['Reaper', /(^|\/)reaper(64)?$/i], ['Ableton Live', /ableton live/i], ['FL Studio', /fl studio|(^|\/)(fl(64)?|osxfl)$/i], ['Cubase', /cubase/i],
+  ['Nuendo', /nuendo/i], ['Studio One', /studio one/i], ['Bitwig Studio', /bitwig/i], ['Logic Pro', /logic pro/i], ['GarageBand', /garageband/i],
+  ['Pro Tools', /pro ?tools/i], ['Reason', /(^|\/)reason( \d+)?$/i], ['Ardour', /(^|\/)ardour[-\d.]*$/i]];
+const dawsIn = (procs) => DAWS.filter(([, re]) => procs.some((p) => re.test(String(p).trim()))).map(([name]) => name);
+const plainName = (label) => String(label ?? '').replace(/^(Default|Communications) - /, '').replace(/\s*\((Virtual|Built-in|Aggregate)\)$/, '');
+// The device the DAW plays into, for the input picked here ("CABLE Output (VB-Audio Virtual Cable)": "CABLE Input")
+function dawOut(label) {
+  const name = plainName(label);
+  if (isLoopback(name)) return 'your audio interface';
+  if (/voicemeeter/i.test(name)) return /aux/i.test(name) ? 'Voicemeeter AUX Input' : /vaio3/i.test(name) ? 'Voicemeeter VAIO3 Input' : 'Voicemeeter Input';
+  if (/vb-audio|virtual audio cable/i.test(name)) return name.replace(/\bOutput\b/, 'Input').replace(/\s*\(.*\)$/, '');
+  return name || null; // BlackHole, Loopback Audio, Soundflower: one name for both ends
+}
+// Measure's output: the cable's other end among the output devices ({ deviceId, label }), for an interface's loopback its
+// own outputs (the same device in brackets); none: undefined
+function cableEnd(label, outputs) {
+  const own = outputs.filter((d) => !['default', 'communications'].includes(d.deviceId)), name = plainName(label), out = dawOut(label);
+  if (!name) return undefined;
+  if (isLoopback(name)) { const dev = /\(([^()]+)\)$/.exec(name)?.[1]; return dev ? own.find((d) => plainName(d.label).endsWith(`(${dev})`)) : undefined; }
+  return own.find((d) => plainName(d.label) === name || plainName(d.label) === out || plainName(d.label).startsWith(`${out} (`));
+}
+// Whether a new DAW strip's Hear starts on: off when it would feed the cable back into itself (its other end is your
+// output) or you already hear the DAW another way (why), so not twice. warn: the strip's red line while Hear is on
+// anyway, only where that is sure (feedback, a loopback), not for the guesses (Voicemeeter's A1, a Multi-Output Device).
+function dawHear(label, systemOutput) {
+  const end = dawOut(label);
+  if (end && String(systemOutput ?? '').toLowerCase().includes(end.toLowerCase())) return { listen: false, why: `${end} is also your output: Hear would feed it back into itself`, warn: 'Feeds back: turn Hear off', feeds: true };
+  if (isLoopback(label)) return { listen: false, why: 'your interface already plays your DAW', warn: 'Heard twice? Turn Hear off' };
+  if (/voicemeeter/i.test(label ?? '')) return { listen: false, why: 'Voicemeeter plays your DAW on A1 (when its A1 is on)' };
+  if (/multi-output/i.test(systemOutput ?? '')) return { listen: false, why: 'your Mac\'s Multi-Output Device already plays it' };
+  return { listen: true };
+}
+// Measure: how many frames the clicks (at frames `clicks`) took to come back in `samples` (mono, from frame `from`): the
+// median of those heard clearly over what was there just before; null when fewer than two came back (none heard, or the
+// DAW still playing)
+function clickDelay(samples, from, clicks, max = 24000) {
+  const peak = (a, b) => { let m = 0; for (let i = Math.max(0, a); i < Math.min(samples.length, b); i++) m = Math.max(m, Math.abs(samples[i])); return m; };
+  const got = [];
+  for (const c of clicks) {
+    const at = c - from, before = peak(at - 4800, at), top = peak(at, at + max);
+    if (at < 0 || top < 0.01 || before > top / 4) continue;
+    let i = at;
+    while (Math.abs(samples[i]) < top / 2) i++;
+    got.push(i - at);
+  }
+  return got.length < 2 ? null : got.sort((a, b) => a - b)[got.length >> 1];
+}
+
 // The tuner (native-strip.js): pf-host's pitch as the nearest note (A4 = 440 Hz, equal temperament), its octave and how
 // far off it is in cents (-50 to +50); null for no pitch (0)
 const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
@@ -121,4 +179,4 @@ function noteOf(hz) {
   return { name: NOTE_NAMES[((k % 12) + 12) % 12], octave: Math.floor(k / 12) - 1, cents: (m - k) * 100 };
 }
 
-if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError, noteOf };
+if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError, noteOf };
