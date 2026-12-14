@@ -1123,3 +1123,24 @@ test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, 
     assert.ok(Math.abs(st.ratio - 1.0005) < (busy() ? 7e-4 : 3e-4), `the steer at the clock's 0.05%: ${st.ratio}`);
   } finally { h.p.kill(); }
 });
+
+test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone never folds back (below -40 dBFS) while 1 kHz passes', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  try {
+    await h.event('ready');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    const level = async (tone) => {
+      assert.ok((await h.send('aux', { type: 'null', device: 'Hi-res mic', rate: 96000, tone })).ok);
+      assert.ok((await h.send('strips', { list: [{ id: 'vocal', inputs: [64], bus: 1 }] })).ok);
+      assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
+      await sleep(3000); // settling
+      const v = side(await h.feed(2000), 2);
+      return { rms: Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length) / 32768, at: amp(v, tone) };
+    };
+    const hi = await level(30000), lo = await level(1000);
+    const db = (x) => 20 * Math.log10(x);
+    t.diagnostic(`30 kHz in at -26 dBFS: ${db(hi.rms).toFixed(1)} dBFS out; 1 kHz: ${lo.at.toFixed(4)}`);
+    assert.ok(db(hi.rms) < -40, `no alias: ${db(hi.rms).toFixed(1)} dBFS`);
+    assert.ok(near(lo.at, 0.05, 0.003), `1 kHz passes: ${lo.at}`);
+  } finally { h.p.kill(); }
+});

@@ -181,6 +181,17 @@ struct Aux final : AudioIODeviceCallback
     StringArray names; // its channels
     int channels = 2, block = 64, inLatency = 64; // block, inLatency, the FIFO: in its own samples
     double rate = 48000, base = 1; // its rate, and its samples per engine (48 kHz) sample
+    double tone = 330; // the null aux's first channel (tests)
+    // above 48 kHz: an 8th-order Butterworth low-pass at 20 kHz (4 biquads per channel), run on its thread before the FIFO,
+    // so nothing above the engine's 24 kHz folds back into the hearing range when the resampler drops to 48 kHz
+    std::vector<std::array<IIRFilter, 4>> lowpass;
+    void setLowpass()
+    {
+        lowpass = std::vector<std::array<IIRFilter, 4>> (rate > 48000 ? (size_t) channels : 0); // IIRFilter: no copies
+        for (auto& ch : lowpass)
+            for (int k = 0; k < 4; ++k) // Butterworth: the k-th section's Q = 1 / (2 cos ((2k + 1) pi / 16))
+                ch[(size_t) k].setCoefficients (IIRCoefficients::makeLowPass (rate, 20000.0, 1.0 / (2.0 * std::cos ((2 * k + 1) * MathConstants<double>::pi / 16.0))));
+    }
     AbstractFifo fifo { RING };
     AudioBuffer<float> ring;
     std::atomic<int> underruns { 0 }, overruns { 0 };
@@ -212,6 +223,8 @@ struct Aux final : AudioIODeviceCallback
             if (x == nullptr) { ring.clear (c, s1, n1); if (n2 > 0) ring.clear (c, s2, n2); continue; }
             ring.copyFrom (c, s1, x, n1);
             if (n2 > 0) ring.copyFrom (c, s2, x + n1, n2);
+            if ((size_t) c < lowpass.size()) // in place, in time order (no allocation)
+                for (auto& f : lowpass[(size_t) c]) { f.processSamples (ring.getWritePointer (c, s1), n1); if (n2 > 0) f.processSamples (ring.getWritePointer (c, s2), n2); }
         }
         fifo.finishedWrite (n1 + n2);
     }
@@ -1797,6 +1810,7 @@ private:
                 if (! (a->rate >= 32000 && a->rate <= 96000)) return "rate must be 32000-96000";
                 a->base = a->rate / 48000.0;
             }
+            if (msg.hasProperty ("tone")) a->tone = jlimit (20.0, a->rate / 2 - 100, (double) msg["tone"]); // tests: aliasing
             a->names = { "330 Hz", "440 Hz + Out 1" };
         }
         else
@@ -1816,7 +1830,6 @@ private:
             const bool shared = type.startsWith ("Windows Audio");
             if (auto err = a->device->open (ins, {}, shared ? 48000.0 : 0.0, mainBlock()); err.isNotEmpty()) return err;
             a->rate = a->device->getCurrentSampleRate();
-            // shortcut: no anti-alias filter above 48 kHz (Hermite only): a 88.2/96 kHz mic may alias a little; add one if heard
             if (a->rate < 32000 || a->rate > 96000) return name + " runs at " + String (a->rate / 1000.0, 1) + " kHz: set it to 48 kHz in Audio MIDI Setup";
             a->base = a->rate / 48000.0;
             const auto names = a->device->getInputChannelNames();
@@ -1827,6 +1840,7 @@ private:
         }
         a->channels = jmax (1, a->names.size());
         a->ring.setSize (a->channels, Aux::RING);
+        a->setLowpass();
         a->ring.clear();
         engine->setAux (a.get());
         if (a->device) a->device->start (a.get());
@@ -1847,7 +1861,7 @@ private:
                         for (int i = 0; i < b; ++i)
                         {
                             const double s = (double) (done + i) / r;
-                            ins.setSample (0, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * 330.0 * s));
+                            ins.setSample (0, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * a->tone * s));
                             ins.setSample (1, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * 440.0 * s) + e->heard (start + (s - b / r) * 1000.0, a->running));
                         }
                         a->write (ins.getArrayOfReadPointers(), 2, b);
