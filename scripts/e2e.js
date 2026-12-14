@@ -78,7 +78,8 @@ async function page(port, tries = 60) {
 const TONE = `const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination();
   o.connect(d); o.start(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
 const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => {
-  if (r.type === 'inbound-rtp' && r.kind === '${kind}') out.push({ mid: r.mid, bytes: r.bytesReceived, energy: r.totalAudioEnergy, w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond });
+  if (r.type === 'inbound-rtp' && r.kind === '${kind}') out.push({ mid: r.mid, bytes: r.bytesReceived, energy: r.totalAudioEnergy, w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond,
+    guitar: [...state.media.values()].some((m) => m.guitar && m.stream?.getAudioTracks()[0]?.id === r.trackIdentifier) }); // a friend's guitar track
 }); return out;`;
 const shot = (run, file) => run.shot(file);
 const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
@@ -196,7 +197,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   // what pf-host sends into the mix: its PCM worklet node, straight onto the bus (rtc.nat; guitar parts have no nodes)
   const METER = `await rtc.rebuilding; await wait(600); const a = new AnalyserNode(rtc.actx, { fftSize: 512 }), b = new Float32Array(512); let s = 0; rtc.nat.node.connect(a);
     for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } rtc.nat.node.disconnect(a); const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
-  const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+  const energy = async () => (await Y(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
   const on = await X(`${WAIT} const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     rtc.inputs[0].muted = true; renderMixer(); q('low latency').click(); await rtc.rebuilding;
     const r = { guitarMuted: rtc.inputs[0].muted, engine: !!q('engine'), second: !!$('strips').querySelector('[aria-label="Add guitar to the mix"]'), pressed: q('low latency').getAttribute('aria-pressed') };
@@ -224,6 +225,41 @@ async function nativeChecks(X, Y, xPid, dir) {
     on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium|NeuralDSP Quad Cortex|Focusrite USB ASIO', on.asio);
   const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
   check('native guitar: friends receive it', sent > 0.005, `energy +${sent.toFixed(4)}`);
+  // the guitar's own track: pf-host's PCM on rtc.gbus, its own sender per peer (labelled 'guitar' first), added once:
+  // rebuilds don't renegotiate. Y plays it apart from X's voice, with its own volume and mute, and Mute friends' guitars.
+  const sending = await X(`${WAIT} const live = () => [...rtc.peers.values()].map((p) => p.guitarSender?.track?.readyState).join();
+    for (let k = 0; k < 50 && !/^live(,live)*$/.test(live()); k++) await wait(100);
+    const senders = [...rtc.peers.values()].map((p) => p.guitarSender), send = rtc.sendSignal; let offers = 0;
+    rtc.sendSignal = (to, d) => { if (d.description?.type === 'offer') offers++; return send(to, d); };
+    await rtc.restartMic(); await rtc.restartMic(); await wait(1000); rtc.sendSignal = send;
+    return { guitar: !!rtc.guitar, live: live(), offers, same: [...rtc.peers.values()].every((p, k) => p.guitarSender === senders[k] && p.guitarSender.track === rtc.guitar.getAudioTracks()[0]), ownBus: !!rtc.gbus && rtc.gbus !== rtc.bus }`);
+  check('guitar track: X sends pf-host\'s PCM on its own sender, live to every peer; two rebuilds keep it with no new offer (renegotiated once)',
+    sending.guitar && /^live(,live)*$/.test(sending.live) && sending.offers === 0 && sending.same && sending.ownBus, JSON.stringify(sending));
+  const STREAMS = `const all = [...state.media.values()], g = all.filter((m) => m.guitar), x = g[0]?.peerId, v = all.filter((m) => m.peerId === x && !m.guitar && !m.camera && !m.tile);
+    const e = {}; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e[r.trackIdentifier] = r.totalAudioEnergy; });
+    const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, silent = (m) => m.el.muted || m.el.volume === 0;`;
+  const heard = () => Y(`${WAIT} for (let k = 0; k < 50 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100); ${STREAMS}
+    return { guitars: g.length, kind: rtc.remoteKinds.get(g[0]?.stream.id), el: g[0]?.el?.tagName, tile: !!g[0]?.tile || [...document.querySelectorAll('#stage video, #call-grid video')].some((el) => el.srcObject === g[0]?.stream),
+      voices: v.length, guitar: en(g[0]), voice: en(v[0]) }`);
+  const h0 = await heard(); await sleep(1500); const h1 = await heard();
+  const gotG = h1.guitar - h0.guitar, gotV = h1.voice - h0.voice;
+  check('guitar track: Y gets one guitar stream from X (labelled guitar, an <audio>, never a tile), X\'s voice a separate stream',
+    h1.guitars === 1 && h1.kind === 'guitar' && h1.el === 'AUDIO' && !h1.tile && h1.voices === 1, JSON.stringify(h1));
+  check('guitar track: the guitar arrives on it, none in the voice stream', gotG > 0.005 && gotV < 0.005, `guitar +${gotG.toFixed(4)}, voice +${gotV.toFixed(4)}`);
+  const mute = await Y(`${STREAMS} const el = g[0], vel = v[0], vol = vel.el.volume, b = $('jam-guitars-off'), same = () => !vel.el.muted && vel.el.volume === vol, r = {};
+    b.click(); r.off = [state.guitarsOff, b.getAttribute('aria-pressed'), silent(el), same(), localStorage.guitarsOff].join();
+    $('mixer-guitars-off').click(); r.on = [state.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), !silent(el), same()].join();
+    openPerson(x); const t = $('person-guitar-mute'), s = $('person-guitar-volume'); r.row = !$('person-guitar').hidden;
+    t.click(); r.pm = [person(nameOf(x)).guitarMuted, t.getAttribute('aria-label'), silent(el), same()].join();
+    t.click(); s.value = 40; s.dispatchEvent(new Event('input')); r.pv = [el.el.volume, same()].join();
+    s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(nameOf(x)).guitarMuted, !silent(el), el.el.volume].join(); $('person-dialog').close(); return r`);
+  check('guitar track: Y\'s Mute friends\' guitars (jam room or mixer) silences X\'s guitar at its output and leaves the voice; off again restores it',
+    mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
+  check('guitar track: the person dialog\'s Guitar volume and Mute guitar change only their guitar', mute.row && mute.pm === 'true,Unmute guitar,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
+  const gOff = await X(`${WAIT} const b = $('strips').querySelector('[aria-label="Input 1 send to voice"]'); b.click(); await rtc.rebuilding; await wait(500); return { send: rtc.inputs[0].send }`);
+  const q0 = await heard(); await sleep(1500); const q1 = await heard();
+  await X(`${WAIT} $('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); await rtc.rebuilding; await wait(500);`);
+  check('guitar track: the guitar strip\'s Send off puts nothing on it (pf-host sends nothing)', gOff.send === false && q1.guitar - q0.guitar < 0.0005, `guitar +${(q1.guitar - q0.guitar).toFixed(4)}`);
   // pf-host's PCM goes main → MessagePort → worklet, not through the page's main thread: X's UI stalls leave no gap at Y
   // zeroed after the handler has drained any 'dry' queued before (the strip's start)
   await X(`${WAIT} window.dry = 0; rtc.part(rtc.inputs[0]).node.port.onmessage = (e) => { if (e.data === 'dry') window.dry++; }; await wait(100); window.dry = 0;`);
@@ -361,7 +397,7 @@ async function multiChecks(X, Y, xPid) {
     return { err, users: rtc.nativeUsers, speakers: outputMatch('Default - MacBook Pro Speakers (Built-in)', outs), phones: outputMatch('Default - External Headphones (Built-in)', outs), none: outputMatch('', outs) }`);
   check('an input-only device (a Mac mic) plays back on another: main checks the output against the engine\'s list; the default is the system output',
     /No output device Nope/.test(mac.err) && mac.speakers === 'MacBook Pro Speakers' && mac.phones === 'External Headphones' && mac.none === 'MacBook Pro Speakers', JSON.stringify(mac));
-  const energy = async () => (await Y(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+  const energy = async () => (await Y(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
   const PRE = `${WAIT} const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); return f(); };
     const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`);
@@ -687,7 +723,7 @@ async function jamChecks(A, B, hostDir) {
     /No such clip/.test(trust.up) && /No such clip/.test(trust.ext) && /Not a Google Drive/.test(trust.drive) && /downloaded/.test(trust.load), JSON.stringify(trust));
 
   // bob joins alice's voice channel: the take mutes her there (he hears her guitar before, nothing during, her again after)
-  const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+  const energy = async () => (await B(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
   const gained = async (ms = 1500) => { const e0 = await energy(); await sleep(ms); return (await energy()) - e0; };
   await A('rtc.setGain(0, fromDb(18))'); // the null device's tone is quiet: as loud as a guitar sits with voices
   await B(`$('voice-channel').click()`);
@@ -894,7 +930,7 @@ async function jamChecks(A, B, hostDir) {
 // the jam room's own context (never rtc.actx, which feeds the call): with A's input silent, B receives silence with the
 // click running (the fake mic's beeps made a with/without energy comparison flaky)
 async function togetherChecks(A, B) {
-  const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+  const energy = async () => (await B(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
   const UNTIL = `${WAIT} const until = async (f, ms = 5000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };`;
   await A(`${WAIT} window.realOpenT = rtc.openInput; rtc.openInput = async () => rtc.actx.createMediaStreamDestination().stream; ${REOPEN} await rtc.restartMic(); await wait(500)`);
@@ -929,7 +965,7 @@ async function anytimeChecks(A, B) {
       const a = rtc.part(rtc.inputs[0])?.meter, b = new Float32Array(512); let s = 0;
       for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } return 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9); };
     const opened = async () => (await window.pingFloyd.native.call('stats')).open;`;
-  const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+  const energy = async () => (await B(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
   const connected = async () => { for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100); return A(STATE); };
   const native = await A('return rtc.nativeOk');
@@ -1335,11 +1371,11 @@ if (require.main !== module) return;
     await sleep(1000);
     await A(TONE);
     await sleep(2500);
-    const [audio] = await B(INBOUND('audio'));
+    const audio = (await B(INBOUND('audio'))).find((a) => !a.guitar);
     check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
     // Noise processing on A's mic, through the mixer's controls. A speech-like signal (140 Hz sawtooth, 4 Hz syllables)
     // stands in for the nearly silent fake mic; RNNoise lets it through. Stereo is on here, so Strong is picked explicitly.
-    const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
+    const energy = async () => (await B(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0); // every audio track: the voice and the guitar's own
     const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
     const noisePick = (value) => `const pick = $('noise').querySelector('[aria-label="Input 1 noise suppression"]');
       pick.value = '${value}'; pick.dispatchEvent(new Event('change')); await rtc.rebuilding; await new Promise((r) => setTimeout(r, 100));`;
@@ -1422,7 +1458,7 @@ if (require.main !== module) return;
       const [video] = await B(INBOUND('video'));
       check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
       if (process.platform !== 'linux') { // Linux shares video only
-        const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0'); // mid 0 is the mic
+        const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0' && !a.guitar); // mid 0 is the mic; the guitar track (nativeChecks) stays
         const via = (await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`));
         check('share sound is sent', shareAudio.some((a) => a.bytes > 0), via);
       }

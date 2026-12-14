@@ -805,7 +805,12 @@ function renderMixer() {
   $('strips').replaceChildren(...strips, add, ...(desktop ? [addApp] : []));
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  if (rtc.mic) meters.push({ el: $('master-meter'), level: tap(rtc.mic), clip: toDb(rtc.direct() ? 0.99 : 0.88) });
+  // the louder of the voice track and the guitar track (read off its bus: no second source on a sent track)
+  if (rtc.mic) {
+    const voice = tap(rtc.mic), { gbus } = rtc, g = gbus && new AnalyserNode(rtc.actx, { fftSize: 512 });
+    if (g) { gbus.out.connect(g); streamTaps.push({ disconnect: () => gbus.out.disconnect(g) }); }
+    meters.push({ el: $('master-meter'), level: () => { const a = voice(), b = g && rtc.levelOf(g); return b?.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
+  }
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   const stereoLamp = $('stereo').parentElement;

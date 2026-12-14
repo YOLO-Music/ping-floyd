@@ -765,6 +765,40 @@ const shot = async (t, name) => {
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their volume, only for you',
       grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob'
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1, JSON.stringify(grid));
+    // a friend's guitar on its own track (desktop: pf-host's PCM on rtc.gbus; here B fakes one: a tone on a bus of its own,
+    // labelled 'guitar' before it's offered): A (the iPhone path, Web Audio) plays it apart from B's voice, with its own
+    // volume and mute, and Mute friends' guitars; an unlabelled second audio track (what an older app sees) plays as a voice
+    const W = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
+    const IN = `const e = {}; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e[r.trackIdentifier] = r.totalAudioEnergy; });`;
+    const sent = await B.run(`await rtc.audio().resume(); const g = rtc.makeBus(), o = window.fakeOsc = new OscillatorNode(rtc.actx, { frequency: 220 }); o.connect(g.gain); o.start();
+      rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p));
+      return { id: rtc.guitar.id, senders: [...rtc.peers.values()].filter((p) => p.guitarSender?.track === rtc.guitar.getAudioTracks()[0]).length }`);
+    const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
+      const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
+      const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;
+    const gtr = await A.run(`${GTR} const r = { kind: rtc.remoteKinds.get(g?.stream.id), id: g?.stream.id, webAudio: !!g?.gain, voice: !!v, ring: !!g?.stopLevel };
+      openPerson(g.peerId); r.row = !$('person-guitar').hidden; const vol = $('person-guitar-volume'), t = $('person-guitar-mute');
+      vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), $('person-guitar-out').textContent].join();
+      t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), person('bob').guitarMuted].join(); t.click();
+      vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join(); $('person-dialog').close();
+      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('jam-guitars-off').getAttribute('aria-pressed')].join();
+      $('jam-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
+      const d = rtc.actx.createMediaStreamDestination(), o = window.oldOsc = new OscillatorNode(rtc.actx, { frequency: 330 }); o.connect(d); o.start();
+      r.old = d.stream.id; rtc.peers.forEach((p) => { p.old = p.pc.addTrack(d.stream.getAudioTracks()[0], d.stream); });
+      $('speaker-btn').click(); return r`); // the earpiece: <audio>, which desktop Chrome plays (and counts energy for); Web Audio alone it doesn't
+    const g0 = await A.run(`${GTR} return { el: g?.el?.tagName, guitar: en(g) }`); await sleep(1500);
+    gtr.earpiece = await A.run(`${GTR} const r = { el: g?.el?.tagName, energy: en(g) - ${g0.guitar} }; $('speaker-btn').click(); return r`);
+    gtr.speaker = await A.run(`const g = [...state.media.values()].find((m) => m.guitar); return { webAudio: !!g?.gain, gain: g?.gain?.gain.value }`);
+    const old = await B.run(`${W} const id = ${JSON.stringify(gtr.old)}; for (let k = 0; k < 80 && !state.media.has(id); k++) await wait(100); const m = state.media.get(id);
+      return { el: m?.el?.tagName, guitar: !!m?.guitar, tile: !!m?.tile, ring: !!m?.stopLevel, volume: m?.el.volume, muted: m?.el.muted }`);
+    await A.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.old]); delete p.old; }); oldOsc.stop()`);
+    await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = null`);
+    check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
+      sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
+        && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
+    check('guitar track: its own volume and Mute guitar in the person dialog, and Mute friends\' guitars (mixer and jam room), leave B\'s voice alone',
+      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === '0,1,Unmute guitar,true' && gtr.back === '1,1' && gtr.off === '0,1,on,true' && gtr.on === '1,1,off', JSON.stringify(gtr));
+    check('an unlabelled second audio track (an older app\'s view of a guitar track) plays as a voice', old.el === 'AUDIO' && !old.guitar && !old.tile && old.ring && old.volume === 1 && !old.muted, JSON.stringify(old));
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|') + ($('strips').querySelector('.lamp.low') ? '|low latency' : '')`);
