@@ -1,0 +1,320 @@
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+// ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
+
+// ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
+// pf-host has the open song (and is still there: the interface closes when nothing holds the mix)
+const engHas = () => engineOn() && !!jam.eng?.loaded && jam.eng.loaded === jam.openId;
+const engPlaying = () => engHas() && (jam.eng.playing || jam.eng.recording);
+function nowPos() {
+  if (jam.playing?.next && jam.ctx.currentTime >= jam.playing.next.t0) jam.playing = jam.playing.next; // the loop wrapped
+  if (engPlaying()) {
+    let p = jam.eng.pos + ((performance.now() - jam.eng.at) * RATE) / 1000;
+    const l = jam.eng.loop;
+    if (l && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start));
+    return p;
+  }
+  if (engHas() && !jam.playing) return jam.eng.pos;
+  return jam.playing ? (jam.playing.from + Math.max(0, jam.ctx.currentTime - jam.playing.t0)) * RATE : jam.pos;
+}
+const jamPlaying = () => !!jam.playing || engPlaying();
+function togglePlay() {
+  if (jam.rec) return stopRecording();
+  if (jamPlaying()) return stopPlayback();
+  play();
+}
+async function play(from = nowPos()) {
+  if (engineOn()) {
+    return eng(async () => {
+      if (!(await engineSync())) return;
+      await syncTempo(true); // no count-in for playing
+      engState(await ncall('jam.seek', { pos: Math.round(from) }));
+      engState(await ncall('jam.play'));
+    }).catch(engError);
+  }
+  browserPlay(from);
+}
+function stopPlayback() {
+  if (engPlaying() && !jam.rec) eng(async () => engState(await ncall('jam.stop'))).catch(engError);
+  browserStop();
+}
+function seek(pos) {
+  jam.pos = pos;
+  if (engHas()) eng(async () => engState(await ncall('jam.seek', { pos: Math.round(pos) }))).catch(engError);
+  else if (jam.playing) browserPlay(pos);
+  paintHead();
+}
+$('jam-play').onclick = togglePlay;
+$('jam-start').onclick = () => !jam.rec && seek(jam.loop.on ? loopRange().start : 0);
+$('jam-click').onclick = () => { jam.click = !jam.click; localStorage.jamClick = jam.click ? 'on' : 'off'; paintTransport(); syncTempo(); };
+// Recording offset (ms, per interface): moves takes earlier (+) for converter delay the driver doesn't report
+// (WASAPI shared has its own: Windows' mixer adds delay exclusive mode doesn't)
+const guitarDevice = () => {
+  const g = rtc.inputs.find((i) => i.type === 'guitar');
+  return (g?.native?.device || 'default') + (g && rtc.part(g)?.native?.path === 'WASAPI shared' ? ' (shared)' : '');
+};
+const offsetMs = () => Number(localStorage[`jamOffset:${guitarDevice()}`]) || 0;
+$('jam-offset').onchange = () => {
+  const ms = Math.max(-1000, Math.min(1000, Number($('jam-offset').value) || 0));
+  localStorage[`jamOffset:${guitarDevice()}`] = ms;
+  $('jam-offset').value = ms;
+};
+$('jam-countin').onchange = () => { jam.countIn = Number($('jam-countin').value); localStorage.jamCountIn = jam.countIn; }; // sent when a take starts
+$('jam-snap').onclick = () => { jam.snap = !jam.snap; paintTransport(); };
+$('jam-loop').onclick = () => { jam.loop.on = !jam.loop.on; loopChanged(); };
+$('jam-loop-from').onchange = $('jam-loop-to').onchange = () => {
+  const from = Math.max(1, Math.round(Number($('jam-loop-from').value)) || 1);
+  jam.loop = { ...jam.loop, from, to: Math.max(from, Math.round(Number($('jam-loop-to').value)) || from) + 1 };
+  loopChanged();
+};
+function loopChanged() {
+  paintLoop();
+  paintTransport();
+  if (engHas()) eng(syncLoop).catch(engError);
+  else if (jam.playing) browserPlay(nowPos());
+}
+function paintLoop() {
+  $('jam-loop-from').value = jam.loop.from;
+  $('jam-loop-to').value = jam.loop.to - 1;
+  const { start, end } = loopRange(), band = $('jam-loop-band'), box = $('jam-tracks');
+  band.hidden = !jam.loop.on;
+  band.style.left = `${px(start)}px`;
+  band.style.width = `${px(end - start)}px`;
+  box.classList.toggle('looping', jam.loop.on); // shaded down every lane too
+  box.style.setProperty('--loop-l', `${px(start)}px`);
+  box.style.setProperty('--loop-w', `${px(end - start)}px`);
+  $('jam-loop').title = `Loop bars ${jam.loop.from}–${jam.loop.to - 1} (record a loop: a take per pass)`;
+}
+
+function frame() {
+  jam.raf = 0;
+  paintHead();
+  // the transport stops at the end of the last clip (not while looping or recording)
+  if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) { stopPlayback(); seek(0); }
+  if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = requestAnimationFrame(frame);
+}
+const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+function paintHead() {
+  const pos = Math.max(0, nowPos());
+  $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
+  $('jam-time').textContent = jamClock(pos / RATE);
+  $('jam-bar').textContent = engPlaying() && jam.eng.counting ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+}
+// A take mutes you in voice (owner: friends shouldn't hear it) the way the master Mute does: the whole call track, so the
+// guitar and the song on pf-host's track bus too; the take and Hear yourself are untouched. Every jam.rec change repaints here.
+// Rule: the end unmutes only if the take muted you (already muted stays muted; an Unmute meanwhile stands); saveRetry skips it.
+function recMute() {
+  if (jam.rec && jam.muteFor !== jam.rec) {
+    jam.muteFor = jam.rec;
+    if (!state.muted) { jam.recMuted = state.muted = true; applyMicState(); }
+  } else if (!jam.rec && jam.recMuted) {
+    jam.recMuted = state.muted = false;
+    applyMicState();
+  }
+}
+function paintTransport() {
+  recMute();
+  const on = jamPlaying() || !!jam.rec;
+  setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
+  $('jam-click').setAttribute('aria-pressed', jam.click);
+  $('jam-snap').setAttribute('aria-pressed', jam.snap);
+  $('jam-loop').setAttribute('aria-pressed', jam.loop.on);
+  $('jam-countin').value = String(jam.countIn);
+  $('jam-loop-from').disabled = $('jam-loop-to').disabled = $('jam-loop').disabled = $('jam-start').disabled = !!jam.rec;
+  const recBtn = $('jam-rec');
+  recBtn.setAttribute('aria-pressed', !!jam.rec);
+  recBtn.textContent = !jam.rec ? 'Record' : jam.rec.state === 'locking' ? 'Cancel' : jam.rec.state === 'stopping' ? 'Saving…' : 'Stop';
+  recBtn.disabled = !jam.rec && (!engineOn() || lockedOut() || !jam.song) || jam.rec?.state === 'stopping';
+  const why = jam.rec || !desktop ? '' : !rtc.nativeOk ? 'Needs the Windows or macOS app' : !engineOn() ? 'Needs a Low latency input (Mixer: Low latency on an input)' : lockedOut() ? `${lockOf().name} is recording` : '';
+  $('jam-rec-why').textContent = why;
+  paintArms();
+  recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Low latency inputs');
+  paintHow();
+  if (on && !jam.raf) jam.raf = requestAnimationFrame(frame);
+}
+// An R per guitar strip (pf-host's strips): Record takes each armed one to its own track, all from the same sample
+const guitarStrips = () => rtc.inputs.filter((i) => i.type === 'guitar' && rtc.part(i)?.native);
+function armedStrips() {
+  const all = guitarStrips(), on = all.filter((i) => jam.arms.has(i.key));
+  return on.length ? on : all.slice(0, 1);
+}
+function paintArms() {
+  const all = desktop && engineOn() ? guitarStrips() : [], armed = armedStrips();
+  const key = JSON.stringify([all.map((i) => [i.key, rtc.inputs.indexOf(i)]), armed.map((i) => i.key), !!jam.rec]);
+  if (jam.armsKey === key) return; // painted each second (stats): keep the buttons, and the keyboard on them
+  jam.armsKey = key;
+  $('jam-arms').replaceChildren(...(all.length > 1 ? all : []).map((i) => {
+    const n = rtc.inputs.indexOf(i) + 1;
+    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track`, `Record input ${n}${i.name ? `: ${i.name}` : ''}`, armed.includes(i), () => {
+      if (!jam.arms.size) armed.forEach((x) => jam.arms.add(x.key)); // from the default (the first)
+      if (!jam.arms.delete(i.key)) jam.arms.add(i.key);
+      paintTransport();
+    }, !!jam.rec);
+  }));
+}
+function paintHow() {
+  if (!desktop || !jam.song) return;
+  const onto = jam.song.tracks.find((t) => t.id === jam.armed), n = armedStrips().length;
+  if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
+  $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs Low latency (the Windows or macOS app).'
+    : !engineOn() ? 'To record: turn on Low latency on an input in the Mixer, then open the song again. It then plays through your interface, and in voice the room hears it too.'
+      : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
+}
+
+// ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache
+const eng = (fn) => (jam.queue = jam.queue.catch(() => {}).then(fn)); // one command chain at a time
+function engState(r) {
+  if (!r || typeof r !== 'object') return;
+  jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
+  paintTransport();
+}
+function engError(e) { jamStatus(`Low latency engine: ${e.message}`); paintTransport(); }
+const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
+// The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
+async function engineSync() {
+  const s = jam.song;
+  if (!engineOn() || !s) return false;
+  const key = JSON.stringify([s.id, s.tracks.map((t) => t.clips.map((c) => [c.blob, c.start, c.in, c.length]))]);
+  if (jam.eng?.key !== key) {
+    const all = clips(), slow = setTimeout(() => jamStatus('Downloading takes…'), 300);
+    const got = await Promise.allSettled(all.map(cacheOf)); // done already, except for Play's first load
+    clearTimeout(slow);
+    const ok = new Set(all.filter((_, i) => got[i].status === 'fulfilled')), skipped = all.filter((c) => !ok.has(c));
+    if (skipped.length || /^(Downloading takes|Couldn't download)/.test($('jam-status').textContent)) {
+      jamStatus(skipped.length ? `Couldn't download ${skipped.map((c) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : '');
+    }
+    const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
+    engState(await ncall('jam.load', { tracks: s.tracks.map((t) => ({ ...mixOf(t), clips: t.clips.filter((c) => ok.has(c)).map(({ blob, ext, start, in: at, length }) => ({ blob, ext, start, in: at, length })) })) }));
+    jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id }; // null: tried again on the next change or play
+    await syncTempo(true);
+    await syncLoop();
+    if (was !== null) { engState(await ncall('jam.seek', { pos: Math.round(was) })); engState(await ncall('jam.play')); } // someone changed the song: play on
+  } else await applyEngineMix();
+  return true;
+}
+async function applyEngineMix() {
+  for (const [i, t] of jam.song.tracks.entries()) await ncall('jam.mix', { track: i, ...mixOf(t) });
+}
+// The room's tempo and meter, your click and count-in (pf-host's metronome: your monitor only, never the call or a take)
+async function syncTempo(now, countIn = 0) { // countIn: only for a take (Play never counts in)
+  if (!jam.song || !engHas()) return;
+  const run = () => ncall('jam.tempo', { bpm: jam.song.bpm, beats: jam.song.beats, click: jam.click, level: 0.5, countIn }).catch(() => {}); // an older engine has none
+  return now ? run() : eng(run);
+}
+async function syncLoop() {
+  const { start, end } = loopRange();
+  engState(await ncall('jam.loop', jam.loop.on ? { start, end } : {}));
+}
+function gotJamEngine(ev) {
+  if (ev.event === 'jam') return engState(ev);
+  if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
+  if (ev.event === 'take.done') return gotTake(ev);
+  if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
+    jam.eng = null; // loaded again on the next play
+    if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload
+      jam.rec = null;
+      unlock();
+      jamStatus('The low latency engine stopped while you recorded: the take so far is kept on this computer.');
+      checkPending();
+    }
+    paintTransport();
+  }
+}
+
+// ---------- Web Audio (the web app; the desktop app without a Guitar strip): one AudioContext at 48 kHz on your chosen output
+function ctxOf() {
+  if (!jam.ctx) {
+    jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    jam.master = new GainNode(jam.ctx);
+    jam.master.connect(jam.ctx.destination);
+    jam.clickGain = new GainNode(jam.ctx, { gain: 0.5 });
+    jam.clickGain.connect(jam.master);
+    jam.clicks = [clickBuffer(jam.ctx, 1760), clickBuffer(jam.ctx, 1320)]; // the bar's first beat, the others
+  }
+  if (state.outputId && jam.ctx.sinkId !== state.outputId) jam.ctx.setSinkId?.(state.outputId).catch(() => {}); // like friends' voices
+  return jam.ctx;
+}
+function clickBuffer(ctx, freq) { // a short decaying sine
+  const n = Math.round(ctx.sampleRate * 0.03), buf = new AudioBuffer({ length: n, sampleRate: ctx.sampleRate }), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = Math.sin((2 * Math.PI * freq * i) / ctx.sampleRate) * Math.exp(-i / (ctx.sampleRate * 0.004)) * 0.9;
+  return buf;
+}
+// a track: its gain (mono: one channel, the sum) into a panner
+function chainOf(id) {
+  if (!jam.chains.has(id)) {
+    const gain = new GainNode(ctxOf(), { channelCountMode: 'explicit', channelCount: 2 });
+    const pan = new StereoPannerNode(jam.ctx);
+    gain.connect(pan).connect(jam.master);
+    jam.chains.set(id, { gain, pan });
+  }
+  return jam.chains.get(id);
+}
+function resetChains() { jam.chains.forEach(({ gain, pan }) => { gain.disconnect(); pan.disconnect(); }); jam.chains.clear(); }
+function applyMix() {
+  if (engHas()) eng(applyEngineMix).catch(engError);
+  if (!jam.ctx || !jam.song) return;
+  for (const t of jam.song.tracks) {
+    const on = !t.mute && (!jam.solo.size || jam.solo.has(t.id)), c = chainOf(t.id);
+    c.gain.channelCount = t.stereo ? 2 : 1;
+    c.gain.gain.setTargetAtTime(on ? t.gain : 0, jam.ctx.currentTime, 0.01);
+    c.pan.pan.setTargetAtTime(t.pan, jam.ctx.currentTime, 0.01);
+  }
+}
+// Play from `from` (samples)
+async function browserPlay(from = jam.pos) {
+  const ctx = ctxOf();
+  await ctx.resume();
+  browserStop();
+  const p = jam.playing = pass(from / RATE, ctx.currentTime + 0.08);
+  applyMix();
+  jam.timer = setInterval(tick, 25);
+  tick();
+  paintTransport();
+}
+// Song time from `from` (s) at context time t0: its clips (each from when it's decoded), up to the loop's end while looping
+function pass(from, t0) {
+  const { end } = loopRange();
+  const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: jam.loop.on && from * RATE < end ? end / RATE : Infinity };
+  for (const t of jam.song?.tracks ?? []) for (const c of t.clips) bufferOf(c).then((buf) => schedule(p, t, c, buf)).catch(() => {});
+  return p;
+}
+function schedule(p, t, c, buf) {
+  if (jam.playing !== p && jam.playing?.next !== p) return; // stopped (or restarted) before this clip finished loading
+  const start = c.start / RATE, end = Math.min(p.until, start + Math.min(c.length / RATE, buf.duration - c.in / RATE));
+  const at = Math.max(start, p.from + Math.max(0, jam.ctx.currentTime + 0.05 - p.t0)); // the song position it starts playing from
+  if (at >= end) return;
+  const src = new AudioBufferSourceNode(jam.ctx, { buffer: buf });
+  src.connect(chainOf(t.id).gain);
+  src.start(p.t0 + (at - p.from), c.in / RATE + (at - start), end - at);
+  p.sources.push(src);
+}
+function browserStop() {
+  const p = jam.playing;
+  if (!p) return;
+  jam.pos = Math.max(0, nowPos());
+  jam.playing = null;
+  clearInterval(jam.timer);
+  [...p.sources, ...(p.next?.sources ?? [])].forEach((s) => { try { s.stop(); } catch {} s.disconnect(); });
+  paintTransport();
+  paintHead();
+}
+// Every 25 ms: the metronome's next clicks (scheduled 200 ms ahead), and the loop
+function tick() {
+  nowPos(); // takes the next loop pass once it plays
+  const p = jam.playing, ctx = jam.ctx;
+  if (!p) return;
+  const ahead = ctx.currentTime + 0.2;
+  if (p.until < Infinity && !p.next && p.t0 + (p.until - p.from) < ahead) p.next = pass(loopRange().start / RATE, p.t0 + (p.until - p.from));
+  for (const q of [p, p.next]) {
+    if (!q) continue;
+    const b = beat() / RATE, stop = Math.min(ahead, q.t0 + (q.until - q.from));
+    for (let at; (at = q.t0 + (q.beat * b - q.from)) < stop; q.beat++) {
+      if (jam.click && at >= ctx.currentTime) {
+        const src = new AudioBufferSourceNode(ctx, { buffer: jam.clicks[q.beat % (jam.song?.beats ?? 4) === 0 ? 0 : 1] });
+        src.connect(jam.clickGain);
+        src.start(at);
+        q.sources.push(src);
+      }
+    }
+  }
+  if (jam.loop.on && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in
+}
