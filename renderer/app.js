@@ -204,15 +204,7 @@ function urlFor(address) {
 // A room admin's key, kept per room: the room server knows admins only by it.
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
 // who made what (jam songs and takes), per install: 32 random url-safe characters; the servers keep only its hash
-const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const ownerKey = () => (localStorage.ownerKey ??= b64url(crypto.getRandomValues(new Uint8Array(24))));
-// The raw key goes only to the room server. Any other host (a friend's relay: a modified one could log the key and delete
-// your songs and takes on the room server with it) gets HMAC-SHA256(key, its host): stable there, useless anywhere else.
-async function ownerKeyFor(url) {
-  if (url.startsWith(`${SERVER}/room/`)) return ownerKey();
-  const enc = new TextEncoder(), k = await crypto.subtle.importKey('raw', enc.encode(ownerKey()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return b64url(await crypto.subtle.sign('HMAC', k, enc.encode(new URL(url).host))); // 43 characters: rules.js ownerKeyOf takes 22–64
-}
+const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
 $('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
@@ -227,12 +219,7 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = async () => {
-    const owner = await ownerKeyFor(urlFor(address));
-    // the servers' byKey for what I make here (jam.js mine), known before the welcome
-    state.byKey = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner)))].map((b) => b.toString(16).padStart(2, '0')).join('');
-    ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: owner }));
-  };
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey() }));
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);

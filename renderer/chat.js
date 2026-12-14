@@ -244,7 +244,7 @@ $('chat-form').onsubmit = (e) => {
   if (!text.trim()) return;
   if (!runCommand(text.trim())) { send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() }); lastSent = { text, at: Date.now() }; }
   $('chat-input').value = '';
-  saveDraft();
+  sessionStorage.removeItem(draftKey()); // not saveDraft: in a DM it would keep the channel's sent draft
   $('suggest').hidden = true;
 };
 // The message box's text per room for this tab, so a reload (a new web version, a reconnect, a room switch) keeps a

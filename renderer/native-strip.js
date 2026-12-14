@@ -26,6 +26,22 @@ function guitarSaved(i) {
     native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }), ...(n.shared === true && { shared: true }) } };
 }
 
+// shortcut: moves a plug-in state saved by 0.2.32 or older (IndexedDB 'tones') to main.js once; drop after a few releases
+rtc.legacyState = (input) => new Promise((ok) => {
+  const req = indexedDB.open('tones');
+  req.onupgradeneeded = () => req.transaction.abort(); // no such database: don't make one
+  req.onerror = () => ok(null);
+  req.onsuccess = () => {
+    const db = req.result;
+    try {
+      const get = db.transaction('tones').objectStore('tones').get(`native:${input.key}`);
+      get.onsuccess = () => { db.close(); ok(typeof get.result === 'string' ? get.result : null); };
+      get.onerror = () => { db.close(); ok(null); };
+    } catch { db.close(); ok(null); }
+  };
+});
+rtc.legacyDone = () => indexedDB.deleteDatabase('tones'); // after openNatives moved every strip's
+
 async function listNative() {
   if (!rtc.nativeOk) return;
   const types = await window.pingFloyd.native.call('list').catch(() => []);
