@@ -1,0 +1,115 @@
+# Mac test plan (for a person or a Claude agent on a Mac)
+
+Most of Ping Floyd is built and tested on a Windows PC. The owner wants **Mac and Windows equally good**, and many
+things have never been tried on a real Mac. This file is what to run and what to look at there. Read
+`.claude/CLAUDE.md` first: it has the rules, and every feature's details.
+
+Written 2026-12-14 for the 0.2.41 batch. Until they merge, a few items live in open PRs: the call dock and User settings
+(#133, branch `ui-shell`), the jam control bar (#136, `ui-jam`) and the vocal strip (branch `vocal-aux`). Test `main`
+after the 0.2.41 release, or check those branches out.
+
+## Rules (strict, from the owner)
+- **Every app copy you launch for testing runs with `--mute-audio`** (`npm run e2e` already does). An unmuted copy once
+  blasted a test tone through the owner's speakers. Hand testing the real app (`npm start`, the installed app) is fine:
+  that is a person listening on purpose.
+- Never push to `main`: a branch, a PR, `gh pr merge`. Fixes get a ponytail review (`ponytail:ponytail-review`) before merge.
+- No GPL/LGPL/AGPL/commercial code. Lucide icons only. Untrusted text through `textContent`.
+- Don't sign in to the real TONE3000 from tests. Signing in by hand inside the plug-in, with your own account, is fine.
+- Don't mention the Beth easter egg in CHANGELOG.md or user docs.
+
+## Setup
+```sh
+xcode-select --install          # once
+brew install cmake ninja gh     # once
+git clone https://github.com/awgibson/ping-floyd && cd ping-floyd
+npm ci && (cd server && npm ci)
+npm run native:build            # pf-host, the native guitar engine (universal binary, ~5 min the first time)
+```
+The first `npm start` asks for the microphone; allow it (System Settings > Privacy & Security > Microphone). Screen
+recording permission is asked on the first share.
+
+## 1. Automated, in this order
+| Command | Expect | Notes |
+|---|---|---|
+| `npm test` | all pass (pf-host's parts run once it's built) | `.github/workflows/native-mac.yml` runs this on a GitHub Mac too |
+| `cd server && npm test` | all pass | |
+| `npm run e2e` | `all checks passed` and ~146 | Two muted copies on the null audio device. One run at a time (port 7777). Takes ~10 min. |
+| `SHOTS=/tmp/pf-shots npm run e2e:web` | all pass but maybe "Share → browser picker → live" (headless Chrome reports no fine pointer) | Look at the screenshots in `/tmp/pf-shots` |
+| `npm run perf` | compare with Windows: startup ~520 ms; CPU in a call ~13–15 %, with the mixer ~13–34 % | Write the numbers down |
+| `npm run latency`, `npm run monitor-latency` | voice one-way ~40 ms floor | Mac numbers have never been recorded |
+
+A failure: note the exact check name and output, and whether it fails twice.
+
+## 2. By hand: look and feel (the UI redesign, December 2026)
+Use `npm start` (or the release's dmg). Two copies in one room need a second Mac or the web app
+(https://ping.shittydev.com) in a browser tab. Compare with Discord or Logic where it helps.
+- **Scrollbars:** the Mac keeps its own thin auto-hiding scrollbars everywhere (chat, member list, mixer strips, jam
+  timeline, dialogs), also in the popped-out mixer and song windows (`<html class="mac">`). No permanent grey bars.
+- **Join screen:** saved rooms as rows with letter icons; × forgets; Room before password; "Or host a server on this computer".
+- **Sidebar and voice:** in a call, the call view has a dock under the tiles (Mute, Deafen, Share, Camera, Soundboard,
+  Click, Clip, Mixer, red Leave). At 125 % and 150 % zoom (User settings > Zoom, or ⌘ + / ⌘ −) it wraps under the
+  tiles and never covers them. The chat view: Mute/Deafen by your name, Mixer and Leave by "Voice connected".
+- **User settings** (the gear by your name): profile, name, Do Not Disturb switch, keyboard shortcuts, zoom. Escape
+  and clicking outside close it.
+- **Dialogs:** every dialog has a title and × top right, buttons on the right. The person card (click a friend):
+  colour band, volume, guitar row, latency graph, the admin ⋯ menu.
+- **Chat:** files as cards (icon, name, size, Download); audio files and riffs play in the card; a broken image shows
+  an "image off" placeholder; code blocks have a copy icon.
+- **Mixer** (its own window): each strip carries its settings (Noise, Gate, In 1/In 2; on Low latency strips the
+  buffer slot, Hear on, Powered by TONE3000); a slot opens a popover. **Resize the mixer window** small (480×380),
+  default and full screen: faders grow and shrink, strips line up, the rack shows whole when there's room, the popover
+  follows its strip. No settings section under the strips, no footer.
+- **Jam room** (Jams > a song, then the pop-out button in its header): the control bar is one row (Logic-like: ⏮, Play,
+  Play for everyone, round Record, LCD in the middle, Loop/Punch/Click/Snap icons, ⚙). **Resize the song window**: at
+  its smallest (720×420) nothing is cut off; tall, the empty row under the tracks fills the window.
+- **Keyboard (⌘, not Ctrl):** ⌘K quick switcher, ⌘/ shortcuts, ⌘Z / ⌘⇧Z undo/redo in the jam room, ⌘ + wheel zoom
+  in the timeline, Tab through the dock and dialogs with visible focus rings. Check that no Ctrl-only shortcut is
+  needed anywhere.
+- Fonts, emoji and icons render crisply (Retina); nothing overlaps at the default window size on a 13" MacBook.
+
+## 3. By hand: Mac-only behaviour that was never tried on a real Mac
+- **Window close and the Dock:** the red close button hides the window and voice keeps going; clicking the Dock icon
+  shows it again; ⌘Q quits. Tray (menu bar) icon menu: Mute, Deafen, Close button quits, Start with the computer.
+- **Start with the computer:** turn it on, log out and in. Expected: starts hidden. Known risk: macOS 13+ may not set
+  `wasOpenedAtLogin`, so it may open visible.
+- **Unread badge and attention:** a message in another channel while the window is in the background: the Dock badge
+  (a number for mentions/DMs, • otherwise) and a bounce for a mention or DM; a notification banner.
+- **Global hotkeys** (User settings > Keyboard shortcuts): set ⌘⇧M / ⌘⇧D; they work from another app.
+- **Microphone and camera prompts** in the packaged app (first use), Continuity Camera as a camera.
+- **Screen share with sound:** share the screen or a window with "Include computer sound": friends hear it. Expected
+  on Mac: they also hear themselves (Electron's loopback can't exclude our own process); note how bad it is.
+- **Self-update** (`mac-update.js`): install an older release's dmg into /Applications, open it, wait for "Restart to
+  update" (checks every 30 min, or relaunch), restart. Expect the new version, no Gatekeeper prompt, mic permission
+  kept, Dock icon fine. Also as a standard (non-admin) user.
+- **First install:** the dmg needs right-click > Open (or Open Anyway) once: confirm that's the only prompt.
+
+## 4. Audio on real hardware (the most valuable part)
+Needs an audio interface (any class-compliant USB interface) and a guitar or a mic; headphones on.
+- **Mixer > Add input > your interface > Low latency on:** pf-host opens it through CoreAudio. The latency line
+  (e.g. "You hear yourself 5.3 ms late"), buffer 64/128/256, no dropouts (the slot's light stays green, not amber).
+  Hear yourself through the interface's outputs ("Hear on").
+- **Effects:** + in the rack lists installed VST3s (`~/Library/Audio/Plug-Ins/VST3`); add one, bypass it, move it.
+  "Install free effects" (Dragonfly, BYOD, ChowTapeModel) installs without running their installers.
+- **TONE3000:** install its VST3 (https://www.tone3000.com/plugin/download), pick it as the amp, open its window, sign
+  in with your own account, load a capture. "Powered by TONE3000" shows.
+- **In a call with a friend:** they hear your guitar on its own track (their person card has a Guitar volume/mute);
+  Send off keeps it private; the backing track (Load a file on the first guitar strip) plays to you and, with its Send
+  on, to friends.
+- **Vocal mic beside the guitar** (once the vocal-strip PR, branch `vocal-aux`, is merged): a second device (e.g. the
+  built-in mic or a USB mic) as a vocal strip next to the interface: no drift or crackle over 10 minutes.
+- **Jam room recording:** record a loop on a guitar strip with count-in; the take lands in time (play it against the
+  click). Record with two strips armed. With a friend, both record at once on different tracks (track locks): each
+  sees the other's REC on that track only. Export (WAV 24, MP3) opens a save dialog as a sheet; drag a region out to
+  Finder and to a DAW (Logic/GarageBand); drag a WAV from Finder onto a track.
+- **Clip that** (✂ in the call): turn the buffer on, play, Clip that, Save as a jam song: a track per person; a
+  friend's received audio is in it (never checked on a Mac).
+- **Latency numbers:** `npm run monitor-latency` per output device, and the mixer's latency line for each buffer
+  size. Write them down: Mac numbers have never been recorded.
+
+## 5. Reporting
+- Write findings to `.claude/notes/mac-findings.md` on a branch `mac-findings-<date>`: each item as **what you did,
+  what you expected, what happened**, screenshots in `.claude/notes/mac-shots/` (small PNGs), the macOS version, Mac
+  model (Apple silicon or Intel), interface and plug-ins used. Open a PR with it (`gh pr create`).
+- Fixes found along the way: one PR per fix, each with a ponytail review, `npm test`, and `npm run e2e` before merge.
+- Record any measured numbers in `.claude/notes/history.md` (as the Windows ones are) and keep `.claude/CLAUDE.md`'s
+  "Not verified" notes true (remove what you verified, with the date and "Mac").
