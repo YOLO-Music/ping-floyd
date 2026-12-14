@@ -476,9 +476,9 @@ const shot = async (t, name) => {
       const bytes = new Uint8Array(wav.buffer);
       const blob = await upload(jam.song.id, { name: 'Drone', ext: 'wav', size: bytes.length, start: 0, in: 0, length: n }, { bytes });
       for (let i = 0; i < 40 && !jam.song.tracks.length; i++) await new Promise((r) => setTimeout(r, 100));
-      return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+      return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
     await shot(B, 'web-10-jam-computer.png');
-    check('jam (web): a browser on a computer has no Record or import controls, only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.note !== 'none', JSON.stringify(jamMade));
+    check('jam (web): a browser on a computer has no Record, import or Export controls, only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.note !== 'none', JSON.stringify(jamMade));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
@@ -491,6 +491,13 @@ const shot = async (t, name) => {
       r.playing = !!jam.playing && jam.playing.sources.length >= 1 && jam.ctx.state === 'running' && nowPos() > 0.3 * 48000; r.label = $('jam-play').getAttribute('aria-label');
       return r`);
     await shot(A, 'web-10-jam-phone.png');
+    // Export's mixdown (jam-export.js; the button is desktop-only, the offline mix is the same page code): the drone at unity,
+    // the whole song and a window from its middle, sample for sample; a stem of another track is silence
+    const mixed = await A.run(`const drone = (i) => Math.round(Math.sin(i / 20) * 16000) / 32768, err = (ch, from) => ch.reduce((m, c) => c.reduce((m, v, i) => Math.max(m, Math.abs(v - drone(from + i))), m), 0);
+      const all = await mixdown({ from: 0, to: songEnd() }), part = await mixdown({ from: 24000, to: 48000 }), none = await mixdown({ from: 0, to: 4800, only: 'nope' });
+      return { len: all[0].length, end: songEnd(), all: err(all, 0), part: [part[0].length, err(part, 24000)], none: peakOf(none) }`);
+    check('jam export: the offline mixdown plays the song as Web Audio does (sample-exact over the song and a window), a stem only its track',
+      mixed.len === 96000 && mixed.end === 96000 && mixed.all < 1e-4 && mixed.part[0] === 24000 && mixed.part[1] < 1e-4 && mixed.none === 0, JSON.stringify(mixed));
     const paused = await A.run(`$('jam-play').click(); const r = { stopped: !jam.playing, at: jam.pos }; $('jam-close').click(); r.closed = !$('jam-dialog').open; return r`);
     check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
       jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
@@ -528,7 +535,7 @@ const shot = async (t, name) => {
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li')].some((li) => /jam/i.test(li.textContent))`)));
     // the timeline at a computer's size with a made-up song (no audio: made-up waveform peaks): track colors (own and by
-    // name), regions, a loop take's passes, a muted track, the cycle, a selection; then zoom, the brace, selection, lazy waveforms
+    // name), regions (one faded in and out, one at −6 dB), a loop take's passes, a muted track, the cycle, a selection; then zoom, the brace, selection, lazy waveforms
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await B.run(`const R = 48000, bpm = 96, bar = R * 60 / bpm * 4;
       const peaks = (n, f) => Float32Array.from({ length: n }, (_, i) => Math.abs(Math.sin(i / f)) * (0.25 + 0.7 * Math.abs(Math.sin(i / (f * 9)))) * (0.75 + 0.25 * Math.sin(i * 1.7)));
@@ -537,16 +544,21 @@ const shot = async (t, name) => {
       const pass = (k) => ({ in: Math.round(k * 2 * bar), start: Math.round(4 * bar), length: Math.round(2 * bar) });
       window.shotSong = { id: 'shot', name: 'Sunday groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 99, tracks: [
         track('t1', 'Drums', 'bob', [clip(1, 0, 16)], { color: 0 }),
-        track('t2', 'Bass', 'ann', [clip(2, 0, 7.5), clip(3, 8, 8)], { color: 6 }),
+        track('t2', 'Bass', 'ann', [clip(2, 0, 7.5), clip(3, 8, 8, { fadeIn: Math.round(bar), fadeOut: Math.round(bar / 2) })], { color: 6 }),
         track('t3', 'Rhythm guitar', 'bob', [clip(4, 4, 2, { lanes: [pass(0), pass(1), pass(2)], lane: 2 }), clip(5, 8, 4)]),
         track('t4', 'Lead', 'cat', [clip(6, 10, 5.5), clip(9, 60, 64)], { pan: -0.3, color: 9 }),
         track('t5', 'Keys', 'dan', [clip(7, 2, 10)], { mute: true }),
-        track('t6', 'Vocals', 'eve', [clip(8, 6, 9)], { color: 2 })] };
+        track('t6', 'Vocals', 'eve', [clip(8, 6, 9, { gain: 0.5 })], { color: 2 })] };
       openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
       jam.pos = 6.5 * bar; paintHead();`);
     await sleep(500); await shot(B, 'web-10b-jam-timeline-computer.png');
     await B.run(`document.body.classList.remove('web'); $('jam-settings').click()`); await sleep(300);
     await shot(B, 'web-10c-jam-desktop-controls-computer.png'); // the desktop-only parts shown (disabled here: this is the web app)
+    if (SHOTS) { // a region's Gain… and fades (the desktop's ⋯ menu; here it sends nothing: read-only)
+      await B.run(`$('jam-settings-pop').hidePopover(); const t = shotSong.tracks[5]; openEdit(document.querySelector('[data-f="clip-8"]'), t, t.clips[0], 'gain')`); await sleep(300);
+      await shot(B, 'web-10e-jam-gain-computer.png');
+      await B.run(`document.querySelector('.jam-edit').hidePopover()`);
+    }
     await B.run(`$('jam-settings-pop').hidePopover(); document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;

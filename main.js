@@ -5,6 +5,7 @@ const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const { driveUpload } = require('./drive-upload');
+const exportFile = require('./export-file');
 const { JAM } = require('./rules');
 const { execFile, spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
@@ -225,7 +226,7 @@ app.whenReady().then(() => {
     return nativeRun(String(cmd), args && typeof args === 'object' ? args : {});
   });
 
-  ipcMain.handle('jam-file', (_e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}));
+  ipcMain.handle('jam-file', (e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e));
   // Install free effects (fx-install.js: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page
   let fxBusy = null;
   ipcMain.handle('fx-install', (e) => {
@@ -764,7 +765,7 @@ const jamInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= 
 const jamNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const jamBool = (v) => v === true;
 // The disk side, with or without pf-host (the desktop app without it still caches downloads)
-async function jamFiles(cmd, a) {
+async function jamFiles(cmd, a, e) {
   if (cmd === 'has') return (Array.isArray(a.clips) ? a.clips : []).filter((c) => { try { return fs.existsSync(cached(c)); } catch { return false; } }).map((c) => c.blob);
   if (cmd === 'get') return fs.promises.readFile(cached(a));
   if (cmd === 'put') { // a download, or an imported file to upload
@@ -799,7 +800,51 @@ async function jamFiles(cmd, a) {
     if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
     return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a));
   }
+  if (cmd === 'export') return jamExport(a, e);
+  if (cmd === 'exportDir') { // stems: a folder picked once, named by a token for 10 min
+    const dir = EXPORT_TEST ?? (await pickDir());
+    if (!dir) return { canceled: true };
+    const token = crypto.randomUUID();
+    exportDirs.set(token, { dir, until: Date.now() + 10 * 60e3 });
+    return { token };
+  }
+  if (cmd === 'reveal') return void (lastExport && shell.showItemInFolder(lastExport));
   throw new Error(`Unknown jam file command: ${cmd}`);
+}
+// Export (renderer/jam-export.js mixes the song offline): the page sends {name, format, channels} and never names a path.
+// One file: the save dialog (default <Downloads>/<song>.<ext>); stems: {token} from exportDir, each a new file in that
+// folder ("<name> (2)" rather than overwrite). Encoded here (export-file.js: WAV, MP3 in a worker thread).
+// PF_EXPORT_DIR (a test copy only, an absolute folder) skips both dialogs.
+const EXPORT_TEST = NATIVE_TEST && path.isAbsolute(process.env.PF_EXPORT_DIR ?? '') ? process.env.PF_EXPORT_DIR : null;
+const exportDirs = new Map(); // token -> { dir, until }
+let lastExport = null; // the last file written (reveal)
+const dialogWin = () => BrowserWindow.getFocusedWindow() ?? win;
+async function pickDir() {
+  const { canceled, filePaths } = await dialog.showOpenDialog(dialogWin(), { title: 'Export stems to', defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] });
+  return canceled ? null : filePaths[0];
+}
+async function jamExport(a, e) {
+  const { format, channels } = a;
+  exportFile.checkAudio(format, channels);
+  const ext = exportFile.FORMATS[format], base = exportFile.safeName(typeof a.name === 'string' ? a.name : '');
+  let dir = EXPORT_TEST, file = null;
+  if (a.token !== undefined) {
+    for (const [t, d] of exportDirs) if (d.until < Date.now()) exportDirs.delete(t);
+    const d = exportDirs.get(String(a.token));
+    if (!d) throw new Error('Pick the folder again: that one expired.');
+    d.until = Date.now() + 10 * 60e3; // 10 min from its last stem: a long song's stems take a while
+    dir = d.dir;
+  } else if (!dir) {
+    const r = await dialog.showSaveDialog(dialogWin(), { title: 'Export', defaultPath: path.join(app.getPath('downloads'), `${base}.${ext}`),
+      filters: [ext === 'mp3' ? { name: 'MP3 audio', extensions: ['mp3'] } : { name: 'WAV audio', extensions: ['wav'] }] });
+    if (r.canceled || !r.filePath) return { canceled: true };
+    file = r.filePath; // the dialog asked before replacing a file
+  }
+  const bytes = await exportFile.encode(format, channels, (p) => !e.sender.isDestroyed() && e.sender.send('jam-progress', p));
+  if (file) await fs.promises.writeFile(file, bytes);
+  else file = await exportFile.writeNew(dir, base, ext, bytes);
+  lastExport = file;
+  return { saved: path.basename(file) };
 }
 // A take pf-host finished: the page gets its take id, not its file
 // (<take>.flac, or <take>.flac.wav when pf-host couldn't convert it: renamed <take>.wav so the extension says what it is)

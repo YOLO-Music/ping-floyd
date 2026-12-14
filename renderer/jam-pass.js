@@ -59,4 +59,61 @@ function levelPoints(c, from) {
   return [...new Set(at)].map((s) => [s, clipLevel(c, s)]);
 }
 
-if (typeof module !== 'undefined') module.exports = { takePlace, playable, levelAt, levelPoints, SEAM, PIECES };
+// ---------- editing (jam-timeline.js)
+// A clip's window with one edge dragged to timeline sample `to`: {start, in, length}. The left edge moves start and in
+// together. Bounded by what was recorded: a loop take's playing pass (past it the file holds the next pass, out of time),
+// else the file as far as the room knows it (rules.js endOf); never before the song, never shorter than `min`.
+function trimmed(c, edge, to, min = 480) {
+  const lane = c.lanes?.[c.lane], end = c.start + c.length;
+  min = Math.min(min, c.length);
+  const lo = lane ? Math.min(c.in, lane.in) : 0;
+  const hi = lane ? Math.max(c.in + c.length, lane.in + lane.length) : c.end ?? c.in + c.length;
+  if (edge === 'start') {
+    const start = Math.round(Math.min(end - min, Math.max(to, 0, c.start - (c.in - lo))));
+    return { start, in: c.in + start - c.start, length: end - start };
+  }
+  return { start: c.start, in: c.in, length: Math.round(Math.max(min, Math.min(to - c.start, hi - c.in))) };
+}
+// Undo and redo of your own edits. An entry is a clip edit {kind: 'clip', track, clip, before, after} (the fields sent,
+// as they read: gain 1 and fades 0 when unset; a trimmed comp's comp too, since a trim cuts it), or {kind: 'split' |
+// 'join', track, clip, at, whole: {start, length}, part?} (clip: the first part, at: where the second starts, part: the
+// second's id when last joined). editStep(song, entry, 'undo' | 'redo') is the message that takes it that way, or null
+// when the take changed under it since (someone else's edit is never undone).
+const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : 0)]));
+function clipEdit(t, c, change, was = c) {
+  const keys = Object.keys(change), before = fieldsOf(was, keys);
+  if (was.comp && ('in' in change || 'length' in change)) before.comp = was.comp;
+  return { kind: 'clip', track: t.id, clip: c.id, before, after: fieldsOf(change, keys) };
+}
+function editStep(song, e, dir) {
+  const t = song?.tracks.find((x) => x.id === e.track), c = t?.clips.find((x) => x.id === e.clip);
+  if (!c) return null;
+  const is = (want) => Object.keys(want).every((k) => typeof want[k] === 'object' || fieldsOf(c, [k])[k] === want[k]); // a comp is sent back, not compared
+  const head = { do: 'clip', track: e.track, clip: e.clip };
+  if (e.kind === 'clip') {
+    const [from, to] = dir === 'undo' ? [e.after, e.before] : [e.before, e.after];
+    return is(from) ? { ...head, ...to } : null;
+  }
+  if ((e.kind === 'split') === (dir === 'redo')) return is(e.whole) ? { ...head, do: 'split', at: e.at } : null;
+  // the second part: the same file, right after it on the timeline and in the file (its id is the room's to give), with
+  // no fade at the seam and the same gain (a join would drop someone else's fades there)
+  const b = c.start === e.whole.start && c.start + c.length === e.at && !c.fadeOut
+    && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length && !x.fadeIn && (x.gain ?? 1) === (c.gain ?? 1));
+  return b ? { ...head, do: 'join', with: b.id } : null;
+}
+// Sending a step: a join remembers the part it removes; a split that brings one back gets a new id for it from the room,
+// so it gives what remapPart needs to find that part in the reply ({part, track, clip, at}), else null
+function stepSent(e, msg) {
+  if (msg.do === 'join') e.part = msg.with;
+  return msg.do === 'split' && e.part !== undefined ? { part: e.part, track: e.track, clip: e.clip, at: e.at } : null;
+}
+// Entries (in any of the stacks) naming the old part name the new one: true once that part is in the song
+function remapPart(song, r, stacks) {
+  const t = song?.tracks.find((x) => x.id === r.track), c = t?.clips.find((x) => x.id === r.clip);
+  const b = c && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === r.at);
+  if (!b) return false;
+  for (const e of stacks.flat()) if (e.clip === r.part) e.clip = b.id;
+  return true;
+}
+
+if (typeof module !== 'undefined') module.exports = { takePlace, playable, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart };

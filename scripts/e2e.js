@@ -371,6 +371,45 @@ async function multiChecks(X, Y, xPid) {
 // Guitar (pf-host's null device: test tones, no audio I/O) and records a loop over a bar with a count-in; bob sees the lock
 // banner (and can't change anything) while she records, then her take with a lane per pass; he picks another pass. The
 // audio sits in the host's jam folder, alice's take in her cache. hostDir: alice's userData.
+// Export (PF_EXPORT_DIR: main skips its dialogs and writes there, never over a file): the song (one 4 s mono sine track)
+// as WAV 24 (its length, a signal), as MP3 192 (Chromium decodes it: its length past the 1057-sample decoder delay within
+// a frame, SNR > 30 dB against the WAV), stems with an empty track added (one file: the empty one is skipped); main
+// refuses channels of two lengths.
+async function exportChecks(A) {
+  const dir = process.env.PF_EXPORT_DIR, n = 48000 * 4;
+  const ex = (what, format) => A(`${WAIT} const until = async (f, ms = 20000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+    $('jam-export').click(); const pop = $('jam-export-pop').matches(':popover-open');
+    $('jam-export-what').value = '${what}'; $('jam-export-range').value = 'song'; $('jam-export-format').value = '${format}'; $('jam-export-go').click();
+    await until(() => /Saved|failed|Nothing/.test($('jam-status').textContent)); const r = { pop, status: $('jam-status').textContent, closed: !$('jam-export-pop').matches(':popover-open') }; jamStatus(''); return r`);
+  const wavOf = (file) => { // 24-bit PCM: header fields and the left channel
+    const b = fs.readFileSync(path.join(dir, file)), ch = b.readUInt16LE(22), frames = b.readUInt32LE(40) / (ch * 3);
+    return { ch, rate: b.readUInt32LE(24), bits: b.readUInt16LE(34), frames, left: Float32Array.from({ length: frames }, (_, i) => b.readIntLE(44 + i * ch * 3, 3) / (2 ** 23 - 1)) };
+  };
+  const wav = await ex('mix', 'wav24'), w = fs.existsSync(path.join(dir, 'E2E song.wav')) && wavOf('E2E song.wav');
+  const peak = w ? w.left.reduce((m, v) => Math.max(m, Math.abs(v)), 0) : 0;
+  check('jam export: the mixdown as WAV 24 (the popover, then "Saved"): 2 channels at 48 kHz, the song\'s length ±1 frame, a signal',
+    wav.pop && wav.closed && /^Saved “E2E song\.wav”/.test(wav.status) && w.ch === 2 && w.rate === 48000 && w.bits === 24 && Math.abs(w.frames - n) <= 1 && peak > 0.2 && peak < 1,
+    JSON.stringify({ wav, frames: w.frames, peak }));
+  const mp3 = await ex('mix', 'mp3-192'), file = path.join(dir, 'E2E song.mp3');
+  const dec = fs.existsSync(file) && await A(`const bytes = Uint8Array.from(atob('${fs.readFileSync(file).toString('base64')}'), (c) => c.charCodeAt(0));
+    const buf = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(bytes.buffer); return { rate: buf.sampleRate, left: Array.from(buf.getChannelData(0)) }`);
+  let snr = 0;
+  if (dec && w) { let s = 0, e = 0; for (let i = 0; i < n; i++) { s += w.left[i] ** 2; e += (dec.left[i + 1057] - w.left[i]) ** 2; } snr = 10 * Math.log10(s / e); }
+  const tail = dec ? dec.left.length - 1057 - n : -1;
+  check('jam export: MP3 192 decodes in Chromium, the song\'s length within a frame (past the decoder delay), SNR > 30 dB against the WAV',
+    /^Saved “E2E song\.mp3”/.test(mp3.status) && dec.rate === 48000 && tail >= 0 && tail < 1152 && snr > 30, JSON.stringify({ mp3, tail, snr: snr.toFixed(1) }));
+  const stems = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+    $('jam-add-track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
+  const st = await ex('stems', 'wav16');
+  await A(`${WAIT} send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[1].id }); for (let t = 0; t < 8000 && jam.song.tracks.length > 1; t += 100) await wait(100)`);
+  const files = fs.readdirSync(dir).sort(), stem = files.includes('E2E song - Backing.wav') && fs.readFileSync(path.join(dir, 'E2E song - Backing.wav'));
+  check('jam export: stems, a file per track with audio (the empty track has none), 16-bit',
+    stems === 2 && /^Saved “E2E song - Backing\.wav”/.test(st.status) && JSON.stringify(files) === JSON.stringify(['E2E song - Backing.wav', 'E2E song.mp3', 'E2E song.wav']) && stem.readUInt16LE(34) === 16 && Math.abs(stem.readUInt32LE(40) / 4 - n) <= 1,
+    JSON.stringify({ stems, st, files }));
+  const bad = await A(`try { await window.pingFloyd.jamFile('export', { name: 'x', format: 'wav24', channels: [new Float32Array(3), new Float32Array(4)] }); return 'accepted'; } catch (e) { return e.message; }`);
+  check('jam export: main refuses channels of two lengths', /channels differ/.test(bad), bad);
+}
+
 async function jamChecks(A, B, hostDir) {
   const WAITJ = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const made = await A(`${WAITJ} $('add-jam').click(); await until(() => jam.song);
@@ -398,6 +437,27 @@ async function jamChecks(A, B, hostDir) {
     await until(() => jam.song.tracks[0].color === 3); r.color = jam.song.tracks[0].color; r.painted = document.querySelector('#jam-rows .jam-row').style.getPropertyValue('--c') === JAM_COLORS[3]; return r`);
   check('jam: dragging a take a beat right moves it a beat for everyone and selects it; "Move to the playhead" puts it back; the chip sets the track color (12 swatches)',
     edited.moved === edited.old + Math.round(edited.beat) && edited.sel && edited.back === 0 && edited.swatches === 12 && edited.color === 3 && edited.painted, JSON.stringify(edited));
+  // editing, one edit per drag (on release): the end trimmed a beat, the fade-in handle, Gain… at −6 dB, S splits at the
+  // playhead, Ctrl/⌘ + Z joins it back, Ctrl/⌘ + Shift + Z splits again; four more undos put the take back as imported
+  const edits = await A(`${WAITJ} const all = () => jam.song.tracks[0].clips, c0 = () => all()[0], b = beat(), mod = /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+    const drag = (sel, dx) => { const h = document.querySelector('#jam-rows .jam-clip ' + sel), q = h.getBoundingClientRect(), x = q.left + q.width / 2;
+      const ev = (type, x) => h.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: q.top + q.height / 2, button: 0, pointerId: 1, bubbles: true })); ev('pointerdown', x); ev('pointermove', x + dx); ev('pointerup', x + dx); };
+    const key = (k, more = {}) => document.querySelector('#jam-rows .jam-clip').dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more }));
+    const r = { length0: c0().length, beat: Math.round(b) };
+    drag('.jam-trim.r', -px(b)); await until(() => c0().length !== r.length0); r.trimmed = c0().length;
+    drag('.jam-fh.in', 40); await until(() => c0().fadeIn > 0); r.fadeIn = c0().fadeIn;
+    document.querySelector('#jam-rows .jam-clip').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    [...document.querySelectorAll('.jam-menu button')].find((x) => x.textContent === 'Gain…').click();
+    const g = document.querySelector('.jam-edit [data-k="gain"]'); g.value = -6; g.dispatchEvent(new Event('input')); g.dispatchEvent(new Event('change'));
+    await until(() => c0().gain < 1); r.gain = c0().gain; r.label = document.querySelector('#jam-rows .jam-clip-name').textContent; document.querySelector('.jam-edit').hidePopover();
+    seek(2 * b); key('s'); await until(() => all().length === 2); r.split = all().map((c) => [c.start, c.length]).join(';');
+    key('z', mod); await until(() => all().length === 1); r.joined = c0().length;
+    key('z', { ...mod, shiftKey: true }); await until(() => all().length === 2); r.redone = all().length;
+    for (let n = 0; n < 4; n++) { const was = JSON.stringify(all()); key('z', mod); await until(() => JSON.stringify(all()) !== was); }
+    const c = c0(); r.back = [all().length, c.start, c.length, c.gain ?? 1, c.fadeIn ?? 0].join(); seek(0); return r`);
+  check('jam editing: the end trimmed a beat, a fade-in dragged, gain −6 dB (shown on the region), S splits at the playhead, undo joins, redo splits, undo all the way back',
+    edits.trimmed === edits.length0 - edits.beat && edits.fadeIn > 0 && Math.abs(edits.gain - 0.5) < 0.01 && /−6\.0 dB/.test(edits.label)
+      && edits.split === `0,${2 * edits.beat};${2 * edits.beat},${edits.trimmed - 2 * edits.beat}` && edits.joined === edits.trimmed && edits.redone === 2 && edits.back === `1,0,${edits.length0},1,0`, JSON.stringify(edits));
   const seen = await B(`${WAITJ} await until(() => jam.list.some((s) => s.name === 'E2E song' && s.trackCount === 1)); const b = document.querySelector('#jams .jam-song');
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
@@ -418,6 +478,7 @@ async function jamChecks(A, B, hostDir) {
     handle({ t: 'drive', linked: false }); r.hidden = $('jam-move').hidden; jamStatus(''); return r`);
   check('jam: "Move 1 take to Google Drive" shows only with a linked Drive; the app\'s own hosting (no Drive) refuses the move',
     move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
+  await exportChecks(A);
   if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
@@ -691,6 +752,7 @@ if (require.main !== module) return;
   for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
+  process.env.PF_EXPORT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-export-')); // jam Export writes here (no dialogs)
   const procs = [launch(9401), launch(9402)];
   try {
     const A = await page(9401);
@@ -999,6 +1061,7 @@ if (require.main !== module) return;
   } finally {
     await Promise.all(procs.map(stop));
     fs.rmSync(wav, { force: true });
+    fs.rmSync(process.env.PF_EXPORT_DIR, { recursive: true, force: true });
   }
   console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
   process.exit(failed ? 1 : 0);
