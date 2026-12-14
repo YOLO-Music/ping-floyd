@@ -144,7 +144,7 @@ export class Room extends DurableObject {
       if (error) return this.send(ws, { t: 'notice', text: error });
       this.postChat(chatEntry(msg, me));
     } else if (msg.t === 'voice') {
-      const voice = voiceOf(msg, await this.voiceChannels(), isJamVoice(msg.channel) ? this.sql('SELECT id FROM jam_songs').map((r) => r.id) : []);
+      const voice = voiceOf(msg, await this.voiceChannels(), isJamVoice(msg.channel) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', msg.channel.slice(4)).length ? [msg.channel.slice(4)] : []);
       if (voice === undefined) return;
       const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
@@ -153,7 +153,7 @@ export class Room extends DurableObject {
       // everyone too, so a latecomer joins it in step.
       const there = voice ? this.members(ws).filter((m) => m.voice === voice) : [];
       const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), me.id) : null);
-      const play = isJamVoice(voice) && there.find((m) => m.play)?.play;
+      const play = isJamVoice(voice) && (there.find((m) => m.play)?.play ?? (me.voice === voice && me.play)); // alone after a reconnect: its own
       const { click: _, clip, play: _p, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
       ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }) });
       this.send(ws, click ?? { t: 'click' });
@@ -350,6 +350,7 @@ export class Room extends DurableObject {
     if (!out) return;
     const error = limited(this.togetherTimes ??= new Map(), me.ip, LIMITS.together);
     if (error) return this.send(ws, { t: 'notice', text: error });
+    if (out.song && isJamVoice(me.voice) && out.song !== me.voice.slice(4)) return; // a jam voice plays only its own song
     const relay = { ...out, id: me.id };
     const keep = out.t === 'click' ? 'click' : isJamVoice(me.voice) && 'play'; // kept for latecomers (a plain channel's play isn't)
     for (const { ws: w, ...m } of this.members().filter((x) => x.voice === me.voice)) {

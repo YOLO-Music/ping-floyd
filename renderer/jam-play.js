@@ -1,4 +1,4 @@
-/* global together, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -121,7 +121,12 @@ function frame() {
   paintHead();
   if (jamPlaying() || jam.rec) followHead(Math.max(0, nowPos()));
   // the transport stops at the end of the last clip (not while looping or recording)
-  if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) { stopPlayback(); seek(0); }
+  if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) {
+    // a song played for everyone ends for each app; its starter tells the room, so it keeps no dead play for latecomers
+    if (together.joined && together.play.id === state.me) send({ t: 'play' });
+    if (together.joined) endTogether(); else stopPlayback();
+    seek(0);
+  }
   if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = jview().requestAnimationFrame(frame);
 }
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;

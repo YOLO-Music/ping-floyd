@@ -321,13 +321,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'voice') {
         const voice = voiceOf(msg, voiceChannels, jams.map((s) => s.id));
         if (voice === undefined) return;
+        const ownPlay = me.voice === voice && me.play; // alone after a reconnect: its own
         me.voice = voice;
         if (!voice) me.clip = false; // the clip buffer ends with voice
         // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it); a jam
         // voice's song playing for everyone too, so a latecomer joins it in step
         const there = voice ? [...members.values()].filter((m) => m !== me && m.voice === voice) : [];
         me.click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), id) ?? undefined : undefined);
-        me.play = isJamVoice(voice) ? there.find((m) => m.play)?.play : undefined;
+        me.play = isJamVoice(voice) ? there.find((m) => m.play)?.play ?? (ownPlay || undefined) : undefined;
         send(ws, me.click ?? { t: 'click' });
         if (me.play) send(ws, me.play);
         pushRoster();
@@ -340,7 +341,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (typeof msg.c === 'number' && !limited(timeTimes, id, LIMITS.time)) send(ws, { t: 'time', c: msg.c, s: Date.now() });
       } else if (msg.t === 'click' || msg.t === 'play') { // playing together: to the sender's voice channel (the sender too), never stored
         const out = me.voice && togetherOf(msg, Date.now());
-        if (!out) return;
+        if (!out || (out.song && isJamVoice(me.voice) && out.song !== me.voice.slice(4))) return; // a jam voice plays only its own song
         const error = limited(togetherTimes, ip, LIMITS.together);
         if (error) return notice(ws, error);
         members.forEach((m) => {
