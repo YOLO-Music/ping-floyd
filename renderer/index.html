@@ -152,7 +152,7 @@
             <button id="sound-btn" class="call-btn" title="Soundboard" aria-label="Soundboard"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
             <button id="together-btn" class="call-btn desktop-only" popovertarget="together-pop" aria-pressed="false" title="Click for everyone: one metronome, in time for all of you" aria-label="Click for everyone"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></button>
             <button id="clipbuf-btn" class="call-btn desktop-only" popovertarget="clip-pop" aria-pressed="false" title="Clip that: keep the last minutes of the call, save a moment" aria-label="Clip that"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></button>
-            <button id="mixer-btn" class="call-btn" title="Mixer: inputs, guitar, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+            <button id="mixer-btn" class="call-btn" title="Mixer: inputs, instruments, output" aria-label="Mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
             <button id="leave-btn" class="call-btn" title="Leave" aria-label="Leave"><svg class="icon" aria-hidden="true"><use href="#i-phone-off"/></svg></button>
           </div>
         </div>
@@ -186,7 +186,7 @@
             <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
             <span id="me-status" class="me-status"></span>
           </div>
-          <button id="mixer-open" type="button" class="btn-ghost btn-icon desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+          <button id="mixer-open" type="button" class="btn-ghost btn-icon desktop-only" title="Mixer: your inputs, instruments and what goes to the call" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
           <button id="me-settings" type="button" class="btn-ghost btn-icon" title="User settings" aria-label="User settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         </div>
         <!-- your own settings in one place (people.js, user settings): the profile and keyboard dialogs are a click away -->
@@ -326,7 +326,7 @@
         </div>
         <div class="lamps">
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
-          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" aria-label="Mute friends' instruments" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
+          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
         </div>
       </section>
     </div>
@@ -365,7 +365,7 @@
         <p>A virtual cable carries sound from one app to another. Your DAW plays into one end; Ping Floyd takes the other end as an input.</p>
         <p><b>Windows:</b> set your DAW's output to "CABLE Input" (VB-CABLE) or a Voicemeeter input. Here, pick "CABLE Output" (or "Voicemeeter Out B1").</p>
         <p><b>Mac:</b> set your DAW's output to BlackHole (or a Loopback device). Here, pick the same BlackHole or Loopback device.</p>
-        <p>To hear your DAW, turn Listen on for that input, unless you already hear it another way (Voicemeeter's A1, a Mac Multi-Output Device). Then keep Listen off, or you hear it twice.</p>
+        <p>To hear your DAW, turn Hear on for that input, unless you already hear it another way (Voicemeeter's A1, a Mac Multi-Output Device). Then keep Hear off, or you hear it twice.</p>
         <p id="daw-get">No virtual cable found on this computer. Free ones: <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">VB-CABLE</a> (Windows) or <a href="https://github.com/ExistentialAudio/BlackHole" target="_blank" rel="noopener noreferrer">BlackHole</a> (Mac). Install one, then Add input again.</p>
         <div class="dialog-buttons"><button value="close">Got it</button></div>
       </form>

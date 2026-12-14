@@ -324,7 +324,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const r = { hear: q('Input 1 hear mix').value };
     await set('Input 1 amp', 'off', () => part.native.rack.hear === 'track'); r.hearNone = q('Input 1 hear mix').value;
     await set('Input 1 amp', 'on', () => part.native.rack.hear === 'both');
-    r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptySend = q('Track send to voice')?.getAttribute('aria-pressed');
+    r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptySend = q('Track to call')?.getAttribute('aria-pressed');
     q('Load a backing track').click(); await until(() => nativeState.track?.loaded && q('Backing track play'));
     r.row = ['Backing track play', 'Backing track position', 'Backing track loop', 'Backing track volume', 'Remove the backing track', 'Change the backing track'].filter((l) => q(l)).length;
     r.name = $('strips').querySelector('.track-name')?.textContent; r.listenHint = /Turn on Hear to hear yourself and the track/.test($('strips').textContent);
@@ -337,12 +337,12 @@ async function nativeChecks(X, Y, xPid, dir) {
     q('Backing track play').click(); await until(() => !nativeState.track.playing);
     // the track's own Send: on while the guitar sends until pressed, then rtc.trackSend, saved (a reload or reconnect keeps
     // it) and not tied to which strip is the first guitar
-    const ts = () => q('Track send to voice')?.getAttribute('aria-pressed');
-    r.tsend = [ts()]; q('Track send to voice').click(); await until(() => ts() === 'false');
+    const ts = () => q('Track to call')?.getAttribute('aria-pressed');
+    r.tsend = [ts()]; q('Track to call').click(); await until(() => ts() === 'false');
     rtc.trackSend = undefined; loadTrackSend(); // the launch's load path
     r.tsend.push(localStorage.trackSend, rtc.trackSends());
     rtc.inputs.unshift({ type: 'guitar', key: 'earlier', send: true, gain: 1 }); r.tsend.push(rtc.trackSends()); rtc.inputs.shift(); // an earlier input made Low latency
-    q('Track send to voice').click(); await until(() => ts() === 'true');
+    q('Track to call').click(); await until(() => ts() === 'true');
     delete localStorage.trackSend; loadTrackSend(); rtc.sendTrack(); renderMixer(); r.tsend = r.tsend.join();
     rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.'); rtc.inputs.pop(); renderMixer();
     return r`);

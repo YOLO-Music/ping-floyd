@@ -346,7 +346,7 @@ async function trackDo(args, file) {
 function trackStrip() {
   const t = nativeState.track, button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
   // pf-host's track bus has its own Send: the backing track and the jam song in what friends hear (rtc.trackSends)
-  const send = button({ className: 'track-btn', ariaLabel: 'Track send to voice', title: 'Send to voice: friends hear the backing track and the jam song, in time with you. Off: only you hear them. Until you press it, it follows your guitar\'s Send.',
+  const send = button({ className: 'track-btn', ariaLabel: 'Track to call', title: 'To call: friends hear the backing track and the jam song, in time with you. Off: only you hear them. Until you press it, it follows your guitar\'s Send.',
     onclick: () => { rtc.setTrackSend(!rtc.trackSends()); localStorage.trackSend = rtc.trackSend; renderMixer(); } });
   send.replaceChildren(iconOf('send'));
   send.setAttribute('aria-pressed', rtc.trackSends());
