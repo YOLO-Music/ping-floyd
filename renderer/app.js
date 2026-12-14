@@ -293,6 +293,7 @@ function handle(msg) {
       renderRail();
       if (!phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open)
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
+      syncClock(); // the room clock (together.js)
       state.pics = new Map(Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic]));
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       gotProfiles(msg.profiles);
@@ -377,6 +378,12 @@ function handle(msg) {
       return renderBoard();
     case 'sound':
       return gotSound(msg);
+    case 'time': // playing together (together.js): the room clock, the click for everyone, a song played for everyone
+      return gotTime(msg);
+    case 'click':
+      return gotClick(msg);
+    case 'play':
+      return gotPlay(msg);
     case 'jams': // the jam room (jam.js)
       return window.gotJams?.(msg.jams);
     case 'jamSong':

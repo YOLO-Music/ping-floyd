@@ -6,7 +6,7 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, togetherOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -150,7 +150,11 @@ export class Room extends DurableObject {
     } else if (msg.t === 'voice') {
       const voice = voiceOf(msg, await this.voiceChannels());
       if (voice === undefined) return;
-      ws.serializeAttachment({ ...me, voice });
+      // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere
+      const click = voice && this.members(ws).find((m) => m.voice === voice && m.click)?.click;
+      const { click: _, ...rest } = me;
+      ws.serializeAttachment(click ? { ...rest, voice, click } : { ...rest, voice });
+      this.send(ws, click ?? { t: 'click' });
       this.pushRoster();
       if (voice && me.room) await registry(this.env).note(me.room);
     } else if (msg.t === 'avatar') {
@@ -172,6 +176,10 @@ export class Room extends DurableObject {
       this.profileTimes.set(me.ip, now);
       this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
       this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
+    } else if (msg.t === 'time') { // the room clock; counted in memory per member (a sleeping room forgets: a few more pass)
+      if (typeof msg.c === 'number' && !limited(this.timeTimes ??= new Map(), me.id, LIMITS.time)) this.send(ws, { t: 'time', c: msg.c, s: Date.now() });
+    } else if (msg.t === 'click' || msg.t === 'play') {
+      this.together(ws, me, msg);
     } else if (msg.t === 'signal') {
       const to = this.members().find((m) => m.id === msg.to);
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
@@ -301,6 +309,20 @@ export class Room extends DurableObject {
     this.members().forEach((m) => this.send(m.ws, { t: 'board', sounds: change.board }));
   }
   // A sound from the board, to everyone in the sender's voice channel (the sender too): one per 2 s per address.
+  // Playing together (rules.js togetherOf): to the sender's voice channel only (the sender too: every app starts from the
+  // same message), never stored; a click stays in those members' attachments, so a latecomer gets it after a sleep
+  together(ws, me, msg) {
+    const out = me.voice && togetherOf(msg);
+    if (!out) return;
+    const error = limited(this.togetherTimes ??= new Map(), me.ip, LIMITS.together);
+    if (error) return this.send(ws, { t: 'notice', text: error });
+    const relay = { ...out, id: me.id };
+    for (const { ws: w, click, ...m } of this.members().filter((x) => x.voice === me.voice)) {
+      if (out.t === 'click') w.serializeAttachment(out.bpm ? { ...m, click: relay } : m);
+      this.send(w, relay);
+    }
+  }
+
   async playSound(ws, me, msg) {
     const sound = me.voice && (await this.boardList()).find((s) => s.url === msg.url);
     if (!sound) return;

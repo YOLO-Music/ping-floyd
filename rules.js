@@ -496,3 +496,28 @@ function jamMove(songs, up, file, { lock = null } = {}) {
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
 Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf });
+
+// ---------- playing together in a voice channel (renderer/together.js): the room clock, a click for everyone, a jam song
+// played for everyone. { t: 'time', c } is answered { t: 'time', c, s: the server's Date.now() } (c is the app's own
+// clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and
+// { t: 'play', song, from (samples), at, loop?: { from, to } (bars) } start; without bpm or song they stop. togetherOf
+// gives what to relay to the sender's voice channel ({ ...it, id }), or null; never stored (the click stays in that
+// channel's members' memory or attachments, for latecomers).
+const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi; // NaN fails both
+function togetherOf(msg) {
+  const at = within(msg.at, 0, 1e14);
+  if (msg.t === 'click') {
+    if (msg.bpm === undefined) return { t: 'click' };
+    return within(msg.bpm, 20, 300) && Number.isInteger(msg.beats) && within(msg.beats, 1, 12) && at ? { t: 'click', bpm: msg.bpm, beats: msg.beats, at: msg.at } : null;
+  }
+  if (msg.t === 'play') {
+    if (msg.song === undefined) return { t: 'play' };
+    const loop = msg.loop === undefined || (within(msg.loop?.from, 1, 9999) && within(msg.loop?.to, 1, 9999) && msg.loop.to > msg.loop.from);
+    if (typeof msg.song !== 'string' || !/^[\w-]{1,64}$/.test(msg.song) || !within(msg.from, 0, 2 ** 40) || !at || !loop) return null;
+    return { t: 'play', song: msg.song, from: msg.from, at: msg.at, ...(msg.loop && { loop: { from: msg.loop.from, to: msg.loop.to } }) };
+  }
+  return null;
+}
+LIMITS.time = { n: 20, ms: 10000, error: 'too many' }; // per member, dropped without a word: 8 round trips on joining, 8 on joining voice, a few to spare
+LIMITS.together = { n: 10, ms: 10000, error: 'Slow down: too many changes to playing together.' }; // per address
+Object.assign(module.exports, { togetherOf });

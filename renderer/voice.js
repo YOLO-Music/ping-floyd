@@ -157,6 +157,7 @@ async function joinVoice(channel) {
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true, channel });
+  if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
 }
