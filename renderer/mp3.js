@@ -1,6 +1,7 @@
 // MPEG-1 Layer III (MP3) encoder for the jam room's Export: CBR, long blocks, L/R or M/S stereo, 44.1/48 kHz.
 // encodeMp3(channels: Float32Array[1|2], sampleRate, kbps = 128|192|256|320, onProgress?) → Uint8Array, a whole .mp3 (an
-// Info header frame, so players show the duration, then the audio frames). Pure: no DOM, runs in a Worker.
+// Info header frame, so players show the duration, then the audio frames). Pure: no DOM, runs in a Worker. Input: any
+// finite samples, full scale ±1; NaN/Infinity count as 0, and a peak over 1 is normalized to 1 (the caller's arrays untouched).
 // Written from the format's public description (ISO/IEC 11172-3: header, side info, polyphase analysis filterbank, MDCT,
 // alias butterflies, nonuniform quantizer, Huffman coding, bit reservoir). No LAME/shine/lamejs (LGPL) source was consulted.
 // shortcut: long blocks only, so sharp attacks smear a little (pre-echo); upgrade: block switching (short blocks) if attacks sound soft.
@@ -86,6 +87,16 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
   const sfb = SFB[sampleRate], bri = BITRATE[kbps], nch = channels.length;
   if (!sfb || !bri || (nch !== 1 && nch !== 2) || channels.some((c) => c.length !== channels[0].length)) {
     throw new Error('mp3: 1 or 2 channels of one length, 44100 or 48000 Hz, 128/192/256/320 kbps');
+  }
+  // trust boundary: NaN/Infinity become 0 and a peak over full scale scales everything down (a copy only then): louder
+  // input needs more than global_gain's coarsest step, and its frames overflowed into the next frame's data
+  let peak = 0, bad = false;
+  for (const x of channels) for (let i = 0; i < x.length; i++) { const v = Math.abs(x[i]); if (v > peak) peak = v; else if (!(v <= peak)) bad = true; }
+  if (bad || peak > 1) {
+    channels = channels.map((x) => Float32Array.from(x, (v) => (Number.isFinite(v) ? v : 0)));
+    peak = 0;
+    for (const x of channels) for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
+    if (peak > 1) for (const x of channels) for (let i = 0; i < x.length; i++) x[i] /= peak;
   }
   const { ht, C, M, F, Q, cs, ca } = tables();
   const n = channels[0].length, side = nch === 2 ? 32 : 17, cut = Math.min(576, Math.round((CUTOFF[kbps] / (sampleRate / 2)) * 576));

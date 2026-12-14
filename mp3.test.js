@@ -75,6 +75,12 @@ test('mp3: M/S for a centred sound, L/R for a one-sided one; silence; bad input 
   assert.throws(() => encodeMp3([a], 22050), /44100 or 48000/);
   assert.throws(() => encodeMp3([a, a, a], sr), /1 or 2 channels/);
   assert.throws(() => encodeMp3([a], sr, 160), /kbps/);
+  // over full scale (1e6 once overflowed frames into each other) and NaN/Infinity: still a valid file, input untouched
+  const loud = tone(n, sr, 440).map((v) => v * 2e6), junk = tone(n, sr, 440).map((v, i) => (i % 100 ? v : i % 200 ? NaN : Infinity));
+  const loudCopy = loud.slice(), junkCopy = junk.slice();
+  assert.ok(frames(encodeMp3([loud, loud.slice()], sr), 192, sr, 2).slice(1, -2).every((f) => f.bits > 0));
+  assert.ok(frames(encodeMp3([junk], sr), 192, sr, 1).slice(1, -2).every((f) => f.bits > 0));
+  assert.deepStrictEqual([loud, junk], [loudCopy, junkCopy]);
   const seen = [];
   encodeMp3([new Float32Array(sr * 5)], sr, 192, (p) => seen.push(p));
   assert.ok(seen.length > 1 && seen.at(-1) === 1 && seen.every((p, i) => !i || p >= seen[i - 1]));

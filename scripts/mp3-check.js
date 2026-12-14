@@ -1,11 +1,12 @@
 // node scripts/mp3-check.js: encodes test signals with renderer/mp3.js, decodes them with Chromium's own MP3 decoder in a
 // hidden, muted Electron window and checks level, SNR, length and channel order; then times a 4-minute stereo encode.
-// Not in npm test: it starts Electron (needs a display on Linux) and takes ~20 s.
+// Not in npm test: it starts Electron (Linux needs a display: CI runs it under xvfb-run) and takes ~20 s.
 const path = require('path');
 const { encodeMp3 } = require('../renderer/mp3.js');
 
 if (!process.versions.electron) {
-  const r = require('child_process').spawnSync(require('electron'), [__filename, '--mute-audio'], { stdio: 'inherit' });
+  // --no-sandbox on Linux: CI's chrome-sandbox isn't setuid root, and the page is only about:blank
+  const r = require('child_process').spawnSync(require('electron'), [__filename, '--mute-audio', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], { stdio: 'inherit' });
   process.exit(r.status ?? 1);
 }
 
