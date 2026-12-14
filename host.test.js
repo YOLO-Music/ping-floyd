@@ -4,12 +4,21 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
-const { startHost } = require('./host');
+const hostJs = require('./host');
 const { mungeOpus } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+// every host a test starts is closed after it: one failed test left PORT bound and failed every later one (EADDRINUSE)
+const running = new Set();
+function startHost(opts) {
+  const h = hostJs.startHost(opts), close = h.close;
+  running.add(h);
+  h.close = () => { running.delete(h); return close(); };
+  return h;
+}
+test.afterEach(() => Promise.all([...running].map((h) => h.close())));
 
 // Opens a client and returns { ws, next(type) } where next resolves with the next message of that type.
 function client() {
@@ -657,11 +666,11 @@ test('direct messages reach only the two of them, are never stored; strangers an
   const d = client();
   await d.join('dave', 'pw');
   assert.doesNotMatch(JSON.stringify(await d.next('welcome')), /psst/);
-  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
   for (let i = 0; i < 10; i++) a.send({ t: 'dm', to: wb.id, text: `m${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many messages at once.');
   [a, b, c, d].forEach((x) => x.ws.close());
-  await host.close();
+  await host.close(); // saves are async: before close writes it, chat.json may not exist yet (ENOENT on CI)
+  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
 });
 
 test('rename: trimmed, unique (case aside), rate limited; the roster and a notice tell everyone', async () => {

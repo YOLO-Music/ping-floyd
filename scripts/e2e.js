@@ -262,12 +262,17 @@ async function nativeChecks(X, Y, xPid, dir) {
   check('guitar track: the guitar strip\'s Send off puts nothing on it (pf-host sends nothing)', gOff.send === false && q1.guitar - q0.guitar < 0.0005, `guitar +${(q1.guitar - q0.guitar).toFixed(4)}`);
   // pf-host's PCM goes main → MessagePort → worklet, not through the page's main thread: X's UI stalls leave no gap at Y
   // zeroed after the handler has drained any 'dry' queued before (the strip's start)
-  await X(`${WAIT} window.dry = 0; rtc.part(rtc.inputs[0]).node.port.onmessage = (e) => { if (e.data === 'dry') window.dry++; }; await wait(100); window.dry = 0;`);
+  // then 1.5 s idle (how often a loaded machine alone starves it: its ~10 ms of slack after a 10 ms chunk) and 1.5 s of stalls
+  const idle = await X(`${WAIT} window.dry = 0; rtc.part(rtc.inputs[0]).node.port.onmessage = (e) => { if (e.data === 'dry') window.dry++; }; await wait(100); window.dry = 0;
+    await wait(1500); const n = window.dry; window.dry = 0; return n`);
   const s0 = await energy();
   await X(`${WAIT} for (let k = 0; k < 5; k++) { const end = performance.now() + 200; while (performance.now() < end); await wait(100); }`); // 5 × 200 ms busy
   const stalled = (await energy()) - s0, dry = await X('return window.dry');
-  check('native guitar: 200 ms stalls of the page\'s main thread leave no gap for friends (the worklet never runs dry; energy at Y holds)',
-    dry === 0 && stalled > sent * 0.8, `dry ${dry}, energy +${stalled.toFixed(4)} in ≥1.5 s of stalls vs +${sent.toFixed(4)} in 1.5 s`);
+  // A path through the page's thread runs dry once per stall (200 ms ≫ its 20 ms buffer: 5+, energy ~⅓), as a test harness
+  // that forwards the chunks there showed; the port into the worklet showed as many dries with and without stalls (0–2 per
+  // 1.5 s on a loaded machine). So fewer dries than stalls, with the energy held, passes.
+  check('native guitar: 200 ms stalls of the page\'s main thread leave no gap for friends (fewer worklet dries than stalls; energy at Y holds)',
+    dry < 5 && stalled > sent * 0.8, `dry ${dry} in the stalls, ${idle} in 1.5 s idle; energy +${stalled.toFixed(4)} in ≥1.5 s of stalls vs +${sent.toFixed(4)} in 1.5 s`);
   const LISTEN = `$('strips').querySelector('section[aria-label="Input 1"] .lamp.listen')`;
   const hear = await X(`${WAIT} ${LISTEN}.click(); await wait(200); const r = { listen: rtc.inputs[0].listen, pressed: ${LISTEN}.getAttribute('aria-pressed') };
     ${LISTEN}.click(); return r`);
@@ -1582,6 +1587,8 @@ if (require.main !== module) return;
     const deaf = await B(`for (let i = 0; i < 50 && mixWin; i++) await new Promise((r) => setTimeout(r, 100));
       $('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
       for (let i = 0; i < 50 && !rtc.holds.has('mixer'); i++) await new Promise((r) => setTimeout(r, 100)); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return [rtc.monitor.gain.value, mixWin ? (mixWin.closed ? 'closed' : 'open') : null]`);
+    // A's rosters from here to the Leave (time, id:voice, A's ghosts after it), printed if the Leave check fails
+    await A(`window.rlog = []; const h = handle; handle = (msg) => { const r = h(msg); if (msg.t === 'members') rlog.push([Math.round(performance.now()), msg.members.map((m) => m.id + ':' + m.voice).join(' '), [...state.ghosts.keys()].join()]); return r; }`);
     await B(`state.ws.close()`);
     let back = null;
     for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
@@ -1603,7 +1610,7 @@ if (require.main !== module) return;
     await B(`$('leave-btn').click()`);
     await sleep(800);
     const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
-      bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice }`);
+      bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
     check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
 
     // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
