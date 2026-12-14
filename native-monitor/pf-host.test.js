@@ -781,3 +781,91 @@ test('console: each strip has its own rack; a strip keeps it when its id survive
   assert.deepStrictEqual((await h.send('rack')).pre, [], 'the first strip is c now, with an empty rack');
   assert.ok((await h.feed(300)).length > 0, 'still flowing');
 });
+
+test('console: no levels without strips; the call bus\'s peak before the clamp shows clipping', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  let levels = 0;
+  h.p.stderr.on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  await sleep(300);
+  assert.strictEqual(levels, 0, 'the one-strip protocol has no levels events (today\'s page re-renders on any unknown event)');
+  // three strips of the 0.05 tone at +18 dB: 1.19 summed, past full scale
+  assert.ok((await h.send('strips', { list: ['a', 'b', 'c'].map((id) => ({ id, inputs: [0] })) })).ok);
+  for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, gain: 18 })).ok);
+  const lv = await h.fresh('levels');
+  assert.ok(near(lv.bus.call.peak, 20 * Math.log10(3 * 0.05 * 10 ** (18 / 20)), 0.3) && lv.bus.monitor.peak === -100, `call bus over 0 dBFS, monitor off: ${JSON.stringify(lv.bus)}`);
+  assert.ok(Math.max(...side(await h.feed(300), 0)) === 32767, 'the PCM itself is clamped');
+});
+
+test('console: 16 strips with dry files record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-16-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  const ids = Array.from({ length: 16 }, (_, k) => `s${k}`);
+  assert.ok((await h.send('strips', { list: ids.map((id, k) => ({ id, inputs: k % 2 ? [k % 4] : [0, 1] })) })).ok);
+  assert.ok((await h.send('jam.arm', { takes: ids.map((strip) => ({ strip, file: path.join(dir, `${strip}.wav`), dry: path.join(dir, `${strip}-dry.wav`) })) })).ok);
+  assert.ok((await h.send('jam.record', { on: true })).ok);
+  await sleep(5000);
+  const t0 = Date.now();
+  assert.ok((await h.send('jam.stop')).ok);
+  t.diagnostic(`jam.stop answered in ${Date.now() - t0} ms`);
+  const done = await h.event('take.done');
+  assert.strictEqual(done.dropped, 0, 'nothing dropped on the way to disk');
+  assert.strictEqual(done.takes.length, 16);
+  const lens = done.takes.flatMap((k) => [readWav(k.file)[0].length, readWav(k.dry.file)[0].length]);
+  assert.ok(lens.every((n) => n === lens[0]) && lens[0] > 4 * 48000, `32 files, ${lens[0]} frames each`);
+});
+
+const lagFx = async (h) => { // a scanned effect that reports plug-in latency, added to strip a's rack
+  for (const f of fxs) {
+    const a = await h.send('add', { strip: 'a', side: 'pre', index: 0, file: f.file, uid: f.uid });
+    if (a.ok && a.latencySamples > 0) return a;
+    if (a.ok) await h.send('remove', { strip: 'a', slot: a.slot });
+  }
+  return null;
+};
+test('console: a strip\'s plug-in latency delays the track (sent or not) and places only its own take', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fxs.length && 'no VST3 effect installed') }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-lag-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2] }] })).ok);
+  const fx = await lagFx(h);
+  if (!fx) return t.skip('no installed effect reports latency');
+  const L = fx.latencySamples;
+  t.diagnostic(`${fx.name}: ${L} samples`);
+  assert.strictEqual((await h.fresh('stats')).trackDelaySamples, 128 + L, 'the track waits for the slowest rack');
+  assert.ok((await h.send('mix', { strip: 'a', send: false })).ok);
+  assert.strictEqual((await h.fresh('stats')).trackDelaySamples, 128 + L, 'Send off doesn\'t move the track');
+  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'a', file: path.join(dir, 'a.wav') }, { strip: 'b', file: path.join(dir, 'b.wav') }] })).ok);
+  assert.ok((await h.send('jam.seek', { pos: 48000 })).ok && (await h.send('jam.record', { on: true })).ok);
+  await sleep(700);
+  assert.ok((await h.send('jam.stop')).ok);
+  const done = await h.event('take.done');
+  assert.deepStrictEqual(done.takes.map((k) => [k.strip, k.latencySamples, one(k).start]), [['a', 128 + L, 48000 - 128 - L], ['b', 128, 48000 - 128]], 'each take placed by its own rack');
+});
+
+test('console: a quit right after punch-out still finishes the FLAC (or leaves the whole WAV)', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-quit-flac-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = path.join(dir, 'q.flac');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('jam.arm', { file: f })).ok && (await h.send('jam.record', { on: true })).ok);
+  await sleep(2000);
+  assert.ok((await h.send('jam.stop')).ok);
+  const exited = new Promise((r) => h.p.once('exit', r));
+  h.p.stdin.end();
+  assert.strictEqual(await Promise.race([exited, sleep(10000).then(() => 'timeout')]), 0);
+  assert.ok((existsSync(f) && !existsSync(`${f}.wav`)) || readWav(`${f}.wav`)[0].length > 48000, 'the FLAC, or the whole WAV');
+  assert.ok(!existsSync(path.join(dir, 'q.part.flac')), 'no half FLAC left');
+});
