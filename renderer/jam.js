@@ -28,13 +28,14 @@ const jam = {
   nudge: null, // a clip moved by the arrow keys: { c, t, from, timer }, sent once the keys rest
   fetches: 0, // downloads from the room server (tests: a reopened song comes from the local cache)
   pps: phoneLayout.matches ? 24 : 40, pos: 0, playing: null, timer: 0,
-  click: localStorage.jamClick === 'on', countIn: Number(localStorage.jamCountIn ?? 1), snap: true, solo: new Set(), armed: null,
-  arms: new Set(), // the guitar strips (input.key) a take records, each to its own track; none picked: the first
+  click: localStorage.jamClick === 'on', countIn: Number(localStorage.jamCountIn ?? 1), snap: true, solo: new Set(),
+  arms: new Set(), // the strips (armKey) a take records, each to its own track; none picked: the first
+  armed: new Map(), // where a strip's take lands (armKey -> track id, a track's R; jam-play.js routeOf); none: a new track. Local, per open song
   loop: { on: false, from: 1, to: 5 },
   punch: { on: false, from: 4, to: 8 }, // auto punch: in and out in beats from 0 (yours, like the loop)
   eng: null, // pf-host's player: { key (the clips it has), pos, playing, recording, at (when pos was true) }
   queue: Promise.resolve(), // pf-host commands, one at a time
-  rec: null, // { state: 'locking' | 'recording' | 'stopping', song, track, take, takes: [{ key, take }] }
+  rec: null, // { state: 'locking' | 'recording' | 'stopping', song, strips, tracks (each strip's track, or undefined: a new one), take, takes: [{ key, take }] }
   reqs: new Map(), nextReq: 1, rows: new Map(),
   sel: new Set(), // selected regions (clip ids): yours only (S splits them, Delete deletes them)
   folds: new Set(), // loop takes whose take folder is open (clip ids): yours only
@@ -65,8 +66,8 @@ const lockedOut = () => othersIn().some((m) => !m.recTracks); // an older app's 
 const songBusy = () => othersIn().length > 0; // the tempo, meter and Delete song wait
 const heldBy = (id) => othersIn().find((m) => !m.recTracks || m.recTracks.includes(id)); // who has this track locked
 const canEdit = () => desktop && !lockedOut();
-// someone else records on the track your next take lands on (or the whole song)
-const recBlock = () => othersIn().find((m) => !m.recTracks || m.recTracks.includes(armedTrack()));
+// someone else records on a track your next take lands on (or the whole song)
+const recBlock = () => othersIn().find((m) => !m.recTracks || armedStrips().some((i) => m.recTracks.includes(routeOf(i))));
 const px = (samples) => (samples / RATE) * jam.pps;
 // the window the song is shown in (focus, frames, sizes, observers): the main one, or its own (⧉, popOut)
 const jview = () => $('jam-dialog').ownerDocument.defaultView;
@@ -112,7 +113,7 @@ $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -298,8 +299,8 @@ function peaksOf(buf) {
 // Low latency strip records in pf-host (jam.arm: a take file each, back as take.done); any other strip in the browser
 // (startWeb: renderer/jam-rec.js on its part's tap before the fader, into main's take file). The song plays in pf-host
 // while a Low latency strip has the interface open (a browser take is then placed on pf-host's clock: pfOffset), else in
-// Web Audio on its own context (mapped to the mixer's by output timestamps: placeWeb). The end unlocks and uploads every take, each onto its own track.
-function armedTrack() { return jam.song?.tracks.find((t) => t.id === jam.armed)?.id; }
+// Web Audio on its own context (mapped to the mixer's by output timestamps: placeWeb). The end unlocks and uploads every take,
+// each onto the track its strip is routed to (a track's R: jam.armed), else a new track.
 function unlock() { send({ t: 'jam', do: 'unlock' }); }
 const waitFor = (ok, ms) => new Promise((res) => {
   const end = Date.now() + ms;
@@ -308,7 +309,7 @@ const waitFor = (ok, ms) => new Promise((res) => {
 });
 // what the room would refuse anyway, said before taking the lock (rules.js's words)
 function recordRefusal() {
-  const takes = armedStrips().length, tracks = takes - (armedTrack() ? 1 : 0); // a new track per take, but on the armed one
+  const strips = armedStrips(), takes = strips.length, tracks = strips.filter((i) => routeOf(i) === undefined).length; // a new track per take not routed onto one
   if (jam.song.tracks.length + tracks > TRACKS) return `A song holds ${TRACKS} tracks. Delete one first.`;
   if (clips().length + takes > CLIPS) return `A song holds ${CLIPS} takes. Delete some first.`;
   return '';
@@ -321,7 +322,7 @@ async function record() {
   jamStatus(no);
   if (no) return;
   const nat = strips.filter((i) => i.type === 'guitar'), web = strips.filter((i) => i.type !== 'guitar');
-  const rec = jam.rec = { state: 'locking', song: song.id, track: armedTrack(), strips };
+  const rec = jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips };
   paintTransport();
   const giveUp = (text, locked = true) => { // Cancel, a failure, or no lock
     if (jam.rec === rec) jam.rec = null;
@@ -336,9 +337,9 @@ async function record() {
     if (engineOn()) { await cacheAll(); await eng(engineSync); }
   } catch (e) { return giveUp(`Couldn't record: ${e.message}`, false); }
   if (rec.cancel) return giveUp('', false);
-  // the lock: the armed track (the first strip's take lands there) and a take per strip (the others: a new track each)
+  // the lock: the tracks strips are routed onto, and a take per strip (the others: a new track each)
   rec.asked = true;
-  send(rec.lockMsg = { t: 'jam', do: 'lock', song: song.id, tracks: rec.track === undefined ? [] : [rec.track], takes: strips.length }); // again after a reconnect (app.js resumed)
+  send(rec.lockMsg = { t: 'jam', do: 'lock', song: song.id, tracks: rec.tracks.filter((id) => id !== undefined), takes: strips.length }); // again after a reconnect (app.js resumed)
   if (!(await waitFor(() => myLock() || rec.refused || rec.cancel, 5000)) || !myLock() || rec.cancel) {
     return giveUp(rec.cancel || $('jam-status').textContent ? '' : 'Couldn\'t start recording: the room server didn\'t answer.');
   }
@@ -348,11 +349,11 @@ async function record() {
   const punch = rec.punch = jam.punch.on ? punchRange() : undefined, countIn = punch ? jam.countIn || 1 : jam.countIn;
   const from = Math.round(punch ? punch.start : jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos());
   rec.loop = jam.loop.on ? loopRange() : null;
-  // for a take never finished (pf-host or the app stopped): which song and track (the armed one for the first), and where
+  // for a take never finished (pf-host or the app stopped): which song and track (its strip's, or a new one), and where
   const saveMeta = () => strips.forEach((i, k) => {
     const pf = rec.takes?.find((t) => t.key === i.key)?.take, take = pf ?? rec.web?.find((w) => w.input === i)?.take;
     const start = pf ? rec.at : Math.max(0, rec.at - (rec.lead ?? 0)); // a browser take's file starts with the count-in
-    if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ room: roomId(state.address), song: rec.song, name: jam.song?.name, track: k ? undefined : rec.track, start, punch });
+    if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ room: roomId(state.address), song: rec.song, name: jam.song?.name, track: rec.tracks[k], start, punch });
   });
   try {
     if (engineOn()) {
@@ -433,8 +434,8 @@ async function punchOut() {
 }
 $('jam-rec').onclick = record;
 const takeMeta = (take) => { try { return JSON.parse(localStorage[`jamTake:${take}`]); } catch { return null; } };
-// take.done (or the end of a take of browser strips only): unlock, then every take onto its own track (the first strip's
-// onto the armed track), one upload at a time
+// take.done (or the end of a take of browser strips only): unlock, then every take onto its strip's track (rec.tracks,
+// else a new track), one upload at a time
 function gotTake(ev, rec = jam.rec) {
   if (jam.rec === rec) jam.rec = null;
   unlock();
@@ -449,9 +450,9 @@ async function landTakes(rec, pf) {
   web.forEach((t) => jam.queued.add(t.take));
   if (rec?.held) { rec.held = false; rtc.release('rec'); }
   const takes = [...pf.map((t) => ({ ...t, at: rec?.strips.findIndex((i) => i.key === t.key) ?? 0 })), ...web].sort((a, b) => a.at - b.at);
-  for (const [k, t] of takes.entries()) {
+  for (const t of takes) {
     jam.queued.delete(t.take);
-    await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: k ? undefined : rec?.track });
+    await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: rec?.tracks?.[t.at] });
   }
 }
 

@@ -117,6 +117,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .room-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-info { margin: 8px; padding: 8px; background: var(--bg-3); border-radius: var(--r-2); font-size: 13px; color: var(--muted); }
 .host-info code { color: var(--text); display: block; font-size: 15px; user-select: all; }
+.host-info .link { padding: 0; } /* Copy lines up with the text above it */
 .channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
 /* unread, like Discord: a small white pill on the sidebar's edge (and the name bright, below) */
 .channel.unread::before { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 4px 4px 0; background: var(--text); }
@@ -444,7 +445,8 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 /* web app (app.js adds .web without the desktop app) and phones */
 .web .desktop-only, body:not(.web) .web-only { display: none; }
 .tabs, .menu-btn, .voice-hint, .scrim { display: none; }
-.drawer { display: contents; } /* computers: the sidebar as it is; phones: a side drawer */
+/* computers: the sidebar's lists scroll between the room header (sticky, below) and the me-panel; phones: a side drawer */
+.drawer { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 /* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
    The sidebar, main column and voice panel become "display: contents", so their parts line up in one column
    (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js and voice.js. */
@@ -517,6 +519,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   body[data-view="call"] :is(#channel-title, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
+  .server-name { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
 }
 
 /* a phone turned sideways: the people go in a column beside the screen share, and the voice channels make room */
@@ -1114,6 +1117,9 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-rec[aria-pressed="true"]::before { width: 12px; height: 12px; background: #fff; border-radius: 2px; box-shadow: none; }
 .jam-arms { flex: none; display: inline-flex; gap: 4px; }
 .jam-arms:empty { display: none; }
+/* an armed strip without Low latency (jam-play.js lateWhy): never blocks, says it in amber */
+.jam-tog.r.late { border-color: var(--led-amber); }
+.jam-rec-why.warn { padding-left: 6px; border-left: 2px solid var(--led-amber); color: #ffc966; }
 /* why Record is off: what room is left (size-contained, so it never pushes the LCD); its words are also Record's description */
 .jam-rec-why { flex: 1 1 0; contain: inline-size; font-size: var(--fs-sm); line-height: 1.25; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .jam-lcd { flex: none; display: flex; align-items: stretch; padding: 3px; border-radius: var(--r-3); background: var(--well); border: 1px solid var(--line-2); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .6); color: #dff3ff; }
@@ -1248,7 +1254,9 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 2px; font-size: var(--fs-xs); color: var(--muted); }
 .jam-more { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; opacity: 0; }
 .jam-head-cell:is(:hover, :focus-within) .jam-more { opacity: 1; }
-.jam-head-cell:is(:hover, :focus-within) .jam-who { opacity: 0; }
+.jam-head-cell:is(:hover, :focus-within) :is(.jam-who, .jam-route) { opacity: 0; }
+/* the input that records onto the track (a track's R), under M S R */
+.jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-2); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
 .jam-ctl .jam-tog::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }

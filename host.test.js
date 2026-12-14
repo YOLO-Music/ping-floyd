@@ -1772,6 +1772,18 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
   assert.equal(editStep(song, split, 'undo'), null);
 });
 
+test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
+  const { routeStrip } = require('./renderer/jam-pass');
+  const mic = { name: 'Mic' }; // keys are the input objects (jam-play.js armKey); strings stand in for the others here
+  let r = routeStrip(new Map(), 'g1', 't1');
+  r = routeStrip(r, mic, 't2');
+  assert.deepEqual([...r], [['g1', 't1'], [mic, 't2']]);
+  assert.deepEqual([...routeStrip(r, 'g1', 't3')], [[mic, 't2'], ['g1', 't3']], 'a strip moves to its new track');
+  assert.deepEqual([...routeStrip(r, 'g2', 't1')], [[mic, 't2'], ['g2', 't1']], 'a track takes one strip: g1 goes back to a new track');
+  assert.deepEqual([...routeStrip(r, mic, null)], [['g1', 't1']], 'off');
+  assert.equal(r.size, 2, 'the old map is left alone');
+});
+
 test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the pass, merged, capped) the room takes; a whole take and undo', () => {
   const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('./renderer/jam-pass');
   const { jamChange, JAM } = require('./rules');

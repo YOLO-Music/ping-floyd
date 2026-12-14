@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb */
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -28,7 +28,7 @@ function renderSong() {
   layout();
   paintLoop();
   const rows = s.tracks.map((t, i) => {
-    const rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), jam.armed === t.id, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
+    const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro, rec);
@@ -52,14 +52,16 @@ function renderSong() {
   paintMove();
   if (!jam.meter && $('jam-rows').querySelector('.jam-in-meter')) jam.meter = setInterval(inMeter, 50);
 }
-// The armed track's input meter (desktop): the first armed strip's peak (it records onto that track), from pf-host's
-// levels or the browser part's analyser (rtc.js level()); empty while the mix isn't running. Stops with the meter.
+// A routed track's input meter (desktop): the peak of the strip that records onto it (routedHere), from pf-host's levels
+// or the browser part's analyser (rtc.js level()); empty while the mix isn't running. Stops when no header has one.
 function inMeter() {
-  const m = $('jam-rows').querySelector('.jam-in-meter');
-  if (!m || !$('jam-dialog').open) { clearInterval(jam.meter); jam.meter = 0; return; }
-  const i = armedStrips()[0], db = (i && rtc.part(i)?.level().peak) ?? -100;
-  m.style.setProperty('--lv', Math.min(1, Math.max(0, (db + 60) / 60))); // −60…0 dBFS
-  m.classList.toggle('hot', db > -1);
+  const ms = $('jam-rows').querySelectorAll('.jam-in-meter');
+  if (!ms.length || !$('jam-dialog').open) { clearInterval(jam.meter); jam.meter = 0; return; }
+  for (const m of ms) {
+    const db = rtc.part(m.input)?.level().peak ?? -100;
+    m.style.setProperty('--lv', Math.min(1, Math.max(0, (db + 60) / 60))); // −60…0 dBFS
+    m.classList.toggle('hot', db > -1);
+  }
 }
 // The lanes' length, the zoom and the grid, as CSS variables: regions sit at calc(--x × --pps), so zooming moves no node
 function layout() {
@@ -154,7 +156,19 @@ function trackRow(t, i, ro, rec) {
   const ctl = el('div', { className: 'jam-ctl' },
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
     toggle('s', 'S', 'Solo (only for you)', `Solo ${name}`, jam.solo.has(t.id), () => { jam.solo.has(t.id) ? jam.solo.delete(t.id) : jam.solo.add(t.id); applyMix(); renderSong(); }));
-  if (desktop) ctl.append(toggle('r', 'R', 'Record your next take onto this track (else a new track)', `Record onto ${name}`, jam.armed === t.id, () => { jam.armed = jam.armed === t.id ? null : t.id; renderSong(); paintHow(); paintTransport(); }, held && jam.armed !== t.id));
+  const here = desktop && routedHere(t); // the input that records onto this track
+  if (desktop) { // one armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
+    const many = armedStrips().length > 1;
+    const route = (i, id) => { jam.armed = routeStrip(jam.armed, armKey(i), id); if (id) armStrip(i); renderSong(); paintTransport(); };
+    const r = toggle('r', 'R', `Record ${here ? stripName(here) : 'your next take'} onto this track (else a new track)${many ? ': pick the input' : ''}`, `Record onto ${name}`, !!here, () => {
+      const armed = armedStrips(), on = routedHere(t); // as they are now
+      if (armed.length < 2) return armed[0] && route(armed[0], on ? null : t.id);
+      openMenu(r, [...recStrips().filter((i) => i !== on).map((i) => [`Record ${stripName(i)} here`, () => route(i, t.id)]),
+        ...(on ? [[`${stripName(on)} onto a new track`, () => route(on, null)], [`Disarm ${stripName(on)}`, () => { armStrip(on, false); renderSong(); paintTransport(); }]] : [])]);
+    }, held && !here || !armedStrips().length || !!jam.rec); // mid-take the routes stay as they were
+    if (many) r.setAttribute('aria-haspopup', 'menu');
+    ctl.append(r);
+  }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
@@ -165,8 +179,14 @@ function trackRow(t, i, ro, rec) {
   }
   const more = el('div', { className: 'jam-more' }, pan,
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro));
-  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.by }), more));
-  if (desktop && jam.armed === t.id) cell.append(el('div', { className: 'jam-in-meter', title: 'Your input: what the next take records here' }));
+  const sub = el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.by }), more);
+  if (here) { // under R, in its strip's color (hidden with who made it while pan shows)
+    const chip = el('span', { className: 'jam-route', textContent: `← ${stripName(here)}`, title: `${stripName(here)} records onto this track` });
+    if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
+    sub.append(chip);
+  }
+  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, sub);
+  if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}: what the next take records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
   for (const c of t.clips) lane.append(clipBox(t, c, color, held, lane));
