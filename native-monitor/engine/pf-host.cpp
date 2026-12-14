@@ -23,13 +23,13 @@
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
 // The console: strips {list: [{id, inputs: [i] | [i, j], bus?: 0 | 1}]} (1-16; a surviving id keeps its rack and mix, a new
 //   one starts with send off: private until its mix sends it); mix {strip?,
-//   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?}; mix {strip: "track", send?} is the track bus's own
+//   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?, tune?: the strip's tuner}; mix {strip: "track", send?} is the track bus's own
 //   Send (only send; default on; "track" is no strip's id). The rack commands and route's inputs take strip? (an id;
 //   none: the first). Until the first strips command there is one strip, "main", and monitor {on, guitar?} also sets its
 //   monitor (as before strips); after it, monitor {on} is the master switch. The call = the send strips post-fader + the
 //   delayed track while its send is on (bus 1: its send strips alone); the monitor = the monitor strips (the soloed ones
 //   while any is) + track + click. "levels" (20x a second):
-//   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, voice: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0
+//   {strips: {<id>: {peak, rms, hz?: its input's pitch while its tuner is on, 0 for none (pf-tuner.h)}}, bus: {call: {peak}, voice: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0
 //   is over full scale: the monitor clamps it, the call buses go on unclamped), once a strips command came.
 // A second input device (aux {type, device}; aux {off: true}; close closes it too), e.g. the built-in mic beside the
 //   interface: input-only, at its own rate (CoreAudio: never switched; Windows audio shared: Windows converts to 48 kHz)
@@ -62,6 +62,7 @@
 #include <iostream>
 #include <map>
 #include <thread>
+#include "pf-tuner.h"
 
 #if JUCE_WINDOWS
  #include <fcntl.h>
@@ -164,6 +165,8 @@ struct Strip
     float l = 1, r = 1, s = 1, m = 0; // the fader's sides, send and monitor in the last block: each ramps to its new value over a block
     std::atomic<float> peak { 0 }, sumSq { 0 }, cpuMax { 0 }; // post-fader meter and the rack's time, since the last read
     std::atomic<int> count { 0 };
+    std::atomic<bool> tune { false }; // the tuner open: its input goes to tuner (mix {tune})
+    PfTuner tuner;
 
     int latency() const { int n = 0; for (auto* p : chain) n += p->plugin->getLatencySamples(); return n; } // message thread, which alone writes the chain
     int inputChannels() const { return in1 >= 0 ? 2 : 1; }
@@ -862,6 +865,7 @@ public:
             if (l != nullptr) buf.copyFrom (0, 0, l, n);
             if (r != nullptr) buf.copyFrom (1, 0, r, n);
             inPeak = jmax (inPeak.load(), buf.getMagnitude (0, n));
+            if (s->tune) s->tuner.push (buf.getReadPointer (0), buf.getReadPointer (1), n); // only a copy: the message thread analyses it
             for (int c = 0; c < 2; ++c) s->dry.copyFrom (c, 0, buf, c, 0, n); // for a dry take
 
             int lat = 0;
@@ -1213,7 +1217,7 @@ public:
         if (cmd == "strips") { const auto err = setStrips (msg); return err.isEmpty() ? reply (stripList()) : refuse (err); }
         if (cmd == "mix" && msg["strip"].isString() && msg["strip"].toString() == TRACK) // the track bus: only its Send
         {
-            for (auto* k : { "gain", "pan", "mute", "solo", "monitor" }) if (msg.hasProperty (k)) return refuse ("the track bus takes only send");
+            for (auto* k : { "gain", "pan", "mute", "solo", "monitor", "tune" }) if (msg.hasProperty (k)) return refuse ("the track bus takes only send");
             if (msg.hasProperty ("send") && ! msg["send"].isBool()) return refuse ("send must be true or false");
             if (msg.hasProperty ("send")) engine->trackSend = (bool) msg["send"];
             return reply (object ({ { "strip", TRACK }, { "send", engine->trackSend.load() } }));
@@ -1488,8 +1492,9 @@ private:
         const auto isNum = [] (const var& v) { return v.isInt() || v.isInt64() || v.isDouble(); };
         if (msg.hasProperty ("gain") && (! isNum (msg["gain"]) || ! std::isfinite ((double) msg["gain"]) || (double) msg["gain"] > 18)) return "gain must be a number of dB, at most 18";
         if (msg.hasProperty ("pan") && (! isNum (msg["pan"]) || ! (std::abs ((double) msg["pan"]) <= 1))) return "pan must be -1 to 1";
-        for (auto* k : { "mute", "solo", "send", "monitor" })
+        for (auto* k : { "mute", "solo", "send", "monitor", "tune" })
             if (msg.hasProperty (k) && ! msg[k].isBool()) return String (k) + " must be true or false";
+        if (msg.hasProperty ("tune") && (bool) msg["tune"] != st->tune) { st->tuner.reset(); st->tune = (bool) msg["tune"]; } // opened: no old input
         if (msg.hasProperty ("gain")) { st->db = jmax (-100.0f, (float) msg["gain"]); st->gain = Decibels::decibelsToGain (st->db, -100.0f); }
         if (msg.hasProperty ("pan")) st->pan = (float) msg["pan"];
         if (msg.hasProperty ("mute")) st->mute = (bool) msg["mute"];
@@ -1501,7 +1506,7 @@ private:
     var mixInfo (Strip& s)
     {
         return object ({ { "strip", s.id }, { "gain", s.db }, { "pan", s.pan.load() }, { "mute", s.mute.load() }, { "solo", s.solo.load() },
-                         { "send", s.send.load() }, { "monitor", s.monitor.load() } });
+                         { "send", s.send.load() }, { "monitor", s.monitor.load() }, { "tune", s.tune.load() } });
     }
     // Each strip's post-fader peak and RMS since the last call, in dBFS (-100: silence)
     var levels()
@@ -1512,7 +1517,9 @@ private:
         {
             const float pk = s->peak.exchange (0), sq = s->sumSq.exchange (0);
             const int n = s->count.exchange (0);
-            o->setProperty (s->id, object ({ { "peak", db (pk) }, { "rms", db (n > 0 ? std::sqrt (sq / (float) n) : 0.0f) } }));
+            auto v = object ({ { "peak", db (pk) }, { "rms", db (n > 0 ? std::sqrt (sq / (float) n) : 0.0f) } });
+            if (s->tune) v.getDynamicObject()->setProperty ("hz", std::round (s->tuner.pitch (48000.0) * 100.0) / 100.0); // pf-host runs at 48 kHz only; 0: no pitch
+            o->setProperty (s->id, v);
         }
         const auto bus = [&] (std::atomic<float>& p) { return object ({ { "peak", db (p.exchange (0)) } }); }; // above 0: clipped
         return object ({ { "event", "levels" }, { "strips", var (o) }, { "bus", object ({ { "call", bus (engine->callPeak) }, { "voice", bus (engine->voicePeak) }, { "monitor", bus (engine->monPeak) } }) } });
