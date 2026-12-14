@@ -231,10 +231,10 @@ test('an unreadable history file is kept aside, not overwritten', async () => {
   assert.deepEqual((await c.next('welcome')).history.general, []);
   c.send({ t: 'chat', channel: 'general', text: 'after' });
   await c.next('chat');
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).general[0].text, 'after');
-  assert.ok(!fs.existsSync(`${file}.tmp`)); // saves go through a temp file and a rename
   c.ws.close();
-  await host.close();
+  await host.close(); // saves are async; close writes what's left
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).general[0].text, 'after');
+  assert.ok(!fs.existsSync(`${file}.tmp`) && !fs.existsSync(`${file}.quit`)); // saves go through a temp file and a rename
 });
 
 test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently', () => {
@@ -427,10 +427,54 @@ test('a pinned message outlives the history trim; an unpinned one does not', asy
   for (let i = 0; i < KEEP; i++) await a.next('chat');
   a.send({ t: 'pins', channel: 'general' });
   assert.deepEqual((await a.next('pins')).msgs.map((m) => m.text), ['pinned']);
-  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general;
-  assert.deepEqual([stored.length, stored[0].text, stored[1].text], [KEEP + 1, 'pinned', 'm0']);
   a.ws.close();
   await host.close();
+  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general;
+  assert.deepEqual([stored.length, stored[0].text, stored[1].text], [KEEP + 1, 'pinned', 'm0']);
+});
+
+test("a member's floods are refused (chat, message changes, jam edits), not the host's own app; saves coalesce, close writes the last", async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  await a.join('host', 'pw');
+  await a.next('welcome');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both are on this machine: bob is a friend now
+  await noticeLike(b, /bob is no longer an admin/);
+  for (let i = 0; i < 11; i++) b.send({ t: 'chat', channel: 'general', text: `b${i}` });
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many messages at once.');
+  const { msg } = await a.next('chat');
+  for (let i = 0; i < 11; i++) b.send({ t: 'react', channel: 'general', id: msg.id, emoji: '👍' });
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.');
+  for (let i = 0; i < 21; i++) b.send({ t: 'jam', do: 'unlock' });
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many jam changes at once.');
+  for (let i = 0; i < 30; i++) a.send({ t: 'chat', channel: 'general', text: `a${i}` }); // the host's own app
+  let last;
+  do last = (await a.next('chat')).msg.text; while (last !== 'a29');
+  assert.ok(!a.inbox.some((m) => m.t === 'notice' && /Slow down/.test(m.text)));
+  a.ws.close(); b.ws.close();
+  await host.close();
+  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general.map((m) => m.text);
+  assert.deepEqual([stored.length, stored.at(-1)], [40, 'a29']); // bob's 10 and the host's 30, all on disk
+});
+
+test('a welcome keeps its history within WELCOME_MAX: newest first, then older previews and older messages left out', () => {
+  const { fitHistory, WELCOME_MAX, SEND, PIC_KEEP } = require('./rules');
+  const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`;
+  const full = (c) => Array.from({ length: SEND }, (_, i) => ({ id: i, channel: c, text: 'x'.repeat(4000), ...(i >= SEND - PIC_KEEP && { image, w: 800, h: 600 }) }));
+  const two = { general: full('general'), random: full('random') }; // a default room, full to the brim: sent whole
+  assert.deepEqual(fitHistory(two), two);
+  const many = Object.fromEntries(Array.from({ length: 20 }, (_, k) => [`c${k}`, full(`c${k}`)])); // 20 such channels: ~56 MB
+  const fit = fitHistory(many);
+  assert.ok(JSON.stringify(fit).length <= WELCOME_MAX);
+  for (const msgs of Object.values(fit)) {
+    assert.ok(msgs.length > PIC_KEEP && msgs.at(-1).id === SEND - 1, `${msgs.length} messages, the newest last`);
+    const pics = msgs.map((m) => !!m.image);
+    assert.ok(pics.at(-1) && pics.indexOf(true) > 0 && pics.slice(pics.indexOf(true)).every(Boolean), 'only the newest keep their previews');
+  }
 });
 
 test('pins are capped per channel; unpinning always works', () => {

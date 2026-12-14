@@ -328,7 +328,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 4 });
     const t2 = await a.next('jamTicket');
     a.send({ t: 'jam', do: 'uploaded', ticket: t2.ticket, file: 'take-file-0001', req: 5 }); // the same file twice
-    assert.match((await a.next('jamTicket')).error, /already in the room/);
+    assert.match((await a.next('jamTicket')).error, /not the file announced/); // made for the first ticket
     assert.ok(!g.files.get('take-file-0001').trashed, 'a refused report never trashes a take in use');
     a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 9 });
     const t3 = await a.next('jamTicket'); // a Drive ticket can't put the bytes in the room's own storage (its caps)
@@ -354,13 +354,13 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     const c = await client('carol', '203.0.113.50');
     const askTicket = async (who, req) => { who.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req }); return who.next('jamTicket'); };
     const report = async (who, ticket, file, req) => { who.send({ t: 'jam', do: 'uploaded', ticket, file, req }); return who.next('jamTicket'); };
-    const ours = (id, size = bytes.length) => g.files.set(id, { data: bytes.slice(0, size), parents: [folder], appProperties: g.started.meta.appProperties });
+    // what Google got: the ticket's own appProperties (the newest ticket's, unless named)
+    const ours = (id, size = bytes.length, ticket) => g.files.set(id, { data: bytes.slice(0, size), parents: [folder], appProperties: { ...g.started.meta.appProperties, ...(ticket && { ticket }) } });
     const ct = [];
     for (let i = 1; i <= 4; i++) ct.push((await askTicket(c, i)).ticket);
     assert.ok(ct.every(Boolean));
     assert.equal((await askTicket(c, 5)).error, 'You have 4 uploads going: wait for one to finish.');
-    ['carol-file-01', 'carol-file-02', 'carol-file-04'].forEach((id) => ours(id));
-    ours('carol-file-03', 10); // not the size announced
+    ['carol-file-01', 'carol-file-02', 'carol-file-03', 'carol-file-04'].forEach((id, i) => ours(id, i === 2 ? 10 : bytes.length, ct[i])); // 03: not the size announced
     assert.equal((await report(c, ct[1], 'carol-file-02', 6)).blob, 'carol-file-02'); // the second ticket first
     assert.equal((await report(c, ct[0], 'carol-file-01', 7)).blob, 'carol-file-01');
     assert.match((await report(c, ct[2], 'carol-file-03', 8)).error, /not the file announced/);
@@ -372,6 +372,13 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     await sleep(1600);
     assert.ok((await askTicket(c, 14)).ticket, 'expired tickets are not open');
     assert.ok(!g.files.get('carol-file-01').trashed && !g.files.get('carol-file-02').trashed);
+    // someone else's upload, still on its way: a report naming it is refused and leaves it alone; its owner's lands
+    const d = await client('dave', '203.0.113.51');
+    const dt = (await askTicket(d, 1)).ticket, at = (await askTicket(a, 15)).ticket;
+    ours('alice-file-01', bytes.length, at);
+    assert.match((await report(d, dt, 'alice-file-01', 2)).error, /not the file announced/);
+    assert.ok(!g.files.get('alice-file-01').trashed, "another member's upload is not trashed");
+    assert.equal((await report(a, at, 'alice-file-01', 16)).blob, 'alice-file-01');
 
     // a song with many Drive takes: 40 files trashed with its delete (one call each, no metadata read), the rest
     // by the next jam message
@@ -480,13 +487,13 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     assert.match(t1.drive, /^https:\/\/www\.googleapis\.com\/upload\//, JSON.stringify(t1));
     assert.deepEqual([g.started.meta.name, g.started.size], ['Old take.flac', 3000]);
     const folder = g.started.meta.parents[0], props = g.started.meta.appProperties;
-    const ours = (id, data) => g.files.set(id, { data, parents: [folder], appProperties: props });
-    ours('moved-short-01', bytes.slice(0, 2999));
+    const ours = (id, data, ticket) => g.files.set(id, { data, parents: [folder], appProperties: { ...props, ticket } }); // what Google got for that ticket
+    ours('moved-short-01', bytes.slice(0, 2999), t1.ticket);
     assert.match((await report(b, t1.ticket, 'moved-short-01', 6)).error, /not the file announced/, 'a size mismatch is refused');
     assert.equal(g.files.get('moved-short-01').trashed, true);
     // the same size, other bytes (md5Checksum): refused and trashed; the stored take and its clip stay as they were
     const t2 = await move(b, 7);
-    ours('moved-other-01', bytes.map((x) => x ^ 1));
+    ours('moved-other-01', bytes.map((x) => x ^ 1), t2.ticket);
     assert.match((await report(b, t2.ticket, 'moved-other-01', 8)).error, /not the take it replaces/);
     assert.equal(g.files.get('moved-other-01').trashed, true);
     assert.deepEqual(await get(blob), bytes, 'its rows are still there');
@@ -503,7 +510,7 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     const t4 = await move(c, 12);
     a.send({ t: 'jam', do: 'lock', song });
     await b.next('members', (m) => m.members?.some((x) => x.rec));
-    ours('moved-locked-1', bytes);
+    ours('moved-locked-1', bytes, t4.ticket);
     assert.match((await report(c, t4.ticket, 'moved-locked-1', 13)).error, /alice is recording/);
     assert.equal(g.files.get('moved-locked-1').trashed, true);
     a.send({ t: 'jam', do: 'unlock' });
@@ -511,8 +518,8 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
 
     // two moves of one take at once: the first lands, the second is refused and its file trashed
     const [t5, t6] = [await move(b, 14), await move(c, 15)];
-    ours('moved-file-01', bytes);
-    ours('moved-file-02', bytes);
+    ours('moved-file-01', bytes, t5.ticket);
+    ours('moved-file-02', bytes, t6.ticket);
     assert.deepEqual(await report(b, t5.ticket, 'moved-file-01', 16), { t: 'jamTicket', req: 16, blob: 'moved-file-01' });
     const after = (await a.next('jamSong', (m) => m.song.tracks[0]?.clips[0]?.drive)).song;
     assert.match((await report(c, t6.ticket, 'moved-file-02', 17)).error, /moved already/);
@@ -535,7 +542,7 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     a.send({ t: 'jam', do: 'split', song, track: split3.id, clip: split3.clips[0].id, at: 24000 });
     const [p1, p2] = (await a.next('jamSong', (m) => m.song.tracks[2]?.clips.length === 2)).song.tracks[2].clips;
     const t8 = await move(c, 31, split3, p2);
-    ours('moved-split-1', part);
+    ours('moved-split-1', part, t8.ticket);
     assert.deepEqual(await report(c, t8.ticket, 'moved-split-1', 32), { t: 'jamTicket', req: 32, blob: 'moved-split-1' });
     const both = (await a.next('jamSong', (m) => m.song.tracks[2]?.clips.every((x) => x.drive))).song.tracks[2].clips;
     assert.deepEqual(both.map((x) => [x.id, x.blob, x.start]), [[p1.id, 'moved-split-1', 0], [p2.id, 'moved-split-1', 24000]]);
@@ -552,7 +559,7 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     const t7 = await move(c, 19, track2, clip2);
     a.send({ t: 'jam', do: 'delclip', song, track: track2.id, clip: clip2.id });
     await b.next('jamSong', (m) => !m.song.tracks[1]?.clips.length);
-    ours('moved-gone-01', small);
+    ours('moved-gone-01', small, t7.ticket);
     assert.match((await report(c, t7.ticket, 'moved-gone-01', 20)).error, /is gone/);
     assert.equal(g.files.get('moved-gone-01').trashed, true);
     assert.equal(await get(blob2), 404);

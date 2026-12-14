@@ -6,6 +6,11 @@ const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
 const MAX_VOICE = 10;
 const KEEP = 1000; // messages stored per channel
 const SEND = 200; // messages sent on join
+// at most this much history in a welcome (characters of JSON, ≤ 3 bytes each), shared by the channels: the newest first,
+// then older previews and older messages are left out (the app can't page back). Cloudflare documents 32 MiB for a
+// received WebSocket message and no limit for a sent one; a default room's full history (2 × 200 messages, 20 previews
+// each) is ~5.6 MB and fits whole.
+const WELCOME_MAX = 8e6;
 const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
 const PIC_KEEP = 20; // previews kept per channel (older pictures stay as text): joining stays quick
 const JPEG = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/;
@@ -103,8 +108,9 @@ function channelChange(channels, msg) {
   return { name, channels: channels.filter((c) => c !== name) };
 }
 
-// A name (join and rename): trimmed, up to 32 characters; '' when there's nothing left.
-const nameFrom = (s) => String(s ?? '').trim().slice(0, 32);
+// A name (join and rename): cleaned like other text (no newlines or right-to-left overrides), up to 32 characters; ''
+// when there's nothing left.
+const nameFrom = (s) => plain(s, 32);
 // { t: 'rename', name } (name already through nameFrom): the error to send back, or null. A rename can't take the name of
 // someone here (case aside): apps save each person's volume by name, and /kick picks a person by name.
 // shortcut: joins don't check this (a reconnect can meet its own not-yet-closed socket); check there if duplicates bite.
@@ -123,6 +129,11 @@ const dmEntry = (msg, me, to) => (to.id !== me.id && typeof msg.text === 'string
 const LIMITS = {
   message: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' }, // DMs; chat on the room server (each its own count)
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
+  change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
+  state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, opening a song
+  // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
+  // member at once), so this only stops a runaway client
+  signal: { n: 1000, ms: 10000, error: 'too many' },
 };
 function limited(times, key, { n, ms, error }) {
   const now = Date.now();
@@ -132,13 +143,30 @@ function limited(times, key, { n, ms, error }) {
   return null;
 }
 
+// The history a welcome sends ({ channel: messages, oldest first }), within WELCOME_MAX shared by the channels: newest
+// first, an older message's preview left out once it doesn't fit, then the older messages.
+function fitHistory(history) {
+  const each = WELCOME_MAX / Math.max(1, Object.keys(history).length);
+  return Object.fromEntries(Object.entries(history).map(([c, msgs]) => {
+    const out = [];
+    let left = each;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      let m = msgs[i], size = JSON.stringify(m).length;
+      if (size > left && m.image) { const { image, w, h, ...rest } = m; m = rest; size = JSON.stringify(m).length; }
+      if (size > left) break;
+      left -= size;
+      out.push(m);
+    }
+    return [c, out.reverse()];
+  }));
+}
 
 // { t: 'voice', joined, channel }: the voice channel the member is in now, or false; undefined for one that doesn't
 // exist (ignored). Older apps send joined: true without a channel: the first one.
 const voiceOf = (msg, voiceChannels) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
   : voiceChannels.includes(msg.channel) ? msg.channel : undefined);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, nameFrom, renameError, dmEntry, limited };
+module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';

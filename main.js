@@ -417,6 +417,7 @@ app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   nativeStop(); // pf-host quits when its stdin closes
+  host?.flush(); // a hosted room's chat not written yet (its saves are async)
   if (!second) try { clearDrags(); } catch {} // regions made ready to drag, never dragged
   // macOS: the staged update replaces this app once we've exited (relaunched with our arguments after Restart to update)
   if (process.platform === 'darwin' && update.state === 'ready') {

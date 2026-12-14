@@ -3,10 +3,11 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
@@ -41,11 +42,37 @@ function startHost({ port = 7777, host, password, dataFile }) {
   let jams = Array.isArray(history[JAMS]) ? history[JAMS].filter((s) => s?.id && Array.isArray(s.tracks)) : [];
   delete history[JAMS];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
+  // Saves never block Electron main (it forwards call audio): one async write at a time, and whatever changed meanwhile is
+  // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.
+  // shortcut: still the whole file (several MB) per write, fine for a few friends; move to sqlite if it gets busy
+  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }) });
+  let saving = null, dirty = false, closed = false;
   const save = () => {
-    // shortcut: rewrites the whole file per message, fine for a few friends; move to sqlite if it gets busy
+    if (closed) return;
+    dirty = true;
+    saving ??= (async () => {
+      while (dirty && !closed) {
+        dirty = false;
+        try {
+          await fs.promises.writeFile(`${dataFile}.tmp`, snapshot());
+          // synchronous from here, so flush() can't run between this check and the rename
+          if (closed) fs.unlinkSync(`${dataFile}.tmp`); // flush() wrote the newer state: never put this older one back
+          else fs.renameSync(`${dataFile}.tmp`, dataFile);
+        } catch (e) {
+          console.error('chat save failed', e);
+        }
+      }
+      saving = null;
+    })();
+  };
+  // Quitting (or close): what isn't on disk yet, written now. Its own temp file: an async write may still hold the other.
+  const flush = () => {
+    if (closed) return;
+    closed = true;
+    if (!dirty && !saving) return;
     try {
-      fs.writeFileSync(`${dataFile}.tmp`, JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }) }));
-      fs.renameSync(`${dataFile}.tmp`, dataFile); // all-or-nothing, so a crash never leaves a half-written file
+      fs.writeFileSync(`${dataFile}.quit`, snapshot());
+      fs.renameSync(`${dataFile}.quit`, dataFile);
     } catch (e) {
       console.error('chat save failed', e);
     }
@@ -78,6 +105,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const timeTimes = new Map(); // member id -> recent clock round trips (LIMITS.time)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
+  // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
+  // machine, admin): the desktop e2e's copies host on loopback too.
+  const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map();
+  const limit = (me, times, l) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, me.ip, l));
   const jamTickets = new Map(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
 
   // ---------- jam room: the same rules as the room server (rules.js); songs in chat.json, audio in jamDir (riffs' too)
@@ -95,6 +126,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
     const change = upload && limited(jamUploads, me.ip, LIMITS.jamUpload) ? { error: LIMITS.jamUpload.error }
+      : !upload && limit(me, jamEdits, LIMITS.jamEdit) ? { error: LIMITS.jamEdit.error }
       : msg.do === 'riff' ? riffChange(jams, msg, me, Object.keys(history), { riffs: riffs() })
         : jamChange(jams, msg, me, { lock: jamLockOf([...members.values()]), ...(upload && { riffs: riffs() }) });
     if (change.error) return send(ws, upload ? { t: 'jamTicket', req, error: change.error } : { t: 'notice', text: change.error });
@@ -110,12 +142,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   function jamHttp(req, res) {
     req.on('error', () => {});
     res.on('error', () => {});
-    const reply = (status, body, type = 'application/json', etag) => {
-      if (res.headersSent) return;
-      res.writeHead(status, { 'Access-Control-Allow-Origin': '*', 'Content-Type': type, // the desktop app's page is a file
-        ...(etag && { 'Cache-Control': 'public, max-age=31536000, immutable', ETag: etag }) }); // blob ids are never reused
-      res.end(body);
-    };
+    const head = (status, type = 'application/json', etag) => res.writeHead(status, { 'Access-Control-Allow-Origin': '*', 'Content-Type': type, // the desktop app's page is a file
+      ...(etag && { 'Cache-Control': 'public, max-age=31536000, immutable', ETag: etag }) }); // blob ids are never reused
+    const reply = (status, body) => { if (!res.headersSent) { head(status); res.end(body); } };
     const no = (status, error) => reply(status, JSON.stringify({ error }));
     let url;
     try { url = new URL(req.url, 'http://host'); } catch { return no(400, 'Bad request.'); }
@@ -123,7 +152,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (blob && req.method === 'GET') {
       const key = url.searchParams.get('key');
       if (!key || ![...members.values()].some((m) => m.jamKey === key)) return no(403, 'Join the room first.');
-      return fs.readFile(path.join(jamDir, blob), (e, bytes) => (e ? no(404, 'That recording is gone.') : reply(200, bytes, 'application/octet-stream', `"${blob}"`)));
+      // streamed from disk (files up to 50 MB, several friends at once): never whole in main's memory
+      const file = fs.createReadStream(path.join(jamDir, blob));
+      file.once('open', () => { head(200, 'application/octet-stream', `"${blob}"`); stream.pipeline(file, res, () => {}); }); // a cut-off download closes the file
+      return file.once('error', () => (res.headersSent ? res.destroy() : no(404, 'That recording is gone.')));
     }
     const ticket = url.pathname.match(/\/jam\/([\w-]{1,40})$/)?.[1];
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
@@ -133,27 +165,28 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (Date.now() > up.until) return no(403, 'That upload ticket expired.');
     if (Number(req.headers['content-length']) > up.size) return no(413, 'Bigger than announced.');
     const me = { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; // who asked for it (they may have left since)
-    const parts = [];
+    const id = crypto.randomUUID(); // never reused
+    const file = path.join(jamDir, id);
     let got = 0;
-    req.on('data', (c) => {
-      got += c.length;
-      if (got <= up.size) return parts.push(c);
-      no(413, 'Bigger than announced.');
-      req.destroy();
-    });
-    req.on('end', () => {
-      if (got !== up.size) return no(400, 'The upload was cut short, or not the size announced.');
-      const id = crypto.randomUUID(); // never reused
-      const file = path.join(jamDir, id);
-      fs.mkdir(jamDir, { recursive: true }, () => fs.writeFile(file, Buffer.concat(parts), (e) => {
-        if (e) return no(500, "Couldn't save the recording on the host.");
+    // streamed to disk as it comes (unlisted until jamAdd), never whole in main's memory; any failure deletes it
+    fs.mkdir(jamDir, { recursive: true }, () => {
+      req.on('data', (c) => {
+        if ((got += c.length) <= up.size) return;
+        no(413, 'Bigger than announced.');
+        req.destroy();
+      });
+      stream.pipeline(req, fs.createWriteStream(file), (e) => {
+        if (e || got !== up.size) {
+          fs.unlink(file, () => {});
+          return no(...(e && req.complete ? [500, "Couldn't save the recording on the host."] : [400, 'The upload was cut short, or not the size announced.']));
+        }
         // after the write: the songs (and riffs) as they are now
         const change = up.riff ? riffAdd(jams, up, id, me, Object.keys(history), { riffs: riffs() }) : jamAdd(jams, up, id, me, { riffs: riffs() });
         if (change.error) { fs.unlink(file, () => {}); return no(409, change.error); }
         if (change.entry) postChat(change.entry); // a riff: its chat message
         else jamDone(change, me);
         reply(200, JSON.stringify({ blob: id }));
-      }));
+      });
     });
   }
 
@@ -243,7 +276,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }) });
         send(ws, {
           t: 'welcome', id, channels: Object.keys(history), voiceChannels,
-          history: Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)])), pics: pics(), profiles: profiles(), board,
+          history: fitHistory(Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board,
           jams: jamList(jams), jamKey,
         });
         return pushRoster();
@@ -252,6 +285,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const me = members.get(id);
       if (!me) return; // removed by an admin; its socket is closing
       if (isChat(msg, Object.keys(history))) {
+        const error = limit(me, chatTimes, LIMITS.message);
+        if (error) return notice(ws, error);
         postChat(chatEntry(msg, { id, name: me.name }));
       } else if (msg.t === 'voice') {
         const voice = voiceOf(msg, voiceChannels);
@@ -300,6 +335,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
         const found = Object.values(history).flat().filter((e) => !e.deleted && e.text?.toLowerCase().includes(q));
         send(ws, { t: 'search', q: searchQuery(msg.q), results: found.sort((a, b) => b.ts - a.ts).slice(0, SEARCH_MAX).map(searchHit) });
       } else if (isMessageChange(msg, Object.keys(history))) {
+        const error = limit(me, changeTimes, LIMITS.change);
+        if (error) return notice(ws, error);
         const h = history[msg.channel];
         const i = h.findIndex((m) => m.id === msg.id);
         const change = messageChange(h[i], msg, me, () => h.filter((m) => m.pinned).length);
@@ -352,7 +389,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   return {
     setPassword: (p) => { password = requirePassword(p); }, // affects new joins; people already in stay
     ready: new Promise((res, rej) => { server.once('listening', res); server.once('error', rej); }),
-    close: () => new Promise((res) => { members.forEach((m) => m.ws.terminate()); wss.close(); server.close(res); server.closeAllConnections(); }),
+    flush, // the app quitting: unsaved chat written now
+    close: () => { flush(); return Promise.all([saving, new Promise((res) => { members.forEach((m) => m.ws.terminate()); wss.close(); server.close(res); server.closeAllConnections(); })]); },
   };
 }
 

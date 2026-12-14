@@ -4,12 +4,13 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
+const SEARCH_SCAN = 2 * KEEP; // rows a search reads at most (the free plan counts rows read): a default room's whole history
 
 const REPO = 'awgibson/ping-floyd';
 
@@ -142,15 +143,19 @@ export class Room extends DurableObject {
     } else if (msg.t === 'voice') {
       const voice = voiceOf(msg, await this.voiceChannels());
       if (voice === undefined) return;
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      if (error) return this.send(ws, { t: 'notice', text: error });
       // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere
       const click = voice && this.members(ws).find((m) => m.voice === voice && m.click)?.click;
       const { click: _, clip, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
       ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(voice && clip && { clip }) });
       this.send(ws, click ?? { t: 'click' });
       this.pushRoster();
-      if (voice && me.room) await registry(this.env).note(me.room);
+      if (voice && !me.voice && me.room) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
     } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
       if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state); // each turn-on tells the channel
+      if (error) return this.send(ws, { t: 'notice', text: error });
       const { clip: _, ...rest } = me;
       ws.serializeAttachment(msg.on ? { ...rest, clip: true } : rest);
       this.pushRoster();
@@ -180,6 +185,7 @@ export class Room extends DurableObject {
     } else if (msg.t === 'click' || msg.t === 'play') {
       this.together(ws, me, msg);
     } else if (msg.t === 'signal') {
+      if (limited(this.signalTimes ??= new Map(), me.ip, LIMITS.signal)) return;
       const to = this.members().find((m) => m.id === msg.to);
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
     } else if (msg.t === 'admin') {
@@ -253,11 +259,8 @@ export class Room extends DurableObject {
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
   // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
   messageChange(ws, me, msg) {
-    const now = Date.now();
-    this.changeTimes ??= new Map();
-    const times = (this.changeTimes.get(me.ip) ?? []).filter((t) => now - t < 2000);
-    if (times.length >= 10) return this.send(ws, { t: 'notice', text: 'Slow down: too many changes at once.' });
-    this.changeTimes.set(me.ip, [...times, now]);
+    const error = limited(this.changeTimes ??= new Map(), me.ip, LIMITS.change);
+    if (error) return this.send(ws, { t: 'notice', text: error });
     // without picture previews: the list doesn't show them (up to 20 × 100 KB)
     const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
@@ -289,7 +292,7 @@ export class Room extends DurableObject {
   }
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
-  // at most every stored message (KEEP per channel). Rationed per address like GIF searches.
+  // at most the newest SEARCH_SCAN (a default room's whole history), not all 20 channels' KEEP. Rationed per address like GIF searches.
   search(ip, q) {
     const now = Date.now();
     this.searchTimes ??= new Map();
@@ -298,8 +301,8 @@ export class Room extends DurableObject {
     this.searchTimes.set(ip, [...times, now]);
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
     return { results: this.sql(`SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
-      json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
-      WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, like, SEARCH_MAX).map(searchHit) };
+      json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM (SELECT n, msg FROM chat ORDER BY n DESC LIMIT ?)
+      WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, SEARCH_SCAN, like, SEARCH_MAX).map(searchHit) };
   }
 
   async sounds(member, q) {
@@ -389,9 +392,9 @@ export class Room extends DurableObject {
     ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: false, admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }) });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
-    const history = Object.fromEntries(channels.map((c) => [c, this.sql(
+    const history = fitHistory(Object.fromEntries(channels.map((c) => [c, this.sql(
       "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n", c, SEND,
-    ).map((r) => JSON.parse(r.msg))]));
+    ).map((r) => JSON.parse(r.msg))])));
     // pictures of members who left without a close (e.g. a deploy) go now
     const here = JSON.stringify(this.members().map((m) => m.id));
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', here);
@@ -420,7 +423,9 @@ export class Room extends DurableObject {
   async jam(ws, me, msg) {
     if (msg.do === 'uploaded') return this.jamUploaded(ws, me, msg);
     const songs = this.jamSongs();
-    if (msg.do === 'open') {
+    if (msg.do === 'open') { // reads every song row
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      if (error) return this.send(ws, { t: 'notice', text: error });
       const song = songs.find((s) => s.id === msg.song);
       return this.send(ws, { t: 'jamSong', song: song ?? { id: String(msg.song).slice(0, 40), deleted: true } });
     }
@@ -446,7 +451,7 @@ export class Room extends DurableObject {
       if ([...open.values()].filter((t) => t.id === me.id && now <= t.until).length >= JAM.TICKETS) return fail(`You have ${JAM.TICKETS} uploads going: wait for one to finish.`);
       const ticket = crypto.randomUUID();
       // Drive: the member's app PUTs the bytes to Google's resumable session, then says { do: 'uploaded', ticket, file }
-      const session = drive && (await startUpload(this, { name: `${change.upload.name || 'take'}.${change.upload.ext}`, size: change.upload.size, type: `audio/${change.upload.ext}` }));
+      const session = drive && (await startUpload(this, { name: `${change.upload.name || 'take'}.${change.upload.ext}`, size: change.upload.size, type: `audio/${change.upload.ext}`, ticket }));
       if (session?.error) return fail(session.error);
       const until = Date.now() + (drive ? Number(this.env.JAM_DRIVE_TICKET_MS) || JAM.DRIVE_TICKET_MS : JAM.TICKET_MS); // JAM_DRIVE_TICKET_MS: tests
       await this.ctx.storage.put(`jamUp:${ticket}`, { ...change.upload, by: me.name, ...(me.byKey && { byKey: me.byKey }), id: me.id, until });
@@ -457,20 +462,21 @@ export class Room extends DurableObject {
   // The member who held a ticket (it may have reconnected since: another id), for jamAdd and jamDone
   ticketOwner(up) { return { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; }
   // A Drive upload finished: the file must be the one announced (a move: the stored take's size), in the room's
-  // folder, and not already in the room (a move: jamMove swaps the clip's blob to it, keeping its place).
-  // A refused one goes to the Drive's trash, unless a take uses that file.
+  // folder, made for this ticket, and not already in the room (a move: jamMove swaps the clip's blob to it, keeping its place).
+  // A refused one goes to the Drive's trash, unless a take uses that file or another ticket made it (someone else's upload).
   async jamUploaded(ws, me, msg) {
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
     const fail = (error) => this.send(ws, { t: 'jamTicket', req, error });
-    const key = `jamUp:${String(msg.ticket).slice(0, 40)}`;
+    const ticket = String(msg.ticket).slice(0, 40);
+    const key = `jamUp:${ticket}`;
     const up = await this.ctx.storage.get(key);
     if (!up?.drive) return fail('That upload ticket was used, or is unknown.');
     await this.ctx.storage.delete(key); // one use
     const file = String(msg.file ?? '');
     const has = (songs) => jamFiles(songs).some((f) => f.blob === file);
-    const refuse = async (error) => { if (!has(this.jamSongs())) await deleteFile(this, file); return fail(error); };
+    const refuse = async (error) => { if (!has(this.jamSongs())) await deleteFile(this, file, false, ticket); return fail(error); };
     if (Date.now() > up.until) return refuse('That upload ticket expired.');
-    const ok = await verifyUpload(this, file, up.size);
+    const ok = await verifyUpload(this, file, up.size, ticket);
     if (ok.error) return refuse(ok.error);
     // a move: the very bytes stored (anyone may move a take, so nobody may swap it for other audio); ~60 ms of CPU for 50 MB
     if (up.move) {
@@ -598,12 +604,12 @@ export class Room extends DurableObject {
   async admin(ws, me, msg) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
-    const target = this.members().find((m) => m.id === msg.id);
-    if (msg.do === 'claim') { // a room made before admins existed: its first claimer
+    if (msg.do === 'claim') { // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
       if (this.sql('SELECT 1 FROM admins LIMIT 1').length) return tell('This room already has an admin.');
       msg = { do: 'admin', id: me.id };
       me = { ...me, admin: true };
     }
+    const target = this.members().find((m) => m.id === msg.id); // after the claim's rewrite: admin.js sends no id
     const self = msg.do === 'admin' && msg.id === me.id; // only through claim
     const error = self ? null : adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
     if (error) return tell(error);
@@ -619,9 +625,12 @@ export class Room extends DurableObject {
         this.sql('DELETE FROM bans');
         return tell('Everyone banned can join again.');
       case 'admin': case 'unadmin': {
+        const key = msg.do === 'admin' ? crypto.randomUUID() : null;
+        const keyHash = key && await sha(key);
+        // the attachment first: if it throws, no admin row is left that nobody holds the key to
+        tws.serializeAttachment({ ...them, admin: !!key, keyHash });
         if (them.keyHash) this.sql('DELETE FROM admins WHERE hash = ?', them.keyHash);
-        const key = msg.do === 'admin' ? await this.newAdmin() : null;
-        tws.serializeAttachment({ ...them, admin: !!key, keyHash: key && await sha(key) });
+        if (key) this.sql('INSERT INTO admins VALUES (?)', keyHash);
         if (key) this.send(tws, { t: 'key', key });
         this.pushRoster();
         return all({ t: 'notice', text: `${them.name} ${key ? 'is now an admin' : 'is no longer an admin'}.` });
