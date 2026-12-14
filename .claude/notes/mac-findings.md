@@ -20,6 +20,12 @@ Each item: what was done, what was expected, what happened. Numbers also in hist
   connects in 312–436 ms; screen share (fake capture) 1920×1080 @ 20 fps; camera (fake) passes (access was already
   granted).
 - **`npm run e2e:web`:** 135/135 (on #144's branch), "Share → browser picker → live" passed here too.
+- **`npm run perf` (main 50ec2dc, the machine otherwise idle):** startup median 505 ms (Windows ~520); CPU at rest
+  0.2–0.3 %; in a call 22.7 % (Windows ~15 %); call + mixer open 45.3 % (Windows ~14 %), renderer task time 87 ms/s
+  vs 25 ms/s without the mixer. The meters are capped at 30 fps on any refresh rate (`drawMeters`), so the 120 Hz
+  screen isn't it; likely the Retina display (3456×2234, 2× scale: 4× the pixels per composite of the mixer
+  window). Not looked into: worth a look (e.g. perf with `--force-device-scale-factor=1`, or drawing the meters on
+  one canvas).
 
 ## 2. Look and feel
 A muted desktop copy (CDP screenshots and measurements) and the web e2e's 54 `SHOTS`, checked against section 2's list.
