@@ -22,6 +22,7 @@ function renderSong() {
   paintLock();
   layout();
   paintLoop();
+  paintMarkers();
   const rows = s.tracks.map((t, i) => {
     const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
@@ -77,6 +78,79 @@ function paintRuler() {
     if (big) { g.fillStyle = '#b5bac1'; g.fillText(String(i + 1), x + 4, 29); }
     if (bt >= 8) for (let k = 1; k < beats; k++) { g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(Math.round(i * b + k * bt - x0), h - 5, 1, 5); }
   }
+}
+// Markers (rules.js 'marker', for everyone): a flag each under the bar numbers, at a whole beat (--x in seconds, so zoom
+// moves none). A click jumps there and opens its popover (name, Share in chat, Delete); a drag moves it by whole beats.
+const barOfBeat = (at) => Math.floor(at / (jam.song?.beats ?? 4)) + 1;
+const markerEdit = (change) => send({ t: 'jam', do: 'marker', song: jam.song.id, ...change });
+function paintMarkers() {
+  const ro = !canEdit(), key = JSON.stringify([jam.song?.markers, jam.song?.bpm, jam.song?.beats, ro]), box = $('jam-markers');
+  if (box.key === key) return; // renderSong runs on every roster: a rebuild would drop a marker's focus
+  box.key = key;
+  const focus = jview().document.activeElement?.dataset?.m;
+  box.replaceChildren(...(jam.song?.markers ?? []).map((m) => {
+    const b = el('button', { type: 'button', className: 'jam-marker', textContent: m.name, title: `${m.name}, bar ${barOfBeat(m.at)}` });
+    b.setAttribute('aria-label', `Marker ${m.name}, bar ${barOfBeat(m.at)}`);
+    b.dataset.m = m.id;
+    b.style.setProperty('--x', (m.at * beat()) / RATE);
+    b.onpointerdown = (e) => markerDrag(e, b, m, ro);
+    b.onclick = () => { if (b.dragged) b.dragged = false; else openMarker(b, m); }; // a drag's own click opens nothing
+    b.oncontextmenu = (e) => { e.preventDefault(); openMarker(b, m); };
+    b.onkeydown = (e) => {
+      if (ro || (e.key !== 'Delete' && e.key !== 'Backspace')) return;
+      e.preventDefault();
+      e.stopPropagation(); // not the selected takes
+      markerEdit({ marker: m.id, del: true });
+    };
+    return b;
+  }));
+  if (focus) box.querySelector(`[data-m="${focus}"]`)?.focus();
+}
+function markerDrag(e, b, m, ro) {
+  e.stopPropagation(); // not the ruler's seek or cycle brace
+  b.dragged = false;
+  if (ro || e.button !== 0 || jam.rec) return;
+  const x0 = e.clientX;
+  let at = m.at;
+  try { b.setPointerCapture(e.pointerId); } catch {}
+  b.onpointermove = (ev) => {
+    if (!b.dragged && Math.abs(ev.clientX - x0) < 3) return;
+    b.dragged = true;
+    at = Math.max(0, m.at + Math.round((ev.clientX - x0) / px(beat())));
+    b.style.setProperty('--x', (at * beat()) / RATE);
+  };
+  b.onpointerup = b.onpointercancel = (ev) => {
+    b.onpointermove = b.onpointerup = b.onpointercancel = null;
+    if (ev.type === 'pointercancel') b.dragged = false;
+    if (b.dragged && at !== m.at) markerEdit({ marker: m.id, at });
+    else b.style.setProperty('--x', (m.at * beat()) / RATE);
+  };
+}
+// a new marker at a beat; named in its popover
+const addMarker = (at) => markerEdit({ at: Math.max(0, at), name: `Marker ${(jam.song.markers?.length ?? 0) + 1}` });
+$('jam-markers').ondblclick = (e) => {
+  if (e.target !== e.currentTarget || !canEdit() || !jam.song) return;
+  addMarker(Math.round((e.clientX - e.currentTarget.getBoundingClientRect().left) / px(beat())));
+};
+const markPop = el('div', { className: 'jam-menu jam-mark-pop', role: 'dialog' });
+markPop.popover = 'auto';
+markPop.setAttribute('aria-label', 'Marker');
+$('jam-dialog').append(markPop);
+function openMarker(b, m) {
+  if (!jam.rec) seek(m.at * beat());
+  const ro = !canEdit(), name = el('input', { value: m.name, maxLength: 24, readOnly: ro, autocomplete: 'off' });
+  name.setAttribute('aria-label', 'Marker name');
+  name.onchange = () => name.value.trim() && name.value !== m.name && markerEdit({ marker: m.id, name: name.value });
+  name.onkeydown = (e) => { if (e.key === 'Escape') name.onchange = null; if (e.key === 'Enter') { name.onchange(); name.onchange = null; markPop.hidePopover(); b.focus(); } };
+  const item = (text, act) => el('button', { type: 'button', textContent: text, onclick: () => { markPop.hidePopover(); b.focus(); act(); } });
+  markPop.replaceChildren(el('label', {}, el('span', { textContent: `Bar ${barOfBeat(m.at)}` }), name),
+    item('Share in chat', () => shareSpot(barOfBeat(m.at), m.name)),
+    ...(ro ? [] : [item('Delete marker', () => markerEdit({ marker: m.id, del: true }))]));
+  if (!markPop.matches(':popover-open')) markPop.showPopover();
+  const at = b.getBoundingClientRect();
+  markPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - markPop.offsetWidth - 8))}px`;
+  markPop.style.top = `${Math.min(at.bottom + 4, jview().innerHeight - markPop.offsetHeight - 8)}px`;
+  (ro ? markPop.querySelector('button') : name).focus();
 }
 // Who records on a track: your own take ('You'), someone else's lock (their name), or '' (open)
 const recOn = (id) => (myLock()?.rec === jam.openId && myLock().recTracks?.includes(id) ? 'You' : heldBy(id)?.name ?? '');
@@ -541,7 +615,7 @@ function targets() {
   const f = jview().document.activeElement?.closest?.('.jam-clip')?.wave?.c, ids = f && !jam.sel.has(f.id) ? [f.id] : [...jam.sel];
   return (jam.song?.tracks ?? []).filter((t) => !recOn(t.id)).flatMap((t) => t.clips.filter((c) => ids.includes(c.id)).map((c) => [t, c])); // not on a track being recorded
 }
-// S splits at the playhead, Delete deletes (yours: asks), Ctrl/⌘ + Z undoes, Ctrl/⌘ + Shift + Z (Windows: Ctrl + Y too) redoes; not in text fields
+// S splits at the playhead, M adds a marker there, Delete deletes (yours: asks), Ctrl/⌘ + Z undoes, Ctrl/⌘ + Shift + Z (Windows: Ctrl + Y too) redoes; not in text fields
 $('jam-dialog').addEventListener('keydown', (e) => {
   if (!jam.song || !canEdit() || e.target.closest('input, select, textarea')) return;
   const k = e.key.toLowerCase(), mod = MAC ? e.metaKey : e.ctrlKey;
@@ -556,6 +630,9 @@ $('jam-dialog').addEventListener('keydown', (e) => {
     if (!all.length) return;
     e.preventDefault();
     all.forEach(([t, c]) => splitAt(t, c, at));
+  } else if (k === 'm') { // a marker at the playhead's nearest beat
+    e.preventDefault();
+    if (!e.repeat) addMarker(Math.round(nowPos() / beat()));
   } else if (k === 'delete' || k === 'backspace') {
     const all = targets(), own = all.filter(([, c]) => mine(c));
     if (!all.length) return;

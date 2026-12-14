@@ -404,6 +404,7 @@ const jamLocksOf = (members, now = Date.now()) => members.filter((m) => m.jamLoc
 // The roster's rec (the song a member is recording in: older apps read only this) and recTracks (the tracks it locks;
 // absent: the whole song), so a leave or kick ends the banner too
 const recOf = (m) => (m.jamLock && Date.now() - m.jamLock.since < JAM.LOCK_MS ? { rec: m.jamLock.song, ...(m.jamLock.tracks && { recTracks: m.jamLock.tracks }) } : {});
+JAM.MARKERS = 32; // song.markers: [{ id, at (a whole beat), name (≤ 24) }], on the ruler ('marker')
 // { t: 'jam', do, song?, ... } by member me on the room's songs, locks: jamLocksOf (caps: { roomMax, memberMax }, tests make
 // them small): { song } (new or changed), { removed: id }, either with freed: [blob ids to delete] and trash: [Drive
 // files] (only blobs nothing left plays), { upload } (an upload
@@ -566,6 +567,17 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         if (only.by) { c.by = only.by; delete c.byKey; if (only.byKey) c.byKey = only.byKey; }
       }
       return freeing(withTrack({ ...track, clips: track.clips.map((x) => (x === clip ? fitFades(c) : x)) }), l.blob ? [l] : []);
+    }
+    case 'marker': { // anyone: add one (no marker id: at, name), move or rename one (at and/or name), or delete one (del)
+      const marks = song.markers ?? [], m = msg.marker === undefined ? null : marks.find((x) => x.id === msg.marker);
+      if (m === undefined || (msg.del === true && !m)) return { error: 'That marker is gone.' };
+      if (msg.del === true) return changed(song.tracks, { markers: marks.filter((x) => x !== m) });
+      if (!m && marks.length >= JAM.MARKERS) return { error: `A song holds ${JAM.MARKERS} markers. Delete one first.` };
+      const at = msg.at === undefined && m ? m.at : jamInt(msg.at, 0, Math.floor(song.bpm * 60)); // an hour of the song
+      if (at === undefined) return { error: 'A marker sits on a whole beat of the song.' };
+      const mark = { id: m ? m.id : song.next, at, name: plain(msg.name, 24) || (m ? m.name : 'Marker') };
+      const markers = [...marks.filter((x) => x !== m), mark].sort((a, b) => a.at - b.at || a.id - b.id);
+      return changed(song.tracks, { markers, ...(!m && { next: song.next + 1 }) });
     }
     case 'delsong':
       if (busy.length) return { error: `${busy[0].name} is recording: wait for the take.` };

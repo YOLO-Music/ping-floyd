@@ -134,7 +134,7 @@ $('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVo
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -222,6 +222,7 @@ function gotJamSong({ song, from, created }) {
   markSeen(song);
   renderSong();
   if (!was) checkPending(); // just opened: a take of yours not uploaded yet?
+  if (jam.goBar) goToBar(); // opened from a chat link
   const tempo = was && (was.bpm !== song.bpm || was.beats !== song.beats); // the loop's bars and the click move with it
   if (tempo) paintLoop();
   if (jam.rec?.started) { // your take: the players wait for its end (takeEnded), so nobody's change moves the song or mutes your reference (a click track) under you
@@ -240,7 +241,7 @@ function gotJamNotice(text) {
   if (jam.rec?.asked && !myLock() && /record|track|take|piece|song|jam/i.test(text)) jam.rec.refused = text; // the room refused our lock
   if (!$('jam-dialog').open) return;
   const refused = jam.editWait && jam.song; // an edit of ours sent: this is its refusal (whatever its words, e.g. the edit ration)
-  if (refused || /jam|record|take|track|song|tempo|bar|room is full|pass|gain|fade|piece/i.test(text)) jamStatus(text);
+  if (refused || /jam|record|take|track|song|tempo|bar|room is full|pass|gain|fade|piece|marker/i.test(text)) jamStatus(text);
   if (!refused) return;
   editDone(true); // a refused edit: the rows back to the song as it is (only then: a track name being typed stays)
   jam.rows.clear();
@@ -258,6 +259,34 @@ $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
 $('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
 $('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
+// "Share this spot" (a marker's popover, ⚙): a chat link, jam:<song>@<bar> (chat.js shows it as jamLink), into the open
+// chat (a channel or DM); the link opens the song at that bar
+function shareSpot(n, name = '') {
+  if (!jam.song) return;
+  const text = `📍 ${name ? `${name} in ` : ''}“${jam.song.name}” jam:${jam.song.id}@${n}`;
+  send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text });
+  jamStatus(`Shared bar ${n} in chat.`);
+}
+$('jam-share').onclick = () => { $('jam-settings-pop').hidePopover(); shareSpot(barOf(nowPos())); };
+function jamLink(id, n) {
+  const b = el('button', { type: 'button', className: 'link jam-link', textContent: `♫ Open at bar ${n}`, title: 'Opens the song at this bar' });
+  b.onclick = () => openSongAt(id, n);
+  return b;
+}
+function openSongAt(id, n) {
+  if (!jam.list.some((s) => s.id === id)) return notice('That song is gone.');
+  openSong(id);
+  if (jam.openId !== id) return; // refused: you're recording in another song
+  jam.goBar = n;
+  if (jam.song) goToBar(); // else once it arrives (gotJamSong): the bar's length needs its tempo
+}
+function goToBar() {
+  const n = jam.goBar;
+  jam.goBar = 0;
+  if (jam.rec) return;
+  seek(Math.max(0, n - 1) * bar());
+  $('jam-tracks').scrollLeft = Math.max(0, px(jam.pos) - 24);
+}
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
 // a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256 (or an older key's this install
 // had before an account's replaced it: ownerKeysOld, account.js), or older items by my name, or I'm an admin; a take

@@ -1285,8 +1285,15 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-new-track .icon { width: 14px; height: 14px; margin: 0; }
 .jam-lane::after { content: ""; position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--ph, 0); width: 2px; margin-left: -1px; background: #fff; opacity: .85; pointer-events: none; }
 .jam.locked .jam-lane::after { background: var(--led-red); opacity: 1; }
-.jam-ruler { height: 36px; background: var(--well); cursor: pointer; }
-.jam-ruler canvas { position: sticky; display: block; height: 100%; pointer-events: none; }
+.jam-ruler { height: 56px; background: var(--well); cursor: pointer; }
+.jam-ruler canvas { position: sticky; display: block; height: 36px; pointer-events: none; }
+/* markers: a strip under the bar numbers, a flag per marker at its beat (jam-timeline.js paintMarkers) */
+.jam-markers { position: absolute; left: 0; right: 0; top: 36px; bottom: 0; border-top: 1px solid var(--line); }
+.jam-marker { position: absolute; top: 2px; height: 16px; left: calc(var(--x) * var(--pps) * 1px); max-width: 160px; padding: 0 6px 0 5px; border: 0; border-left: 2px solid var(--led-low);
+  border-radius: 0 var(--r-1) var(--r-1) 0; background: var(--raised); color: var(--text); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; }
+.jam-marker:hover { background: var(--raised-hover); }
+.jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
+.jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
 .jam-ruler::before { content: ""; position: absolute; z-index: 4; top: 22px; left: calc(var(--ph, 0px) - 6px); border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; pointer-events: none; }
 .jam.locked .jam-ruler::before { border-top-color: var(--led-red); }
 /* the cycle brace: an outline while Loop is off (never a scrollbar's look), yellow while on; its ends resize it */

@@ -1307,6 +1307,34 @@ test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, tr
   assert.match(old({ do: 'clip', comp: [{ lane: 0, from: 0 }] }).error, /comp/, 'no lanes: no comp');
 });
 
+test('jam markers: anyone adds, moves, renames and deletes them; whole beats, names cut to 24, 32 a song, junk refused', () => {
+  const { JAM, jamChange } = require('./rules');
+  const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
+  let song = jamChange([], { do: 'new', name: 'Riff' }, alice).song;
+  const ch = (msg, me = bob, locks) => jamChange([song], { do: 'marker', song: song.id, ...msg }, me, { now: 5, locks });
+  const ok = (msg, me) => { const r = ch(msg, me); assert.ok(!r.error, r.error); song = r.song; return r; };
+  ok({ at: 16, name: ' Chorus\u0000is where the band comes in ' });
+  ok({ at: 4 }); // no name: 'Marker'
+  assert.deepEqual(song.markers, [{ id: 2, at: 4, name: 'Marker' }, { id: 1, at: 16, name: 'Chorus is where the band' }], 'sorted by beat, ids from next');
+  assert.deepEqual([song.next, song.changed], [3, 5]);
+  ok({ marker: 1, at: 0 }, alice); // a move keeps the name
+  ok({ marker: 2, name: 'Verse' }); // a rename keeps the place
+  ok({ marker: 2, name: '  ' }); // a blank name keeps the old one
+  assert.deepEqual(song.markers, [{ id: 1, at: 0, name: 'Chorus is where the band' }, { id: 2, at: 4, name: 'Verse' }]);
+  for (const at of [-1, 2.5, '8', null, song.bpm * 60 + 1, NaN]) assert.match(ch({ at }).error, /whole beat/, String(at)); // past an hour of the song
+  assert.ok(!ch({ at: song.bpm * 60 }).error, 'an hour in is fine');
+  for (const marker of [99, '1', null, {}]) assert.match(ch({ marker, at: 1 }).error, /gone/, JSON.stringify(marker));
+  assert.match(ch({ del: true }).error, /gone/);
+  assert.match(jamChange([song], { do: 'marker', song: 'nope', at: 1 }, bob).error, /song is gone/);
+  assert.match(ch({ at: 1 }, bob, [{ id: 1, name: 'alice', song: song.id, tracks: null }]).error, /alice is recording/); // an older app's whole-song lock
+  assert.ok(!ch({ at: 1 }, bob, [{ id: 1, name: 'alice', song: song.id, tracks: [], takes: 1 }]).error, 'a track lock leaves the markers open');
+  ok({ marker: 1, del: true });
+  assert.deepEqual(song.markers.map((m) => m.id), [2]);
+  while (song.markers.length < JAM.MARKERS) ok({ at: song.markers.length });
+  assert.match(ch({ at: 1 }).error, /32 markers/);
+  ok({ marker: 2, at: 99 }); // a full song still moves its markers
+  assert.ok(JSON.stringify(song.markers).length < 2000, 'a full set stays small in the song row');
+});
 test('jam take folders: a take recorded over a clip goes into it (lanes with their own file), caps, dellane, refcount, moves', () => {
   const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
   const { playable } = require('./renderer/jam-pass');
