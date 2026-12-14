@@ -152,7 +152,7 @@ function renderAdmin() {
     return b;
   };
   const trash = (key, label, question, then) =>
-    setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'link set-del'), 'trash-2', label);
+    setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'btn-ghost set-del'), 'trash-2', label);
   $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
     trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
   // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
@@ -184,7 +184,9 @@ $('settings-btn').onclick = () => {
   $('settings-dialog').showModal();
   renderAdmin();
 };
-$('settings-close').onclick = () => $('settings-dialog').close();
+// every dialog's × (not the mixer's or the song's: they close their own way). type="button", not the form's submit: Enter in
+// a field submits with the form's first submit button, and the × comes first
+for (const x of document.querySelectorAll('.dialog-x:not(#mixer *, #jam-dialog *)')) x.addEventListener('click', () => x.closest('dialog').close());
 const addFrom = (input, what) => (e) => { e.preventDefault(); admin(what, { name: $(input).value }); $(input).value = ''; };
 $('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
 $('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');
