@@ -135,9 +135,9 @@ async function nativeChecks(X, Y, xPid, dir) {
   check('Low latency: "What is Low latency?" opens a dialog by keyboard (On, Off, the tip), Escape closes it back on the button',
     reach && help.open && help.focus && closed.mixer && /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) && help.wide <= 440 && !closed.open && closed.back === 'Input 1: what is Low latency?', JSON.stringify({ reach, help, closed }));
   const named = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`), r = { placeholder: q('name').placeholder };
-    q('name').value = ' Vocals '; q('name').dispatchEvent(new Event('change')); q('color').value = 'teal'; q('color').dispatchEvent(new Event('change'));
+    q('name').value = ' Vocals '; q('name').dispatchEvent(new Event('input')); q('color').value = 'teal'; q('color').dispatchEvent(new Event('change'));
     Object.assign(r, { saved: JSON.parse(localStorage.inputs)[0], color: $('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color'), row: $('noise').querySelector('.noise-name').textContent });
-    q('name').value = ''; q('name').dispatchEvent(new Event('change')); q('color').value = ''; q('color').dispatchEvent(new Event('change'));
+    q('name').value = ''; q('name').dispatchEvent(new Event('input')); q('color').value = ''; q('color').dispatchEvent(new Event('change'));
     r.cleared = JSON.parse(localStorage.inputs)[0]; return r`);
   check('each strip has a name (its source\'s until typed) and a color, saved with the input',
     named.placeholder && named.saved.name === 'Vocals' && named.saved.color === 'teal' && named.color === '#2dbdb6' && named.row === 'Input 1: Vocals' && !('name' in named.cleared) && !('color' in named.cleared), JSON.stringify(named));
@@ -238,7 +238,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const seek = q('Backing track position'); seek.value = 3; seek.dispatchEvent(new Event('change')); await until(() => nativeState.track.pos >= 3 || nativeState.track.pos < 1); r.seeked = nativeState.track.pos >= 3 || nativeState.track.pos < 1;
     const vol = q('Backing track volume'); vol.value = 0.5; vol.dispatchEvent(new Event('input')); await until(() => nativeState.track.volume === 0.5); r.volume = nativeState.track.volume;
     q('Backing track play').click(); await until(() => !nativeState.track.playing);
-    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderNoise(); r.appHint = $('noise').textContent.includes('Jamming to a track? Load it as a Backing track on your guitar strip; it stays in sync for friends.'); rtc.inputs.pop(); renderNoise();
+    rtc.inputs.push({ app: 'notepad', gain: 1 }); renderNoise(); r.appHint = $('noise').textContent.includes('Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.'); rtc.inputs.pop(); renderNoise();
     return r`);
   check('backing track: monitor mode Guitar + track, Track only by default with a hardware amp; the empty row', track.hear === 'both' && track.hearNone === 'track' && track.empty === '+ Backing track', JSON.stringify(track));
   check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; "Track synced (+N ms)"; the Hear yourself hint; the App strip hint',
