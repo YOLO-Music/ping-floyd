@@ -169,3 +169,15 @@ test('virtual devices a DAW plays into are told apart from mics and interfaces (
   assert.strictEqual(dawLowLatency('CABLE Output (VB-Audio Virtual Cable)', asio), false, 'VB-CABLE has no ASIO driver');
   assert.strictEqual(dawLowLatency('BlackHole 2ch', [{ type: 'CoreAudio', name: 'BlackHole 2ch' }]), false);
 });
+
+// native-host.js's crash blame (nativeExit): the plug-in being added or restored, else one added under 3 s ago
+test('crash blame: the effect being added or restored, or added in the last 3 s; nothing later', () => {
+  require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
+  const { blameOf } = require('./native-host');
+  const fx = { uid: 'a' }, amp = { amp: {} };
+  assert.strictEqual(blameOf({ adding: fx, added: null }, 0), fx, 'during its add, setState or bypass');
+  assert.strictEqual(blameOf({ adding: amp, added: { p: fx, at: 0 } }, 100), amp, 'the amp\'s saved state being restored');
+  assert.strictEqual(blameOf({ adding: null, added: { p: fx, at: 1000 } }, 3500), fx, 'its first blocks, 2.5 s after');
+  assert.strictEqual(blameOf({ adding: null, added: { p: fx, at: 1000 } }, 4500), null, 'past 3 s: not its fault');
+  assert.strictEqual(blameOf({ adding: null, added: null }, 0), null);
+});

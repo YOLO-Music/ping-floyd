@@ -15,7 +15,7 @@
 //   stdout  PCM only: the call bus, float32 stereo 48 kHz interleaved, unclamped, 10 ms chunks (renderer/app-audio.js)
 // Commands: list; open {type, device, output?, rate, buffer} (every channel; type "Windows Audio..." (WASAPI): device is the
 //   input and output the output device, opened at exactly 48 kHz); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
-//   close; load {path?} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
+//   close; load {path?: only with --test (pf-host.test.js)} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
 // The console: strips {list: [{id, inputs: [i] | [i, j]}]} (1-16; a surviving id keeps its rack and mix, a new
@@ -66,7 +66,8 @@
 
 using namespace juce;
 
-static void emit (const var& v) { std::fprintf (stderr, "%s\n", JSON::toString (v, true).toRawUTF8()); std::fflush (stderr); }
+static FILE* replies = stderr; // the protocol's own copy of fd 2 (privateCopy): one fprintf per line, under the FILE's lock
+static void emit (const var& v) { std::fprintf (replies, "%s\n", JSON::toString (v, true).toRawUTF8()); std::fflush (replies); }
 
 static var object (std::initializer_list<std::pair<const char*, var>> props)
 {
@@ -75,18 +76,19 @@ static var object (std::initializer_list<std::pair<const char*, var>> props)
     return var (o);
 }
 
-// stdout carries data only: keep a private copy of it and point fd 1 at the null device, so a plug-in that prints
-// can't corrupt it.
-static FILE* privateStdout()
+// stdout carries data only and stderr our replies: keep a private copy of each and point fd 1 and 2 at the null device,
+// so a plug-in that prints or logs can't corrupt them.
+static FILE* privateCopy (int which, FILE* original)
 {
-    const int fd = pf_dup (1);
+    const int fd = pf_dup (which);
+    if (fd < 0) return original; // no such stream (launched without one)
 #if JUCE_WINDOWS
     _setmode (fd, _O_BINARY);
     const int nul = _open ("NUL", _O_WRONLY);
 #else
     const int nul = ::open ("/dev/null", O_WRONLY);
 #endif
-    if (nul >= 0) pf_dup2 (nul, 1);
+    if (nul >= 0) pf_dup2 (nul, which);
     return pf_fdopen (fd, "wb");
 }
 
@@ -940,7 +942,8 @@ public:
 
     void initialise (const String&) override
     {
-        auto* out = privateStdout();
+        auto* out = privateCopy (1, stdout);
+        replies = privateCopy (2, stderr);
 #if JUCE_MAC
         Process::setDockIconVisible (false); // an accessory: no Dock icon or menu bar, but its editor windows can take the keyboard
 #endif
@@ -1016,6 +1019,8 @@ public:
         if (st == nullptr && rackCmds.contains (cmd)) return refuse ("no such strip");
         if (cmd == "load")
         {
+            // any file as a plug-in: only for pf-host.test.js (main never sends a path)
+            if (msg.hasProperty ("path") && ! getCommandLineParameterArray().contains ("--test")) return refuse ("path is for tests only");
             const auto f = msg["path"].isString() ? File (msg["path"].toString()) : findPlugin();
             if (! f.exists()) return emit (object ({ { "id", id }, { "ok", false }, { "missing", true }, { "error", "TONE3000 plug-in not installed" } }));
             String err;
@@ -1454,6 +1459,9 @@ private:
                     auto c = std::make_unique<JamClip>();
                     c->reader.reset (trackFormats.createReaderFor (File (path)));
                     if (c->reader == nullptr || c->reader->sampleRate <= 0) return "can't read " + File (path).getFileName() + " (WAV, AIFF, FLAC, Ogg or MP3)";
+                    // a crafted header (4 GHz, many channels) would make the resampler allocate and read without bound
+                    if (c->reader->sampleRate < 8000 || c->reader->sampleRate > 384000 || c->reader->numChannels < 1 || c->reader->numChannels > 8)
+                        return File (path).getFileName() + ": unsupported file (8 to 384 kHz, up to 8 channels)";
                     const auto rate = c->reader->sampleRate;
                     const auto len = (int64) ((double) c->reader->lengthInSamples * 48000.0 / rate); // at 48 kHz
                     c->start = pos (cv["start"], 0);

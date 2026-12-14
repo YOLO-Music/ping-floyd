@@ -11,8 +11,8 @@ const path = require('path');
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function start() {
-  const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+function start(...args) { // '--test': load {path} takes any file as the amp
+  const p = spawn(EXE, args, { stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting = new Map(), events = [], eventWaiters = [];
   let id = 0, buf = '', pcm = [];
   p.stdout.on('data', (d) => pcm.push(d));
@@ -81,7 +81,7 @@ const one = (take) => { assert.strictEqual(take.passes.length, 1, JSON.stringify
 const takeClicks = (take, ch = 0) => { const c = one(take); return clicks(readWav(take.file)[ch], 0.35).map((k) => c.start + k - c.in); };
 
 test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
-  const h = start();
+  const h = start('--test');
   t.after(() => h.p.kill());
   const ready = await h.event('ready');
   assert.match(ready.version, /^\d+\.\d+\.\d+$/);
@@ -209,6 +209,11 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
 
     assert.strictEqual((await h.send('jam.load', { tracks: [{ clips: [{ file: f('nope.wav'), start: 0 }] }] })).ok, false, 'a missing file is refused');
     assert.strictEqual((await h.send('jam.load', { tracks: [{ clips: [{ file: 'a.wav', start: 0 }] }] })).ok, false, 'a relative path is refused');
+    clickWav(f('huge.wav'), 48000, 1, 4800);
+    const huge = readFileSync(f('huge.wav'));
+    huge.writeUInt32LE(0xffffffff, 24); // a header claiming 4 GHz: the resampler would take ~730 MB
+    writeFileSync(f('huge.wav'), huge);
+    assert.match((await h.send('jam.load', { tracks: [{ clips: [{ file: f('huge.wav'), start: 0 }] }] })).error, /unsupported file/, 'a rate past 384 kHz is refused');
     assert.strictEqual((await h.send('jam.record', { on: true })).ok, false, 'nothing armed');
     // track 1: a.wav from 2400 (a click every 4800); track 2: c.wav, 44.1 kHz, its first 0.1 s skipped, from 7000 (muted for now)
     const loaded = await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }, { mute: true, clips: [{ file: f('c.wav'), start: 7000, in: 4800 }] }] });
@@ -658,6 +663,7 @@ test('pf-host killed mid-take: the take\'s WAV keeps all but about the last seco
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
+  assert.strictEqual((await h.send('load', { path: EXE })).error, 'path is for tests only', 'no file as a plug-in without --test');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-crash-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
