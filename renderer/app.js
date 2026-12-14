@@ -2044,6 +2044,8 @@ function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
   setPressed(btn, on);
   setIcon(btn, on ? onIcon : offIcon, on ? onLabel : offLabel);
 }
+// your own Mute: a jam take's end no longer undoes it
+function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); }
 function applyMicState() {
   rtc.setMicOn(!state.muted && !state.deafened);
   rtc.deaf = state.deafened; // Deafen silences Listen and Solo too
@@ -2052,6 +2054,7 @@ function applyMicState() {
   setToggle($('deafen-btn'), state.deafened, ['headphone-off', 'Undeafen'], ['headphones', 'Deafen']);
   setPressed($('master-mute'), state.muted || state.deafened);
   state.media.forEach(applyVolume);
+  window.paintLock?.(); // the jam room's "muted in voice while recording"
 }
 
 // Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
@@ -2079,7 +2082,7 @@ function applyVolume(m) {
   if (m.gain) m.gain.gain.value = v;
   else { m.el.volume = v; m.el.muted = v === 0; }
 }
-$('mute-btn').onclick = () => { state.muted = !state.muted; applyMicState(); };
+$('mute-btn').onclick = toggleMute;
 
 // iPhone: loudspeaker (on, the default) or earpiece. Replays friends' voices through the other path (see onRemoteStream).
 state.speaker = localStorage.speaker !== 'off';
@@ -2502,7 +2505,7 @@ function renderMixer() {
       lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before fader and mute. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo)),
       mixing
         ? lamp('mute', 'Mute', 'Friends stop hearing this input.', input.muted, () => rtc.setInputMuted(i, !input.muted))
-        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, () => { state.muted = !state.muted; applyMicState(); }),
+        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute),
     );
     // the console tape doubles as the device picker
     const tape = el('select', { className: 'tape', ariaLabel: `Input ${n} ${input.app ? 'app' : 'device'}`, title: `Choose the ${input.app ? 'app' : 'device'} for this input` });
@@ -2623,7 +2626,7 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
 };
 $('mixer-close').onclick = () => $('mixer').close();
 $('mixer').onclose = () => { streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; rtc.release('mixer'); };
-$('master-mute').onclick = () => { state.muted = !state.muted; applyMicState(); };
+$('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;

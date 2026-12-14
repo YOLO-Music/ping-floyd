@@ -114,6 +114,7 @@ $('jam-close').onclick = closeSong;
 $('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); closeSong(); }); // Escape
 $('jam-dialog').addEventListener('close', () => {
   if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile
+  if (jam.rec) stopRecording(); // closed by someone else (song deleted): the take ends, and its mute with it
   stopPlayback();
   rtc.release('jam'); // the interface closes unless voice or the mixer still holds the mix
   const id = jam.openId;

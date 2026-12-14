@@ -411,6 +411,7 @@ async function jamChecks(A, B, hostDir) {
   // bob joins alice's voice channel: the take mutes her there (he hears her guitar before, nothing during, her again after)
   const energy = async () => (await B(INBOUND('audio'))).find((a) => a.mid === '0')?.energy ?? 0;
   const gained = async (ms = 1500) => { const e0 = await energy(); await sleep(ms); return (await energy()) - e0; };
+  await A('rtc.setGain(0, fromDb(18))'); // the null device's tone is quiet: as loud as a guitar sits with voices
   await B(`$('voice-channel').click()`);
   for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100);
   await sleep(1000);
@@ -439,6 +440,7 @@ async function jamChecks(A, B, hostDir) {
       && !take.rec && take.banner === '' && take.cached === 1 && take.status === '', JSON.stringify(take));
   const after = await gained();
   await B(`$('leave-btn').click()`);
+  await A('rtc.setGain(0, 1)');
   check('jam: a take mutes alice in voice from Record (count-in too): bob hears nothing of her guitar or the song, her Mute shows it, a reconnect wouldn\'t keep it; the take unmutes her and bob hears her again',
     !before.muted && before.heard > 0.005 && started.muted && started.button === 'Unmute' && /muted in voice while recording/.test(started.banner) && started.saved === false
       && during < 0.001 && !take.muted && take.button === 'Mute' && after > 0.005, JSON.stringify({ before, started, during, take, after }));
