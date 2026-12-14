@@ -1002,6 +1002,23 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-tog.lane[aria-pressed="true"] { background: var(--c); color: var(--ink); }
 .jam-row.muted .jam-label { color: var(--muted); }
 .jam-row.muted .jam-clip { filter: grayscale(.85); opacity: .45; }
+/* a clip's fades: the part they turn down, shaded above the ramp; the handles (desktop) show on hover or selection */
+.jam-clip { --fi: 0; --fo: 0; }
+.jam-fade { position: absolute; top: 16px; bottom: 0; background: rgba(0, 0, 0, .38); pointer-events: none; }
+.jam-fade.in { left: 0; width: calc(var(--fi) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 0 100%); }
+.jam-fade.out { right: 0; width: calc(var(--fo) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.jam-h { position: absolute; display: none; z-index: 1; }
+body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { display: block; }
+.jam-trim { top: 16px; bottom: 0; width: 6px; cursor: ew-resize; }
+.jam-trim.l { left: 0; }
+.jam-trim.r { right: 0; }
+.jam-trim:hover { background: rgba(255, 255, 255, .35); }
+.jam-fh { top: 17px; width: 9px; height: 9px; border: 1px solid #000; border-radius: 2px; background: #fff; cursor: ew-resize; }
+.jam-fh.in { left: min(calc(100% - 9px), calc(var(--fi) * var(--pps) * 1px)); }
+.jam-fh.out { right: min(calc(100% - 9px), calc(var(--fo) * var(--pps) * 1px)); }
+.jam-edit:popover-open { display: grid; gap: 4px; padding: 10px 12px; width: 300px; }
+.jam-edit-row { display: grid; grid-template-columns: 64px 1fr 58px; align-items: center; gap: 8px; font-size: 13px; }
+.jam-edit-row output { font-variant-numeric: tabular-nums; text-align: right; color: #b5bac1; }
 .jam-clip-err { position: absolute; inset: 20px 6px auto; overflow: hidden; font-size: 11px; font-weight: 600; color: #fff; text-shadow: 0 1px 2px #000; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
 .jam-retry { position: absolute; top: 38px; left: 4px; z-index: 1; padding: 1px 8px; border-radius: 3px; background: rgba(0, 0, 0, .7); color: #fff; font-size: 12px; }
 .jam-menu { margin: 0; position: fixed; inset: auto; padding: 4px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg-3); box-shadow: 0 12px 32px rgba(0, 0, 0, .5); }
