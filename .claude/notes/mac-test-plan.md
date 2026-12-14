@@ -4,9 +4,8 @@ Most of Ping Floyd is built and tested on a Windows PC. The owner wants **Mac an
 things have never been tried on a real Mac. This file is what to run and what to look at there. Read
 `.claude/CLAUDE.md` first: it has the rules, and every feature's details.
 
-Written 2026-12-14 for the 0.2.41 batch. Until they merge, a few items live in open PRs: the call dock and User settings
-(#133, branch `ui-shell`), the jam control bar (#136, `ui-jam`) and the vocal strip (branch `vocal-aux`). Test `main`
-after the 0.2.41 release, or check those branches out.
+Written 2026-12-14 for the 0.2.41 batch. Until they merge, two items live in open PRs: the jam control bar (#136, branch
+`ui-jam`) and the vocal strip (#131, branch `vocal-aux`). Test `main` after the 0.2.41 release, or check those branches out.
 
 ## Rules (strict, from the owner)
 - **Every app copy you launch for testing runs with `--mute-audio`** (`npm run e2e` already does). An unmuted copy once
@@ -20,10 +19,11 @@ after the 0.2.41 release, or check those branches out.
 ## Setup
 ```sh
 xcode-select --install          # once
-brew install cmake ninja gh     # once
+brew install node@22 cmake ninja gh   # once (Node 22+; macOS ships none)
+# Google Chrome in /Applications (or set CHROME=<path>) for npm run e2e:web
 git clone https://github.com/awgibson/ping-floyd && cd ping-floyd
 npm ci && (cd server && npm ci)
-npm run native:build            # pf-host, the native guitar engine (universal binary, ~5 min the first time)
+npm run native:build            # pf-host, the native guitar engine (universal binary, ~1–2 min cold)
 ```
 The first `npm start` asks for the microphone; allow it (System Settings > Privacy & Security > Microphone). Screen
 recording permission is asked on the first share.
@@ -31,18 +31,18 @@ recording permission is asked on the first share.
 ## 1. Automated, in this order
 | Command | Expect | Notes |
 |---|---|---|
-| `npm test` | all pass (pf-host's parts run once it's built) | `.github/workflows/native-mac.yml` runs this on a GitHub Mac too |
+| `npm test` | all pass; the TONE3000, effects and editor subtests skip until those are installed (run it again after section 4 with `PF_EDITOR_TEST=1`) | `.github/workflows/native-mac.yml` runs this on a GitHub Mac too |
 | `cd server && npm test` | all pass | |
-| `npm run e2e` | `all checks passed` and ~146 | Two muted copies on the null audio device. One run at a time (port 7777). Takes ~10 min. |
+| `npm run e2e` | `all checks passed` and ~146 | Two muted copies on the null audio device. One run at a time (port 7777). Takes ~10 min. The first run brings camera and Screen Recording prompts (for Electron or your terminal): allow them and run again. |
 | `SHOTS=/tmp/pf-shots npm run e2e:web` | all pass but maybe "Share → browser picker → live" (headless Chrome reports no fine pointer) | Look at the screenshots in `/tmp/pf-shots` |
-| `npm run perf` | compare with Windows: startup ~520 ms; CPU in a call ~13–15 %, with the mixer ~13–34 % | Write the numbers down |
-| `npm run latency`, `npm run monitor-latency` | voice one-way ~40 ms floor | Mac numbers have never been recorded |
+| `npm run perf` | compare with Windows: startup ~520 ms; CPU in a call ~15 %, call + mixer open ~14 % | Write the numbers down |
+| `npm run latency`, `npm run monitor-latency` | voice one-way ~40 ms floor | never run on a Mac (known Mac numbers: the latency readout's floor ~31 ms; a Quad Cortex at 3.8 ms round trip at 64 frames) |
 
 A failure: note the exact check name and output, and whether it fails twice.
 
 ## 2. By hand: look and feel (the UI redesign, December 2026)
-Use `npm start` (or the release's dmg). Two copies in one room need a second Mac or the web app
-(https://ping.shittydev.com) in a browser tab. Compare with Discord or Logic where it helps.
+Use `npm start` (or the release's dmg). For a second person in the room: a second `npm start` on the same Mac (headphones;
+only the packaged app is single-instance), a second Mac, or the web app (https://ping.shittydev.com) in a browser tab. Compare with Discord or Logic where it helps.
 - **Scrollbars:** the Mac keeps its own thin auto-hiding scrollbars everywhere (chat, member list, mixer strips, jam
   timeline, dialogs), also in the popped-out mixer and song windows (`<html class="mac">`). No permanent grey bars.
 - **Join screen:** saved rooms as rows with letter icons; × forgets; Room before password; "Or host a server on this computer".
@@ -69,33 +69,44 @@ Use `npm start` (or the release's dmg). Two copies in one room need a second Mac
 
 ## 3. By hand: Mac-only behaviour that was never tried on a real Mac
 - **Window close and the Dock:** the red close button hides the window and voice keeps going; clicking the Dock icon
-  shows it again; ⌘Q quits. Tray (menu bar) icon menu: Mute, Deafen, Close button quits, Start with the computer.
-- **Start with the computer:** turn it on, log out and in. Expected: starts hidden. Known risk: macOS 13+ may not set
+  shows it again; ⌘Q quits. Menu bar icon menu: Open Ping Floyd, Mute/Unmute, Deafen/Undeafen, Restart to update (only when one is ready),
+  Close button quits the app, Start with the computer (packaged app only), Quit Ping Floyd.
+- **Start with the computer** (in the installed app): turn it on, log out and in. Expected: starts hidden. Known risk: macOS 13+ may not set
   `wasOpenedAtLogin`, so it may open visible.
 - **Unread badge and attention:** a message in another channel while the window is in the background: the Dock badge
   (a number for mentions/DMs, • otherwise) and a bounce for a mention or DM; a notification banner.
 - **Global hotkeys** (User settings > Keyboard shortcuts): set ⌘⇧M / ⌘⇧D; they work from another app.
 - **Microphone and camera prompts** in the packaged app (first use), Continuity Camera as a camera.
-- **Screen share with sound:** share the screen or a window with "Include computer sound": friends hear it. Expected
+- **Screen share with sound** (the packaged app, not `npm start`: the dev Electron.app likely lacks
+  `NSAudioCaptureUsageDescription`, which makes the sound a silent track): share the screen or a window with "Include computer sound": friends hear it. Expected
   on Mac: they also hear themselves (Electron's loopback can't exclude our own process); note how bad it is.
-- **Self-update** (`mac-update.js`): install an older release's dmg into /Applications, open it, wait for "Restart to
-  update" (checks every 30 min, or relaunch), restart. Expect the new version, no Gatekeeper prompt, mic permission
-  kept, Dock icon fine. Also as a standard (non-admin) user.
+- **Self-update** (`mac-update.js`, from 0.2.35 on): install an older release's dmg (0.2.35 or later, e.g. 0.2.40) into
+  /Applications, open it, wait for "Restart to update" (checks every 30 min, or relaunch), restart. Expect the new
+  version, no Gatekeeper prompt, mic permission kept, Dock icon fine, and `codesign --verify --deep --strict` passing on
+  the installed app. Closing the window out of voice with an update ready restarts into it. As a standard (non-admin)
+  user with an app an admin installed, and for a copy run from the dmg: expect the **Download** button with a reason
+  (e.g. "Ping Floyd's folder isn't writable…"), not an in-app swap.
 - **First install:** the dmg needs right-click > Open (or Open Anyway) once: confirm that's the only prompt.
 
 ## 4. Audio on real hardware (the most valuable part)
-Needs an audio interface (any class-compliant USB interface) and a guitar or a mic; headphones on.
+Needs an audio interface (any class-compliant USB interface) and a guitar or a mic; headphones on. **Set the interface
+to 48,000 Hz in Audio MIDI Setup first**: pf-host runs at 48 kHz only (the vocal strip refuses other
+rates). pf-host reads the input through the app's microphone permission: with it off, joining voice says how to allow it.
 - **Mixer > Add input > your interface > Low latency on:** pf-host opens it through CoreAudio. The latency line
-  (e.g. "You hear yourself 5.3 ms late"), buffer 64/128/256, no dropouts (the slot's light stays green, not amber).
+  (e.g. "You hear yourself 5.3 ms late"; expect under 10 ms at 64/128 frames), buffer 64/128/256, no dropouts (the slot's light stays green, not amber).
   Hear yourself through the interface's outputs ("Hear on").
-- **Effects:** + in the rack lists installed VST3s (`~/Library/Audio/Plug-Ins/VST3`); add one, bypass it, move it.
-  "Install free effects" (Dragonfly, BYOD, ChowTapeModel) installs without running their installers.
+- **Effects:** + in the rack lists installed VST3s (`~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3`; VST3 only:
+  AU-only effects are not listed); add one, bypass it, move it.
+  "Install free effects" (Dragonfly Reverb, BYOD, ChowTapeModel, Surge XT Effects) installs without running their
+  installers. A plug-in downloaded with a browser (quarantined) loads too.
 - **TONE3000:** install its VST3 (https://www.tone3000.com/plugin/download), pick it as the amp, open its window, sign
-  in with your own account, load a capture. "Powered by TONE3000" shows.
+  in with your own account, load a capture. "Powered by TONE3000" shows. The VST3 is found, or its AU (`TONE3000.component`) if only that is
+  installed; its window opens in front of Ping Floyd; pf-host shows no Dock icon; the capture is still loaded after
+  quitting and reopening.
 - **In a call with a friend:** they hear your guitar on its own track (their person card has a Guitar volume/mute);
-  Send off keeps it private; the backing track (Load a file on the first guitar strip) plays to you and, with its Send
+  Send off keeps it private; the backing track (the TRACK slot's + on the first guitar strip: Load a backing track) plays to you and, with its Send
   on, to friends.
-- **Vocal mic beside the guitar** (once the vocal-strip PR, branch `vocal-aux`, is merged): a second device (e.g. the
+- **Vocal mic beside the guitar** (once the vocal-strip PR #131, branch `vocal-aux`, is merged): a second device (e.g. the
   built-in mic or a USB mic) as a vocal strip next to the interface: no drift or crackle over 10 minutes.
 - **Jam room recording:** record a loop on a guitar strip with count-in; the take lands in time (play it against the
   click). Record with two strips armed. With a friend, both record at once on different tracks (track locks): each
@@ -104,7 +115,7 @@ Needs an audio interface (any class-compliant USB interface) and a guitar or a m
 - **Clip that** (✂ in the call): turn the buffer on, play, Clip that, Save as a jam song: a track per person; a
   friend's received audio is in it (never checked on a Mac).
 - **Latency numbers:** `npm run monitor-latency` per output device, and the mixer's latency line for each buffer
-  size. Write them down: Mac numbers have never been recorded.
+  size. Write them down: the scripts have never been run on a Mac.
 
 ## 5. Reporting
 - Write findings to `.claude/notes/mac-findings.md` on a branch `mac-findings-<date>`: each item as **what you did,
