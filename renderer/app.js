@@ -318,7 +318,7 @@ function handle(msg) {
         listen.forEach((i) => { if (rtc.inputs[i]) rtc.inputs[i].listen = true; });
         if (v) setTimeout(() => joinVoice(state.voiceChannels.includes(v) ? v : state.voiceChannels[0]));
         // the mixer and an open song come back too (desktop: Electron resumes audio without a tap), so monitoring goes on
-        if (desktop && song && window.openSong && jam.list.some((s) => s.id === song)) openSong(song);
+        if (desktop && song && window.togglePlay && jam.list.some((s) => s.id === song)) openSong(song); // togglePlay: jam-play.js, the last jam file: openSong needs all three
         if (desktop && mixer) $('mixer-open').click();
       }
       stopRetry();
@@ -2877,7 +2877,7 @@ async function listNative() {
 
 function nativeEvent(ev) {
   if (ev.event === 'levels') { nativeState.levels = ev.strips; return; } // 20x a second: drawMeters reads them
-  window.gotJamEngine?.(ev); // jam.js sees every engine event (its own, restarts, errors, stats)
+  window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
     const was = nativeState.track;

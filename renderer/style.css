@@ -837,7 +837,7 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-status { margin: 0; padding: 6px 16px; font-size: 13px; color: #f0b232; }
 .jam-status:empty { display: none; }
 /* the tracks: one scroll box; heads stick to the left, the ruler to the top; lanes show bar and beat lines (--bar, --beat
-   from jam.js) and the playhead (--ph) */
+   from jam-timeline.js) and the playhead (--ph, jam-play.js) */
 .jam-tracks { --head: 300px; flex: 1; min-height: 0; overflow: auto; background: var(--bg-3); }
 .jam-row { display: flex; width: max-content; min-width: 100%; border-bottom: 1px solid var(--well); }
 .jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; align-content: center; gap: 4px; padding: 6px 10px 6px 14px;
