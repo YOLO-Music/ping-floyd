@@ -95,7 +95,7 @@ const rtc = {
   // through Web Audio into one stereo track.
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
-    if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); }
+    if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); this.loadProtect(); } // Protect's module early: the first mix needn't wait for it
     return this.actx;
   },
   // The "Play friends through" device (mixer.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
@@ -190,10 +190,13 @@ const rtc = {
     const dest = this.actx.createMediaStreamDestination();
     dest.channelCount = 2;
     const gain = new GainNode(this.actx, { gain: 0.25 }), out = new WaveShaperNode(this.actx, { curve: SOFT_CLIP }), meter = new AnalyserNode(this.actx, { fftSize: 512 });
-    // its ceiling 0.125 here is −6 dBFS sent (the curve gives ×4 back): where the soft clip starts bending, so peaks are
-    // turned down, not saturated; off, or without the module, the soft clip alone still keeps it under −1 dBFS
-    const limit = this.protectOk ? new AudioWorkletNode(this.actx, 'protect', { processorOptions: { ceiling: 0.125 } }) : null, bus = { dest, gain, out, meter, limit, gr: 0 };
-    if (limit) { limit.port.postMessage({ on: this.protect }); limit.port.onmessage = (e) => { bus.gr = e.data.gr; }; }
+    // its ceiling 0.25 here is the strips' sum at 0 dBFS: only peaks past full scale are turned down, and the soft clip
+    // shapes −6..0 dBFS as without it; off, or without the module, the soft clip alone still keeps it under −1 dBFS
+    const limit = this.protectOk ? new AudioWorkletNode(this.actx, 'protect', { processorOptions: { ceiling: 0.25 } }) : null, bus = { dest, gain, out, meter, limit, gr: 0 };
+    if (limit) {
+      limit.port.postMessage({ on: this.protect }); limit.port.onmessage = (e) => { bus.gr = e.data.gr; };
+      limit.onprocessorerror = () => { gain.disconnect(); gain.connect(out); bus.gr = 0; }; // a crashed worklet outputs silence: bypass it
+    }
     (limit ? gain.connect(limit) : gain).connect(out).connect(dest);
     out.connect(meter);
     return bus;
@@ -204,7 +207,7 @@ const rtc = {
   // its module, once; never throws or hangs (a mix must build without it)
   loadProtect() {
     return (this.protectLoad ??= this.within(this.audio().audioWorklet.addModule(workletUrl('protect.js')))
-      .then(() => { this.protectOk = true; }, (e) => console.warn('Protect from clipping unavailable', e)));
+      .then(() => { this.protectOk = true; }, (e) => { this.protectError = e?.message || String(e); console.warn('Protect from clipping unavailable', e); }));
   },
 
   // Another app's sound (by process name) as a Web Audio node, fed by the main process. Windows 11 only.

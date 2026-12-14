@@ -188,6 +188,11 @@ const announce = (text) => { if ($('mixer-status').textContent !== text) $('mixe
 
 function renderMixer() {
   if (!$('mixer').open) return;
+  if (rtc.protectError) { // its module didn't load: the lamp can't do anything, say why
+    const p = $('protect');
+    p.disabled = true; setPressed(p, false);
+    p.title = `Protect from clipping couldn't load here (${rtc.protectError}). The soft clip still keeps friends from hearing hard clipping.`;
+  }
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
   const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
   const focused = $('mixer').ownerDocument.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused); // its own window's focus when popped out
