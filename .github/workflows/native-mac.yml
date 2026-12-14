@@ -14,7 +14,7 @@ concurrency: # a newer push replaces a running build (macOS minutes cost 10x)
 
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15 # release.yml's mac image, so both share the pf-host caches
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4

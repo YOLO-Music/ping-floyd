@@ -32,6 +32,7 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       release: ${{ steps.v.outputs.release }}
@@ -78,8 +79,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # macos-15 (arm64) pinned: a silent move of macos-latest brings a new Xcode, so pf-host rebuilds from scratch
+        # mid-release; bump it on purpose. A mac job that never gets a runner is re-run by rerun-unacquired.yml.
+        os: [windows-latest, macos-15, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60 # a cold pf-host build (JUCE from scratch) included; time in the queue doesn't count
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,6 +92,20 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Electron's and electron-builder's downloads (the Electron zips, NSIS, the AppImage tools), keyed by their versions
+      - id: electron
+        shell: bash
+        run: echo "v=$(node -p "const p = require('./package-lock.json').packages; p['node_modules/electron'].version + '-' + p['node_modules/electron-builder'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ steps.electron.outputs.v }}
       - run: npm ci
       # the native guitar engine (extraResources in package.json); Linux has none
       - if: runner.os != 'Linux'
@@ -117,6 +135,7 @@ jobs:
     needs: [version, build]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
