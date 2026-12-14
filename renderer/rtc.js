@@ -138,8 +138,9 @@ const rtc = {
         if (part.stream) src = this.pick(part.source = src, input);
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
         if (hasApp && part.stream) src = src.connect(new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }));
-        // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising privately
-        const send = new GainNode(this.actx, { gain: this.sends(input) ? 1 : 0 });
+        // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising
+        // privately. A native strip's are pf-host's (each strip's and the track's Send): its PCM arrives already mixed
+        const send = new GainNode(this.actx, { gain: part.native || this.sends(input) ? 1 : 0 });
         src?.connect(gain);
         gain.connect(send).connect(bus);
         gain.connect(meter);
@@ -255,7 +256,7 @@ const rtc = {
   // reached only the old parts (rtc.part looks up the mix on air)
   applyStrips(parts) {
     parts.forEach((p) => p.set());
-    this.nativeGate(parts);
+    this.sendTrack(parts);
   },
 
   // Puts a new mix on air.
@@ -306,7 +307,11 @@ const rtc = {
   setGain(i, gain) { this.change(i, { gain }); },
   setInputMuted(i, muted) { this.change(i, { muted }); },
   // A live change to strip i (no part yet: the mix being built takes it from the input, applyStrips)
-  change(i, patch) { Object.assign(this.inputs[i], patch); this.part(this.inputs[i])?.set(patch); this.nativeGate(); },
+  change(i, patch) {
+    Object.assign(this.inputs[i], patch);
+    this.part(this.inputs[i])?.set(patch);
+    if ('send' in patch || 'muted' in patch) this.sendTrack(); // the track's default follows the guitars' sends
+  },
 
   // One rebuild at a time: an older rebuild finishing last would put a stale mix on air. One waiting is enough: it reads
   // this.inputs when it starts (rapid toggles would each reload a model, a stall of all our sound).
@@ -727,9 +732,12 @@ Object.assign(rtc, {
     if (!nat.used) { nat.used = true; Object.assign(part, { node: nat.node, stop: nat.stop }); }
     return part;
   },
-  // The PCM part is silent while no strip sends: the backing track and jam song stay private then, as the strips do
-  nativeGate(parts = this.mixParts) {
-    const on = parts.some((p) => p.native && this.sends(p.input));
-    for (const p of parts) if (p.native && p.send) p.send.gain.setTargetAtTime(on ? 1 : 0, this.actx.currentTime, 0.01);
+  // pf-host's track bus (the backing track, the jam song) has its own Send: trackSend once pressed (app.js saves it in
+  // localStorage.trackSend), until then (undefined) on while any guitar strip sends, as before it had one
+  trackSend: undefined,
+  trackSends() { return this.trackSend ?? this.inputs.some((i) => i.type === 'guitar' && this.sends(i)); },
+  setTrackSend(on) { this.trackSend = on; this.sendTrack(); },
+  sendTrack(parts = this.mixParts) {
+    if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSends() }).catch(() => {});
   },
 });

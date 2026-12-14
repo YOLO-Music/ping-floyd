@@ -763,6 +763,37 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins, x.latencySamples]), [['a', 0, 0], ['b', 0, 0]], JSON.stringify(st.strips));
 });
 
+test('console: the track bus has its own Send, independent of the strips\' (and still monitored when off)', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-tsend-'));
+  t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.strictEqual((await h.send('strips', { list: [{ id: 'track', inputs: [0] }] })).ok, false, '"track" is no strip\'s id');
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok);
+  assert.deepStrictEqual((({ id, ...r }) => r)(await h.send('mix', { strip: 'track' })), { ok: true, strip: 'track', send: true }, 'the track is sent by default, as before');
+  for (const bad of [{ send: 'no' }, { gain: 0 }, { send: true, monitor: true }, { mute: true }])
+    assert.strictEqual((await h.send('mix', { strip: 'track', ...bad })).ok, false, `refused: ${JSON.stringify(bad)}`);
+  clickWav(path.join(dir, 't.wav'), 48000, 3, 4800);
+  assert.ok((await h.send('track', { load: path.join(dir, 't.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+  const call = async () => { await sleep(150); const x = side(await h.feed(800), 0); return { tone: amp(x, 110), clicks: clicks(x).length }; };
+
+  assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
+  assert.strictEqual((await h.send('mix', { strip: 'track', send: false })).send, false);
+  let c = await call();
+  assert.ok(near(c.tone, 0.05, 0.002) && c.clicks === 0, `the strip sent, the track not: ${JSON.stringify(c)}`);
+  assert.ok((await h.send('monitor', { on: true })).ok); // a's monitor is off: the monitor plays only the track
+  assert.ok((await h.fresh('stats')).outPeaks[0] > 0.8, 'the track still on the monitor while its Send is off');
+  assert.ok((await h.send('monitor', { on: false })).ok);
+
+  assert.ok((await h.send('mix', { strip: 'a', send: false })).ok && (await h.send('mix', { strip: 'track', send: true })).ok);
+  c = await call();
+  assert.ok(c.tone < 0.001 && c.clicks >= 6, `the track sent, the strip not: ${JSON.stringify(c)}`);
+  assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
+  c = await call();
+  assert.ok(near(c.tone, 0.05, 0.002) && c.clicks >= 6, `both sent: ${JSON.stringify(c)}`);
+});
+
 test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
