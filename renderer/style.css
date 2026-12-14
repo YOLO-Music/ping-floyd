@@ -460,7 +460,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .gate-level b { inset: 0; }
 .meter b { transform-origin: top; }
 .meter u { border-radius: 0; border-top: 2px solid rgba(255, 255, 255, .8); transform: translateY(100%); will-change: transform; }
-.meter::before { content: ""; position: absolute; inset: 0 0 auto; aspect-ratio: 1; border-radius: 50%; background: #3a1f1f; }
+.meter::before { content: ""; position: absolute; inset: 0 0 auto; aspect-ratio: 1; border-radius: 50%; background: var(--line-2); } /* off: a dim neutral dot; red only while lit */
 .meter.clip::before { background: var(--led-red); }
 
 /* fader: a slim well with 6 dB ticks (from max down to -60) and 0 dB brighter, a flat cap with a centre line */
