@@ -242,10 +242,36 @@ $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
-  if (!runCommand(text.trim())) send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
+  if (!runCommand(text.trim())) { send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() }); lastSent = { text, at: Date.now() }; }
   $('chat-input').value = '';
+  sessionStorage.removeItem(draftKey()); // not saveDraft: in a DM it would keep the channel's sent draft
   $('suggest').hidden = true;
 };
+// The message box's text per room for this tab, so a reload (a new web version, a reconnect, a room switch) keeps a
+// half-typed message and its channel; a "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
+let lastSent = null;
+const draftKey = () => `draft:${roomId(state.address)}`;
+function saveDraft() {
+  if (state.dm) return;
+  const text = $('chat-input').value;
+  if (text.trim()) sessionStorage[draftKey()] = JSON.stringify({ channel: state.channel, text }); else sessionStorage.removeItem(draftKey());
+}
+$('chat-input').addEventListener('input', saveDraft);
+function restoreDraft() { // after a welcome, before the channel is drawn
+  let d;
+  try { d = JSON.parse(sessionStorage[draftKey()] ?? 'null'); } catch {}
+  if (!d?.text || $('chat-input').value) return;
+  if (state.channels.includes(d.channel)) state.channel = d.channel;
+  $('chat-input').value = d.text;
+  fitInput();
+}
+function chatNotice(text) {
+  if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000 || $('chat-input').value) return;
+  $('chat-input').value = lastSent.text;
+  lastSent = null;
+  fitInput();
+  saveDraft();
+}
 
 // ---------- chat extras: formatting, mentions, unread, typing, search ----------
 // Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
