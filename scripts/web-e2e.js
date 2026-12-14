@@ -441,6 +441,20 @@ const shot = async (t, name) => {
     await sleep(3000);
     const energy = await B.run(`let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`);
     check('voice audio arrives', energy > 0.1, `energy ${energy.toFixed(2)}`);
+    // playing together (together.js): each tab's room clock agrees with the room (on localhost the room's Date.now() is
+    // ours) and with the other's; a click A starts reaches B, which schedules each beat at the same room time as A
+    await waitFor(A, 'return together.synced'); await waitFor(B, 'return together.synced');
+    const clockAt = (t) => t.run('return { off: +(roomNow() - Date.now()).toFixed(1), rtt: +together.clock.rtt.toFixed(1) }');
+    const [ca, cb] = [await clockAt(A), await clockAt(B)];
+    check('room clock: each tab within 20 ms of the room and of the other', Math.abs(ca.off) < 20 && Math.abs(cb.off) < 20 && Math.abs(ca.off - cb.off) < 20, JSON.stringify({ ca, cb }));
+    await A.run("send({ t: 'click', bpm: 150, beats: 3, at: Math.round(roomNow() + 400) })");
+    const beatsOf = (t) => waitFor(t, 'return together.heard.length >= 3 && { click: together.click, heard: together.heard }', 5000);
+    const [ka, kb] = [await beatsOf(A), await beatsOf(B)];
+    const inTime = kb && ka && kb.heard.slice(0, 2).every((h) => { const o = ka.heard.find((x) => x.beat === h.beat); return o && o.room === h.room && Math.abs(o.local - h.local) < 20 && h.ahead > 0; });
+    check('click for everyone: the room relays A\'s click to B, which schedules its beats at the same room times, ahead of time', inTime && kb.click.id === ka.click.id && kb.heard[0].room === kb.click.at,
+      JSON.stringify({ a: ka?.heard.slice(0, 2), b: kb?.heard.slice(0, 2) }));
+    await B.run("send({ t: 'click' })"); // anyone stops it
+    check('click for everyone: anyone stops it for all', !!(await waitFor(A, 'return !together.click', 3000)));
     // A is the "iPhone" (user agent only: desktop Chrome can't play a WebRTC stream through Web Audio alone, so the
     // sound itself is checked on B's normal path and must be heard on a real iPhone)
     const ios = await A.run(`const remote = () => [...state.media.values()].find((x) => x.peerId !== state.me);

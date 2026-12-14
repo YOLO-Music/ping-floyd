@@ -1,4 +1,4 @@
-/* global playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global together, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -19,19 +19,29 @@ function nowPos() {
 const jamPlaying = () => !!jam.playing || engPlaying();
 function togglePlay() {
   if (jam.rec) return stopRecording();
+  if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
   play();
 }
-async function play(from = nowPos()) {
+// at: a room time (playing for everyone, together.js): every app starts there; one that starts late begins further in
+async function play(from = nowPos(), at = 0) {
   if (engineOn()) {
     return eng(async () => {
       if (!(await engineSync())) return;
+      if (at && together.play?.at !== at) return; // stopped for everyone while the song loaded
       await syncTempo(true); // no count-in for playing
+      await syncLoop(); // a song already loaded keeps pf-host's old loop otherwise (a shared play may set it)
       engState(await ncall('jam.seek', { pos: Math.round(from) }));
+      if (at) { // shortcut: pf-host starts when jam.play lands (IPC and a block: a few ms late); a start sample in pf-host would be exact
+        await new Promise((r) => setTimeout(r, at - roomNow()));
+        if (together.play?.at !== at) return; // stopped meanwhile: never start it (it would play into the call once the Send is back)
+        const late = roomNow() - at;
+        if (late > 20) engState(await ncall('jam.seek', { pos: Math.round(from + (late * RATE) / 1000) }));
+      }
       engState(await ncall('jam.play'));
     }).catch(engError);
   }
-  browserPlay(from);
+  browserPlay(from, at);
 }
 function stopPlayback() {
   if (engPlaying() && !jam.rec) eng(async () => engState(await ncall('jam.stop'))).catch(engError);
@@ -306,12 +316,12 @@ function applyMix() {
     balance(t.pan).forEach((v, k) => [c.l, c.r][k].gain.setTargetAtTime(v, jam.ctx.currentTime, 0.01));
   }
 }
-// Play from `from` (samples)
-async function browserPlay(from = jam.pos) {
+// Play from `from` (samples), at room time `at` if given (a past one: the clips start where they are by now)
+async function browserPlay(from = jam.pos, at = 0) {
   const ctx = ctxOf();
   await ctx.resume();
   browserStop();
-  const p = jam.playing = pass(from / RATE, ctx.currentTime + 0.08);
+  const p = jam.playing = pass(from / RATE, at ? ctxAt(ctx, at) : ctx.currentTime + 0.08);
   applyMix();
   jam.timer = setInterval(tick, 25);
   tick();
