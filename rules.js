@@ -637,4 +637,6 @@ function togetherOf(msg, now) {
 }
 LIMITS.time = { n: 20, ms: 10000, error: 'too many' }; // per member, dropped without a word: 8 round trips on joining, 8 on joining voice, a few to spare
 LIMITS.together = { n: 10, ms: 10000, error: 'Slow down: too many changes to playing together.' }; // per address
-Object.assign(module.exports, { togetherOf });
+// Clip that (renderer/clip.js): what the voice channel is told when someone turns the clip buffer on (the badge aside)
+const clipNotice = (name) => `${name} turned on the clip buffer: the last few minutes of this call can be saved.`;
+Object.assign(module.exports, { togetherOf, clipNotice });

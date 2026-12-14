@@ -1,8 +1,11 @@
 // Clip that's ring buffer (clip.js): an AudioWorklet module that keeps the last N minutes of one stream, and the page's
 // (and the tests') pure helpers for it. Dual-format: in the worklet it registers 'clip-ring'; in the page (index.html)
 // and in Node (host.test.js) it only defines the helpers. 16-bit mono at 48 kHz: 96 KB a second, 5.8 MB a minute.
-// The ring answers a number n on its port with { end, pcm }: its last ≤ n samples (moved) and the context frame just
-// after the newest, so clips from several rings line up on the context's clock (clipAlign). 'stop' ends it.
+// The ring answers a number n on its port with its last ≤ n samples, oldest first, in pieces of PIECE samples, one per
+// render quantum ({ end, total, at, pcm }: end is the context frame just after the newest sample asked for, so clips from
+// several rings line up on the context's clock (clipAlign); at is the piece's place in the total), never a whole 5-min
+// copy in one quantum of the thread that renders the call. 'stop' ends it.
+const PIECE = 24000; // samples (48 KB) a quantum: 5 min of one stream in 600 quanta (~1.6 s)
 
 // One block of 1–2 channels into the ring as 16-bit mono ((L + R) / 2, clamped) from w; returns the next w.
 // No input (its track went, or nothing connected): frames of silence, so the ring keeps time.
@@ -15,10 +18,9 @@ function ringPut(ring, w, input, frames = 128) {
   }
   return w;
 }
-// The last n samples (at most what was written: `filled`) in time order, from a ring whose next write is at w
-function ringLast(ring, w, filled, n) {
-  n = Math.max(0, Math.min(n, filled, ring.length));
-  const out = new Int16Array(n), from = (w - n + ring.length) % ring.length, first = Math.min(n, ring.length - from);
+// n samples of the ring from index `at` on, wrapping, as a copy
+function ringRead(ring, at, n) {
+  const out = new Int16Array(n), from = at % ring.length, first = Math.min(n, ring.length - from);
   out.set(ring.subarray(from, from + first));
   out.set(ring.subarray(0, n - first), first);
   return out;
@@ -30,7 +32,13 @@ function clipAlign(parts, frames) {
   const end = Math.min(...parts.map((p) => p.end));
   const upTo = parts.map((p) => p.pcm.subarray(0, Math.max(0, p.pcm.length - (p.end - end))));
   const length = Math.min(frames, Math.max(0, ...upTo.map((u) => u.length)));
-  return { length, pcm: upTo.map((u) => { const out = new Int16Array(length), take = u.subarray(Math.max(0, u.length - length)); out.set(take, length - take.length); return out; }) };
+  return { length, pcm: upTo.map((u) => {
+    const take = u.subarray(Math.max(0, u.length - length));
+    if (take.length === length) return take; // no copy: a view of the answer
+    const out = new Int16Array(length);
+    out.set(take, length - take.length);
+    return out;
+  }) };
 }
 // A 16-bit mono WAV of the samples (the platforms we ship are little-endian, as WAV is: the samples copy as they are)
 function wav16(pcm, rate = 48000) {
@@ -54,12 +62,19 @@ if (typeof registerProcessor === 'function') {
       this.end = currentFrame;
       this.port.onmessage = ({ data }) => {
         if (data === 'stop') { this.stop = true; return; }
-        const pcm = ringLast(this.ring, this.w, this.filled, data);
-        this.port.postMessage({ end: this.end, pcm }, [pcm.buffer]);
+        const total = Math.max(0, Math.min(data, this.filled)); // sent from process(), oldest first
+        this.out = { from: this.w - total + this.ring.length, total, at: 0, end: this.end };
       };
     }
     process([input]) {
       if (this.stop) return false;
+      const o = this.out;
+      if (o) { // read before this quantum writes: a whole-ring answer starts where the next write lands
+        const n = Math.min(PIECE, o.total - o.at), pcm = ringRead(this.ring, o.from + o.at, n);
+        this.port.postMessage({ end: o.end, total: o.total, at: o.at, pcm }, [pcm.buffer]); // transferred: pcm is empty after
+        o.at += n;
+        if (o.at >= o.total) this.out = null;
+      }
       const frames = input[0]?.length ?? 128;
       this.w = ringPut(this.ring, this.w, input, frames);
       this.filled = Math.min(this.ring.length, this.filled + frames);
@@ -68,4 +83,4 @@ if (typeof registerProcessor === 'function') {
     }
   });
 }
-if (typeof module === 'object') module.exports = { ringPut, ringLast, clipAlign, wav16 };
+if (typeof module === 'object') module.exports = { ringPut, ringRead, clipAlign, wav16 };

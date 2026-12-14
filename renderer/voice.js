@@ -279,6 +279,7 @@ $('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicStat
 async function swapMic(change) {
   try {
     const mic = await change();
+    window.clipSync?.(); // the clip buffer follows a swapped sent track now, not on its next tick
     if (mic && state.inVoice) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); } // your speaking light
   } catch (err) {
     (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window

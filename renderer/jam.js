@@ -11,6 +11,7 @@
 const RATE = 48000;
 const TRACKS = 16, CLIPS = 128, LANES = 32; // rules.js JAM: a song's tracks (pf-host's) and takes, a take folder's takes
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
+const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
 const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS
 const HEAD_W = 248; // the track heads column (computers), as in style.css
 const jam = {

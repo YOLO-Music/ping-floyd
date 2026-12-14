@@ -329,6 +329,7 @@ function handle(msg) {
       renderMembers();
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
+      window.clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.

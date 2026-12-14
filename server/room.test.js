@@ -1073,7 +1073,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.ws.close(); j.ws.close();
 });
 
-test('clip buffer: the roster shows clip only while in voice; leaving voice or the room ends it', async () => {
+test('clip buffer: the roster shows clip only while in voice, and the voice channel is told; leaving voice or the room ends it', async () => {
   const a = client('clipbuf');
   await a.join('alice', 'pw');
   await a.next('welcome');
@@ -1081,12 +1081,15 @@ test('clip buffer: the roster shows clip only while in voice; leaving voice or t
   await b.join('bob', 'pw');
   await b.next('welcome');
   const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  b.send({ t: 'voice', joined: true, channel: 'lounge' }); // bob in the call: he is told
   a.send({ t: 'clip', on: true }); // not in voice: ignored
   a.send({ t: 'voice', joined: true, channel: 'lounge' });
   assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined);
   a.send({ t: 'clip', on: 'yes' }); // junk: ignored
   a.send({ t: 'clip', on: true });
   assert.equal((await alice((m) => m.clip)).voice, 'lounge');
+  assert.equal(await noticeLike(b, /clip buffer/), 'alice turned on the clip buffer: the last few minutes of this call can be saved.');
+  assert.equal(a.inbox.some((m) => m.t === 'notice'), false); // not to herself
   a.send({ t: 'voice', joined: false });
   assert.equal((await alice((m) => !m.voice)).clip, undefined); // leaving voice ends it
   a.send({ t: 'voice', joined: true, channel: 'lounge' });

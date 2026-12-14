@@ -5,7 +5,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf } = require('./rules');
+const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -265,6 +265,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
         me.clip = msg.on;
         pushRoster();
+        if (msg.on) members.forEach((m) => { if (m !== me && m.voice === me.voice) notice(m.ws, clipNotice(me.name)); }); // apps without the badge show notices
       } else if (msg.t === 'time') { // the room clock
         if (typeof msg.c === 'number' && !limited(timeTimes, id, LIMITS.time)) send(ws, { t: 'time', c: msg.c, s: Date.now() });
       } else if (msg.t === 'click' || msg.t === 'play') { // playing together: to the sender's voice channel (the sender too), never stored
