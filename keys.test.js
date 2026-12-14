@@ -22,9 +22,9 @@ test('comboOf: a keydown as an Electron accelerator, ⌘ on a Mac and Ctrl elsew
   assert.equal(comboOf(key('F25'), false), null);
 });
 
-test('globalOk: known keys with a modifier besides Shift, or an F-key; what main.js accepts from the page', () => {
+test('globalOk: known keys with a modifier besides Shift, or F13–F24 alone; what main.js accepts from the page', () => {
   for (const ok of ['CommandOrControl+Shift+M', 'Alt+F1', 'F13', 'Control+Alt+Space', 'Super+num5', 'Shift+F24']) assert.ok(globalOk(ok), ok);
-  for (const no of ['M', 'Shift+M', 'Space', 'CommandOrControl+Shift', 'Alt+Alt+M', 'Hyper+M', 'CommandOrControl+Ü', '', null, 42, 'CommandOrControl+F25'])
+  for (const no of ['M', 'Shift+M', 'Space', 'F5', 'Shift+F5', 'F12', 'CommandOrControl+Shift', 'Alt+Alt+M', 'Hyper+M', 'CommandOrControl+Ü', '', null, 42, 'CommandOrControl+F25'])
     assert.ok(!globalOk(no), String(no));
 });
 

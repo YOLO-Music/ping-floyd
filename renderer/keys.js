@@ -24,11 +24,11 @@ const KEYS = new Set([...Object.values(KEY_NAMES), ...'ABCDEFGHIJKLMNOPQRSTUVWXY
   ...Array.from({ length: 10 }, (_, i) => `num${i}`), ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`)]);
 const MODS = ['CommandOrControl', 'Control', 'Super', 'Alt', 'Shift'];
 // Fit to take from every other app (main.js checks the page's with it): known names, each modifier once, and a modifier
-// besides Shift or an F-key (F13–F24 are free on most keyboards)
+// besides Shift, or F13–F24 alone (free on most keyboards; F1–F12 bare would take F5, F11… from every app)
 function globalOk(acc) {
   if (typeof acc !== 'string') return false;
   const parts = acc.split('+'), key = parts.pop();
-  return KEYS.has(key) && parts.every((m, i) => MODS.includes(m) && parts.indexOf(m) === i) && (parts.some((m) => m !== 'Shift') || /^F\d+$/.test(key));
+  return KEYS.has(key) && parts.every((m, i) => MODS.includes(m) && parts.indexOf(m) === i) && (parts.some((m) => m !== 'Shift') || /^F(1[3-9]|2[0-4])$/.test(key));
 }
 // as people read it: "Ctrl+Shift+M", on a Mac "⌘⇧M"
 function comboText(acc, mac) {

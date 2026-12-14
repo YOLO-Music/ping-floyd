@@ -62,7 +62,7 @@ function trayMenu() {
 }
 // ---------- global hotkeys: Mute and Deafen from any app. globalShortcut gives keydown only (no push-to-talk: the page's
 // own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
-const KEY_DEFAULTS = { mute: 'CommandOrControl+Shift+M', deafen: 'CommandOrControl+Shift+D' };
+const KEY_DEFAULTS = { mute: null, deafen: null }; // opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
 const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
 const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 let hotkeys = {}; // action: '' registered, else why not
@@ -284,7 +284,7 @@ app.whenReady().then(() => {
     if (keys !== undefined) {
       const next = {};
       for (const a of Object.keys(KEY_DEFAULTS)) {
-        if (keys?.[a] != null && !globalOk(keys[a])) throw new Error('Use Ctrl, Alt or ⌘ with the key (or an F-key).');
+        if (keys?.[a] != null && !globalOk(keys[a])) throw new Error('Use Ctrl, Alt or ⌘ with the key (or F13–F24).');
         next[a] = keys?.[a] ?? null;
       }
       savePrefs({ keys: next });

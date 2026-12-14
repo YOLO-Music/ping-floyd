@@ -115,14 +115,16 @@ async function voiceChecks(X) {
 async function keyChecks(X) {
   const WAITK = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const hot = await X(`${WAIT} const pf = window.pingFloyd, r = { start: await pf.keys() }; const m = state.muted, d = state.deafened;
+    r.none = await pf.keys(undefined, 'mute').then(() => state.muted === m); // opt-in: nothing registered, a press does nothing
+    r.on = await pf.keys({ mute: 'CommandOrControl+Shift+M', deafen: 'CommandOrControl+Shift+D' });
     await pf.keys(undefined, 'mute'); await wait(300); r.muted = state.muted !== m; await pf.keys(undefined, 'mute'); await wait(300); r.back = state.muted === m;
     await pf.keys(undefined, 'deafen'); await wait(300); r.deaf = state.deafened !== d; await pf.keys(undefined, 'deafen'); await wait(300); r.undeaf = state.deafened === d;
     r.set = await pf.keys({ mute: 'Alt+F13', deafen: null }); await pf.keys(undefined, 'deafen'); await wait(300); r.noDeafen = state.deafened === d;
     r.refused = await pf.keys({ mute: 'Shift+M', deafen: null }).then(() => 'taken', (e) => e.message);
-    r.reset = await pf.keys({ mute: 'CommandOrControl+Shift+M', deafen: 'CommandOrControl+Shift+D' }); return r`);
-  check('global hotkeys: Ctrl/⌘ + Shift + M and D by default, registered; a press (main\'s handler) toggles Mute and Deafen through the tray\'s path; rebinding and None work, Shift + M alone is refused',
-    hot.start.keys.mute === 'CommandOrControl+Shift+M' && hot.start.keys.deafen === 'CommandOrControl+Shift+D' && hot.start.status.mute === '' && hot.muted && hot.back && hot.deaf && hot.undeaf
-      && hot.set.keys.mute === 'Alt+F13' && hot.set.keys.deafen === null && hot.noDeafen && /Ctrl, Alt or ⌘/.test(hot.refused) && hot.reset.keys.mute === 'CommandOrControl+Shift+M', JSON.stringify(hot));
+    r.reset = await pf.keys({ mute: null, deafen: null }); return r`);
+  check('global hotkeys: none by default (opt-in); Ctrl/⌘ + Shift + M and D set and registered, a press (main\'s handler) toggles Mute and Deafen through the tray\'s path; rebinding and None work, Shift + M alone is refused',
+    hot.start.keys.mute === null && hot.start.keys.deafen === null && hot.none && hot.on.status.mute === '' && hot.on.status.deafen === '' && hot.muted && hot.back && hot.deaf && hot.undeaf
+      && hot.set.keys.mute === 'Alt+F13' && hot.set.keys.deafen === null && hot.noDeafen && /Ctrl, Alt or ⌘/.test(hot.refused) && hot.reset.keys.mute === null, JSON.stringify(hot));
 
   const view = await X(`return document.body.dataset.view`);
   await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2); await sleep(300); // ⌘ : Ctrl
@@ -1140,7 +1142,7 @@ if (require.main !== module) return;
       && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
 
     await voiceChecks(A); // ends back on a lone voice input
-    await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys as they were
+    await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys (none) as they were
     await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
     for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
 

@@ -42,7 +42,7 @@ function renderKeys() {
     .flatMap(([acc, what]) => [el('dt', {}, el('kbd', { textContent: comboText(acc, MAC) })), el('dd', { textContent: what })]));
   if (desktop) {
     $('keys-global').replaceChildren(...Object.entries(HOT).map(([a, label]) => keyRow(a, label, comboText(hot.keys[a], MAC),
-      (acc) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or an F-key): it works in every app.'), keepFocus(renderKeys))),
+      (acc) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or F13–F24): it works in every app.'), keepFocus(renderKeys))),
       () => setHot({ ...hot.keys, [a]: null }))));
   }
   $('keys-ptt').replaceChildren(keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Off',
@@ -68,6 +68,7 @@ function pttDown(by) {
 function pttUp(by) {
   if (talking !== by) return;
   talking = null;
+  jam.recMuted = false; // your Mute now (toggleMute's rule): a take's end mustn't undo it
   state.muted = true;
   applyMicState();
 }
@@ -80,8 +81,8 @@ function appKeys(e) {
     if (e.type !== 'keydown') return;
     e.preventDefault();
     e.stopPropagation();
-    const acc = e.key === 'Escape' ? null : comboOf(e, MAC);
-    if (e.key !== 'Escape' && !acc) return; // a modifier alone: wait for the key
+    const cancel = e.key === 'Escape' || e.key === 'Tab', acc = cancel ? null : comboOf(e, MAC); // Tab leaves, as it would anywhere
+    if (!cancel && !acc) return; // a modifier alone: wait for the key
     const { set } = recording;
     recording = null;
     return acc ? set(acc) : keepFocus(renderKeys);
@@ -148,6 +149,7 @@ function openSwitcher() {
 }
 function go(p) {
   $('switcher').close();
+  if (jam.rec && p.kind !== 'Song') return closeSong(); // mid-take: no room reload or voice move; it asks to stop first
   // what covers the sidebar (the docked song, the web app's mixer) closes first; a song goes to openSong as its button does
   document.querySelectorAll('dialog:modal').forEach((d) => (d.id === 'jam-dialog' ? p.kind !== 'Song' && closeSong() : d.close()));
   p.b.click();
@@ -179,6 +181,7 @@ async function startMidi() {
   listenMidi();
 }
 function listenMidi() {
+  pttUp('pedal'); // a pedal unplugged (or another picked) mid-hold never sends its up
   for (const input of midi.inputs.values()) input.onmidimessage = input.name === pedal.device ? gotMidi : null; // a handler opens the port
   keepFocus(renderMidi);
 }
