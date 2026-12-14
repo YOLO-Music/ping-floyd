@@ -1144,7 +1144,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
   .jam-lcd-big .jam-barbeat { font-size: 22px; }
   .jam-rec-why { display: none; }
 }
-@media (max-width: 820px) { /* down to the song window's 720 px with three R arms: an LCD in the phone's sizes keeps one row */
+@media (min-width: 701px) and (max-width: 820px) and (not ((pointer: coarse) and (max-height: 500px))) { /* desktop only (phones keep their 40 px keys); down to the song window's 720 px with three R arms: an LCD in the phone's sizes keeps one row */
   .jam-transport { padding-inline: 8px; }
   .jam-tp, .jam-recbox { gap: 4px; }
   .jam-key, .jam-rec { width: 34px; height: 34px; }
