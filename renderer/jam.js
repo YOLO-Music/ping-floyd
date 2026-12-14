@@ -11,6 +11,7 @@
 const RATE = 48000;
 const TRACKS = 16, CLIPS = 128, LANES = 32; // rules.js JAM: a song's tracks (pf-host's) and takes, a take folder's takes
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
+const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
 const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS
 const HEAD_W = 248; // the track heads column (computers), as in style.css
 const jam = {
@@ -173,7 +174,7 @@ function gotJamSong({ song, from, created }) {
     jam.known.set(song.id, now);
   }
   if (from === state.me && !song.deleted) markSeen(song);
-  if (created && from === state.me) return openSong(song.id, song);
+  if (created && from === state.me) return window.clipMade?.(song) || openSong(song.id, song); // Clip that's song stays shut
   if (song.id !== jam.openId) return;
   if (song.deleted) return $('jam-dialog').close();
   const was = jam.song;

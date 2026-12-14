@@ -12,9 +12,10 @@ function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
   const muted = mutedBadge();
   const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), muted, latency);
+  const clip = clipBadge('●');
+  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), clip, muted, latency);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openPerson(m.id); }
-  return { li, av, latency, muted };
+  return { li, av, latency, muted, clip };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
@@ -22,8 +23,9 @@ function voiceTile(m) {
   const video = el('video', { autoplay: true, playsInline: true, muted: true }); // cameras have no sound
   const latency = el('span', { className: 'latency' });
   const muted = mutedBadge();
+  const clip = clipBadge('● clip buffer on');
   const tile = el('figure', { className: 'ptile' }, av, video,
-    el('figcaption', {}, styleName(el('span', { textContent: me ? `${m.name} (you)` : m.name }), m.id, m.name), muted, latency));
+    el('figcaption', {}, styleName(el('span', { textContent: me ? `${m.name} (you)` : m.name }), m.id, m.name), clip, muted, latency));
   let flip = null;
   if (me) {
     flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
@@ -37,8 +39,10 @@ function voiceTile(m) {
     tile.onclick = () => openPerson(m.id);
     tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPerson(m.id); } };
   }
-  return { tile, av, video, latency, muted, flip };
+  return { tile, av, video, latency, muted, flip, clip };
 }
+// The roster's clip: they keep the last minutes of the call to clip (clip.js), so nobody is recorded without knowing
+const clipBadge = (text) => el('span', { className: 'clip-badge', textContent: text, title: 'Clip buffer on: they keep the last few minutes of the call and can save them', hidden: true });
 // peerId -> camera stream (ours too)
 function cameraStreams() {
   const cams = new Map();
@@ -66,6 +70,7 @@ function renderVoice() {
     row.li.classList.toggle('speaking', speaking);
     t.tile.classList.toggle('speaking', speaking);
     row.muted.hidden = t.muted.hidden = !mutedForMe;
+    row.clip.hidden = t.clip.hidden = !m.clip;
     const cam = cams.get(m.id) ?? null;
     if (t.video.srcObject !== cam) t.video.srcObject = cam;
     t.tile.classList.toggle('has-video', !!cam);
@@ -274,6 +279,7 @@ $('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicStat
 async function swapMic(change) {
   try {
     const mic = await change();
+    window.clipSync?.(); // the clip buffer follows a swapped sent track now, not on its next tick
     if (mic && state.inVoice) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); } // your speaking light
   } catch (err) {
     (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window

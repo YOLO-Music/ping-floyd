@@ -1027,7 +1027,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   // a profile, the record lock and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
   const name = '𝄞'.repeat(16), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
   const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
-    profiled: true, jamLock: { song: crypto.randomUUID(), since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 } };
+    profiled: true, jamLock: { song: crypto.randomUUID(), since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true };
   assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
@@ -1041,8 +1041,9 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   await w.next('profile');
   w.send({ t: 'jam', do: 'new', name: 'Worst' });
   const s = (await until(w, 'jamSong', (m) => m.song.name === 'Worst')).song.id;
+  w.send({ t: 'clip', on: true });
   w.send({ t: 'jam', do: 'lock', song: s });
-  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].voice === voice);
+  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].voice === voice && m.members[0].clip);
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
   const size = 2 ** 20 + 10; // two rows
@@ -1070,6 +1071,39 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const down = await http(`/jam/blob/${blob}?key=${wj.jamKey}`);
   assert.deepEqual(new Uint8Array(await down.arrayBuffer()), bytes);
   w.ws.close(); j.ws.close();
+});
+
+test('clip buffer: the roster shows clip only while in voice, and the voice channel is told; leaving voice or the room ends it', async () => {
+  const a = client('clipbuf');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('clipbuf');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  b.send({ t: 'voice', joined: true, channel: 'lounge' }); // bob in the call: he is told
+  a.send({ t: 'clip', on: true }); // not in voice: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined);
+  a.send({ t: 'clip', on: 'yes' }); // junk: ignored
+  a.send({ t: 'clip', on: true });
+  assert.equal((await alice((m) => m.clip)).voice, 'lounge');
+  assert.equal(await noticeLike(b, /clip buffer/), 'alice turned on the clip buffer: the last few minutes of this call can be saved.');
+  assert.equal(a.inbox.some((m) => m.t === 'notice'), false); // not to herself
+  a.send({ t: 'voice', joined: false });
+  assert.equal((await alice((m) => !m.voice)).clip, undefined); // leaving voice ends it
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined); // and it stays off on the way back
+  a.send({ t: 'clip', on: true });
+  await alice((m) => m.clip);
+  a.send({ t: 'clip', on: false });
+  await alice((m) => !m.clip);
+  a.send({ t: 'clip', on: true });
+  await alice((m) => m.clip);
+  a.ws.close();
+  let left;
+  do left = (await b.next('members')).members; while (left.some((m) => m.name === 'alice')); // the roster drops it with its member
+  b.ws.close();
 });
 
 test('playing together: the room clock answers (rate limited per member), click and play go to that voice channel only, a latecomer gets the running click', async () => {

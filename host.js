@@ -5,7 +5,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf } = require('./rules');
+const { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -57,7 +57,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
   wss.on('error', () => {}); // the server's errors are re-emitted here; `ready` reports a failed listen
   server.listen(port, host);
-  const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, byKey?, jamLock? }
+  const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, byKey?, jamLock?, clip? }
   // ids after any in the chat: after a restart, a new member must not own (edit) an older visit's messages
   const stored = Object.values(history).flat();
   let nextId = 1 + Math.max(0, ...stored.map((m) => m.from ?? 0));
@@ -67,7 +67,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const broadcast = (msg) => members.forEach((m) => send(m.ws, msg));
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
   const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
-  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...(recOf(m) && { rec: recOf(m) }) }));
+  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...(recOf(m) && { rec: recOf(m) }), ...(m.voice && m.clip && { clip: true }) }));
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
@@ -257,9 +257,15 @@ function startHost({ port = 7777, host, password, dataFile }) {
         const voice = voiceOf(msg, voiceChannels);
         if (voice === undefined) return;
         me.voice = voice;
+        if (!voice) me.clip = false; // the clip buffer ends with voice
         me.click = voice ? [...members.values()].find((m) => m !== me && m.voice === voice && m.click)?.click : undefined; // the channel's running click
         send(ws, me.click ?? { t: 'click' });
         pushRoster();
+      } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
+        if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
+        me.clip = msg.on;
+        pushRoster();
+        if (msg.on) members.forEach((m) => { if (m !== me && m.voice === me.voice) notice(m.ws, clipNotice(me.name)); }); // apps without the badge show notices
       } else if (msg.t === 'time') { // the room clock
         if (typeof msg.c === 'number' && !limited(timeTimes, id, LIMITS.time)) send(ws, { t: 'time', c: msg.c, s: Date.now() });
       } else if (msg.t === 'click' || msg.t === 'play') { // playing together: to the sender's voice channel (the sender too), never stored
