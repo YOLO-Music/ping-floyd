@@ -150,7 +150,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     rtc.setInputMuted(0, true); renderMixer(); r.mutedLine = $('noise').querySelector('.muted-line')?.textContent; rtc.setInputMuted(0, false);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input'));
     ${METER} renderMixer(); const part = rtc.part(rtc.inputs[0]);
-    Object.assign(r, { rms, device: q('device')?.value, buffer: q('buffer')?.value, latency: $('noise').querySelector('.guitar-row .late')?.textContent,
+    Object.assign(r, { rms, device: q('device')?.value, buffer: q('buffer')?.value, latency: $('noise').querySelector('.guitar-row .late')?.textContent, path: $('noise').querySelector('.guitar-row .path')?.textContent,
       open: !!q('open TONE3000'), get: !!$('noise').querySelector('a[href*="tone3000.com/plugin"]'), error: part?.error, native: part?.native,
       inApp: ['Load amp (.nam)', 'Load cab (.wav)', 'Browse TONE3000', 'amp drive', 'amp level', 'noise gate', 'switch to Native', 'interface'].filter((l) => q(l))
         .concat(['.tone-card', '.meter.in'].filter((c) => $('mixer').querySelector(c)), /≈|Too late/.test($('noise').textContent) ? ['in-app latency'] : []),
@@ -162,11 +162,11 @@ async function nativeChecks(X, Y, xPid, dir) {
     return r`);
   check('native guitar: Low latency on runs the strip native at once (no engine choice), unmuted; no separate Add guitar; a muted one says so',
     on.guitarMuted === false && !on.engine && !on.second && on.pressed === 'true' && /^Muted: friends can't hear this input/.test(on.mutedLine), JSON.stringify(on));
-  check('native guitar: the null device streams its tone through pf-host into the mix; latency readout; Open TONE3000 or the install link; Listen says where; none of the in-app amp controls',
-    on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error && /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency)
+  check('native guitar: the null device streams its tone through pf-host into the mix; latency readout and the engine it runs on; Open TONE3000 or the install link; Listen says where; none of the in-app amp controls',
+    on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error && /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency) && on.path === 'Running on Null (test).'
       && (on.open || on.get) && /on your interface's outputs/.test(on.hear) && !on.inApp.length, JSON.stringify(on));
-  check('native guitar: no interface listed says what\'s needed (Windows: an ASIO driver)', process.platform === 'win32'
-    ? /Low latency needs an audio interface with an ASIO driver\..*driver from its maker/.test(on.noAsio) : /Low latency needs an audio device: none is listed\..*Audio MIDI Setup/.test(on.noAsio), on.noAsio);
+  check('native guitar: no device listed says what\'s needed (Windows: no special driver, ASIO is best)', process.platform === 'win32'
+    ? /Low latency needs an audio device: none is listed\..*ASIO driver is best/.test(on.noAsio) : /Low latency needs an audio device: none is listed\..*Audio MIDI Setup/.test(on.noAsio), on.noAsio);
   check('native guitar: the ASIO driver matching the interface\'s Windows name (most brand words, USB breaks a tie), else one matching another input, else the first',
     on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium|NeuralDSP Quad Cortex|Focusrite USB ASIO', on.asio);
   const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;

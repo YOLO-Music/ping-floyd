@@ -2374,7 +2374,8 @@ const asGuitar = (input) => {
 function lowLatencyHelp(from) {
   const ms = nativeState.stats?.open && nativeState.stats.roundTripMs;
   const part = rtc.mixParts.find((p) => p.stream && !p.native), web = part && rtc.selfLatency(part.stream.getAudioTracks()[0]);
-  $('ll-on').textContent = `On: you hear yourself almost instantly (a few ms${ms ? `; here ${ms.toFixed(1)} ms` : ''}), you can use amp and effect plug-ins, and you can record on the jam timeline. All Low latency inputs share one audio device. Wear headphones when recording, or the song gets recorded too.`;
+  $('ll-on').textContent = `On: you hear yourself almost instantly (a few ms${ms ? `; here ${ms.toFixed(1)} ms` : ''}), you can use amp and effect plug-ins, and you can record on the jam timeline. All Low latency inputs share one audio device. Wear headphones when recording, or the song gets recorded too.${DRIVER === 'ASIO'
+    ? ' No special driver needed: an ASIO driver from your interface\'s maker is best; without one it uses Windows audio in exclusive mode, which takes the device over (other apps can\'t use it meanwhile), else shared mode (a little more delay).' : ''}`;
   $('ll-off').textContent = `Off: best for talking. It uses noise suppression and echo cancelling, but hearing yourself lags (about ${web ? Math.round(web * 1000) : 70} ms${web ? ' here' : ''}), and you can't use plug-ins or record on the timeline. While any input is Low latency, Off inputs lose echo cancelling too: wear headphones.`;
   const label = from.getAttribute('aria-label'); // the strips may be re-made meanwhile: back to the same strip's ?
   $('ll-help').onclose = () => (from.isConnected ? from : $('mixer').querySelector(`[aria-label="${CSS.escape(label)}"]`))?.focus();
@@ -2627,6 +2628,8 @@ $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
   state.media.forEach(({ el }) => el && routeOutput(el));
   rtc.setOutput(state.outputId); // Listen and Solo too
+  // a Windows audio strip may now share friends' output, or no longer: reopen it shared or exclusive (rtc.wasapiShared)
+  if (rtc.inputs.some((x) => x.type === 'guitar' && x.native?.type === 'WASAPI')) changeInputs(() => {});
 };
 
 // ---------- noise suppression
@@ -2703,7 +2706,7 @@ function channelPick(input, n, both) {
 // rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
 // (input.key) and restores it; the page only draws main's answer (part.native.rack).
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
-const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js)
+const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
 let lateLines = []; // the guitar row's latency and dropout lines, refreshed each second by drawMeters
 window.pingFloyd?.native?.available().then((ok) => {
@@ -2740,7 +2743,7 @@ async function listNative() {
   if (!rtc.nativeOk) return;
   const types = await window.pingFloyd.native.call('list').catch(() => []);
   nativeState.devices = types.flatMap((t) => t.inputs.map((name) => ({ type: t.type, name })));
-  nativeState.outputs = types.flatMap((t) => t.outputs);
+  nativeState.outputs = types.filter((t) => t.type !== 'ASIO').flatMap((t) => t.outputs); // to hear an input-only device on (an ASIO driver is both)
   rtc.inputs.filter((x) => x.type === 'guitar' && x.native?.device).forEach((x) => pickNative(x, x.native.device)); // outputs may have changed
   // a guitar with no driver yet (new, or saved In-app) gets one as soon as one is listed (plugged in later)
   const fresh = rtc.inputs.filter((x) => x.type === 'guitar' && !x.native?.device);
@@ -2769,37 +2772,22 @@ function nativeEvent(ev) {
   }
 }
 
-// The ASIO driver for a Windows input name: the one sharing the most brand words with it ("Focusrite USB ASIO" for "Analogue
-// 1 + 2 (Focusrite USB Audio)"), else the first matching any other input (a guitar added on the webcam mic), else the first
-const ASIO_NOISE = new Set(['asio', 'audio', 'usb', 'driver', 'microphone', 'mic', 'input', 'line', 'analogue', 'analog', 'generic', 'low', 'latency', 'device', 'virtual', 'default', 'communications']);
-const brandWords = (s) => String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !ASIO_NOISE.has(w));
-function asioFor(label, devices, others = []) {
-  // the most brand words in common; "usb" only breaks a tie (Focusrite USB vs Focusrite Thunderbolt for a USB interface)
-  const score = (d, words) => brandWords(d.name).filter((w) => words.includes(w)).length * 2 + (/\busb\b/i.test(d.name) && words.includes('usb'));
-  const match = (labels) => {
-    const words = labels.flatMap((l) => String(l ?? '').toLowerCase().split(/[^a-z0-9]+/));
-    return devices.reduce((best, d) => (score(d, words) > (best ? score(best, words) : 1) ? d : best), null);
-  };
-  return match([label]) ?? match(others) ?? devices[0];
-}
-
-// The driver of the strip's interface (tests list only the null device). Never muted: a strip made Guitar that stayed
-// muted sent friends nothing.
+// The device of the strip's interface (native-pick.js: its ASIO driver, else Windows audio; tests list only the null
+// device). Never muted: a strip made Guitar that stayed muted sent friends nothing.
 function useNative(input) {
   const devices = nativeState.devices ?? [];
   if (!devices.length) return;
   const mics = state.devices.filter((x) => x.kind === 'audioinput');
   const other = rtc.inputs.find((x) => x !== input && x.type === 'guitar' && devices.some((d) => d.name === x.native?.device))?.native; // one interface at a time
-  const d = other ? { type: other.type, name: other.device } : asioFor(mics.find((x) => x.deviceId === input.id)?.label ?? input.label, devices, mics.map((x) => x.label));
+  const d = other ? { type: other.type, name: other.device } : nativeFor(mics.find((x) => x.deviceId === input.id)?.label ?? input.label, devices, mics.map((x) => x.label));
   input.muted = false;
   input.native = { buffer: other?.buffer ?? 64, ...input.native, type: d.type, device: d.name };
   pickNative(input, d.name);
 }
-// The system's output (Chromium's "Default - MacBook Pro Speakers (Built-in)") among pf-host's output devices, else the first
-function outputMatch(label, outputs) {
-  const name = String(label ?? '').replace(/^Default - /, '');
-  return outputs.filter((o) => name.includes(o)).sort((a, b) => b.length - a.length)[0] ?? outputs[0];
-}
+const labelOf = (kind, id) => state.devices.find((d) => d.kind === kind && d.deviceId === id)?.label;
+// WASAPI exclusive takes the device over (native-pick.js): shared when a browser strip or friends' output needs it
+rtc.wasapiShared = (native) => wasapiShared(native, rtc.inputs.filter((x) => !x.type && !x.app).map((x) => labelOf('audioinput', x.id || 'default') ?? x.label),
+  labelOf('audiooutput', state.outputId || 'default'));
 
 // A muted guitar says so in its row: the strip's small Mute lamp was missed and friends heard nothing
 function mutedLine(input, i, n) {
@@ -2812,14 +2800,18 @@ function mutedLine(input, i, n) {
 // The interfaces to pick (the strip's tape and its row), the saved one first if it's gone
 function nativeOptions(input) {
   const { device } = input.native ?? {}, devices = nativeState.devices ?? [];
-  const options = devices.map((d) => new Option(d.name, d.name, false, d.name === device));
+  const option = (d) => new Option(d.name, d.name, false, d.name === device);
+  const types = [...new Set(devices.map((d) => d.type))]; // Windows: ASIO drivers, then every device through Windows audio
+  const options = types.length > 1 ? types.map((t) => el('optgroup', { label: { ASIO: 'ASIO (best)', WASAPI: 'Windows audio' }[t] ?? t }, ...devices.filter((d) => d.type === t).map(option)))
+    : devices.map(option);
   if (device && !devices.some((d) => d.name === device)) options.unshift(new Option(`${device} (not found)`, device, true, true));
-  return options.length ? options : [new Option(`No ${DRIVER} device found`, '')];
+  return options.length ? options : [new Option('No audio device found', '')];
 }
 function pickNative(input, name) {
   const d = nativeState.devices?.find((x) => x.name === name);
   if (d) Object.assign(input.native, { type: d.type, device: d.name });
-  // a device with no outputs (a Mac's built-in or a USB mic) plays you back on another: the system's output at first
+  // a device with no outputs (a Mac's built-in or a USB mic, any Windows audio input) plays you back on another: the
+  // system's output at first
   const outs = nativeState.outputs ?? [];
   if (d?.type === 'ASIO' || outs.includes(input.native.device)) delete input.native.output;
   else if (!outs.includes(input.native.output)) input.native.output = outputMatch(state.devices.find((x) => x.kind === 'audiooutput' && x.deviceId === 'default')?.label, outs);
@@ -2835,7 +2827,7 @@ function nativeRow(input, i, head) {
   // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
   const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack && firstGuitar(input) ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []), // the interface's monitor pair, for every strip
     ...(firstGuitar(input) ? [el('label', {}, 'Buffer ', buffer)] : []), el('div', { className: 'row-break' })); // the buffer is the interface's too
-  if (native.output && firstGuitar(input)) { // an input-only device (a Mac's mic): you hear yourself and the song on another
+  if (native.output && firstGuitar(input)) { // an input-only device (a Mac's or a Windows audio mic): you hear yourself and the song on another
     const out = el('select', { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
       ...(nativeState.outputs ?? []).map((o) => new Option(o, o, false, o === native.output)));
     out.onchange = () => changeInputs(() => { native.output = out.value; });
@@ -2843,8 +2835,8 @@ function nativeRow(input, i, head) {
     row.append(el('p', { className: 'hint', textContent: 'Wear headphones while you record: from speakers the song bleeds into the mic.' }));
   }
   if (!nativeState.devices?.length) {
-    row.append(el('p', { className: 'strip-error', textContent: DRIVER === 'ASIO' ? 'Low latency needs an audio interface with an ASIO driver.' : 'Low latency needs an audio device: none is listed.' }),
-      el('p', { className: 'hint', textContent: DRIVER === 'ASIO' ? 'Install your interface\'s driver from its maker (Focusrite, Behringer, PreSonus…), plug it in, then open the mixer again.'
+    row.append(el('p', { className: 'strip-error', textContent: 'Low latency needs an audio device: none is listed.' }),
+      el('p', { className: 'hint', textContent: DRIVER === 'ASIO' ? 'Plug in your mic or interface (its maker\'s ASIO driver is best, if it has one), then open the mixer again.'
         : 'Plug it in (most need no driver on a Mac), set it to 48 kHz in Audio MIDI Setup, then open the mixer again.' }));
     return row;
   }
@@ -2873,6 +2865,13 @@ function nativeRow(input, i, head) {
   show();
   lateLines.push(show);
   row.append(late, count, drops);
+  const path = part?.native?.path; // what main.js opened (native-pick.js)
+  if (path && firstGuitar(input)) { // the device is every strip's
+    row.append(el('p', { className: 'hint path', textContent: `Running on ${path}${{
+      'WASAPI exclusive': `: Ping Floyd has ${native.device} to itself while the mixer runs (other apps can't use it).`,
+      'WASAPI shared': `: Windows mixes it with other apps, which adds delay. ${part.native.refused ? `Exclusive mode didn't work (${part.native.refused}).` : 'Exclusive mode would take the device from your other inputs or from friends\' sound.'} An ASIO driver is quickest, if the device has one.`,
+    }[path] ?? '.'}` }));
+  }
   if (rack) {
     if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));
     const slow = [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0);

@@ -640,7 +640,7 @@ Object.assign(rtc, {
 });
 
 // ---------- native guitar engine
-// Guitar ("interface") strips (desktop, when main.js found pf-host): the interface (ASIO, CoreAudio) and up to 16 strips,
+// Guitar ("interface") strips (desktop, when main.js found pf-host): the interface (ASIO, else WASAPI; CoreAudio) and up to 16 strips,
 // each one input or stereo pair of it with its own rack (effects, the TONE3000 plug-in or none) and fader, run in
 // pf-host, in the driver's callback. Hear yourself plays on the interface's outputs at the driver's latency (no browser in
 // that path). What friends hear (the strips with Send on, after their faders, and the backing track or jam song) comes
@@ -648,6 +648,7 @@ Object.assign(rtc, {
 // pf-host's (nativeMix). One interface at a time (one helper). main.js keeps each strip's rack per input.key.
 Object.assign(rtc, {
   legacyState: async () => null, // (input) -> a state saved before main.js kept them; app.js sets it
+  wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; app.js sets it
   nativeOk: false, // pf-host is in this build (app.js asks main.js)
   // mixes with a native strip (two overlap during a rebuild): the device closes when the last one stops, i.e. when nothing
   // holds the mix any more (rtc.hold: voice, the mixer, the jam room)
@@ -658,11 +659,11 @@ Object.assign(rtc, {
   async openNatives(inputs) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
     const native = window.pingFloyd.native;
-    const { type = 'ASIO', device, buffer = 64, output } = inputs.find((i) => i.native?.device)?.native ?? {};
+    const first = inputs.find((i) => i.native?.device)?.native, { type = 'ASIO', device, buffer = 64, output } = first ?? {};
     if (!device) throw new Error('Pick your interface');
     const errors = new Map(), on = inputs.filter((i) => i.native?.device === device);
     for (const i of inputs) if (!on.includes(i)) errors.set(i, `One interface at a time: your other strips are on ${device}. Pick it here too.`);
-    const open = await native.call('open', { type, device, buffer, ...(output && { output }) }); // output: an input-only device's playback
+    const open = await native.call('open', { type, device, buffer, ...(output && { output }), ...(type === 'WASAPI' && { shared: this.wasapiShared(first) }) }); // output: an input-only device's playback
     this.nativeUsers++;
     const release = () => { if (--this.nativeUsers === 0) native.call('close').catch(() => {}); };
     try {
