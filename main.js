@@ -368,7 +368,7 @@ const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
 const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
 const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, master: null, crashes: [],
-  strips: [], ids: 0, adding: null, plugins: null, scanning: null, track: null,
+  strips: [], ids: 0, adding: null, plugins: null, scanning: null, track: null, trackSend: false, // the track bus's Send (the page's)
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), rack, restored, applied, missing, error, mix }]
 // rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1], outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
@@ -520,6 +520,7 @@ async function stripsSet(list) {
   await nativeCmd('strips', { list: next.map((st) => ({ id: st.id, ...routeOf(st.rack), outputs: undefined })) });
   // private until the page's mix sends it (pf-host starts a new strip unsent; a reused implicit main was sent)
   for (const st of next) if (!st.applied) await nativeCmd('mix', { strip: st.id, send: false });
+  await nativeCmd('mix', { strip: 'track', send: native.trackSend }); // the track bus too (pf-host starts it sent)
   native.strips = next;
   const out = {};
   for (const st of next) {
@@ -663,6 +664,12 @@ async function nativeRun(cmd, args = {}) {
     return native.plugins.plugins.map(({ name, vendor, category, uid }) => ({ name, vendor, category, uid }));
   }
   if (cmd === 'monitor') { native.master = { on: !!args.on }; return nativeCmd('monitor', native.master); } // the master switch
+  // The track bus's Send (the backing track and the jam song in the call): {track: true, send}
+  if (cmd === 'mix' && args.track === true) {
+    if (typeof args.send !== 'boolean') throw new Error('The track\'s Send is on or off.');
+    native.trackSend = args.send;
+    return native.strips.length ? nativeCmd('mix', { strip: 'track', send: args.send }) : {}; // none yet: stripsSet sends it
+  }
   // A strip's fader (dB), Send (the app's Mute too: off), Listen (monitor) and Solo
   if (cmd === 'mix') {
     const st = stripOf(String(args.key)), m = {};

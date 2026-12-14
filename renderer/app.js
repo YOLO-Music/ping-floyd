@@ -1287,8 +1287,15 @@ async function trackDo(args, file) {
 }
 function trackStrip() {
   const t = nativeState.track, button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
+  // pf-host's track bus has its own Send: the backing track and the jam song in what friends hear (until pressed, on
+  // while a guitar strip sends: rtc.trackSends)
+  const send = button({ className: 'track-btn', ariaLabel: 'Track send to voice', title: 'Send to voice: friends hear the backing track and the jam song, in time with you. Off: only you hear them.',
+    onclick: () => { rtc.setTrackSend(!rtc.trackSends()); saveInputs(); renderMixer(); } });
+  send.replaceChildren(iconOf('send'));
+  send.setAttribute('aria-pressed', rtc.trackSends());
   if (!t?.loaded) {
-    return el('div', { className: 'strip-track' }, button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): friends hear it in time with you', onclick: () => trackDo({}, true) }, '+ Backing track'));
+    return el('div', { className: 'strip-track' }, el('div', { className: 'track-controls' },
+      button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): friends hear it in time with you', onclick: () => trackDo({}, true) }, '+ Backing track'), send));
   }
   const name = button({ className: 'track-name', ariaLabel: 'Change the backing track', title: `${t.name}: click to pick another song`, onclick: () => trackDo({}, true) }, t.name);
   const play = button({ className: 'track-btn', ariaLabel: 'Backing track play', title: t.playing ? 'Pause' : 'Play', onclick: () => trackDo({ play: !t.playing }) }, t.playing ? '❚❚' : '▶');
@@ -1313,7 +1320,7 @@ function trackStrip() {
     seek.setAttribute('aria-valuetext', `${clock(now.pos)} of ${clock(now.dur)}`);
   });
   return el('div', { className: 'strip-track', role: 'group', ariaLabel: 'Backing track' }, el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'TRACK' }), name),
-    el('div', { className: 'track-controls' }, play, loop, time, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
+    el('div', { className: 'track-controls' }, play, loop, time, send, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
 }
 
 // ---------- effects (native guitar)

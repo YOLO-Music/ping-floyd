@@ -235,7 +235,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const r = { hear: q('Input 1 hear').value };
     await set('Input 1 amp', 'off', () => part.native.rack.hear === 'track'); r.hearNone = q('Input 1 hear').value;
     await set('Input 1 amp', 'on', () => part.native.rack.hear === 'both');
-    r.empty = $('strips').querySelector('.strip-track')?.textContent;
+    r.empty = $('strips').querySelector('.strip-track')?.textContent; r.emptySend = q('Track send to voice')?.getAttribute('aria-pressed');
     q('Load a backing track').click(); await until(() => nativeState.track?.loaded && q('Backing track play'));
     r.row = ['Backing track play', 'Backing track position', 'Backing track loop', 'Backing track volume', 'Remove the backing track', 'Change the backing track'].filter((l) => q(l)).length;
     r.name = $('strips').querySelector('.track-name')?.textContent; r.listenHint = /Turn on Listen to hear yourself and the track/.test($('noise').textContent);
@@ -246,9 +246,16 @@ async function nativeChecks(X, Y, xPid, dir) {
     const seek = q('Backing track position'); seek.value = 3; seek.dispatchEvent(new Event('change')); await until(() => nativeState.track.pos >= 3 || nativeState.track.pos < 1); r.seeked = nativeState.track.pos >= 3 || nativeState.track.pos < 1;
     const vol = q('Backing track volume'); vol.value = 0.5; vol.dispatchEvent(new Event('input')); await until(() => nativeState.track.volume === 0.5); r.volume = nativeState.track.volume;
     q('Backing track play').click(); await until(() => !nativeState.track.playing);
+    // the track's own Send: on while the guitar sends until pressed, then the first guitar's trackSend (saved)
+    const ts = () => q('Track send to voice')?.getAttribute('aria-pressed');
+    r.tsend = [ts()]; q('Track send to voice').click(); await until(() => ts() === 'false');
+    r.tsend.push(rtc.inputs[0].trackSend, JSON.parse(localStorage.inputs)[0].trackSend);
+    q('Track send to voice').click(); await until(() => ts() === 'true');
+    delete rtc.inputs[0].trackSend; saveInputs(); rtc.sendTrack(); renderMixer(); r.tsend = r.tsend.join();
     rtc.inputs.push({ app: 'notepad', gain: 1 }); renderNoise(); r.appHint = $('noise').textContent.includes('Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.'); rtc.inputs.pop(); renderNoise();
     return r`);
-  check('backing track: monitor mode Guitar + track, Track only by default with a hardware amp; the empty row', track.hear === 'both' && track.hearNone === 'track' && track.empty === '+ Backing track', JSON.stringify(track));
+  check('backing track: monitor mode Guitar + track, Track only by default with a hardware amp; the empty row', track.hear === 'both' && track.hearNone === 'track' && track.empty === '+ Backing track' && track.emptySend === 'true', JSON.stringify(track));
+  check('backing track: its own Send lamp (on while the guitar sends, pressed off saved as trackSend, on again)', track.tsend === 'true,false,false', JSON.stringify(track));
   check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; "Track synced (+N ms)"; the Hear yourself hint; the App strip hint',
     track.row === 6 && track.name === path.basename(process.env.PF_TEST_TRACK) && track.listenHint && track.playing === 'true,Backing track play' && /^Track synced \(\+2\.7 ms\)$/.test(track.sync)
       && /^0:0\d \/ 0:06$/.test(track.time) && track.loop === 'true' && track.seeked && track.volume === 0.5 && track.appHint, JSON.stringify(track));
