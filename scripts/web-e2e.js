@@ -476,9 +476,9 @@ const shot = async (t, name) => {
       const bytes = new Uint8Array(wav.buffer);
       const blob = await upload(jam.song.id, { name: 'Drone', ext: 'wav', size: bytes.length, start: 0, in: 0, length: n }, { bytes });
       for (let i = 0; i < 40 && !jam.song.tracks.length; i++) await new Promise((r) => setTimeout(r, 100));
-      return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+      return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), pop: $('jam-popout').checkVisibility(), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
     await shot(B, 'web-10-jam-computer.png');
-    check('jam (web): a browser on a computer has no Record, import or Export controls, only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.note !== 'none', JSON.stringify(jamMade));
+    check('jam (web): a browser on a computer has no Record, import, Export or pop-out controls, only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.pop === false && jamMade.note !== 'none', JSON.stringify(jamMade));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());

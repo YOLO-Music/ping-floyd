@@ -66,9 +66,12 @@ function act(what, m, done) {
   else if (what === 'unadmin' && m.id === state.me) ask("Remove your own admin? You'll lose admin in this room.", 'Remove my admin', go);
   else go();
 }
-// The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button.
+// The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button. It opens in the window whose
+// click or key asked (the mixer's or the song's own window: popOut), else in this page; dock() brings it back.
 function ask(text, yes, then) {
-  const d = $('confirm-dialog');
+  const d = $('confirm-dialog'), here = window.event?.target?.ownerDocument ?? document; // the event being handled, in any of our windows
+  if (d.open) d.close(); // open in another window: moving it would drop its modal state and showModal would throw
+  if (d.ownerDocument !== here) here.body.append(d);
   $('confirm-text').textContent = text;
   $('confirm-yes').textContent = yes;
   $('confirm-yes').onclick = then; // on the click itself (the close event was sometimes missed); the form then closes the dialog
