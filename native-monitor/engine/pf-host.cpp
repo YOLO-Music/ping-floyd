@@ -21,7 +21,8 @@
 //   none: the first). Until the first strips command there is one strip, "main", and monitor {on, guitar?} also sets its
 //   monitor (as before strips); after it, monitor {on} is the master switch. The call = the send strips post-fader + the
 //   delayed track; the monitor = the monitor strips (the soloed ones while any is) + track + click. "levels" (20x a second):
-//   {strips: {<id>: {peak, rms}}}, post-fader dBFS, once a strips command came.
+//   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak before the clamp: above 0
+//   is clipping), once a strips command came.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
 //   in?, length?}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac, dry?: file}] (or file, dry? for the
@@ -174,7 +175,7 @@ public:
         // shortcut: the take's disk writes share one high-priority thread; a polling writer with its own FIFO if dropouts show while recording
         writerThread.startThread (Thread::Priority::high);
     }
-    ~Jam() override { stopThread (2000); }
+    ~Jam() override { for (auto& t : finishing) t.join(); stopThread (2000); } // a quit waits for the FLACs (a kill keeps the WAVs)
 
     // ----- message thread. Lock order: the stream lock (held by the streaming thread while it reads a chunk), then the
     // audio lock (the callback only try-locks it: a busy lock = one silent block).
@@ -249,11 +250,11 @@ public:
         playing = recording = true;
         return {};
     }
-    // Stops recording (playing on) and writes the files: the take as clips for the timeline (a FLAC take is converted
-    // from its WAV first), or void if not recording.
-    var punchOut()
+    // Stops recording (playing on) and closes the files; a thread then converts the FLAC takes and emits take.done (the
+    // takes as clips for the timeline), so the command answers at once even with 16 takes. Nothing if not recording.
+    void punchOut()
     {
-        if (! recording) return {};
+        if (! recording) return;
         { const ScopedLock a (audioLock); recording = false; }
         for (auto& t : takes) { t.w = nullptr; t.dryW = nullptr; } // flush what's left and close the files
         const auto clip = [this] (const File& f, int64 latency)
@@ -274,14 +275,16 @@ public:
             pass (in, start + in, jmin (b, recorded));
             for (; b < recorded; b += len) pass (b, loopStart, jmin (b + len, recorded));
             if (passes.size() > 1 && (int64) passes.getLast()["length"] < 12000) passes.removeLast(); // a last pass under 0.25 s
-            return object ({ { "file", finish (f).getFullPathName() }, { "latencySamples", latency }, { "passes", passes } });
+            return object ({ { "file", f.getFullPathName() }, { "latencySamples", latency }, { "passes", passes } });
         };
         Array<var> list;
+        std::vector<std::pair<var, File>> files; // each clip and its file, finished by the thread
         for (auto& t : takes)
         {
             auto c = clip (t.file, t.latency);
             c.getDynamicObject()->setProperty ("strip", t.strip->id);
-            if (t.dryFile != File()) c.getDynamicObject()->setProperty ("dry", clip (t.dryFile, t.dryLatency));
+            files.push_back ({ c, t.file });
+            if (t.dryFile != File()) { auto d = clip (t.dryFile, t.dryLatency); c.getDynamicObject()->setProperty ("dry", d); files.push_back ({ d, t.dryFile }); }
             list.add (c);
         }
         takes.clear();
@@ -293,14 +296,18 @@ public:
         o->setProperty ("dropped", dropped.load()); // > 0: the disk fell behind and the takes have gaps (not in time after them)
         o->setProperty ("underruns", underruns - underrunsAtStart); // the timeline had gaps while recording (the takes are still in place)
         o->setProperty ("takes", list);
-        return v;
+        finishing.emplace_back ([v, files]
+        {
+            for (auto& [c, f] : files) c.getDynamicObject()->setProperty ("file", finish (f).getFullPathName());
+            v.getDynamicObject()->setProperty ("file", v["takes"][0]["file"]); // the top copy shares the first take's dry
+            emit (v);
+        });
     }
-    var stop()
+    void stop()
     {
-        auto v = punchOut();
+        punchOut();
         playing = false;
         if (countLeft > 0) seek (countTo); // stopped during the count-in: back at the record point
-        return v;
     }
 
     bool loaded() const { return ! tracks.empty() || playing; }
@@ -445,18 +452,20 @@ private:
         t->setFlushInterval (48000);
         return t;
     }
-    // The finished take's file: a .flac take converted from its WAV (which then goes); the WAV if that fails.
-    // shortcut: converts on the message thread (about a second per few minutes of take stalls commands); a job if that shows
+    // The finished take's file: a .flac take converted from its WAV (which then goes); the WAV if that fails. Converted
+    // into <name>.part.flac and renamed when complete, so a kill mid-way leaves the WAV whole and no half FLAC at f.
     static File finish (const File& f)
     {
         const auto wav = recPath (f);
         if (wav == f) return f;
+        const auto part = f.getSiblingFile (f.getFileNameWithoutExtension() + ".part.flac");
         {
             std::unique_ptr<AudioFormatReader> r (WavAudioFormat().createReaderFor (wav.createInputStream().release(), true));
-            auto w = r ? fileWriter (f, (int) r->numChannels) : nullptr; // null if f appeared meanwhile: not ours, untouched
+            auto w = r ? fileWriter (part, (int) r->numChannels) : nullptr; // null if part exists: not ours, untouched
             if (w == nullptr) return wav;
-            if (! w->writeFromAudioReader (*r, 0, -1)) { w = nullptr; f.deleteFile(); return wav; }
+            if (! w->writeFromAudioReader (*r, 0, -1)) { w = nullptr; part.deleteFile(); return wav; }
         } // the FLAC is complete once its writer is gone
+        if (f.exists() || ! part.moveFileTo (f)) { part.deleteFile(); return wav; } // f appeared meanwhile: not ours, untouched
         wav.deleteFile();
         return f;
     }
@@ -535,6 +544,7 @@ private:
         int64 latency = 0, dryLatency = 0;
     };
     std::vector<Take> takes; // changed on the message thread only while not recording; the audio thread reads it only while recording
+    std::vector<std::thread> finishing; // punch-outs converting and reporting; shortcut: joined only at quit, a few KB per take
 };
 
 class Engine final : public AudioIODeviceCallback, private Thread
@@ -582,6 +592,7 @@ public:
     void setDeviceLatency (int samples) { deviceLatency = samples; } // the driver's input + output latency
     int getDeviceLatency() const { return deviceLatency; }
     int trackDelay() const { return trackDelayNow; }
+    std::atomic<float> callPeak { 0 }, monPeak { 0 }; // the buses' peaks before the clamp since the last levels
 
     void prepare (double r, int b)
     {
@@ -643,7 +654,7 @@ public:
         monBus.clear (0, n);
         bool solo = false;
         for (auto* s : strips) solo = solo || s->solo;
-        int pl = 0; // the most plug-in latency of a strip in the call
+        int pl = 0; // the most plug-in latency of any strip (sent or not: toggling Send never moves the track)
         for (auto* s : strips)
         {
             const auto s0 = Time::getHighResolutionTicks();
@@ -694,7 +705,7 @@ public:
             s->peak = jmax (s->peak.load(), pk);
             s->sumSq = s->sumSq + sq; // the meter reader may reset between these: one block lost from a meter, harmless
             s->count = s->count + 2 * n;
-            if (st > 0) pl = jmax (pl, lat);
+            pl = jmax (pl, lat);
             s->cpuMax = jmax (s->cpuMax.load(), (float) (Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - s0) * 1000.0));
         }
         jam.capture (n); // the takes: what each armed strip's rack made (and its dry input), all from the same sample
@@ -709,6 +720,7 @@ public:
         // Hearing yourself: the monitored strips and the track (and the metronome, only here: never the call or a take)
         // on the chosen output pair, under the master switch, ramped over one block. Every other output is silent.
         const float m0 = mon, m1 = monTarget;
+        float mp = 0, cp = 0; // the monitor's and the call's peaks before the clamp (above 1: clipping)
         const int o0 = out0;
         for (int c = 0; c < numOut; ++c)
         {
@@ -721,15 +733,18 @@ public:
             for (int i = 0; i < n; ++i)
             {
                 const float f = (float) i / (float) n;
-                outs[c][i] = jlimit (-1.0f, 1.0f, (g[i] + t[i] + k[i]) * (m0 + (m1 - m0) * f));
+                const float v = (g[i] + t[i] + k[i]) * (m0 + (m1 - m0) * f);
+                mp = jmax (mp, std::abs (v));
+                outs[c][i] = jlimit (-1.0f, 1.0f, v);
             }
             if (c < (int) outPeaks.size()) outPeaks[(size_t) c] = jmax (outPeaks[(size_t) c].load(), FloatVectorOperations::findMaximum (outs[c], n), -FloatVectorOperations::findMinimum (outs[c], n));
         }
         mon = m1;
+        monPeak = jmax (monPeak.load(), mp);
 
         // The call: the strips sent + the track. You hear the track after the output latency, and what you play to it
         // comes back after the input latency and the plug-ins': the track waits that long here, so both reach friends as
-        // you played. shortcut: one delay for the track (the slowest sent rack), none per strip; PDC per strip if a faster
+        // you played. shortcut: one delay for the track (the slowest rack), none per strip; PDC per strip if a faster
         // rack audibly leads
         const int d = jlimit (0, MAX_DELAY, deviceLatency.load() + pl);
         trackDelayNow = d;
@@ -742,10 +757,13 @@ public:
             for (int i = 0; i < n; ++i)
             {
                 ring[(tw + i) & TRACK_MASK] = t[i];
-                o[i] = jlimit (-1.0f, 1.0f, o[i] + ring[(tw + i - d) & TRACK_MASK]);
+                const float v = o[i] + ring[(tw + i - d) & TRACK_MASK];
+                cp = jmax (cp, std::abs (v));
+                o[i] = jlimit (-1.0f, 1.0f, v);
             }
         }
         tw = (tw + n) & TRACK_MASK;
+        callPeak = jmax (callPeak.load(), cp);
         outPeak = jmax (outPeak.load(), buf.getMagnitude (0, 0, n));
         push (buf, n);
         ++callbacks;
@@ -1154,6 +1172,7 @@ private:
         const auto* list = msg["list"].getArray();
         if (list == nullptr || list->isEmpty() || list->size() > Jam::MAX_TRACKS) return "list must hold 1-16 strips";
         StringArray ids;
+        std::vector<std::pair<int, int>> ins;
         for (auto& v : *list)
         {
             const auto& sid = v["id"];
@@ -1162,18 +1181,17 @@ private:
             ids.add (sid.toString());
             int i0, i1;
             if (const auto err = inputs (v["inputs"], i0, i1); err.isNotEmpty()) return err;
+            ins.push_back ({ i0, i1 });
         }
         for (auto& s : strips)
             if (! ids.contains (s->id) && engine->jam.armed (s.get())) return "strip " + s->id + " has a take armed";
         std::vector<std::unique_ptr<Strip>> next;
-        for (auto& v : *list)
+        for (int k = 0; k < ids.size(); ++k)
         {
-            auto it = std::find_if (strips.begin(), strips.end(), [&] (auto& s) { return s && s->id == v["id"].toString(); });
+            auto it = std::find_if (strips.begin(), strips.end(), [&] (auto& s) { return s && s->id == ids[k]; });
             auto st = it != strips.end() ? std::move (*it) : std::make_unique<Strip>();
-            st->id = v["id"].toString();
-            int i0, i1;
-            inputs (v["inputs"], i0, i1);
-            st->in0 = i0; st->in1 = i1;
+            st->id = ids[k];
+            st->in0 = ins[(size_t) k].first; st->in1 = ins[(size_t) k].second;
             next.push_back (std::move (st));
         }
         std::vector<Strip*> live;
@@ -1182,9 +1200,11 @@ private:
         std::swap (strips, next);
         for (auto& gone : next) // what's left of the old list: removed strips, off the air now
             if (gone)
-                for (auto* l : { &gone->pre, &gone->post })
-                    for (auto& s : *l) { editors.erase (s.get()); s->plugin->releaseResources(); }
-        for (auto& gone : next) if (gone && gone->amp) { editors.erase (gone->amp.get()); gone->amp->plugin->releaseResources(); }
+            {
+                std::vector<Slot*> all { gone->amp.get() };
+                for (auto* l : { &gone->pre, &gone->post }) for (auto& s : *l) all.push_back (s.get());
+                for (auto* s : all) if (s != nullptr) { editors.erase (s); s->plugin->releaseResources(); }
+            }
         stripsSent = true;
         return {};
     }
@@ -1242,7 +1262,8 @@ private:
             const int n = s->count.exchange (0);
             o->setProperty (s->id, object ({ { "peak", db (pk) }, { "rms", db (n > 0 ? std::sqrt (sq / (float) n) : 0.0f) } }));
         }
-        return object ({ { "event", "levels" }, { "strips", var (o) } });
+        const auto bus = [&] (std::atomic<float>& p) { return object ({ { "peak", db (p.exchange (0)) } }); }; // above 0: clipped
+        return object ({ { "event", "levels" }, { "strips", var (o) }, { "bus", object ({ { "call", bus (engine->callPeak) }, { "monitor", bus (engine->monPeak) } }) } });
     }
 
     // ---------- the backing track
@@ -1256,7 +1277,7 @@ private:
             auto* reader = trackFormats.createReaderFor (f);
             if (reader == nullptr) return "can't read " + f.getFileName() + " (WAV, AIFF, FLAC, Ogg or MP3)";
             auto src = std::make_unique<AudioFormatReaderSource> (reader, true);
-            src->setLooping (trackSource && trackSource->isLooping());
+            src->setLooping (msg.hasProperty ("loop") ? (bool) msg["loop"] : trackSource && trackSource->isLooping()); // before the read-ahead fills
             t.stop();
             auto buffer = std::make_unique<BufferingAudioSource> (src.get(), engine->readAhead, false, 96000, 2);
             t.setSource (buffer.get(), 0, nullptr, reader->sampleRate, 2); // resampled to the device's 48 kHz
@@ -1318,7 +1339,7 @@ private:
             return {};
         }
         if (cmd == "play") { j.play(); return {}; }
-        if (cmd == "stop") { takeDone (j.stop()); return {}; }
+        if (cmd == "stop") { j.stop(); return {}; }
         if (cmd == "mix")
         {
             auto* t = isNum (msg["track"]) ? j.track ((int) msg["track"]) : nullptr;
@@ -1355,7 +1376,7 @@ private:
         }
         if (cmd == "record")
         {
-            if (! (bool) msg["on"]) { takeDone (j.punchOut()); return {}; }
+            if (! (bool) msg["on"]) { j.punchOut(); return {}; }
             if (! nullOpen && devices.getCurrentAudioDevice() == nullptr) return "no device open";
             // each take lags the playhead by the round trip; a processed one also by its strip's plug-ins
             return j.record (engine->getDeviceLatency());
@@ -1426,7 +1447,6 @@ private:
         }
         return "unknown command: jam." + cmd;
     }
-    void takeDone (const var& v) { if (! v.isVoid()) emit (v); }
 
     // ---------- the device
     String open (const var& msg)
@@ -1488,7 +1508,7 @@ private:
         engine->stopClock();
         engine->setMonitor (false); // a reopened device starts silent: the app turns it on again
         engine->transport.stop();
-        takeDone (engine->jam.stop()); // a take under way is kept, up to here
+        engine->jam.stop(); // a take under way is kept, up to here
         nullOpen = false;
         devices.removeAudioCallback (engine.get());
         devices.closeAudioDevice();
@@ -1597,7 +1617,7 @@ private:
         if (isTimerRunning() && ! nullOpen && devices.getCurrentAudioDevice() == nullptr)
         {
             stopTimer();
-            takeDone (engine->jam.stop());
+            engine->jam.stop();
             emit (object ({ { "event", "closed" } }));
         }
     }
