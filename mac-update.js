@@ -54,7 +54,7 @@ async function download(fetchFn, url, file, { size, sha512 }, progress = () => {
   let timer;
   const idle = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), idleMs); };
   const hash = crypto.createHash('sha512');
-  let got = 0, shown = -1;
+  let got = 0, shown = -1, out;
   idle();
   try {
     const res = await fetchFn(url, { signal: ctl.signal });
@@ -68,10 +68,13 @@ async function download(fetchFn, url, file, { size, sha512 }, progress = () => {
         if (pct !== shown) progress(shown = pct);
         yield c;
       }
-    }, fs.createWriteStream(file));
+    }, out = fs.createWriteStream(file));
   } catch (e) {
     throw ctl.signal.aborted ? new Error('the download stalled') : e;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (out && !out.closed) await new Promise((r) => out.once('close', r)); // as fx-install.js: a late open would outlive the cleanup
+  }
   if (got !== size) throw new Error('the download is smaller than expected');
   if (hash.digest('base64') !== sha512) throw new Error('the download doesn\'t match its checksum');
 }

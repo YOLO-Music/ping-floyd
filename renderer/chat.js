@@ -292,6 +292,7 @@ const FORMAT = new RegExp([
   String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
   String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
   String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
+  String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
 ].join('|'), 'g');
 function formatText(text) {
   const out = document.createDocumentFragment();
@@ -299,8 +300,9 @@ function formatText(text) {
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2] = m;
-    if (block !== undefined) out.append(codeBlock(block, lang));
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at] = m;
+    if (song) out.append(jamLink(song, Number(at)));
+    else if (block !== undefined) out.append(codeBlock(block, lang));
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
     else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));

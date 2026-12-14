@@ -155,9 +155,7 @@ async function clipThat() {
 // A new song (its jamSong comes back through jam.js gotJamSong, which hands it here instead of opening it), then a
 // track per person, one upload at a time (the jam caps and the upload ration apply, as for an import)
 function clipMade(song) {
-  if (!clip.made) return false;
-  clip.made(song);
-  return true;
+  return !!clip.made?.(song);
 }
 async function clipSong() {
   const g = clip.grab;
@@ -171,7 +169,7 @@ async function clipSong() {
     clipSay('Making the song…');
     const name = `Clip ${g.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     song = await new Promise((res, rej) => {
-      clip.made = res;
+      clip.made = (s) => s.name === name && (res(s), true); // not a Duplicate you clicked meanwhile
       send({ t: 'jam', do: 'new', name });
       setTimeout(() => rej(new Error("the room didn't make the song (a room holds 20).")), 15000);
     }).finally(() => { clip.made = null; });

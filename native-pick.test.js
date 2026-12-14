@@ -2,7 +2,7 @@
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
-const { WASAPI, VIRTUAL, dawLowLatency, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError, noteOf } = require('./renderer/native-pick');
+const { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError, noteOf } = require('./renderer/native-pick');
 
 const ASIO = ['ASIO Stadium', 'Focusrite USB ASIO', 'NeuralDSP Quad Cortex', 'Realtek ASIO'].map((name) => ({ type: 'ASIO', name }));
 const MICS = ['Analogue 1 + 2 (Focusrite USB Audio)', 'Microphone (Logitech BRIO)', 'Microphone (Realtek(R) Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Microphone (Yeti Stereo Microphone)']
@@ -168,6 +168,77 @@ test('virtual devices a DAW plays into are told apart from mics and interfaces (
   assert.strictEqual(dawLowLatency('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', asio.slice(0, 1)), false, 'no Voicemeeter ASIO listed');
   assert.strictEqual(dawLowLatency('CABLE Output (VB-Audio Virtual Cable)', asio), false, 'VB-CABLE has no ASIO driver');
   assert.strictEqual(dawLowLatency('BlackHole 2ch', [{ type: 'CoreAudio', name: 'BlackHole 2ch' }]), false);
+});
+
+test('an interface\'s loopback by its browser label or pf-host\'s channel names, never a mic or Rogue Amoeba\'s Loopback Audio', () => {
+  const loop = ['Loopback 1 + 2 (Focusrite USB Audio)', 'Default - Loopback 1 + 2 (Focusrite USB Audio)', 'Loopback (MOTU M Series)', 'Loop-back 1+2 (Audient EVO)', 'Loopback L', 'Loop-back 2'];
+  const not = ['Loopback Audio', 'Analogue 1 + 2 (Focusrite USB Audio)', 'MacBook Pro Microphone', 'CABLE Output (VB-Audio Virtual Cable)', 'Loopbacks', ''];
+  assert.deepStrictEqual(loop.filter((l) => !isLoopback(l)), []);
+  assert.deepStrictEqual(not.filter((l) => isLoopback(l)), []);
+  assert.deepStrictEqual(['Loopback 1 + 2 (Focusrite USB Audio)', 'BlackHole 2ch', 'Loopback Audio', 'Microphone (Realtek(R) Audio)'].map(dawSource), [true, true, true, false]);
+  // pf-host's names: a Scarlett's ASIO inputs, MOTU's, the null test device's, none
+  assert.strictEqual(loopbackPair(['Analogue 1', 'Analogue 2', 'Loopback 1', 'Loopback 2']), 2);
+  assert.strictEqual(loopbackPair(['Input 1', 'Input 2', 'Loopback L', 'Loopback R']), 2);
+  assert.strictEqual(loopbackPair(['Test tone 1', 'Test tone 2', 'Loopback 1', 'Loopback 2']), 2);
+  assert.strictEqual(loopbackPair(['In 1', 'In 2']), null);
+  assert.strictEqual(loopbackPair(['In 1', 'Loopback 1']), null, 'a lone loopback channel is no pair');
+  assert.strictEqual(loopbackPair(undefined), null);
+});
+
+test('a running DAW by its process: Windows process names and Mac executable paths, only names from the fixed list', () => {
+  const win = ['explorer', 'reaper', 'FL64', 'Ableton Live 12 Suite', 'Cubase14', 'Studio One', 'Bitwig Studio', 'ProTools', 'Reason', 'ardour8', 'Nuendo13', 'chrome', 'Spotify'];
+  assert.deepStrictEqual(dawsIn(win), ['Reaper', 'Ableton Live', 'FL Studio', 'Cubase', 'Nuendo', 'Studio One', 'Bitwig Studio', 'Pro Tools', 'Reason', 'Ardour']);
+  const mac = ['/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder', '/Applications/Logic Pro X.app/Contents/MacOS/Logic Pro X', '/Applications/GarageBand.app/Contents/MacOS/GarageBand',
+    '/Applications/Ableton Live 12 Suite.app/Contents/MacOS/Live', '/Applications/REAPER.app/Contents/MacOS/REAPER', '/Applications/FL Studio 2024.app/Contents/MacOS/OsxFL', '/Applications/Reason 13.app/Contents/MacOS/Reason'];
+  assert.deepStrictEqual(dawsIn(mac), ['Reaper', 'Ableton Live', 'FL Studio', 'Logic Pro', 'GarageBand', 'Reason']);
+  // look-alikes are not DAWs: a word inside another name, a flute app, a live stream
+  assert.deepStrictEqual(dawsIn(['reasonable', 'grimreaper', 'flute', 'Flash', '/usr/bin/reasonably', 'florist', 'livestream', '']), []);
+  assert.ok(dawsIn(win).every((n) => DAWS.some(([name]) => name === n)), 'only the list\'s own names');
+});
+
+test('the DAW\'s output for the input picked here, the cable\'s other end for Measure, and Hear on unless heard another way', () => {
+  assert.strictEqual(dawOut('CABLE Output (VB-Audio Virtual Cable)'), 'CABLE Input');
+  assert.strictEqual(dawOut('Default - CABLE-A Output (VB-Audio Cable A)'), 'CABLE-A Input');
+  assert.strictEqual(dawOut('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)'), 'Voicemeeter Input');
+  assert.strictEqual(dawOut('VoiceMeeter Aux Output (VB-Audio VoiceMeeter AUX VAIO)'), 'Voicemeeter AUX Input');
+  assert.strictEqual(dawOut('BlackHole 2ch (Virtual)'), 'BlackHole 2ch');
+  assert.strictEqual(dawOut('Line 1 (Virtual Audio Cable)'), 'Line 1');
+  assert.strictEqual(dawOut('Loopback 1 + 2 (Focusrite USB Audio)'), 'your audio interface');
+  const outs = [['default', 'Default - Speakers (Realtek(R) Audio)'], ['spk', 'Speakers (Realtek(R) Audio)'], ['cable', 'CABLE Input (VB-Audio Virtual Cable)'], ['bh', 'BlackHole 2ch (Virtual)'],
+    ['vm', 'Voicemeeter Input (VB-Audio Voicemeeter VAIO)'], ['foc', 'Speakers (Focusrite USB Audio)']].map(([deviceId, label]) => ({ deviceId, label }));
+  const end = (l) => cableEnd(l, outs)?.deviceId;
+  assert.deepStrictEqual(['CABLE Output (VB-Audio Virtual Cable)', 'BlackHole 2ch', 'Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'Loopback 1 + 2 (Focusrite USB Audio)', 'Microphone (Realtek(R) Audio)', 'Loopback Audio', ''].map(end),
+    ['cable', 'bh', 'vm', 'foc', undefined, undefined, undefined]);
+  assert.strictEqual(cableEnd('CABLE Output (VB-Audio Virtual Cable)', [{ deviceId: 'default', label: 'Default - CABLE Input (VB-Audio Virtual Cable)' }]), undefined, 'only a device of its own, not the default entry');
+  assert.deepStrictEqual(dawHear('CABLE Output (VB-Audio Virtual Cable)', 'Default - Speakers (Realtek(R) Audio)'), { listen: true });
+  assert.strictEqual(dawHear('Loopback 1 + 2 (Focusrite USB Audio)', '').listen, false);
+  assert.strictEqual(dawHear('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', '').listen, false);
+  assert.strictEqual(dawHear('BlackHole 2ch', 'Default - Multi-Output Device (Aggregate)').listen, false);
+  assert.strictEqual(dawHear('BlackHole 2ch', 'Default - MacBook Pro Speakers (Built-in)').listen, true);
+  // the cable's other end is your output: Hear would feed it back into itself (a sure warning); the guesses warn nothing
+  for (const [l, out] of [['CABLE Output (VB-Audio Virtual Cable)', 'Default - CABLE Input (VB-Audio Virtual Cable)'], ['BlackHole 2ch', 'BlackHole 2ch (Virtual)'], ['Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'Default - VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)']]) {
+    const h = dawHear(l, out);
+    assert.ok(!h.listen && h.feeds && /is also your output: Hear would feed it back into itself$/.test(h.why) && h.warn === 'Feeds back: turn Hear off', `${l} on ${out}`);
+  }
+  assert.strictEqual(dawHear('Loopback 1 + 2 (Focusrite USB Audio)', '').warn, 'Heard twice? Turn Hear off');
+  assert.strictEqual(dawHear('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'Speakers (Realtek(R) Audio)').warn, undefined, 'A1 is a guess');
+  assert.strictEqual(dawHear('BlackHole 2ch', 'Multi-Output Device').warn, undefined, 'so is what a Multi-Output Device holds');
+  assert.strictEqual(dawHear('', 'Speakers (Realtek(R) Audio)').listen, true);
+});
+
+test('Measure: the clicks\' round trip in frames, none when nothing came back or the DAW was playing', () => {
+  const from = 1000, clicks = [20000, 53600, 87200], rec = (delay, noise = 0, skip = -1) => {
+    const s = new Float32Array(110000).map(() => (Math.random() * 2 - 1) * noise);
+    clicks.forEach((c, k) => { if (k !== skip) for (let i = 0; i < 192; i++) s[c - from + delay + i] = 0.5 * Math.sin((2 * Math.PI * 1000 * (i + 1)) / 48000); });
+    return s;
+  };
+  const near = (d, want) => d !== null && Math.abs(d - want) <= 3;
+  assert.ok(near(clickDelay(rec(2210), from, clicks), 2211), 'clean');
+  assert.ok(near(clickDelay(rec(2210, 0.001), from, clicks), 2211), 'a little noise');
+  assert.ok(near(clickDelay(rec(500, 0, 1), from, clicks), 501), 'two of three are enough');
+  assert.strictEqual(clickDelay(rec(500, 0, 1).fill(0, 52000), from, clicks), null, 'one click is not');
+  assert.strictEqual(clickDelay(new Float32Array(110000), from, clicks), null, 'silence');
+  assert.strictEqual(clickDelay(rec(2210, 0.4), from, clicks), null, 'the DAW still playing');
 });
 
 // native-host.js's crash blame (nativeExit): the item in flight, guilty only on its second crash in a row
