@@ -78,6 +78,17 @@ async function page(port, tries = 60) {
 // replaces the (silent) fake mic with a tone so the receiver can measure real audio
 const TONE = `const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination();
   o.connect(d); o.start(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
+// A sends 1 kHz left / 2 kHz right; B counts each channel's zero crossings in that friend's received voice (a mono decode reads ~2000 / 2000)
+const LR_TONE = `const c = new AudioContext(), m = new ChannelMergerNode(c, { numberOfInputs: 2 }), d = c.createMediaStreamDestination();
+  for (const [ch, f] of [[0, 1000], [1, 2000]]) { const o = new OscillatorNode(c, { frequency: f }); o.connect(m, 0, ch); o.start(); }
+  m.connect(d); await c.resume(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
+const LR_HEARD = (name) => `const s = [...state.media.values()].find((x) => x.el && !x.guitar && nameOf(x.peerId) === '${name}').stream;
+  const c = new AudioContext(); await c.resume(); const sp = c.createScriptProcessor(4096, 2, 1); sp.channelInterpretation = 'discrete';
+  const zc = [0, 0]; let n = 0;
+  sp.onaudioprocess = (e) => { n++; for (let ch = 0; ch < 2; ch++) { const x = e.inputBuffer.getChannelData(ch); for (let i = 1; i < x.length; i++) if ((x[i] >= 0) !== (x[i - 1] >= 0)) zc[ch]++; } };
+  c.createMediaStreamSource(s).connect(sp).connect(new GainNode(c, { gain: 0 })).connect(c.destination);
+  await new Promise((r) => setTimeout(r, 2000)); c.close(); return zc.map((z) => Math.round(z / 2 / (n * 4096 / c.sampleRate)));`;
+const lrOk = ([l, r] = []) => Math.abs(l - 1000) < 100 && Math.abs(r - 2000) < 150;
 const INBOUND = (kind) => `const out = []; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => {
   if (r.type === 'inbound-rtp' && r.kind === '${kind}') out.push({ mid: r.mid, bytes: r.bytesReceived, energy: r.totalAudioEnergy, w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond,
     guitar: [...state.media.values()].some((m) => m.guitar && m.stream?.getAudioTracks()[0]?.id === r.trackIdentifier) }); // a friend's guitar track
@@ -275,6 +286,25 @@ async function nativeChecks(X, Y, xPid, dir) {
     ${LISTEN}.click(); return r`);
   check('native guitar: the strip\'s Listen toggles Hear yourself (monitoring on the interface)', hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
   const UNTIL = `const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); };`;
+  // the tuner: its key on the strip, pf-host's pitch of the null device's 110 Hz tone (In 1) as A2, Mute while tuning
+  // (off by default) silencing the strip's meter while the pitch still reads; closed, no pitch in the levels
+  const tuned = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`), k = rtc.inputs[0].key, lv = () => nativeState.levels?.[k] ?? {};
+    const r = { saved: localStorage.tunerMute ?? '' }; q('Input 1 tuner').focus(); q('Input 1 tuner').click();
+    await until(() => lv().hz > 0 && $('mixer').querySelector('.tuner-note')?.textContent !== '–');
+    Object.assign(r, { pressed: q('Input 1 tuner').getAttribute('aria-pressed'), focus: $('mixer').ownerDocument.activeElement?.getAttribute('aria-label'), note: $('mixer').querySelector('.tuner-note')?.textContent,
+      read: $('mixer').querySelector('.tuner-read')?.textContent, needle: $('mixer').querySelector('.tuner-bar i')?.style.left, checked: q('Input 1 mute while tuning')?.checked });
+    q('Input 1 mute while tuning').click(); await until(() => lv().peak === -100); r.muted = [lv().peak, lv().hz > 0, localStorage.tunerMute].join();
+    q('Input 1 mute while tuning').click(); await until(() => lv().peak > -100); r.unmuted = [lv().peak > -100, localStorage.tunerMute].join();
+    q('Input 1 tuner').click(); await wait(300); r.off = [q('Input 1 tuner').getAttribute('aria-pressed'), !$('mixer').querySelector('.tuner'), 'hz' in lv()].join();
+    // a page reload with the strip muted while tuning: pf-host keeps its strips, so main's close must clear the tuner and
+    // the mute; emulated: Mute while tuning on, the page's tuner forgotten (a new page has none), close, reopened as a rebuild does
+    q('Input 1 mute while tuning')?.click(); localStorage.tunerMute = 'on'; q('Input 1 tuner').click(); await until(() => lv().peak === -100); r.mutedAgain = lv().peak;
+    Object.assign(tuner, { key: null, draw: null }); await window.pingFloyd.native.call('close'); await rtc.restartMic(); renderMixer();
+    await until(() => lv().peak > -100); r.reload = [lv().peak > -100, 'hz' in lv()].join(); delete localStorage.tunerMute; return r`);
+  check('tuner: the strip\'s Tuner key shows pf-host\'s pitch of the null device\'s 110 Hz tone (A2, within a cent, the needle centred); Mute while tuning off by default, on silences the strip and still tunes; closed, no pitch',
+    tuned.saved === '' && tuned.pressed === 'true' && tuned.focus === 'Input 1 tuner' && tuned.note === 'A2' && /^(-1|0|\+1) cents(109\.9|110\.0|110\.1) Hz$/.test(tuned.read) && /^(49|50|51)%$/.test(tuned.needle)
+      && tuned.checked === false && tuned.muted === '-100,true,on' && tuned.unmuted === 'true,' && tuned.off === 'false,true,false', JSON.stringify(tuned));
+  check('tuner: a reloaded page (main\'s close, then the device reopened) leaves no strip muted or tuning', tuned.mutedAgain === -100 && tuned.reload === 'true,false', JSON.stringify(tuned));
   const rack = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done); };
     const r = { strip: [...$('strips').querySelectorAll('.inserts .ins-label')].map((b) => b.textContent).join(), empty: $('strips').querySelector('.fx-empty')?.textContent,
@@ -1581,6 +1611,11 @@ if (require.main !== module) return;
       mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
     const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
     check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
+    await A(LR_TONE);
+    await sleep(2500);
+    const lr = await B(LR_HEARD('alice'));
+    check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
+    await A(TONE);
     await sleep(2500);
     check('latency readout shown', /\d+ ms/.test(await B(`return $('voice-members').textContent`)));
     await sleep(2500);
