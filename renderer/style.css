@@ -887,6 +887,7 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-zoom .jam-pill { padding: 6px 11px; }
 .jam-pop { margin: 0; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 12px 32px rgba(0, 0, 0, .5); }
 .jam-pop .hint { margin: 6px 0 0; }
+#jam-export-pop:popover-open { display: grid; gap: 10px; justify-items: start; }
 #jam-settings { font-size: 18px; line-height: 1; }
 .jam-recbox { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
 .jam-rec-why { font-size: 12px; color: var(--muted); }

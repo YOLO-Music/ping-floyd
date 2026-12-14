@@ -476,9 +476,9 @@ const shot = async (t, name) => {
       const bytes = new Uint8Array(wav.buffer);
       const blob = await upload(jam.song.id, { name: 'Drone', ext: 'wav', size: bytes.length, start: 0, in: 0, length: n }, { bytes });
       for (let i = 0; i < 40 && !jam.song.tracks.length; i++) await new Promise((r) => setTimeout(r, 100));
-      return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+      return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
     await shot(B, 'web-10-jam-computer.png');
-    check('jam (web): a browser on a computer has no Record or import controls, only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.note !== 'none', JSON.stringify(jamMade));
+    check('jam (web): a browser on a computer has no Record, import or Export controls, only "record in the desktop app"', jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.note !== 'none', JSON.stringify(jamMade));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
@@ -491,6 +491,13 @@ const shot = async (t, name) => {
       r.playing = !!jam.playing && jam.playing.sources.length >= 1 && jam.ctx.state === 'running' && nowPos() > 0.3 * 48000; r.label = $('jam-play').getAttribute('aria-label');
       return r`);
     await shot(A, 'web-10-jam-phone.png');
+    // Export's mixdown (jam-export.js; the button is desktop-only, the offline mix is the same page code): the drone at unity,
+    // the whole song and a window from its middle, sample for sample; a stem of another track is silence
+    const mixed = await A.run(`const drone = (i) => Math.round(Math.sin(i / 20) * 16000) / 32768, err = (ch, from) => ch.reduce((m, c) => c.reduce((m, v, i) => Math.max(m, Math.abs(v - drone(from + i))), m), 0);
+      const all = await mixdown({ from: 0, to: songEnd() }), part = await mixdown({ from: 24000, to: 48000 }), none = await mixdown({ from: 0, to: 4800, only: 'nope' });
+      return { len: all[0].length, end: songEnd(), all: err(all, 0), part: [part[0].length, err(part, 24000)], none: peakOf(none) }`);
+    check('jam export: the offline mixdown plays the song as Web Audio does (sample-exact over the song and a window), a stem only its track',
+      mixed.len === 96000 && mixed.end === 96000 && mixed.all < 1e-4 && mixed.part[0] === 24000 && mixed.part[1] < 1e-4 && mixed.none === 0, JSON.stringify(mixed));
     const paused = await A.run(`$('jam-play').click(); const r = { stopped: !jam.playing, at: jam.pos }; $('jam-close').click(); r.closed = !$('jam-dialog').open; return r`);
     check('jam (phone): the experimental Jams list (no +) shows the song with a dot; it opens read-only (the mix shown, locked), fitting 390 px, with its waveform; Play plays the mix, Stop stops',
       jamA.listed?.includes('Web jam') && jamA.dot && jamA.badge && jamA.plus === 'none' && jamA.open && jamA.rows === 1 && jamA.peaks === 1 && jamA.readOnly && !jamA.dotAfter && !jamA.drawer && jamA.note
