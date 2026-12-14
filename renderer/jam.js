@@ -794,6 +794,7 @@ async function importMid(file, track, start = 0) {
   if (bpm !== s.bpm || beats !== s.beats) editSong({ bpm, beats });
   for (const [i, m] of msgs.entries()) { // the room takes 20 changes per 10 s: one per half second never meets "Slow down"
     if (i || bpm !== s.bpm || beats !== s.beats) await new Promise((r) => setTimeout(r, 500));
+    if (jam.song?.id !== s.id) { jamStatus(`Import stopped: ${i} of ${msgs.length} parts arrived.`); return; } // closed or switched meanwhile
     if (msgs.length > 1) jamStatus(`Importing ${file.name}: part ${i + 1} of ${msgs.length}…`);
     send({ t: 'jam', do: 'midi', song: s.id, ...m });
   }

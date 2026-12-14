@@ -982,11 +982,18 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         const tracks = await tryIt(file(Array.from({ length: 17 }, () => part(4))));
         const notes = await tryIt(file([part(4090), part(4090)]));
         const none = sent.length, ok = await tryIt(file([part(8), part(8)]));
-        return { tracks, notes, none, ok, n: sent.length - none, gap: sent.length === 2 ? Math.round(sent[1][0] - sent[0][0]) : -1, kinds: sent.map(([, m]) => m.do + ':' + m.sound?.kind).join() };
+        const n = sent.length, gap = n === 2 ? Math.round(sent[1][0] - sent[0][0]) : -1, kinds = sent.map(([, m]) => m.do + ':' + m.sound?.kind).join();
+        const keep = jam.song, going = tryIt(file([part(8), part(8), part(8)])); // the song switched after the first part
+        await new Promise((res) => setTimeout(res, 200));
+        jam.song = { ...keep, id: 'elsewhere' };
+        const stopped = await going;
+        jam.song = keep;
+        return { tracks, notes, none, ok, n: n - none, gap, kinds, stopped, sentBefore: sent.length - n, status: $('jam-status').textContent };
       } finally { delete ws.send; }`);
-    check('jam MIDI import: a 17-part file and one past the song\'s notes are refused before anything is sent; a 2-part file sends a track each, paced under the edit limit',
+    check('jam MIDI import: a 17-part file and one past the song\'s notes are refused before anything is sent; a 2-part file sends a track each, paced under the edit limit; a song switched midway stops the rest and says so',
       /17 parts: this song has room for 15 more tracks/.test(midImport.tracks) && /8180 notes: this song has room for 8173 more/.test(midImport.notes) && midImport.none === 0
-        && midImport.ok === '' && midImport.n === 2 && midImport.gap >= 450 && midImport.kinds === 'midi:keys,midi:keys', JSON.stringify(midImport));
+        && midImport.ok === '' && midImport.n === 2 && midImport.gap >= 450 && midImport.kinds === 'midi:keys,midi:keys'
+        && midImport.stopped === '' && midImport.sentBefore === 1 && midImport.status === 'Import stopped: 1 of 3 parts arrived.', JSON.stringify(midImport));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',
