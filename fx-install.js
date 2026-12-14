@@ -63,7 +63,7 @@ async function download(item, file, progress) {
       }
     }, out);
   } finally {
-    // a failed pipeline rejects before the file is even open: its late open would recreate it inside clean()'s rmSync,
+    // a failed pipeline may reject before the file is even open: its late open would recreate it inside clean()'s rmSync,
     // leaving .pf-fx-tmp/download beside the user's VST3 folder (seen on CI)
     if (!out.closed) await new Promise((r) => out.once('close', r));
   }

@@ -198,7 +198,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       stream.pipeline(req, out, (e) => {
         if (e || got !== up.size) {
           const drop = () => fs.unlink(file, () => {});
-          if (out.closed) drop(); else out.once('close', drop); // a pipeline cut at once ends before the file is even open: its late open would outlive the unlink
+          if (out.closed) drop(); else out.once('close', drop); // a pipeline cut at once may end before the file is even open: its late open would outlive the unlink
           return no(...(e && req.complete ? [500, "Couldn't save the recording on the host."] : [400, 'The upload was cut short, or not the size announced.']));
         }
         // after the write: the songs (and riffs) as they are now
