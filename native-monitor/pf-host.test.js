@@ -588,10 +588,10 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
 
   // pf-host --scan, as native-host.js runs it: its own process
   const scanned = execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l));
-  const effects = scanned.filter((x) => x.plugin).map((x) => x.plugin);
+  const effects = scanned.filter((x) => x.plugin && !x.plugin.inst).map((x) => x.plugin);
   await t.test('scan: JSON lines, every file announced before it is read, done at the end', () => {
     assert.deepStrictEqual(scanned.at(-1), { done: true });
-    for (const e of effects) assert.ok(e.name && e.uid && e.file && typeof e.category === 'string', JSON.stringify(e));
+    for (const e of scanned.filter((x) => x.plugin).map((x) => x.plugin)) assert.ok(e.name && e.uid && e.file && typeof e.category === 'string' && typeof e.inst === 'boolean' && /^[0-9a-f]{1,8}$/.test(e.cid), JSON.stringify(e));
     if (ready.plugin) assert.ok(effects.some((e) => e.name === 'TONE3000'), 'TONE3000 found');
     const skipped = execFileSync(EXE, ['--scan', ...scanned.filter((x) => x.scanning).flatMap((x) => ['--skip', x.scanning])], { timeout: 60000 }).toString().trim();
     assert.strictEqual(skipped, '{"done": true}', '--skip leaves those files out');
@@ -872,8 +872,8 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
 });
 
-const scanFx = () => existsSync(EXE) && execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.plugin).map((x) => x.plugin);
-const fxs = scanFx() || [];
+const scanned = existsSync(EXE) ? execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.plugin).map((x) => x.plugin) : [];
+const fxs = scanned.filter((x) => !x.inst), insts = scanned.filter((x) => x.inst);
 const fx2 = fxs.find((e) => e.name !== 'TONE3000') ?? fxs[0];
 test('console: each strip has its own rack; a strip keeps it when its id survives', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fx2 && 'no VST3 effect installed') }, async (t) => {
   const h = start();
@@ -1114,6 +1114,134 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
     await h.send('track', { unload: true });
     await h.send('remove', { strip: 'fx', slot: a.slot });
   });
+});
+
+// ---------- render: a MIDI region's bounce, offline on its own thread, with no device open
+async function rendered(h, args) {
+  const r = await h.send('render', args);
+  assert.ok(r.ok, JSON.stringify(r));
+  const d = await h.event('render.done');
+  assert.strictEqual(d.render, args.render);
+  return d;
+}
+test('render: the built-in sounds, each note on the sample it was sent, the same bytes twice, the tail cut; FLAC; stop; refusals', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-render-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pre = 24000, k = 12000, length = 48000, base = { length, pre, tail: 480000 };
+  const sounds = [['keys', 60], ['bass', 36], ['pad', 60], ['drums', 36], ['drums', 38], ['drums', 42], ['drums', 49], ['drums', 51]];
+  for (const [kind, key] of sounds) {
+    const name = `${kind}-${key}`, file = path.join(dir, `${name}.wav`);
+    const t0 = Date.now();
+    const d = await rendered(h, { ...base, render: name, file, sound: { kind }, notes: [k, 24000, key, 100] });
+    const ms = Date.now() - t0;
+    const [L, R] = readWav(file);
+    assert.strictEqual(d.file, file);
+    assert.ok(d.tail >= 0 && d.tail <= 480000 && d.end === pre + length + d.tail && L.length === d.end, `${name}: ${JSON.stringify(d)}, ${L.length} frames`);
+    const first = L.findIndex((x, i) => x !== 0 || R[i] !== 0);
+    assert.ok(first >= pre + k && first <= pre + k + 2, `${name}: first sound at ${first}, sent at ${pre + k}`); // nothing early
+    assert.ok(d.peak > 0.05 && d.peak < 1, `${name}: peak ${d.peak}`);
+    assert.ok(ms < (d.end / 48) / 10, `${name}: rendered ${d.end / 48000} s in ${ms} ms (over 10x real time)`);
+  }
+  // a closed hat is over within the region: no tail; a pad still sounding at the region's end: its tail cut at `tail`
+  const hat = await rendered(h, { ...base, render: 'hat', file: path.join(dir, 'hat.wav'), sound: { kind: 'drums' }, notes: [k, 10, 42, 100] });
+  assert.strictEqual(hat.tail, 0, 'a closed hat has no tail');
+  assert.strictEqual(readWav(hat.file)[0].length, pre + length);
+  const pad = await rendered(h, { ...base, tail: 4800, render: 'pad', file: path.join(dir, 'pad.wav'), sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] });
+  assert.deepStrictEqual([pad.tail, pad.end], [4800, pre + length + 4800], 'the tail stops at its cap');
+  // a note past the region's end isn't played; one held past it is cut there (the release is the tail)
+  const past = await rendered(h, { ...base, render: 'past', file: path.join(dir, 'past.wav'), sound: { kind: 'keys' }, notes: [length, 100, 60, 100] });
+  assert.deepStrictEqual([past.peak, past.tail], [0, 0], 'a note at the region\'s end plays nothing');
+  // the same notes make the same bytes
+  const again = await rendered(h, { ...base, render: 'again', file: path.join(dir, 'again.wav'), sound: { kind: 'keys' }, notes: [k, 24000, 60, 100] });
+  assert.ok(readFileSync(again.file).equals(readFileSync(path.join(dir, 'keys-60.wav'))), 'a render is deterministic');
+  // full velocity stacked: a soft clip keeps it under full scale
+  for (const [kind, notes] of [['keys', [0, 24000, 60, 127, 0, 24000, 64, 127, 0, 24000, 67, 127]], ['pad', [0, 24000, 48, 127, 0, 24000, 60, 127, 0, 24000, 67, 127]], ['drums', [0, 100, 36, 127, 0, 100, 49, 127, 0, 100, 38, 127]]]) {
+    const loud = await rendered(h, { ...base, render: `loud-${kind}`, file: path.join(dir, `loud-${kind}.wav`), sound: { kind }, notes });
+    assert.ok(loud.peak > 0.3 && loud.peak < 1, `${kind} at 127, stacked: peak ${loud.peak}`);
+  }
+  // FLAC 24, converted from the WAV it writes first
+  const flac = await rendered(h, { ...base, render: 'flac', file: path.join(dir, 'b.flac'), sound: { kind: 'drums' }, notes: [0, 100, 36, 127, 24000, 100, 38, 90] });
+  assert.ok(flac.file.endsWith('b.flac') && readFileSync(flac.file).subarray(0, 4).toString() === 'fLaC' && !existsSync(`${flac.file}.wav`), JSON.stringify(flac));
+
+  // one at a time; render.stop cancels (its file goes); refusals
+  const slow = path.join(dir, 'slow.wav');
+  assert.ok((await h.send('render', { render: 'slow', file: slow, length: 48000 * 30, rt: true, sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] })).ok);
+  assert.match((await h.send('render', { ...base, render: 'two', file: path.join(dir, 'two.wav'), sound: { kind: 'keys' }, notes: [] })).error, /a render is running/);
+  assert.strictEqual((await h.send('render.stop', { render: 'nope' })).ok, false, 'an unknown render');
+  assert.ok((await h.send('render.stop', { render: 'slow' })).ok);
+  assert.deepStrictEqual((({ render, error }) => ({ render, error }))(await h.event('render.error')), { render: 'slow', error: 'stopped' });
+  assert.ok(!existsSync(slow), 'a stopped render leaves no file');
+  const bad = [
+    {}, { file: 'rel.wav' }, { file: path.join(dir, 'x.mp3') }, { file: path.join(dir, 'keys-60.wav') }, // no id, not absolute, not FLAC/WAV, exists
+    { length: 0 }, { length: 1.5 }, { pre: 48000 * 3 }, { tail: -1 }, { rt: 'yes' },
+    { notes: [0, 1, 60] }, { notes: [0, 0, 60, 100] }, { notes: [0, 1, 128, 100] }, { notes: [0, 1, 60, 0] }, { notes: [-1, 1, 60, 1] }, { notes: 'x' },
+    { notes: Array(4097 * 4).fill(1) }, { sound: { kind: 'tuba' } }, { sound: { plugin: { file: path.join(dir, 'none.vst3') } } },
+  ];
+  for (const b of bad) {
+    const r = await h.send('render', { render: 'bad', file: path.join(dir, 'bad.wav'), ...base, sound: { kind: 'keys' }, notes: [], ...(b.file === undefined && !Object.keys(b).length && { render: '' }), ...b });
+    assert.strictEqual(r.ok, false, `refused: ${JSON.stringify(b).slice(0, 80)}`);
+  }
+  if (fxs[0]) assert.match((await h.send('render', { ...base, render: 'fx', file: path.join(dir, 'bad.wav'), sound: { plugin: { file: fxs[0].file } }, notes: [] })).error, /no instrument/, 'an effect is no instrument');
+  assert.ok(!existsSync(path.join(dir, 'bad.wav')));
+  // refused while a take records (it would compete for the CPU), fine again after
+  const take = path.join(dir, 'take.wav');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  // a take starting stops a render (its file goes)
+  assert.ok((await h.send('render', { render: 'cut', file: slow, length: 48000 * 30, rt: true, sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] })).ok);
+  assert.ok((await h.send('jam.arm', { file: take })).ok && (await h.send('jam.record', { on: true })).ok);
+  assert.deepStrictEqual((({ render, error }) => ({ render, error }))(await h.event('render.error')), { render: 'cut', error: 'stopped' });
+  assert.ok(!existsSync(slow), 'the stopped render leaves no file');
+  assert.match((await h.send('render', { ...base, render: 'rec', file: path.join(dir, 'rec.wav'), sound: { kind: 'keys' }, notes: [] })).error, /Bounce after the take/);
+  assert.ok((await h.send('jam.record', { on: false })).ok);
+  await h.event('take.done');
+  await rendered(h, { ...base, render: 'rec', file: path.join(dir, 'rec.wav'), sound: { kind: 'keys' }, notes: [0, 4800, 64, 80] });
+});
+
+// native-host.js (main) over pf-host: one render at a time; pf-host dying mid-render leaves no file, tells the page and
+// strikes the instrument in flight like an effect being added (a second crash in a row takes it out)
+test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
+  const { native, nativeRun, nativeStop } = require('../native-host');
+  t.after(nativeStop);
+  const events = [];
+  native.owner = { isDestroyed: () => false, send: (ch, ev) => events.push(ev) };
+  const args = { render: 'slow', length: 48000 * 30, rt: true, sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] };
+  assert.ok((await nativeRun('jam.render', args)).ok);
+  await assert.rejects(nativeRun('jam.render', { ...args, render: 'two' }), /a render is running/);
+  const file = path.join(dir, 'jam-cache', 'r-slow.flac');
+  for (let i = 0; i < 50 && !existsSync(`${file}.wav`); i++) await sleep(100);
+  assert.ok(existsSync(`${file}.wav`), 'it is writing');
+  native.rendering.plugin = { uid: 'inst', name: 'Big Sampler' }; // as for a plug-in instrument (none needed to crash)
+  const proc = native.proc;
+  proc.kill('SIGKILL');
+  await new Promise((r) => (native.proc === proc ? proc.once('exit', () => setImmediate(r)) : r()));
+  assert.deepStrictEqual(events.filter((e) => e.event === 'render.error'), [{ event: 'render.error', render: 'slow', error: 'the guitar engine stopped' }]);
+  for (const f of [file, `${file}.wav`, file.replace(/\.flac$/, '.part.flac')]) assert.ok(!existsSync(f), `${path.basename(f)} is gone`);
+  assert.strictEqual(native.suspect, 'inst', 'the instrument has its first strike');
+  assert.ok(events.some((e) => e.event === 'error' && /Big Sampler may have stopped/.test(e.message)), JSON.stringify(events));
+});
+
+// an installed VST3 instrument; on a Mac without one, Apple's own DLS synth (an AU: the same hosting path)
+const inst = insts[0] ?? (process.platform === 'darwin' && { name: 'DLSMusicDevice', file: 'AudioUnit:Synths/aumu,dls ,appl', uid: '' });
+test('render: an installed plug-in instrument, its latency compensated', { skip: (!existsSync(EXE) && 'pf-host not built') || (!inst && 'no VST3 instrument installed') }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-render-vst-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pre = 24000, k = 24000, length = 96000;
+  const d = await rendered(h, { render: 'vst', file: path.join(dir, 'v.wav'), length, pre, sound: { plugin: { file: inst.file, uid: inst.uid } }, notes: [k, 24000, 60, 110] });
+  const [L, R] = readWav(d.file);
+  assert.ok(L.length === d.end && d.end >= pre + length && d.latencySamples >= 0, JSON.stringify(d));
+  // a plug-in may make noise of its own; its note starts within 10 ms of where it was sent, never before, past its latency
+  const first = onsets(L.map((x, i) => Math.max(Math.abs(x), Math.abs(R[i]))), 0.01).find((i) => i >= pre);
+  assert.ok(d.peak === 0 || (first >= pre + k - 48 && first <= pre + k + 480), `${inst.name}: sound at ${first}, sent at ${pre + k}`);
+  assert.strictEqual((await h.send('render', { render: 'fx', file: path.join(dir, 'fx.wav'), length, sound: { plugin: { file: inst.file, uid: 'VST3-nope' } }, notes: [] })).ok, false, 'another uid is refused');
 });
 
 test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and the track only on 1 + 2', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {

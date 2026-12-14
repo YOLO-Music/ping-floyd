@@ -43,7 +43,8 @@ const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null
 // rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
 // aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
 // (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo, trim (dB) }.
-// plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
+// plugins: { plugins: [{ name, vendor, category, file, uid, bundle, inst, cid }], bad: [bundle], inst: true (a scan that
+// listed instruments too) }
 const RACK_KEY = /^[\w-]{1,64}$/;
 const SIDES = ['pre', 'post'];
 const rackFile = (key) => path.join(app.getPath('userData'), 'racks', `${key}.json`);
@@ -105,7 +106,7 @@ async function scanPlugins() {
   const bad = [...(pluginsLoad()?.bad ?? [])];
   for (let tries = 0; tries < 20; tries++) {
     const { done, found, current } = await scanOnce(bad);
-    if (done) return pluginsSave({ plugins: found.filter((p) => p.name !== 'TONE3000'), bad }); // TONE3000 is the amp slot
+    if (done) return pluginsSave({ plugins: found.filter((p) => p.name !== 'TONE3000'), bad, inst: true }); // TONE3000 is the amp slot
     if (!current || bad.includes(current)) break;
     bad.push(current);
   }
@@ -140,7 +141,7 @@ async function rackView(st) {
 }
 // An effect into pf-host, with its saved state and bypass (a restore)
 async function rackAdd(st, side, index, e) {
-  const p = BUILTINS.find((x) => x.uid === e.uid) ?? pluginsLoad()?.plugins.find((x) => x.uid === e.uid);
+  const p = BUILTINS.find((x) => x.uid === e.uid) ?? pluginsLoad()?.plugins.find((x) => x.uid === e.uid && !x.inst);
   if (!p) throw new Error('it isn\'t installed (any more?)');
   native.adding = p.file ? p : null; // if pf-host dies now, this plug-in did it (never blamed on a built-in: it has no bundle to ban)
   try {
@@ -305,6 +306,8 @@ function nativeLine(line) {
   }
   if (m.event === 'track' && native.track) native.track.seek = m.pos; // where it comes back after a crash
   if (m.event === 'take.done') m = takeDone(m);
+  if (m.event?.startsWith('render.')) native.rendering = null;
+  if (m.event === 'render.done') m = renderDone(m);
   // pf-host's strip ids never reach the page: its keys instead
   if (m.event === 'levels') m.strips = Object.fromEntries(Object.entries(m.strips ?? {}).map(([id, v]) => [keyOf(id), v]).filter(([k]) => k));
   if (m.event === 'stats' && Array.isArray(m.strips)) m.strips = m.strips.map(({ id, ...s }) => ({ ...s, key: keyOf(id) }));
@@ -320,7 +323,7 @@ function nativeCmd(cmd, args = {}) {
       native.waiting.get(id)?.({ ok: false, error: `the guitar engine didn't answer (${cmd})` });
       // an effect that loads after all (a licence dialog) would play unseen and unremovable: out when its answer comes
       if (cmd === 'add') native.waiting.set(id, (m) => { native.waiting.delete(id); if (m.ok) nativeCmd('remove', { strip: args.strip, slot: m.slot }).catch(() => {}); });
-    }, cmd === 'add' ? 120000 : 20000); // an add may wait on a licence dialog
+    }, cmd === 'add' || cmd === 'render' ? 120000 : 20000); // an add may wait on a licence dialog; a big sampler loads slowly
     native.waiting.set(id, (m) => { clearTimeout(timer); native.waiting.delete(id); return m.ok ? resolve(m) : reject(new Error(m.error)); });
     native.proc.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`);
   });
@@ -398,10 +401,12 @@ async function nativeRun(cmd, args = {}) {
     rackSave(st);
     return reply;
   }
-  if (cmd === 'plugins') { // the effects to pick from (never their files): the built-ins even when the scan fails
+  if (cmd === 'plugins') { // the effects to pick from, or {inst: true} the instruments (never their files): the built-in effects even when the scan fails
     let error = '';
-    if (args.rescan || !pluginsLoad()) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; })).catch((e) => { error = e.message; });
-    return { error, plugins: [...BUILTINS, ...(native.plugins?.plugins ?? []).map(({ name, vendor, category, uid }) => ({ name, vendor, category, uid }))] };
+    // a list from before instruments were scanned: scan again for them
+    if (args.rescan || !pluginsLoad() || (args.inst && !native.plugins?.inst)) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; })).catch((e) => { error = e.message; });
+    const found = (native.plugins?.plugins ?? []).filter((p) => !p.inst === !args.inst).map(({ name, vendor, category, uid, cid }) => ({ name, vendor, category, uid, ...(args.inst && { cid }) }));
+    return { error, plugins: args.inst ? found : [...BUILTINS, ...found] };
   }
   if (cmd === 'monitor') { native.master = { on: !!args.on }; return nativeCmd('monitor', native.master); } // the master switch
   // The track bus's Send (the backing track and the jam song in the call): {track: true, send}
@@ -517,6 +522,16 @@ function strand(take) {
   const ext = fs.existsSync(flac) ? 'flac' : fs.existsSync(wav) ? 'wav' : null;
   if (ext) native.takes.set(take, { take, ext, size: fs.statSync(takeFile(take, ext)).size, crashed: true }); else native.takes.delete(take);
 }
+// A render pf-host finished: the page gets its render id and the file's extension, not its path (r-<render>.flac, or
+// .flac.wav when pf-host couldn't convert it: renamed r-<render>.wav)
+function renderDone({ file, ...m }) {
+  let ext = 'flac';
+  if (String(file).endsWith('.flac.wav')) {
+    ext = 'wav';
+    try { fs.renameSync(file, cached({ blob: `r-${m.render}`, ext })); } catch (e) { console.warn('jam: render rename', e.message); }
+  }
+  return { ...m, ext };
+}
 // The page's jam commands for pf-host, checked (positions: whole 48 kHz samples)
 async function jamRun(cmd, a) {
   const HOUR = JAM.RATE * 3600;
@@ -563,8 +578,34 @@ async function jamRun(cmd, a) {
     for (const t of takes) native.takes.set(t.take, null); // armed: recording until take.done
     return { ...reply, take: takes[0].take, takes: takes.map(({ key, take }) => ({ key, take })) };
   }
+  // A MIDI region's bounce (see pf-host's render) into jam-cache/r-<render>.flac: render is the page's id for what it renders.
+  // Notes are [on, length, key, velocity, …] in samples from the region's start (pf-host checks their ranges). A plug-in
+  // instrument is one this computer scanned: by the song's cid, else vendor and name; the page never names a file.
+  if (cmd === 'render') {
+    if (native.rendering) throw new Error('a render is running'); // before the rm: it could take the running one's file
+    const file = cached({ blob: `r-${a.render}`, ext: 'flac' }); // a plain id, or it throws
+    if (!Array.isArray(a.notes) || !a.notes.every(Number.isInteger)) throw new Error('Notes are whole numbers.');
+    let sound = { kind: String(a.sound?.kind) }, plugin; // a built-in kind (pf-host refuses others)
+    if (a.sound?.kind === 'plugin') {
+      const insts = pluginsLoad()?.plugins.filter((p) => p.inst) ?? [];
+      plugin = insts.find((x) => x.cid === a.sound.cid) ?? insts.find((x) => x.vendor === a.sound.vendor && x.name === a.sound.name);
+      if (!plugin) throw new Error(`${String(a.sound.name ?? 'That instrument').slice(0, 64)} isn't installed on this computer.`);
+      sound = { plugin: { file: plugin.file, uid: plugin.uid } }; // shortcut: no saved state yet (the plan's PR 5 uploads it with the song)
+    }
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    native.rendering = { render: a.render, plugin, file }; // if pf-host dies now, the plug-in did it
+    for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
+    try {
+      return await nativeCmd('render', { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR, 1),
+        pre: jamInt(a.pre, 0, 2 * JAM.RATE, JAM.RATE / 2), tail: jamInt(a.tail, 0, 10 * JAM.RATE, 10 * JAM.RATE), sound, rt: jamBool(a.rt) });
+    } catch (e) { native.rendering = null; throw e; }
+  }
+  if (cmd === 'render.stop') return nativeCmd('render.stop', { render: String(a.render) });
   throw new Error(`Unknown jam command: ${cmd}`);
 }
+
+// a render's file and what pf-host writes on the way to it (renderDone renames a WAV it fell back to)
+const renderFiles = (file) => [file, `${file}.wav`, file.replace(/\.flac$/, '.wav'), file.replace(/\.flac$/, '.part.flac')];
 
 function nativeExit(proc, code) {
   if (native.proc !== proc) return;
@@ -573,8 +614,12 @@ function nativeExit(proc, code) {
   native.polling = false;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
   for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
-  const { open, adding } = native, aux = native.aux?.device;
-  Object.assign(native, { opened: null, adding: null, aux: null });
+  const { open, rendering } = native, adding = native.adding ?? rendering?.plugin, aux = native.aux?.device;
+  Object.assign(native, { opened: null, adding: null, rendering: null, aux: null });
+  if (rendering) { // its half-written files go too
+    for (const f of renderFiles(rendering.file)) try { fs.rmSync(f, { force: true }); } catch {}
+    nativeSend({ event: 'render.error', render: rendering.render, error: 'the guitar engine stopped' });
+  }
   for (const st of native.strips) st.applied = false;
   // what was in flight is blamed on its second crash in a row (a restart restores a saved rack's again; an effect the user
   // was adding they add again themselves): a one-off driver crash bans nothing
@@ -586,7 +631,7 @@ function nativeExit(proc, code) {
     rackSave(adding.amp);
     nativeSend({ event: 'error', message: 'Your amp\'s saved settings stopped the guitar engine, so they were reset.' });
   } else if (adding) { // that plug-in took the engine down: out of every rack, and left out of the list from now on
-    pluginsSave({ plugins: native.plugins.plugins.filter((p) => p.bundle !== adding.bundle), bad: [...native.plugins.bad, adding.bundle] });
+    pluginsSave({ ...native.plugins, plugins: native.plugins.plugins.filter((p) => p.bundle !== adding.bundle), bad: [...native.plugins.bad, adding.bundle] });
     for (const st of native.strips) {
       for (const s of SIDES) st.rack[s] = st.rack[s]?.filter((e) => e.uid !== adding.uid);
       rackSave(st);
