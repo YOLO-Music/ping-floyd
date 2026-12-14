@@ -23,7 +23,7 @@ on:
         default: patch
 
 permissions:
-  contents: write
+  contents: read # each job asks for more only where it needs it
 
 concurrency:
   group: release
@@ -31,6 +31,8 @@ concurrency:
 
 jobs:
   version:
+    permissions:
+      contents: write # the Run workflow button commits "Release x.y.z"
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.v.outputs.tag }}
@@ -114,6 +116,8 @@ jobs:
             dist/latest*.yml
 
   release:
+    permissions:
+      contents: write # gh release create (and its tag)
     needs: [version, build]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
