@@ -114,7 +114,7 @@
 
       <div class="me-panel">
         <div id="voice-bar" class="voice-bar" hidden>
-          <span class="voice-status">Voice connected</span>
+          <div class="voice-status">Voice connected <span id="voice-where" class="voice-where"></span></div>
           <div class="buttons">
             <button id="mute-btn" aria-pressed="false" title="Mute" aria-label="Mute"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
             <button id="deafen-btn" aria-pressed="false" title="Deafen" aria-label="Deafen"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg></button>
@@ -151,7 +151,7 @@
       <div class="chat-head">
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
         <header id="channel-title" class="channel-title"></header>
-        <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages">📌</button>
+        <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-pressed="false"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
       </div>
@@ -162,24 +162,26 @@
         <button id="jump-btn" type="button" class="jump-pill" aria-label="Jump to the newest messages" aria-describedby="jump-text" hidden><svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg><span id="jump-text">Jump to present</span></button>
         <div id="reply-bar" class="reply-bar" hidden>Replying to <strong id="reply-name"></strong>
           <button id="reply-cancel" type="button" class="link" title="Cancel reply" aria-label="Cancel reply">×</button></div>
-        <textarea id="chat-input" rows="1" enterkeyhint="send" autocomplete="off" maxlength="4000" aria-label="Message" aria-autocomplete="list" aria-controls="suggest"></textarea>
-        <button id="cmd-btn" type="button" class="gif-btn" title="Commands" aria-label="Commands" hidden>/</button>
-        <button id="gif-btn" type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF">GIF</button>
-        <button id="file-btn" type="button" class="gif-btn"></button>
+        <div class="composer"><!-- the message box and its buttons, one field -->
+          <textarea id="chat-input" rows="1" enterkeyhint="send" autocomplete="off" maxlength="4000" aria-label="Message" aria-autocomplete="list" aria-controls="suggest"></textarea>
+          <button id="cmd-btn" type="button" class="composer-btn" title="Commands" aria-label="Commands" hidden>/</button>
+          <button id="gif-btn" type="button" class="composer-btn gif-btn" title="Send a GIF" aria-label="Send a GIF">GIF</button>
+          <button id="file-btn" type="button" class="composer-btn"></button>
+        </div>
         <input id="file-input" type="file" hidden>
       </form>
     </section>
 
     <aside class="members" aria-label="Members">
-      <h2>Online</h2>
+      <h2 id="members-title">Online</h2>
       <ul id="members"></ul>
     </aside>
 
     <div id="scrim" class="scrim"></div>
     <nav class="tabs" aria-label="Sections">
-      <button data-tab="chat" aria-current="true">💬<span>Chat</span></button>
-      <button data-tab="voice" aria-current="false">🔊<span>Voice</span></button>
-      <button data-tab="people" aria-current="false">👥<span>People</span></button>
+      <button data-tab="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span>Chat</span></button>
+      <button data-tab="voice" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span>Voice</span></button>
+      <button data-tab="people" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span>People</span></button>
     </nav>
   </div>
 

@@ -39,7 +39,7 @@ input, select { background: var(--bg-3); border: 0; border-radius: 4px; padding:
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
-.connect { display: grid; place-items: center; height: 100vh; background: var(--bg-3); }
+.connect { display: grid; place-items: center; height: 100vh; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static */
 .card { background: var(--bg); border: 0; border-radius: var(--r-4); padding: 32px; color: var(--text); box-shadow: var(--e-3); }
 /* dialogs: one title style, and a short rise as they open (translateY only: tests measure their width) */
 dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
@@ -67,7 +67,9 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .room-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-info { margin: 8px; padding: 8px; background: var(--bg-3); border-radius: 6px; font-size: 13px; color: var(--muted); }
 .host-info code { color: var(--text); display: block; font-size: 15px; user-select: all; }
-.channel { display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
+.channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
+/* unread, like Discord: a small white pill on the sidebar's edge (and the name bright, below) */
+.channel.unread::before { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 4px 4px 0; background: var(--text); }
 .channel:hover, .channel[aria-current="true"] { background: var(--hover); color: var(--text); }
 .voice-members li { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 26px; color: var(--muted); font-size: 14px; }
 .voice-members .avatar.mini { width: 24px; font-size: 12px; transition: box-shadow .1s; }
@@ -139,13 +141,16 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .zoom { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .zoom select { width: auto; padding: 4px 6px; }
 .voice-bar { display: grid; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--bg-3); margin-bottom: 6px; }
-.voice-status { color: var(--green); font-weight: 600; font-size: 13px; }
+.voice-status { display: grid; color: var(--green); font-weight: 600; font-size: 13px; }
+.voice-where { color: var(--muted); font-weight: 400; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* which channel, which room */
 .voice-bar .buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(28px, 1fr)); gap: 6px; } /* 7 in one row of the 260 px sidebar */
-.voice-bar button { padding: 7px 4px; background: #4e5058; }
-.voice-bar button[aria-pressed="true"] { background: var(--red); }
-.voice-bar :is(#share-btn, #camera-btn)[aria-pressed="true"] { background: var(--accent); } /* live, not a warning */
-.voice-bar #leave-btn { background: var(--red); }
-.voice-bar #speaker-btn[aria-pressed="true"] { background: var(--green); }
+/* ghost icon buttons; on: a red tint (muted, deafened), live: the accent (sharing, camera), Leave: solid red */
+.voice-bar .buttons button { padding: 7px 4px; background: none; color: var(--text); border-radius: var(--r-2); }
+.voice-bar .buttons button:hover { background: var(--hover); }
+.voice-bar .buttons button[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
+.voice-bar :is(#share-btn, #camera-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live, not a warning */
+.voice-bar #leave-btn { background: var(--red); color: #fff; }
+.voice-bar #speaker-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
 
 /* main column */
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -165,7 +170,25 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .messages li > strong { margin-right: 8px; font-weight: 600; }
 .messages time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-form { padding: 0 16px 20px; display: flex; gap: 8px; position: relative; }
+/* the message box: one rounded field with its buttons inside (ghost icons), the reply bar joined on top */
+.chat-form { padding: 0 16px 20px; display: flex; flex-direction: column; position: relative; }
+.composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-3); }
+.composer:has(> #chat-input:focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
+.reply-bar:not([hidden]) + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
+.composer-btn { flex: none; min-width: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-2); font-weight: 700; }
+.composer-btn:hover { color: var(--text); background: var(--line-2); filter: none; }
+.composer-btn .icon { width: 20px; height: 20px; }
+.gif-btn { font-size: 12px; letter-spacing: .5px; }
+@media (pointer: coarse) { .composer-btn { min-width: 40px; height: 40px; margin: 2px 0; } } /* finger-sized */
+/* a section fades in as it appears (a phone tab, the chat or the call on a computer): opacity only, once */
+#messages, .members, #call-grid, .voice-hint { animation: pf-fade var(--t-2) var(--ease); }
+/* an empty channel says so */
+.messages:empty::before { content: "No messages yet. Say hi!"; display: block; padding: 24px 16px; color: var(--muted); text-align: center; }
+/* a message that just arrived (app.js .arrive, never the history) rises in */
+.messages li.arrive { animation: pf-rise var(--t-3) var(--ease); }
+/* a file dragged over the window (app.js dropping): where it will go; it never takes the pointer */
+.dropping .main::after { content: "Drop to send it in " attr(data-drop); position: absolute; z-index: 30; inset: 8px; display: grid; place-items: center; padding: 24px; text-align: center;
+  border: 2px dashed var(--accent); border-radius: var(--r-4); background: rgba(30, 31, 34, .9); color: var(--text); font-size: 18px; font-weight: 600; pointer-events: none; animation: pf-fade var(--t-2) var(--ease); }
 /* scrolled up: a pill above the message box back to the newest (app.js paintJump); it rises in as it appears */
 .jump-pill { position: absolute; z-index: 4; right: 24px; bottom: 100%; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 6px 14px 6px 10px; border-radius: var(--r-pill); font-size: 13px; font-weight: 600; box-shadow: var(--e-2); animation: pf-rise var(--t-2) var(--ease); }
 .jump-pill .icon { width: 16px; height: 16px; margin: 0; }
@@ -190,7 +213,6 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 h2.with-action .link { font-size: 18px; line-height: 1; }
 .file-get { margin-left: 8px; padding: 3px 10px; font-size: 13px; }
 .file-note { margin-left: 8px; font-size: 12px; color: var(--muted); }
-.gif-btn { padding: 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .5px; background: #383a40; color: var(--muted); }
 .pics { margin-top: 4px; }
 .pics.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 160px)); gap: 4px; }
 .pic { margin: 0; }
@@ -242,8 +264,7 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
 .pinned-mark { display: inline-flex; vertical-align: -2px; }
 .pinned-mark .icon { width: 13px; height: 13px; }
 .edit-box { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; background: var(--input); color: inherit; font: inherit; border: 0; border-radius: var(--r-3); resize: vertical; }
-.chat-form { flex-wrap: wrap; }
-.reply-bar { order: -1; flex-basis: 100%; display: flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 13px; color: var(--muted); background: var(--bg-2); border-radius: 6px; }
+.reply-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 12px; font-size: 13px; color: var(--muted); background: var(--bg-2); border-radius: var(--r-3) var(--r-3) 0 0; animation: pf-rise var(--t-2) var(--ease); }
 .reply-bar strong { color: var(--text); }
 .reply-bar .link { margin-left: auto; font-size: 18px; color: var(--muted); }
 .pins-dialog { width: min(480px, 94vw); }
@@ -335,10 +356,11 @@ h2.with-action .link { font-size: 18px; line-height: 1; }
   body:not([data-tab="voice"]) #mixer-btn { display: none; }
 
   .tabs { order: 6; display: flex; background: var(--bg-3); padding-bottom: env(safe-area-inset-bottom); }
-  .tabs button { flex: 1; display: grid; justify-items: center; gap: 2px; padding: 8px 0 6px; background: none; color: var(--muted); font-size: 20px; border-radius: 0; }
+  .tabs button { flex: 1; display: grid; justify-items: center; gap: 2px; padding: 8px 0 6px; background: none; color: var(--muted); border-radius: 0; }
+  .tabs .icon { width: 22px; height: 22px; }
   .tabs button span { font-size: 11px; font-weight: 600; }
   .tabs button[aria-current="true"] { color: var(--text); box-shadow: inset 0 3px var(--accent); }
-  .in-voice .tabs [data-tab="voice"] span { color: var(--green); }
+  .in-voice .tabs [data-tab="voice"] :is(span, .icon) { color: var(--green); }
 }
 
 /* Computers, like Discord: in voice, your voice channel shows the call and a text channel shows its chat, one at a time, each filling
@@ -745,8 +767,13 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .chat-head .channel-title { flex: 1; min-width: 0; border-bottom: 0; }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-2); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
-#chat-input { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 12px; border: 0; border-radius: 4px; background: #383a40; color: inherit; font: inherit; }
+#chat-input { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px 12px; border: 0; border-radius: var(--r-3); background: none; color: inherit; font: inherit; }
+#chat-input:focus-visible { outline: none; } /* the composer shows it */
+#chat-input::placeholder { color: var(--muted); }
 .typing { position: absolute; left: 16px; bottom: 100%; margin: 0 0 1px; padding: 0 4px; font-size: 12px; color: var(--muted); background: var(--bg); pointer-events: none; }
+.typing strong { color: var(--text); font-weight: 600; }
+/* three dots that breathe while someone types (the only endless animation: it exists only while .typing has text) */
+.typing:not(:empty)::before { content: "•••" / ""; margin-right: 4px; letter-spacing: 1px; animation: pf-fade .6s ease-in-out infinite alternate; }
 .typing:empty { display: none; }
 .messages a, .search-results a { color: #00a8fc; }
 .messages li.mentioned { background: rgba(240, 178, 50, .08); box-shadow: inset 2px 0 #f0b232; }
@@ -773,7 +800,7 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .tok-type { color: #ffa657; }
 .tok-attr, .tok-add { color: #7ee787; }
 .tok-del { color: #ffa198; }
-.channel.unread { color: var(--text); font-weight: 700; }
+.channel.unread { color: var(--text); font-weight: 600; }
 .channel .badge { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
 .tabs button.unread span::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 4px; border-radius: 50%; background: var(--red); vertical-align: middle; }
 .search-dialog { width: min(600px, 94vw); }

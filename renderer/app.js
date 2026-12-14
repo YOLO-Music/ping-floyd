@@ -356,6 +356,7 @@ function handle(msg) {
       const here = msg.msg.channel === state.channel && !state.dm;
       if (here) $('messages').append(...breaksBefore(msg.msg, h.at(-2), false)); // a new day
       const li = here && appendMessage(msg.msg);
+      if (li) { $('messages').querySelector('.arrive')?.classList.remove('arrive'); li.classList.add('arrive'); } // it rises in (live only; one at a time, so showing the list again replays none but the last)
       if (li && !atBottom()) { below++; stuck = false; paintJump(); } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
@@ -1076,8 +1077,11 @@ function gotTyping(msg) {
 function paintTyping() {
   for (const [id, t] of typing) if (t.until <= Date.now() || !state.members.some((m) => m.id === id)) typing.delete(id);
   const names = [...typing].filter(([, t]) => t.channel === state.channel).map(([id]) => nameOf(id));
-  $('typing').textContent = names.length > 2 ? 'Several people are typing…'
-    : names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} typing…` : '';
+  const verb = ` ${names.length > 1 ? 'are' : 'is'} typing…`;
+  const text = names.length > 2 ? 'Several people are typing…' : names.length ? names.join(' and ') + verb : '';
+  if ($('typing').textContent === text) return; // a live region: unchanged, it isn't said again
+  if (names.length > 2 || !names.length) $('typing').textContent = text;
+  else $('typing').replaceChildren(...names.flatMap((n, i) => [i ? ' and ' : '', el('strong', { textContent: n })]), verb); // the names stand out
 }
 const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
@@ -1161,9 +1165,20 @@ $('file-input').onchange = () => {
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => {
   e.preventDefault();
+  dropping(0);
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
 });
+// While a file from the computer is dragged over the window: an outline says where it goes (not a mixer slot being moved,
+// not in a direct message). dragenter/dragleave fire per element, so they're counted.
+let drags = 0;
+function dropping(n) {
+  drags = n;
+  $('messages').parentElement.dataset.drop = `#${state.channel}`;
+  document.body.classList.toggle('dropping', n > 0);
+}
+addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm) dropping(drags + 1); });
+addEventListener('dragleave', (e) => { if (drags) dropping(e.relatedTarget ? drags - 1 : 0); }); // no relatedTarget: it left the window
 // Paste a picture (a screenshot, a copied image) or a copied file into the message box to send it, like Discord.
 $('chat-input').addEventListener('paste', (e) => {
   const file = e.clipboardData?.files[0];
@@ -1489,7 +1504,7 @@ function showPins(msg) {
     b.onclick = () => { $('pins-dialog').close(); jumpTo(m.id); };
     return el('li', {}, b);
   }));
-  if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its 📌 button.' }));
+  if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
 }
 
 // ---------- members ----------
@@ -1503,6 +1518,7 @@ function renderMembers() {
     li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
     return li;
   }));
+  $('members-title').textContent = `Online — ${state.members.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();
@@ -2094,6 +2110,8 @@ function renderVoiceChannels() {
   });
   if (!sameChildren($('voice-channels'), lis)) $('voice-channels').replaceChildren(...lis);
   $('call-title').textContent = state.voice ? `🔊 ${voiceTitle(state.voice)}` : '';
+  const where = state.voice ? `${voiceTitle(state.voice)} / ${$('room-name').textContent}` : '';
+  if ($('voice-where').textContent !== where) $('voice-where').textContent = where; // the voice bar's second line
 }
 // Another channel while in one: hang up these calls; the roster that has us in the new one starts its calls.
 function switchVoice(channel) {
