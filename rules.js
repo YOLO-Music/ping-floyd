@@ -474,6 +474,11 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (!track) return { error: 'That track is gone.' };
       if (!track.clips.every(mine)) return { error: 'Only an admin can delete a track with someone else\'s takes.' };
       return freeing(changed(song.tracks.filter((t) => t !== track)), track.clips);
+    case 'order': { // anyone, even mid-take (a track's takes, lock and routes go by its id): exactly the song's track ids, reordered
+      const ids = msg.tracks;
+      if (!Array.isArray(ids) || ids.length !== song.tracks.length || new Set(ids).size !== ids.length || !song.tracks.every((t) => ids.includes(t.id))) return { error: 'The tracks changed meanwhile: try again.' };
+      return changed(ids.map((id) => song.tracks.find((t) => t.id === id)));
+    }
     case 'clip': { // anyone: move it (start alone: its lanes with it), trim it (in and/or length, start with them: the
       // window moves over the file, the lanes stay), play another lane, a comp, its gain and fades
       if (!clip) return { error: 'That take is gone.' };

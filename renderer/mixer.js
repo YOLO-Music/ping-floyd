@@ -308,6 +308,17 @@ function renderMixer() {
     color.onchange = () => { input.color = color.value || undefined; saveInputs(); renderMixer(); };
     const head = el('div', { className: 'strip-head' }, el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name);
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
+    strip.input = input;
+    if (rtc.inputs.length > 1) { // its place: dragged by the grip, or ← → on it (Alt + ← → anywhere in the head)
+      const grip = el('button', { type: 'button', className: 'strip-grip', ariaLabel: `Move input ${n}`, title: 'Drag to move this input. ← or → (Alt + ← → from its name) moves it too.' }, iconOf('grip-vertical'));
+      grip.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight Alt+ArrowLeft Alt+ArrowRight');
+      grip.onpointerdown = (e) => dragStrip(e, grip, input);
+      head.prepend(grip);
+      head.onkeydown = (e) => {
+        const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (d && (e.altKey || e.target === grip)) { e.preventDefault(); moveInput(input, rtc.inputs.indexOf(input) + d); }
+      };
+    }
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (set) trimSettings(input, i, n, set); // its Trim slot first, the trim in its popover, the clip line (set.clip)
@@ -418,6 +429,48 @@ function renderMixer() {
     title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
   announce([...new Set([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
+}
+
+// A strip to place `to` (0-based) among the inputs: only their order changes (a new array: a build in progress iterates
+// the old one), saved. Nothing reopens or rebuilds: parts, popOpen, arms and pf-host's strips go by the input, not its place
+function moveInput(input, to) {
+  const from = rtc.inputs.indexOf(input), doc = $('mixer').ownerDocument;
+  to = Math.max(0, Math.min(rtc.inputs.length - 1, to));
+  if (from < 0 || to === from) return;
+  const label = doc.activeElement?.getAttribute('aria-label'), mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
+  rtc.inputs = rtc.inputs.filter((x) => x !== input);
+  rtc.inputs.splice(to, 0, input);
+  saveInputs();
+  renderMixer();
+  if (mine && label) $('mixer').querySelector(`[aria-label="${CSS.escape(label.replace(/(input) \d+/i, `$1 ${to + 1}`))}"]`)?.focus(); // the same control on the moved strip
+  announce(`${input.name || sourceName(input)} moved to place ${to + 1} of ${rtc.inputs.length}.`);
+}
+// Dragging a strip by its grip (mouse, pen or touch: the grip takes no scroll) across the lane: a line where it would land
+function dragStrip(e, grip, input) {
+  if (e.button) return;
+  e.preventDefault();
+  grip.setPointerCapture(e.pointerId);
+  const lane = $('strips'), from = rtc.inputs.indexOf(input), strip = grip.closest('.strip');
+  let to = from;
+  strip.classList.add('dragging');
+  const mark = () => [...lane.children].forEach((s) => s.classList.remove('drop-before', 'drop-after'));
+  grip.onpointermove = (m) => {
+    const r = lane.getBoundingClientRect(), all = [...lane.children].filter((s) => s.input);
+    if (m.clientX < r.left + 40) lane.scrollLeft -= 12; else if (m.clientX > r.right - 40) lane.scrollLeft += 12; // to strips out of view
+    let at = all.findIndex((s) => m.clientX < s.getBoundingClientRect().left + s.offsetWidth / 2); // the gap before strip `at`
+    if (at < 0) at = all.length;
+    to = at > from ? at - 1 : at;
+    mark();
+    if (to !== from) (at < all.length ? all[at] : all.at(-1)).classList.add(at < all.length ? 'drop-before' : 'drop-after');
+  };
+  const end = (drop) => {
+    grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+    strip.classList.remove('dragging');
+    mark();
+    if (drop) moveInput(input, to);
+  };
+  grip.onpointerup = () => end(true);
+  grip.onpointercancel = () => end(false);
 }
 
 let lateAt = 0, meterAt = 0;

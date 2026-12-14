@@ -648,6 +648,12 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-name:is(:hover, :focus) { background: var(--well); border-color: var(--line-2); }
 .strip-remove { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 17px; line-height: 1; }
 .strip-remove:hover { color: #fa777c; background: var(--raised); filter: none; }
+/* its place: the grip drags it (no scroll from it: touch-action), a line where it lands (mixer.js dragStrip) */
+.strip-grip, .jam-grip { flex: none; display: grid; place-items: center; width: 16px; height: 24px; margin: 0 -4px 0 -6px; padding: 0; border-radius: var(--r-1); background: none; color: var(--muted); cursor: grab; touch-action: none; }
+.strip-grip:hover, .jam-grip:hover { color: var(--text); background: var(--raised); filter: none; }
+.strip.dragging, .jam-row.dragging { opacity: .5; }
+.strip.drop-before { box-shadow: -8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent); }
+.strip.drop-after { box-shadow: 8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent); }
 
 /* the source picker: a compact pill */
 .tape {
@@ -896,6 +902,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 @media (pointer: coarse) {
   .mixer { --th: 22px; }
   .mixer-close, .strip-remove, .strip-head .swatch, .lamp-help { width: 40px; height: 40px; }
+  .strip-grip { width: 28px; height: 40px; margin-inline: -6px -4px; }
   .strip-head { min-height: 40px; }
   .tape.fixed { line-height: 40px; } /* the master's title, level with the strips' names */
   .strip-name, .tape, .mixer .strip-top select, .mixer .strip-pop select, .slot, .slot-add, .set-slot, .file-btn, .track-btn, .pop-close { min-height: 40px; }
@@ -1326,6 +1333,10 @@ body:not(.web) .jam-row:not(.held) .jam-take-head:hover { background: #000; }
   border-radius: var(--r-2); background: color-mix(in srgb, var(--accent) 16%, transparent); pointer-events: none; }
 .jam-drop-new .jam-head-cell { color: var(--muted); font-size: var(--fs-md); }
 .jam-row.muted .jam-label { color: var(--muted); }
+.jam-row:is(.drop-before, .drop-after) { position: relative; z-index: 3; }
+.jam-row.drop-before { box-shadow: 0 -2px var(--accent); }
+.jam-row.drop-after { box-shadow: 0 2px var(--accent); }
+.jam-title .jam-grip { height: 22px; margin: 0 -4px 0 -6px; }
 .jam-row.muted .jam-clip { filter: grayscale(.85); opacity: .45; }
 /* a clip's fades: the part they turn down, shaded above the ramp; the handles (desktop) show on hover or selection */
 .jam-clip { --fi: 0; --fo: 0; }

@@ -1002,6 +1002,14 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   assert.deepEqual(songs[0].tracks.map((x) => [x.name, x.clips.map((y) => y.blob)]), [['Bass', ['blob-1']], ['Drums', ['blob-2']]]);
   assert.equal(new Set(songs[0].tracks.flatMap((x) => [x.id, ...x.clips.map((y) => y.id)])).size, 4, 'ids are never reused');
   assert.deepEqual(jamList(songs).map((x) => [x.name, x.beats, x.trackCount]), [['Riff', 4, 2]]);
+  // the track order: exactly a permutation of the song's track ids (anyone); each track keeps its clips
+  const [ta, tb] = songs[0].tracks.map((x) => x.id);
+  for (const tracks of [[ta], [ta, ta], [ta, tb, 99], [tb, String(ta)], 'x', null, [{}, {}]]) {
+    assert.match(jamChange(songs, { do: 'order', song: s.id, tracks }, bob).error, /changed meanwhile/, JSON.stringify(tracks));
+  }
+  apply(jamChange(songs, { do: 'order', song: s.id, tracks: [tb, ta] }, bob));
+  assert.deepEqual(songs[0].tracks.map((x) => [x.name, x.clips.map((y) => y.blob)]), [['Drums', ['blob-2']], ['Bass', ['blob-1']]]);
+  apply(jamChange(songs, { do: 'order', song: s.id, tracks: [ta, tb] }, bob));
 
   // deletes: a take by its recorder or an admin; a track with others' takes only by an admin; a song by its maker or an admin
   const drums = songs[0].tracks[1];

@@ -153,6 +153,16 @@ function trackRow(t, i, ro, rec) {
     ctl.append(r);
   }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
+  if (!ro && jam.song.tracks.length > 1) { // its place, for everyone: dragged by the grip, ↑ ↓ on it, or its menu
+    const grip = el('button', { type: 'button', className: 'jam-grip', title: 'Drag to move this track (for everyone). ↑ or ↓ moves it too.' }, iconOf('grip-vertical'));
+    grip.setAttribute('aria-label', `Move ${name}`);
+    grip.setAttribute('aria-haspopup', 'menu');
+    grip.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
+    grip.onclick = () => (grip.moved ? (grip.moved = false) : openMenu(grip, [...(i ? [['Move up', () => moveTrack(t, i - 1)]] : []), ...(i < jam.song.tracks.length - 1 ? [['Move down', () => moveTrack(t, i + 1)]] : [])]));
+    grip.onkeydown = (e) => { const d = { ArrowUp: -1, ArrowDown: 1 }[e.key]; if (d) { e.preventDefault(); moveTrack(t, i + d); } };
+    grip.onpointerdown = (e) => dragTrack(e, grip, t, i);
+    title.prepend(grip);
+  }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
     const del = el('button', { type: 'button', className: 'jam-del', title: 'Delete this track', disabled: held }, iconOf('x'));
@@ -188,6 +198,43 @@ function chipButton(t, name) {
   b.setAttribute('aria-haspopup', 'menu');
   b.onclick = () => openMenu(b, JAM_COLORS.map((hex, k) => [COLOR_NAMES[k], () => editTrack(t, { color: k }), hex, k === t.color]));
   return b;
+}
+// A track to place `to` (0-based): the song's whole order, for everyone (rules.js 'order'); its clips, lanes, locks and
+// routes go with its id. Not an undo step (track edits aren't: only regions'). The focus stays on its grip (by name)
+function moveTrack(t, to) {
+  const ids = jam.song.tracks.map((x) => x.id).filter((id) => id !== t.id);
+  to = Math.max(0, Math.min(ids.length, to));
+  if (jam.song.tracks[to]?.id === t.id) return;
+  ids.splice(to, 0, t.id);
+  send({ t: 'jam', do: 'order', song: jam.song.id, tracks: ids });
+  jamStatus(`“${t.name}” moved to place ${to + 1} of ${ids.length}.`);
+}
+// Dragging a track by its grip up or down the rows: a line where it would land
+function dragTrack(e, grip, t, from) {
+  if (e.button) return;
+  e.preventDefault();
+  grip.setPointerCapture(e.pointerId);
+  const rows = $('jam-rows'), box = $('jam-tracks'), row = grip.closest('.jam-row');
+  let to = from;
+  row.classList.add('dragging');
+  const mark = () => rows.querySelectorAll('.drop-before, .drop-after').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
+  grip.onpointermove = (m) => {
+    const r = box.getBoundingClientRect(), all = [...rows.children].filter((x) => x.dataset.id);
+    if (m.clientY < r.top + 60) box.scrollTop -= 12; else if (m.clientY > r.bottom - 30) box.scrollTop += 12; // the ruler's under the top
+    let at = all.findIndex((x) => m.clientY < x.getBoundingClientRect().top + x.offsetHeight / 2); // the gap before row `at`
+    if (at < 0) at = all.length;
+    to = at > from ? at - 1 : at;
+    mark();
+    if (to !== from) (at < all.length ? all[at] : all.at(-1)).classList.add(at < all.length ? 'drop-before' : 'drop-after');
+  };
+  const end = (drop) => {
+    grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+    row.classList.remove('dragging');
+    mark();
+    if (drop && to !== from) { grip.moved = true; moveTrack(t, to); } // not its click's menu too
+  };
+  grip.onpointerup = () => end(true);
+  grip.onpointercancel = () => end(false);
 }
 // A region (a clip): a slider (its place, by bar) holding its name strip and waveform; beside it, not inside, a loop take's
 // take folder (takeFolder) and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).

@@ -896,7 +896,7 @@ test('jam track locks: two record at once, each on their own track; the other\'s
   const a = client('jamlocks');
   await a.join('alice', 'pw'); // made the room: its admin (refused all the same)
   await a.next('welcome');
-  const b = client('jamlocks');
+  const b = client('jamlocks', { ip: '198.51.100.50' }); // its own jam edit ration: the order checks add edits
   await b.join('bob', 'pw');
   await b.next('welcome');
   a.send({ t: 'jam', do: 'new', name: 'Duet' });
@@ -922,7 +922,16 @@ test('jam track locks: two record at once, each on their own track; the other\'s
   a.send({ t: 'jam', do: 'track', song: s, track: gtr.id, pan: 0.3 });
   await until(b, 'jamSong', (m) => m.song.tracks?.[0]?.pan === 0.3);
   b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Keys' });
-  await until(a, 'jamSong', (m) => m.song.tracks?.length === 3);
+  const keys = (await until(a, 'jamSong', (m) => m.song.tracks?.length === 3)).song.tracks[2];
+  // the track order: anyone, mid-take too (locks go by id); exactly the song's track ids, else refused
+  for (const tracks of [[drums.id, gtr.id], [keys.id, keys.id, gtr.id], [keys.id, gtr.id, drums.id, 99], 'junk']) {
+    b.send({ t: 'jam', do: 'order', song: s, tracks });
+    assert.match(await noticeLike(b, /changed meanwhile/), /try again/, JSON.stringify(tracks));
+  }
+  b.send({ t: 'jam', do: 'order', song: s, tracks: [keys.id, drums.id, gtr.id] });
+  const moved = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.id === keys.id)).song;
+  assert.deepEqual(moved.tracks.map((x) => x.name), ['Keys', 'Drums', 'Guitar']);
+  assert.equal(moved.tracks[2].pan, 0.3, 'a track keeps its mix');
   b.send({ t: 'jam', do: 'upload', song: s, track: gtr.id, ext: 'wav', size: 10, start: 0, in: 0, length: 10, req: 2 });
   assert.ok((await b.next('jamTicket')).ticket);
   a.send({ t: 'jam', do: 'unlock' });

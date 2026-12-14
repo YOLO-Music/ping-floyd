@@ -492,6 +492,16 @@ async function multiChecks(X, Y, xPid) {
     rtc.setTrim(0, 6); const after = await peak(); rtc.setTrim(0, 0); renderMixer(); return { before, after, slot: !!q('Input 1 trim: 0 dB') }`);
   check('guitar strips: Trim is pf-host\'s input gain (post-fader +6 dB, the input\'s own peak unchanged), its slot on the strip',
     Math.abs(trimmed.after.peak - trimmed.before.peak - 6) < 1 && Math.abs(trimmed.after.in - trimmed.before.in) < 1 && trimmed.slot, JSON.stringify(trimmed));
+  // reordered (moveInput: the grip's and the keys' path): the two Low latency strips swap places with no rebuild; each keeps
+  // its pf-host strip (rack, input channel, monitor pair: by its key), and so after a rebuild; then back
+  const order = await X(`${PRE} const [a, b] = rtc.inputs, rm = rtc.restartMic, parts = rtc.mixParts, rack = (x) => [rtc.part(x).native.rack.inputs, rtc.part(x).native.rack.outputs].join('/');
+    const racks = [rack(a), rack(b)].join(); let builds = 0; rtc.restartMic = (...x) => { builds++; return rm.apply(rtc, x); };
+    moveInput(b, 0); await wait(300); rtc.restartMic = rm;
+    const r = { order: rtc.inputs[0] === b && rtc.inputs[1] === a, builds, parts: rtc.mixParts === parts, ch: [q('Input 1 input channels')?.value, q('Input 2 input channels')?.value].join() };
+    await swapMic(() => rtc.restartMic()); renderMixer(); r.after = [rack(a), rack(b)].join() === racks;
+    moveInput(a, 0); await swapMic(() => rtc.restartMic()); renderMixer(); r.back = rtc.inputs[0] === a && [rack(a), rack(b)].join() === racks; return r`);
+  check('guitar strips reordered: no rebuild, the parts stay; each keeps its rack, input channel and monitor pair, after a rebuild too, and back',
+    order.order && order.builds === 0 && order.parts && order.ch === '1,0' && order.after && order.back, JSON.stringify(order));
   // privacy through a crash: strip 1 sent but at -100 dB (the PCM part stays open), strip 2 at +18 with Send off; pf-host
   // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
   await X(`${PRE} rtc.setGain(0, 0); rtc.setTrim(1, 6); renderMixer(); await wait(300);`); // strip 2 also trimmed +6 dB: its trim must come back after the restart
