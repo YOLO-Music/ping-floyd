@@ -12,7 +12,7 @@ const RATE = 48000;
 const TRACKS = 16, CLIPS = 128; // rules.js JAM: a song's tracks (pf-host's) and takes
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
 const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS
-const HEAD_W = 300; // the track heads column (computers), as in style.css
+const HEAD_W = 248; // the track heads column (computers), as in style.css
 const jam = {
   list: [], key: null, openId: null, song: null,
   ctx: null, master: null, clickGain: null, clicks: null, chains: new Map(),
@@ -31,6 +31,7 @@ const jam = {
   queue: Promise.resolve(), // pf-host commands, one at a time
   rec: null, // { state: 'locking' | 'recording' | 'stopping', song, track, take, takes: [{ key, take }] }
   reqs: new Map(), nextReq: 1, rows: new Map(),
+  sel: new Set(), // selected regions (clip ids): yours only, a look for now (editing them comes later)
 };
 const ncall = (cmd, args) => window.pingFloyd.native.call(cmd, args);
 const jamFile = (cmd, args) => window.pingFloyd.jamFile(cmd, args);
@@ -47,6 +48,8 @@ const lockOf = () => state.members.find((m) => m.rec); // the record lock: who r
 const lockedOut = () => { const l = lockOf(); return !!l && l.id !== state.me; };
 const canEdit = () => desktop && !lockedOut();
 const px = (samples) => (samples / RATE) * jam.pps;
+// the window the song is shown in (focus, frames, sizes): the main one, or the song's own once it can pop out
+const jview = () => $('jam-dialog').ownerDocument.defaultView;
 
 // ---------- the list (sidebar; phones: in the drawer), with a dot on songs changed since you last opened them
 const jamSeenKey = () => `jamSeen:${roomId(state.address)}`;
@@ -83,7 +86,7 @@ $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 
 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.armed = null; jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -111,7 +114,7 @@ function closeSong() {
   $('jam-dialog').close();
 }
 $('jam-close').onclick = closeSong;
-$('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); closeSong(); }); // Escape
+$('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); if (!jam.sel.size) return closeSong(); jam.sel.clear(); paintSel(); }); // Escape: deselect, then close
 $('jam-dialog').addEventListener('close', () => {
   if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile
   if (jam.rec) stopRecording(); // closed by someone else (song deleted): the take ends, and its mute with it

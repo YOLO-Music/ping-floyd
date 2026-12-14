@@ -76,7 +76,7 @@ function paintLoop() {
   $('jam-loop-from').value = jam.loop.from;
   $('jam-loop-to').value = jam.loop.to - 1;
   const { start, end } = loopRange(), band = $('jam-loop-band'), box = $('jam-tracks');
-  band.hidden = !jam.loop.on;
+  band.classList.toggle('on', jam.loop.on); // the brace stays, dimmed, while Loop is off
   band.style.left = `${px(start)}px`;
   band.style.width = `${px(end - start)}px`;
   box.classList.toggle('looping', jam.loop.on); // shaded down every lane too
@@ -88,9 +88,10 @@ function paintLoop() {
 function frame() {
   jam.raf = 0;
   paintHead();
+  if (jamPlaying() || jam.rec) followHead(Math.max(0, nowPos()));
   // the transport stops at the end of the last clip (not while looping or recording)
   if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) { stopPlayback(); seek(0); }
-  if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = requestAnimationFrame(frame);
+  if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = jview().requestAnimationFrame(frame);
 }
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 function paintHead() {
@@ -129,7 +130,7 @@ function paintTransport() {
   paintArms();
   recBtn.title = why || (jam.rec?.state === 'locking' ? 'Stop starting the take' : 'Record a take from your Low latency inputs');
   paintHow();
-  if (on && !jam.raf) jam.raf = requestAnimationFrame(frame);
+  if (on && !jam.raf) jam.raf = jview().requestAnimationFrame(frame);
 }
 // An R per guitar strip (pf-host's strips): Record takes each armed one to its own track, all from the same sample
 const guitarStrips = () => rtc.inputs.filter((i) => i.type === 'guitar' && rtc.part(i)?.native);
@@ -154,7 +155,7 @@ function paintArms() {
 function paintHow() {
   if (!desktop || !jam.song) return;
   const onto = jam.song.tracks.find((t) => t.id === jam.armed), n = armedStrips().length;
-  if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
+  if (jview().document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
   $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs Low latency (the Windows or macOS app).'
     : !engineOn() ? 'To record: turn on Low latency on an input in the Mixer, then open the song again. It then plays through your interface, and in voice the room hears it too.'
       : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
