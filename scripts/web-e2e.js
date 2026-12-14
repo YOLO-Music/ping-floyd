@@ -5,13 +5,18 @@ const path = require('path'), fs = require('fs'), os = require('os');
 const { spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const WebSocket = require(path.join(ROOT, 'node_modules', 'ws'));
-const { TONE } = require('./e2e.js');
+// a copy of e2e.js's TONE (keep them alike): requiring e2e.js loads Electron, which CI's web e2e doesn't install
+const TONE = `const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination();
+  o.connect(d); o.start(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
 const CHROME = process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
 // PF_PORT_OFFSET=<n> shifts every port, so several runs (parallel agents) don't collide
 const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);
 const SITE = `http://127.0.0.1:${P(8799)}`;
 const SHOTS = process.env.SHOTS;
+// B, the computer, has a mouse: headless Chrome has no pointing device ((pointer: none), so Share hid itself; CDP's
+// setEmulatedMedia ignores pointer and hover), so its Chrome gets Blink's own settings: pointer fine (4), hover (2)
+const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const TINY_GIF = 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // 1×1
@@ -95,7 +100,7 @@ const shot = async (t, name) => {
     for (const port of [P(9511), P(9512)]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
-        '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' }));
+        '--no-first-run', '--no-default-browser-check', ...(port === P(9512) ? [MOUSE] : []), 'about:blank'], { stdio: 'ignore' }));
     }
     const [A, B] = [await tab(P(9511)), await tab(P(9512))];
     for (const t of [A, B]) {
