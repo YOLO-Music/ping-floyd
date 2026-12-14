@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }} # each push to main its own run: a queued one never replaces another
   cancel-in-progress: ${{ github.event_name == 'pull_request' }} # main's runs all finish
 
 jobs:
