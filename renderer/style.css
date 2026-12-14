@@ -1364,6 +1364,10 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-clip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .jam-clip-name { display: block; height: 16px; padding: 0 6px; overflow: hidden; background: var(--c); color: var(--ink); font-size: var(--fs-xs); font-weight: 700; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; box-shadow: 0 1px 0 rgba(0, 0, 0, .3); }
 .jam-clip canvas { position: absolute; top: 16px; left: 0; height: calc(100% - 16px); pointer-events: none; }
+/* a MIDI region (its notes drawn): striped while it has no bounce or an old one */
+.jam-clip.midi canvas { top: 19px; height: calc(100% - 22px); }
+.jam-clip.stale { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(0, 0, 0, .14) 6px 12px); }
+.jam-clip.stale .jam-clip-name { font-style: italic; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
 .jam-tool { min-width: 20px; height: 16px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .7); color: #fff; font-size: var(--fs-sm); line-height: 1; }
