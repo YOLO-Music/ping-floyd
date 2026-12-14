@@ -403,6 +403,7 @@ const rtc = {
   applyMicOn() {
     this.mic?.getAudioTracks().forEach((t) => { t.enabled = this.sending(this.micDirect); });
     this.guitar?.getAudioTracks().forEach((t) => { t.enabled = this.micOn; }); // Mute (and a jam take's) silences it too; its Sends are pf-host's
+    this.peers.forEach((p) => this.tune(p)); // a disabled track stops sending (tune: cbr would pad its silence to the full rate)
   },
   // a direct mix is the mic itself: its Send off must disable the track (a mix's Send is its own gain)
   sending(direct) { return this.micOn && !(direct && this.inputs[0]?.send === false); },
@@ -515,6 +516,8 @@ const rtc = {
       // Audio quality (QUALITY in sdp.js): only the rate; the track's channels and processing are the mixer's
       if (sender === peer.micSender) enc.maxBitrate = micRate(this.quality, this.musicOnMic(), this.maxAll);
       else if (sender === peer.guitarSender) enc.maxBitrate = QUALITY[this.quality].instrument;
+      // muted (or Send off on a direct mic): send nothing, not cbr's full rate of silence (measured 510 kbps vs VBR's 2)
+      if (sender === peer.micSender || sender === peer.guitarSender) enc.active = sender.track.enabled;
       else if (sender.track.kind === 'audio') enc.maxBitrate = 256000; // shared app/system audio
       else if (peer.cameraSenders.includes(sender)) {
         if (!this.camera) continue;
