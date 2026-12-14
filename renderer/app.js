@@ -2578,10 +2578,14 @@ function renderMixer() {
 }
 
 const meterBuf = new Float32Array(512);
-let lateAt = 0;
+let lateAt = 0, meterAt = 0;
 function drawMeters() {
   if (!$('mixer').open) return;
   const now = performance.now();
+  // 30 fps: each drawn frame costs a composite of the window (renderer + GPU); 60 fps meters doubled that for no visible gain
+  if (now - meterAt < 30) return requestAnimationFrame(drawMeters);
+  const dt = Math.min(100, now - meterAt);
+  meterAt = now;
   for (const m of meters) {
     if (m.db) meterBuf.fill(10 ** (m.db() / 20)); // pf-host's peak (levels)
     else m.analyser.getFloatTimeDomainData(meterBuf);
@@ -2589,27 +2593,36 @@ function drawMeters() {
       let sum = 0;
       for (const v of meterBuf) sum += v * v;
       const db = 10 * Math.log10(sum / meterBuf.length || 1e-12);
-      m.el.style.setProperty('--level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)).toFixed(3));
+      m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
+      paintMeter(m, 'level', Math.min(1, Math.max(0, 1 - db / GATE_MIN)), (v) => { m.cover.style.transform = `scaleX(${1 - v})`; });
       m.el.classList.toggle('open', db > +m.gate.value);
       continue;
     }
     let peak = 0;
     for (const v of meterBuf) peak = Math.max(peak, Math.abs(v));
     const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
-    m.shown = Math.max(level, (m.shown ?? 0) - 0.025); // fast attack, slow fall, like a real meter
+    m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
     if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
     if (peak >= (m.clip ?? 0.99) || m.hot?.()) {
       if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
       m.clipAt = now; // at full scale: the clip LED holds 1 s
     }
-    m.el.style.setProperty('--level', m.shown.toFixed(3));
-    m.el.style.setProperty('--peak', m.hold.toFixed(3));
+    m.cover ??= m.el.querySelector('b') ?? m.el.appendChild(document.createElement('b')); // the master meter's element outlives a render
+    m.peak ??= m.el.querySelector('u') ?? m.el.appendChild(document.createElement('u'));
+    paintMeter(m, 'level', m.shown, (v) => { m.cover.style.transform = `scaleY(${1 - v})`; });
+    paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
     m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
   }
   if (now - lateAt > 1000) { lateAt = now; lateLines.forEach((show) => show()); }
   requestAnimationFrame(drawMeters);
 }
 let clipSaid = 0;
+// a meter's style is written only when it moves visibly (1/500 of its height): a still meter costs nothing
+function paintMeter(m, key, v, write) {
+  if (Math.abs(v - (m[key] ?? -1)) < 0.002) return;
+  m[key] = v;
+  write(v);
+}
 
 // Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
 // meters, Listen and the guitar's interface work without voice (rtc.hold)
