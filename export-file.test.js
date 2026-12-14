@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { checkAudio, clamp, wavBytes, encode, safeName, writeNew, MAX } = require('./export-file');
+const { checkAudio, clamp, wavBytes, encode, safeName, writeNew, dragTarget, MAX } = require('./export-file');
 
 test('wav (in the worker): header fields, 24-bit samples, clamped', async () => {
   const b = await encode('wav24', [Float32Array.of(0, 0.5, 2, -3), Float32Array.of(-1, 1, NaN, 0)]);
@@ -74,4 +74,12 @@ test('writeNew never overwrites: " (2)", " (3)"', async () => {
     assert.deepStrictEqual([a, b, c].map((f) => path.basename(f)), ['Song.wav', 'Song (2).wav', 'Song (3).wav']);
     assert.strictEqual(fs.readFileSync(a, 'utf8'), 'a');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a region dragged out: its own folder under the root, a safe name, never two alike', () => {
+  const root = path.join(os.tmpdir(), 'jam-drag'), a = dragTarget(root, 'Song - ../Bass: take - bar 3', 'wav'), b = dragTarget(root, 'Song - ../Bass: take - bar 3', 'wav');
+  assert.strictEqual(path.dirname(path.dirname(a)), root);
+  assert.strictEqual(path.basename(a), 'Song - .._Bass_ take - bar 3.wav');
+  assert.notStrictEqual(path.dirname(a), path.dirname(b));
+  assert.strictEqual(path.basename(dragTarget(root, '', 'flac')), 'Song.flac');
 });

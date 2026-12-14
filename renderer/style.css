@@ -941,7 +941,7 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-ruler-row .jam-head-cell { z-index: 4; display: flex; padding: 0 8px; }
 .jam-corner > span { display: flex; gap: 6px; }
 .jam-corner .jam-pill { height: 26px; padding: 0 9px; font-size: 12px; }
-.jam-lane { position: relative; flex: none; width: var(--lane); height: 84px;
+.jam-lane { position: relative; flex: none; width: var(--lane); --rh: 84px; height: calc(var(--rh) + var(--takes, 0) * 26px + min(var(--takes, 0), 1) * 4px);
   background-image: repeating-linear-gradient(to right, rgba(255,255,255,.07) 0 1px, transparent 1px var(--bar)), repeating-linear-gradient(to right, rgba(255,255,255,.025) 0 1px, transparent 1px var(--beat)); }
 .jam-row:nth-child(even) > .jam-lane { background-color: rgba(255, 255, 255, .012); }
 .jam-lane::after { content: ""; position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--ph, 0); width: 2px; margin-left: -1px; background: #fff; opacity: .85; pointer-events: none; }
@@ -995,7 +995,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-del:hover { color: var(--red); filter: none; }
 
 /* regions: rounded, the track's color, a name strip, the waveform a darker shade of it (jam-timeline.js) */
-.jam-clipw { position: absolute; top: 5px; bottom: 5px; left: calc(var(--x) * var(--pps) * 1px); width: max(2px, calc(var(--w) * var(--pps) * 1px)); display: flex; flex-direction: column; gap: 2px; }
+.jam-clipw { position: absolute; top: 5px; height: calc(var(--rh) - 10px); left: calc(var(--x) * var(--pps) * 1px); width: max(2px, calc(var(--w) * var(--pps) * 1px)); display: flex; flex-direction: column; gap: 2px; }
 .jam-clipw:hover, .jam-clipw:focus-within { z-index: 2; }
 .jam-clip { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 6px; cursor: grab; touch-action: pan-y;
   background: color-mix(in srgb, var(--c) 64%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 70%, #000); }
@@ -1008,9 +1008,26 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
 .jam-tool { min-width: 20px; height: 16px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .7); color: #fff; font-size: 12px; line-height: 1; }
 .jam-tool:hover { background: #000; filter: none; }
-.jam-lanes { display: flex; gap: 2px; }
-.jam-tog.lane { min-width: 20px; height: 16px; font-size: 10px; padding: 0 4px; border-radius: 4px; background: rgba(0, 0, 0, .45); border-color: transparent; color: var(--text); }
-.jam-tog.lane[aria-pressed="true"] { background: var(--c); color: var(--ink); }
+/* a loop take's folder (Logic's): ▸ on the name strip; open, its passes as lanes under it (--takes rows), the comp lit */
+.jam-fold { position: absolute; top: 0; left: 0; z-index: 1; height: 16px; padding: 0 6px; border-radius: 6px 0 0 0; background: rgba(0, 0, 0, .45); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
+.jam-fold:hover { background: rgba(0, 0, 0, .7); filter: none; }
+.jam-fold:focus-visible { outline: 2px solid #00a8fc; outline-offset: 1px; }
+.jam-clipw.has-lanes .jam-clip-name { padding-left: 64px; }
+.jam-takes { position: absolute; top: calc(100% + 5px); left: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
+.jam-take { position: relative; height: 24px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--c) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); cursor: text; touch-action: pan-y; }
+body.web .jam-take, #jam-dialog.locked .jam-take { cursor: default; }
+.jam-take:focus-visible { outline: 2px solid #00a8fc; outline-offset: 1px; }
+.jam-take canvas { position: absolute; top: 0; left: 0; height: 100%; pointer-events: none; }
+.jam-comp { position: absolute; top: 0; bottom: 0; left: calc(var(--a) * var(--pps) * 1px); width: calc((var(--b) - var(--a)) * var(--pps) * 1px); background: color-mix(in srgb, var(--c) 70%, var(--panel)); pointer-events: none; }
+.jam-take-head { position: absolute; top: 4px; left: 3px; height: 16px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
+body:not(.web) #jam-dialog:not(.locked) .jam-take-head { cursor: pointer; }
+body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000; }
+.jam-take[aria-pressed="true"] .jam-take-head { background: var(--c); color: var(--ink); }
+.jam-grip { cursor: grab; }
+/* a file dragged over the song (jam.js dropGhost): where it lands, its solid left edge the start; below the tracks a new one */
+.jam-drop-ghost { position: absolute; z-index: 4; top: 5px; bottom: 5px; left: calc(var(--x) * var(--pps) * 1px); width: 120px; border: 2px dashed var(--accent); border-left: 3px solid var(--accent);
+  border-radius: 6px; background: color-mix(in srgb, var(--accent) 16%, transparent); pointer-events: none; }
+.jam-drop-new .jam-head-cell { color: var(--muted); font-size: 13px; }
 .jam-row.muted .jam-label { color: var(--muted); }
 .jam-row.muted .jam-clip { filter: grayscale(.85); opacity: .45; }
 /* a clip's fades: the part they turn down, shaded above the ramp; the handles (desktop) show on hover or selection */
@@ -1065,7 +1082,7 @@ body:not(.web) #jam-dialog:not(.locked) .jam-clip:is(:hover, .sel) .jam-h { disp
   .jam-sub { display: none; }
   .jam-label { font-size: 13px; }
   .jam-ruler-row .jam-head-cell { display: none; }
-  .jam-lane { height: 60px; }
+  .jam-lane { --rh: 60px; }
   .jam-count { display: none; }
   .jam-count-long { display: inline; font-size: 11px; color: var(--muted); }
 }
