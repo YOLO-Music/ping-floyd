@@ -70,6 +70,53 @@ $('jam-offset').onchange = () => {
   localStorage[offsetKey()] = ms;
   $('jam-offset').value = ms;
 };
+// Measure (⚙, under the Recording offset): for a browser strip on a virtual cable or an interface's loopback, three clicks
+// played into the cable's other end (cableEnd) come back on the strip's device; the round trip minus what the browser
+// reports for it (capture + base + output latency) is what the takes' placement misses, put on the input side, which the
+// takes share (Chromium's output latency taken as right). shortcut: the DAW's own delay (its buffers, the user's routing)
+// isn't in it, and Low latency and app strips keep the manual offset; measuring those needs pf-host to play the click.
+async function measureOffset() {
+  const input = armedStrips()[0], say = (t) => { $('jam-measure-said').textContent = t; };
+  const devices = state.devices.length ? state.devices : await navigator.mediaDevices.enumerateDevices(); // the mixer not opened yet
+  const label = input && !input.type && !input.app ? devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label ?? '' : '';
+  const out = label && cableEnd(label, devices.filter((d) => d.kind === 'audiooutput'));
+  if (!out) return say(!label ? 'Measure is for an input on a virtual cable or an interface\'s loopback: set this one\'s offset by hand.'
+    : `${shortLabel(label)} has no other end listed as an output, so it can't be measured: set the offset by hand.`);
+  $('jam-measure').disabled = true;
+  say(`Measuring: stop your DAW for a moment (three clicks through ${shortLabel(out.label)})…`);
+  const ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
+  let stream;
+  try {
+    await ctx.setSinkId(out.deviceId);
+    await ctx.resume();
+    await ctx.audioWorklet.addModule(workletUrl('jam-rec.js'));
+    stream = await rtc.openInput(input);
+    const track = stream.getAudioTracks()[0], chunks = [];
+    const node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit', processorOptions: { channels: 1 } });
+    const ended = new Promise((res) => { node.port.onmessage = ({ data }) => (data.end ? res(data) : chunks.push(data.bytes)); });
+    ctx.createMediaStreamSource(stream).connect(node);
+    const t0 = ctx.currentTime + 0.4, clicks = [0, 0.7, 1.4].map((x) => t0 + x);
+    for (const t of clicks) { const o = new OscillatorNode(ctx, { frequency: 1000 }); o.connect(new GainNode(ctx, { gain: 0.5 })).connect(ctx.destination); o.start(t); o.stop(t + 0.004); }
+    await new Promise((r) => setTimeout(r, (t0 + 2 - ctx.currentTime) * 1000));
+    node.port.postMessage('stop');
+    const { from } = await ended, bytes = new Uint8Array(await new Blob(chunks).arrayBuffer()); // jam-rec's 24-bit PCM
+    const samples = new Float32Array(bytes.length / 3).map((_, i) => ((bytes[3 * i] | (bytes[3 * i + 1] << 8) | (bytes[3 * i + 2] << 16)) << 8 >> 8) / 8388607);
+    const d = clickDelay(samples, from, clicks.map((t) => Math.round(t * RATE)));
+    if (d == null) return say(`No click came back on ${shortLabel(label)}. Stop your DAW (or mute its output), check that ${shortLabel(out.label)} feeds this input, and Measure again, or set the offset by hand.`);
+    const loop = (d / RATE) * 1000, told = ((track.stats?.averageLatency || 10) / 1000 + ctx.baseLatency + ctx.outputLatency) * 1000;
+    const ms = Math.round(Math.max(-1000, Math.min(1000, loop - told)) * 10) / 10;
+    localStorage[offsetKey(input)] = ms;
+    $('jam-offset').value = ms;
+    say(`Measured: a click took ${loop.toFixed(1)} ms out through ${shortLabel(out.label)} and back on ${shortLabel(label)}; the browser reports ${told.toFixed(1)} ms, so the Recording offset is now ${ms > 0 ? '+' : ''}${ms} ms. Your DAW's own delay isn't in it: if takes still land late, add its output latency.`);
+  } catch (e) {
+    say(`Couldn't measure (${e.message}): set the offset by hand.`);
+  } finally {
+    stream?.getTracks().forEach((t) => t.stop());
+    ctx.close();
+    $('jam-measure').disabled = false;
+  }
+}
+$('jam-measure').onclick = measureOffset;
 $('jam-countin').onchange = () => { jam.countIn = Number($('jam-countin').value); localStorage.jamCountIn = jam.countIn; }; // sent when a take starts
 $('jam-snap').onclick = () => { jam.snap = !jam.snap; paintTransport(); };
 $('jam-loop').onclick = () => { jam.loop.on = !jam.loop.on; loopChanged(); };
