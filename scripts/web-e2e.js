@@ -1049,7 +1049,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await B.run(`window.dockAt = [$('mixer').parentNode, $('mixer').nextSibling]; popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); $('mixer').close();
         document.body.append($('mixer')); for (const c of document.body.children) if (c !== $('mixer')) { c.dataset.was = c.style.display; c.style.display = 'none'; }
         document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
-      for (const [w, h, size] of [[480, 380, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
+      for (const [w, h, size] of [[480, 410, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
         await shot(B, `web-5g-mixer-window-${size}.png`);
       }

@@ -398,13 +398,13 @@ function popMixer() {
 // whole, down to 120 px; past that the wells scroll, and only when even they are at their least do the faders go to 80 px.
 // Up to 200 px in the web dialog (as before), 440 px in the mixer's own window, which the user sizes.
 function fitFaders() {
-  const m = $('mixer'), lane = $('strips');
+  const m = $('mixer'), lane = $('strips'), h = (e) => e.getBoundingClientRect().height; // fractional: whole px (offsetHeight) left a well 0.28 px short, so a scrollbar
   if (!m.open) return;
   m.classList.add('measuring'); m.style.setProperty('--fh', '120px');
-  const pad = parseFloat(getComputedStyle(lane).paddingTop), room = lane.clientHeight - 2 * pad;
+  const cs = getComputedStyle(lane), room = h(lane) - (lane.offsetHeight - lane.clientHeight) - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   const strips = [...lane.querySelectorAll(':scope > .strip:not(.add)')];
-  const need = Math.max(0, ...strips.map((x) => x.offsetHeight)); // each whole, its fader at 120
-  const least = Math.max(0, ...strips.map((x) => x.offsetHeight - (x.querySelector('.strip-top')?.offsetHeight ?? 0) + 48)); // its well at 48
+  const need = Math.max(0, ...strips.map(h)); // each whole, its fader at 120
+  const least = Math.max(0, ...strips.map((x) => h(x) - h(x.querySelector('.strip-top')) + 48)); // its well at 48
   m.classList.remove('measuring');
   const fh = need <= room ? Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 440 : 200) : Math.max(80, Math.min(120, 120 + room - least));
   m.style.setProperty('--fh', `${Math.floor(fh)}px`);

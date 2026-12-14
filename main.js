@@ -26,7 +26,7 @@ let picked = null; // { id, name } chosen in our share picker
 // ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
 let win = null, tray = null, quitting = false;
 const POPS = { // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
-  'pf-mixer': { width: 900, height: 640, minWidth: 480, minHeight: 380, title: 'Mixer' },
+  'pf-mixer': { width: 900, height: 640, minWidth: 480, minHeight: 440, title: 'Mixer' }, // outer: three strips whole need a page ~386 px tall (macOS's title bar 32, Windows' ~40)
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
 };
 const pops = {}; // name: the open window (createWindow); hidden with win in the tray
