@@ -130,7 +130,12 @@ function gotJamSong({ song, from, created }) {
   if (song.deleted) {
     if (desktop && jam.known.has(song.id)) jamFile('forget', { clips: jam.known.get(song.id) }).catch(() => {});
     jam.known.delete(song.id);
-  } else jam.known.set(song.id, song.tracks.flatMap((t) => t.clips.map(({ blob, ext }) => ({ blob, ext }))));
+  } else { // files that left the song (a deleted take, a take moved to the Drive) leave the cache
+    const now = song.tracks.flatMap((t) => t.clips.map(({ blob, ext }) => ({ blob, ext })));
+    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob));
+    if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
+    jam.known.set(song.id, now);
+  }
   if (from === state.me && !song.deleted) markSeen(song);
   if (created && from === state.me) return openSong(song.id, song);
   if (song.id !== jam.openId) return;
@@ -404,8 +409,7 @@ function loadWave(w, box, canvas, c, color) {
       retry.remove();
       box.setAttribute('aria-label', label);
       box.focus();
-      jam.downloads.delete(c.blob);
-      jam.buffers.delete(c.blob);
+      jam.downloads.delete(c.blob); // a download that worked but won't decode (a failed one is dropped already)
       if (desktop) await jamFile('forget', { clips: [{ blob: c.blob, ext: c.ext }] }).catch(() => {}); // maybe a broken file
       loadWave(w, box, canvas, c, color);
       if (engHas()) cacheAll().then(() => eng(engineSync)).catch(engError); // pf-host skipped it: load the song again
@@ -913,7 +917,7 @@ async function roomAsk(msg, ms = 15000) {
 async function upload(song, meta, { file, bytes }) {
   const ticket = await roomAsk({ do: 'upload', song, ...meta });
   if (ticket.drive) { // the room's Google Drive: main PUTs it there from disk (no CORS in main), then the room checks the file
-    const id = await jamFile('drive', { url: ticket.drive, ...file });
+    const id = await drivePut(ticket, file);
     return (await roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: id }, 30000)).blob;
   }
   // a bare byte body has no Content-Type, so the desktop app's file: page needs no CORS preflight
@@ -924,6 +928,9 @@ async function upload(song, meta, { file, bytes }) {
   return out.blob;
 }
 function gotJamTicket(msg) { jam.reqs.get(msg.req)?.(msg); }
+// main PUTs a file to the ticket's Drive session; a failed PUT gives the ticket back (an empty file: no Google call)
+const drivePut = (ticket, file) => jamFile('drive', { url: ticket.drive, ...file })
+  .catch((e) => { roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: '' }).catch(() => {}); throw e; });
 
 // ---------- takes in the room's own storage (recorded before a Google Drive was linked) to the Drive, one at a time:
 // main PUTs each from the disk cache, the room swaps the clip to the Drive file and frees its rows (rules.js jamMove).
@@ -947,7 +954,9 @@ $('jam-move-go').onclick = async () => {
       m.at++;
       paintMove();
       const t = jam.song.tracks.find((x) => x.clips.some((c) => c.id === id)), c = t?.clips.find((x) => x.id === id);
-      if (c && !c.drive) await moveTake(song, t, c, m); // else deleted, or moved by someone else meanwhile
+      try {
+        if (c && !c.drive) await moveTake(song, t, c, m); // else deleted, or moved by someone else meanwhile
+      } catch (e) { if (!/moved already|is gone|on the Drive already/.test(e.message)) throw e; } // the same, meanwhile
     }
     jamStatus(m.cancel ? 'Stopped: the other takes stay in the room.' : '');
   } catch (e) { jamStatus(`Moving takes to Google Drive stopped: ${e.message}`); }
@@ -964,7 +973,7 @@ async function moveTake(song, t, c, m) {
       await new Promise((r) => setTimeout(r, 10000));
     }
   }
-  const file = { blob: c.blob, ext: c.ext }, id = await jamFile('drive', { url: ticket.drive, ...file });
+  const file = { blob: c.blob, ext: c.ext }, id = await drivePut(ticket, file);
   // the cached file and the waveform under the new id before the room answers: its jamSong comes first
   const renamed = await jamFile('move', { ...file, to: id }).then(() => true, () => false); // in use (pf-host): downloaded again
   if (jam.peaks.has(c.blob)) jam.peaks.set(id, jam.peaks.get(c.blob));

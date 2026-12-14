@@ -277,10 +277,10 @@ async function jamChecks(A, B, hostDir) {
   check('jam: a take that fails to download says "Couldn\'t load: <why>" on the clip (and its label), and Retry loads it',
     /^Couldn't load: Join the room first/.test(failed.text) && /Couldn't load: Join the room first/.test(failed.label) && failed.retry && failed.back, JSON.stringify(failed));
   // Move to Google Drive: only with a linked Drive (the app's own hosting has none: it refuses)
-  const move = await A(`${WAITJ} const r = { before: $('jam-move').hidden }; state.drive = { linked: true }; renderSong();
+  const move = await A(`${WAITJ} const r = { before: $('jam-move').hidden }; handle({ t: 'drive', linked: true }); // the room's status repaints the button
     r.shown = !$('jam-move').hidden; r.label = $('jam-move-go').textContent; $('jam-move-go').click();
     await until(() => !jam.moving && /Link a Google Drive/.test($('jam-status').textContent)); r.status = $('jam-status').textContent; r.after = $('jam-move-go').textContent;
-    state.drive = null; renderSong(); r.hidden = $('jam-move').hidden; jamStatus(''); return r`);
+    handle({ t: 'drive', linked: false }); r.hidden = $('jam-move').hidden; jamStatus(''); return r`);
   check('jam: "Move 1 take to Google Drive" shows only with a linked Drive; the app\'s own hosting (no Drive) refuses the move',
     move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
   if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');

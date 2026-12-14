@@ -425,6 +425,12 @@ export class Room extends DurableObject {
     if (Date.now() > up.until) return refuse('That upload ticket expired.');
     const ok = await verifyUpload(this, file, up.size);
     if (ok.error) return refuse(ok.error);
+    // a move: the very bytes stored (anyone may move a take, so nobody may swap it for other audio); ~60 ms of CPU for 50 MB
+    if (up.move) {
+      const md5 = await this.blobMd5(up.blob);
+      if (md5 === null) return refuse('That take is gone, or was moved already.'); // deleted, or another move landed first
+      if (!ok.md5 || ok.md5 !== md5) return refuse('That upload is not the take it replaces.');
+    }
     const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
     if (has(songs)) return fail('That file is already in the room.');
     // a move (a stored take to the Drive): its clip now plays the file and its rows go (jamDone's freed)
@@ -432,6 +438,15 @@ export class Room extends DurableObject {
     if (change.error) return refuse(change.error);
     await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });
+  }
+  // A stored blob's MD5 (hex, as Drive's md5Checksum), a 1 MB row at a time; null: no rows (gone)
+  async blobMd5(blob) {
+    const d = new crypto.DigestStream('MD5'), w = d.getWriter();
+    let n = 0;
+    for (let row; (row = this.sql('SELECT data FROM jam_chunks WHERE blob = ? AND n = ?', blob, n)[0]); n++) await w.write(new Uint8Array(row.data));
+    if (!n) return null;
+    await w.close();
+    return [...new Uint8Array(await d.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
   // Store a change and tell everyone: the song (or that it's gone), then the list.
   async jamDone({ song, removed, freed = [], trash = [] }, me, created) {
