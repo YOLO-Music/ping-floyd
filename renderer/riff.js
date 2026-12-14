@@ -117,16 +117,17 @@ $('deafen-btn').addEventListener('click', () => state.deafened && riffNow?.pause
 // A riff message's player (chat.js appendMessage); its audio from the room, like a take
 const riffPlayer = (m) => audioPlayer({ key: m.riff.blob, name: `riff by ${m.name}`, length: m.riff.length, peaks: m.riff.peaks,
   load: () => fetchBlob(m.riff).then((b) => new Blob([b], { type: 'audio/mpeg' }), (e) => { notice(`Couldn't load the riff: ${e.message}`); return null; }) });
-// An audio file shared in chat (files.js): its player, or null for other files. Ours plays from memory; a friend's
-// downloads from its sender the first time (status says how it goes)
-function audioFile(m, id) {
-  const name = m.text.match(/^📎 (.*) \([^)]*\)\n\[file:/)?.[1];
+// An audio file shared in chat (files.js fileCard): its player, put in its card, or null for other files. Ours plays
+// from memory; a friend's downloads from its sender the first time (the card's status line says how it goes)
+function audioFile(m, id, card) {
+  const name = m.text.match(FILE_LINE)?.[1];
   if (!name || !AUDIO_FILE.test(name)) return null;
-  const status = el('span', { className: 'file-note' });
+  const status = card.querySelector('.file-status');
   const player = audioPlayer({ key: id, name, load: () => (m.from === state.me ? Promise.resolve(sharedFiles.get(id)
     ?? (notice('Share the file again to play it here.'), null)) // shared before a rejoin: that copy's memory is gone
-    : new Promise((res) => downloadFile(m.from, id, status, name, res))) });
-  player.append(status);
+    : card.querySelector('.file-get')?.disabled ? null // its Download is running: one transfer at a time
+      : new Promise((res) => downloadFile(m.from, id, card.querySelector('.file-get') ?? status, name, res, status))) });
+  card.append(player);
   return player;
 }
 

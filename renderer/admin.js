@@ -144,7 +144,7 @@ function renderAdmin() {
   if (shown === adminShown) return;
   adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
-  const row = (name, ...buttons) => el('li', {}, el('span', { className: 'set-name', textContent: name }), ...buttons);
+  const row = (name, ...buttons) => el('li', {}, el('span', { className: 'set-name' }, ...[name].flat()), ...buttons); // name: text, or text and icons
   const button = (key, text, label, onclick, className = 'secondary') => {
     const b = el('button', { type: 'button', className, textContent: text, title: label, onclick });
     b.setAttribute('aria-label', label);
@@ -152,18 +152,18 @@ function renderAdmin() {
     return b;
   };
   const trash = (key, label, question, then) =>
-    setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'link set-del'), 'trash-2', label);
+    setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'btn-ghost set-del'), 'trash-2', label);
   $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
     trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
   // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
   $('set-voice-section').hidden = !Array.isArray(state.voiceChannels);
-  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row(`🔊 ${v}`,
+  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', v],
     trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
   $('set-members').replaceChildren(...state.members.map((m) => {
     const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m))
       : button(`${m.id}:admin`, 'Make admin', `Make ${m.name} admin`, () => act('admin', m));
     // admins can't be kicked or banned (take their admin first); you can only drop your own admin
-    return row(`${m.name}${m.id === state.me ? ' (you)' : ''}${m.admin ? ' 👑' : ''}`, op, ...(m.admin ? [] : [
+    return row([`${m.name}${m.id === state.me ? ' (you)' : ''}`, ...(m.admin ? [' ', tagIcon('crown', 'Admin', 'admin')] : [])], op, ...(m.admin ? [] : [
       button(`${m.id}:kick`, 'Kick', `Kick ${m.name}`, () => act('kick', m)),
       button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
   }));
@@ -184,7 +184,9 @@ $('settings-btn').onclick = () => {
   $('settings-dialog').showModal();
   renderAdmin();
 };
-$('settings-close').onclick = () => $('settings-dialog').close();
+// every dialog's × (not the mixer's or the song's: they close their own way). type="button", not the form's submit: Enter in
+// a field submits with the form's first submit button, and the × comes first. The reply bar's × (#reply-cancel) is in no dialog
+for (const x of document.querySelectorAll('.dialog-x:not(#mixer *, #jam-dialog *)')) x.addEventListener('click', () => x.closest('dialog')?.close());
 const addFrom = (input, what) => (e) => { e.preventDefault(); admin(what, { name: $(input).value }); $(input).value = ''; };
 $('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
 $('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');

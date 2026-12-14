@@ -879,6 +879,48 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   a.ws.close(); d.ws.close();
 });
 
+test('jam track locks: two record at once, each on their own track; the other\'s takes there, the tempo and the song wait; mixes and other tracks don\'t', async () => {
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('jamlocks');
+  await a.join('alice', 'pw'); // made the room: its admin (refused all the same)
+  await a.next('welcome');
+  const b = client('jamlocks');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Duet' });
+  const s = (await until(b, 'jamSong', (m) => m.song.name === 'Duet')).song.id;
+  b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Guitar' });
+  a.send({ t: 'jam', do: 'addtrack', song: s, name: 'Drums' });
+  const [gtr, drums] = (await until(b, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks;
+  b.send({ t: 'jam', do: 'lock', song: s, tracks: [gtr.id], takes: 1 });
+  a.send({ t: 'jam', do: 'lock', song: s, tracks: [drums.id], takes: 2 });
+  const both = await until(a, 'members', (m) => m.members.filter((x) => x.rec).length === 2);
+  assert.deepEqual(both.members.map((x) => [x.name, x.rec, x.recTracks]), [['alice', s, [drums.id]], ['bob', s, [gtr.id]]]);
+  a.send({ t: 'jam', do: 'deltrack', song: s, track: gtr.id });
+  assert.match(await noticeLike(a, /recording/), /bob is recording on “Guitar”/);
+  b.send({ t: 'jam', do: 'upload', song: s, track: drums.id, ext: 'wav', size: 10, start: 0, in: 0, length: 10, req: 1 });
+  assert.match((await b.next('jamTicket')).error, /alice is recording on “Drums”/);
+  b.send({ t: 'jam', do: 'edit', song: s, bpm: 100 });
+  assert.match(await noticeLike(b, /recording/), /alice is recording: the tempo/);
+  b.send({ t: 'jam', do: 'lock', song: s, tracks: [drums.id] });
+  assert.match(await noticeLike(b, /recording/), /alice is recording on that track/);
+  a.send({ t: 'jam', do: 'lock', song: s }); // an older app's lock: the song is busy
+  assert.match(await noticeLike(a, /recording/), /bob is recording/);
+  // open: her mix on his track, a new track, an upload onto her own track
+  a.send({ t: 'jam', do: 'track', song: s, track: gtr.id, pan: 0.3 });
+  await until(b, 'jamSong', (m) => m.song.tracks?.[0]?.pan === 0.3);
+  b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Keys' });
+  await until(a, 'jamSong', (m) => m.song.tracks?.length === 3);
+  b.send({ t: 'jam', do: 'upload', song: s, track: gtr.id, ext: 'wav', size: 10, start: 0, in: 0, length: 10, req: 2 });
+  assert.ok((await b.next('jamTicket')).ticket);
+  a.send({ t: 'jam', do: 'unlock' });
+  b.send({ t: 'jam', do: 'unlock' });
+  await until(a, 'members', (m) => !m.members.some((x) => x.rec));
+  b.send({ t: 'jam', do: 'edit', song: s, bpm: 100 });
+  assert.equal((await until(a, 'jamSong', (m) => m.song.bpm === 100)).song.bpm, 100);
+  a.ws.close(); b.ws.close();
+});
+
 test('riffs: a ticket, the bytes post the chat message, download with the key; kept by a join\'s orphan cleanup; counted in the caps; a delete and the trim free the audio', { timeout: 60000 }, async () => {
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/riffs${p}`, init);
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
@@ -1085,10 +1127,10 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
   // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
-  // a profile, the record lock and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
+  // a profile, the record lock (a track lock on all 16 tracks) and the channel's click (playing together); tickets are in room storage, so 32 lanes add nothing here
   const name = '𝄞'.repeat(32), voice = 'v'.repeat(24), ip = '2001:db8:1:2::';
   const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
-    profiled: true, jamLock: { song: crypto.randomUUID(), since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true };
+    profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 }, clip: true };
   assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
@@ -1103,12 +1145,14 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'jam', do: 'new', name: 'Worst' });
   const s = (await until(w, 'jamSong', (m) => m.song.name === 'Worst')).song.id;
   w.send({ t: 'clip', on: true });
-  w.send({ t: 'jam', do: 'lock', song: s });
-  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].voice === voice && m.members[0].clip);
+  for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
+  const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
+  w.send({ t: 'jam', do: 'lock', song: s, tracks: ids, takes: 16 });
+  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === voice && m.members[0].clip);
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
   const size = 2 ** 20 + 10; // two rows
-  w.send({ t: 'jam', do: 'upload', song: s, name: '𝄞'.repeat(40), ext: 'aiff', size, start: H, in: H, length: 1, lanes, req: 1 });
+  w.send({ t: 'jam', do: 'upload', song: s, track: ids[0], name: '𝄞'.repeat(40), ext: 'aiff', size, start: H, in: H, length: 1, lanes, req: 1 });
   const { ticket } = await w.next('jamTicket');
   assert.ok(ticket);
   w.send({ t: 'jam', do: 'unlock' });

@@ -6,7 +6,7 @@ import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice } from '../rules.js';
+import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -121,7 +121,7 @@ export class Room extends DurableObject {
   }
   pushRoster(except) {
     const members = this.members(except);
-    const msg = { t: 'members', members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...(recOf(m) && { rec: recOf(m) }), ...(m.voice && m.clip && { clip: true }) })) };
+    const msg = { t: 'members', members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -435,7 +435,7 @@ export class Room extends DurableObject {
     if (limit) return fail(limit);
     const drive = msg.do === 'upload' && (await this.driveOn());
     const change = msg.do === 'riff' ? riffChange(songs, msg, me, await this.channels(), this.jamBudget())
-      : jamChange(songs, msg, me, { ...(upload && this.jamBudget()), drive, lock: jamLockOf(this.members()) });
+      : jamChange(songs, msg, me, { ...(upload && this.jamBudget()), drive, locks: jamLocksOf(this.members()) });
     if (change.error) return fail(/room is full/.test(change.error) && msg.do === 'upload' ? `${change.error} Or a room admin can link a Google Drive (Room settings).` : change.error);
     if (change.lock || change.unlock) { // the record lock lives in the recorder's attachment; the roster tells everyone (rec)
       const { jamLock, ...rest } = me;
@@ -486,7 +486,7 @@ export class Room extends DurableObject {
     const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
     if (has(songs)) return fail('That file is already in the room.');
     // a move (a stored take to the Drive): its clip now plays the file and its rows go (jamDone's freed)
-    const change = up.move ? jamMove(songs, up, file, { lock: jamLockOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
+    const change = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
     if (change.error) return refuse(change.error);
     await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });

@@ -176,9 +176,13 @@ function renderRooms() {
   const rooms = savedRooms();
   $('recent').hidden = !rooms.length;
   $('recent-list').replaceChildren(...rooms.map(({ address, password }) => {
-    const go = el('button', { type: 'button', className: 'secondary', textContent: address });
+    // the rail's letter icon, so a room looks the same here and in the app
+    const av = el('span', { className: 'avatar' }, railLabel(address));
+    av.setAttribute('aria-hidden', 'true'); // the row's name says it
+    av.style.setProperty('--color', colorOf(address));
+    const go = el('button', { type: 'button', className: 'recent-go', title: `Join ${address}` }, av, el('span', { className: 'recent-name', textContent: address }));
     go.onclick = () => { $('address').value = address; $('password').value = password; $('connect-form').requestSubmit(); };
-    const forget = el('button', { type: 'button', className: 'link', textContent: '×', title: 'Forget this room' });
+    const forget = el('button', { type: 'button', className: 'btn-ghost btn-icon', title: 'Forget this room' }, iconOf('x'));
     forget.setAttribute('aria-label', `Forget ${address}`);
     forget.onclick = () => {
       forgetRoom(address);
@@ -208,7 +212,6 @@ const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...cr
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
 $('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
-renderRooms();
 
 function connect(address) {
   state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
@@ -527,6 +530,7 @@ function popOut(node, kind, title, gone) {
   d.title = `${title} · Ping Floyd`;
   d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: document.querySelector('link[rel="stylesheet"]').href })); // a file, not <style>: the CSP
   d.body.className = `${kind}-window`;
+  d.documentElement.className = document.documentElement.className; // .mac (sdp.js): its scrollbars too
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
