@@ -610,7 +610,7 @@ function takeDone(m) {
   const name = path.basename(String(m.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
   if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', m.file);
   if (name.endsWith('.flac.wav')) try { fs.renameSync(m.file, takeFile(take, 'wav')); } catch (e) { console.warn('jam: take rename', e.message); }
-  const { file, dry, ...rest } = m;
+  const { file, dry, takes, ...rest } = m; // no paths for the page (takes: every armed strip's, a multi-strip take; the app arms one)
   let size = 0;
   try { size = fs.statSync(takeFile(take, ext)).size; } catch {}
   native.takes.set(take, { ...rest, take, ext, size }); // pending until uploaded (keep) or dropped
