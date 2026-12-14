@@ -330,6 +330,13 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
       if (!mine(song)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
       return { removed: song.id, ...freedOf(clipsOf(song)) };
     case 'upload': { // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
+      if (msg.clip !== undefined) { // or a move: a take in room storage to the linked Drive, same bytes (jamMove); anyone may
+        if (!caps.drive) return { error: 'Link a Google Drive first (Room settings) to move takes there.' };
+        if (!clip) return { error: 'That take is gone.' };
+        if (clip.drive) return { error: 'That take is on the Drive already.' };
+        if (!Number.isInteger(clip.size) || clip.size < 1) return { error: 'That take\'s size is unknown.' };
+        return { upload: { song: song.id, track: track.id, clip: clip.id, blob: clip.blob, name: plain(msg.name, 40), ext: clip.ext, size: clip.size, drive: true, move: true } };
+      }
       if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
       if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
       if (clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
@@ -365,6 +372,18 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
   return { song: { ...song, next, changed: now, tracks } };
 }
+// A move's bytes are on the Drive as file (jamChange's move upload): { song } with that clip's blob swapped to the
+// file (drive: true, its place and lanes kept) and freed: [the stored blob], or { error } (the take went, was moved
+// meanwhile, or someone is recording). The song's changed time stays: where the bytes live is no musical change.
+function jamMove(songs, up, file, { lock = null } = {}) {
+  if (lock && lock.id !== up.id) return { error: `${lock.name} is recording: wait for the take.` };
+  const song = songs.find((s) => s.id === up.song);
+  const track = song?.tracks.find((t) => t.id === up.track);
+  const clip = track?.clips.find((c) => c.id === up.clip);
+  if (!clip || clip.drive || clip.blob !== up.blob) return { error: 'That take is gone, or was moved already.' };
+  const t = { ...track, clips: track.clips.map((c) => (c === clip ? { ...c, blob: file, drive: true } : c)) };
+  return { song: { ...song, tracks: song.tracks.map((x) => (x === track ? t : x)) }, freed: [clip.blob] };
+}
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamLockOf, recOf });
+Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf });

@@ -257,6 +257,7 @@ function handle(msg) {
     case 'drive': // the room's Google Drive for jam audio (server/drive.js): its status, or the sign-in page for an admin
       if (msg.url) { window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; } // desktop: main opens the browser
       else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
+      window.paintMove?.(); // an open song's Move to Google Drive button
       return renderAdmin();
     case 'notice':
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too

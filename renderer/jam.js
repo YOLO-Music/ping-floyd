@@ -130,7 +130,12 @@ function gotJamSong({ song, from, created }) {
   if (song.deleted) {
     if (desktop && jam.known.has(song.id)) jamFile('forget', { clips: jam.known.get(song.id) }).catch(() => {});
     jam.known.delete(song.id);
-  } else jam.known.set(song.id, song.tracks.flatMap((t) => t.clips.map(({ blob, ext }) => ({ blob, ext }))));
+  } else { // files that left the song (a deleted take, a take moved to the Drive) leave the cache
+    const now = song.tracks.flatMap((t) => t.clips.map(({ blob, ext }) => ({ blob, ext })));
+    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob));
+    if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
+    jam.known.set(song.id, now);
+  }
   if (from === state.me && !song.deleted) markSeen(song);
   if (created && from === state.me) return openSong(song.id, song);
   if (song.id !== jam.openId) return;
@@ -214,6 +219,7 @@ function renderSong() {
     if (focus && !$('jam-rows').contains(document.activeElement)) [...$('jam-rows').querySelectorAll('[data-f], [aria-label]')].find((x) => (x.dataset.f ?? x.getAttribute('aria-label')) === focus)?.focus();
   }
   paintHead();
+  paintMove();
 }
 function paintLock() {
   const l = lockOf(), song = l && jam.list.find((x) => x.id === l.rec);
@@ -305,7 +311,7 @@ function clipBox(t, c, color, ro, lane) {
     w.classList.add('has-lanes');
   }
   drawWave(canvas, c, color);
-  if (!jam.peaks.has(c.blob)) bufferOf(c).then(() => drawWave(canvas, c, color)).catch((e) => jamStatus(`Couldn't load a take by ${c.by}: ${e.message}`));
+  loadWave(w, box, canvas, c, color);
   if (ro) { box.onpointerdown = (e) => seekAt(e, lane); return w; }
   const del = () => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
   const items = () => [['Move to the playhead', () => moveClip(t, c, Math.max(0, Math.round(nowPos())))], ...(mine(c) ? [['Delete take', del]] : [])];
@@ -388,6 +394,30 @@ function drawWave(canvas, c, color) {
     const y = Math.max(dpr / 2, Math.min(1, a) * mid * 0.95);
     g.fillRect(x, mid - y, 1, 2 * y);
   }
+}
+// The clip's waveform. A take that won't download or decode says why on the clip itself (the status line gets
+// overwritten), with Retry: it drops the failed download, the cached file and the buffer, and loads it again.
+function loadWave(w, box, canvas, c, color) {
+  if (jam.peaks.has(c.blob)) return;
+  bufferOf(c).then(() => drawWave(canvas, c, color)).catch((e) => {
+    const label = box.getAttribute('aria-label'), why = `Couldn't load: ${e.message}`;
+    const msg = el('span', { className: 'jam-clip-err', textContent: why });
+    const retry = el('button', { type: 'button', className: 'jam-retry', textContent: 'Retry' });
+    retry.setAttribute('aria-label', `Retry loading the take by ${c.by} at bar ${barOf(c.start)}`);
+    retry.onclick = async () => {
+      msg.remove();
+      retry.remove();
+      box.setAttribute('aria-label', label);
+      box.focus();
+      jam.downloads.delete(c.blob); // a download that worked but won't decode (a failed one is dropped already)
+      if (desktop) await jamFile('forget', { clips: [{ blob: c.blob, ext: c.ext }] }).catch(() => {}); // maybe a broken file
+      loadWave(w, box, canvas, c, color);
+      if (engHas()) cacheAll().then(() => eng(engineSync)).catch(engError); // pf-host skipped it: load the song again
+    };
+    box.setAttribute('aria-label', `${label}. ${why}`);
+    box.append(msg);
+    w.append(retry);
+  });
 }
 function seekAt(e, lane) {
   if (jam.rec) return;
@@ -887,7 +917,7 @@ async function roomAsk(msg, ms = 15000) {
 async function upload(song, meta, { file, bytes }) {
   const ticket = await roomAsk({ do: 'upload', song, ...meta });
   if (ticket.drive) { // the room's Google Drive: main PUTs it there from disk (no CORS in main), then the room checks the file
-    const id = await jamFile('drive', { url: ticket.drive, ...file });
+    const id = await drivePut(ticket, file);
     return (await roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: id }, 30000)).blob;
   }
   // a bare byte body has no Content-Type, so the desktop app's file: page needs no CORS preflight
@@ -898,6 +928,61 @@ async function upload(song, meta, { file, bytes }) {
   return out.blob;
 }
 function gotJamTicket(msg) { jam.reqs.get(msg.req)?.(msg); }
+// main PUTs a file to the ticket's Drive session; a failed PUT gives the ticket back (an empty file: no Google call)
+const drivePut = (ticket, file) => jamFile('drive', { url: ticket.drive, ...file })
+  .catch((e) => { roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: '' }).catch(() => {}); throw e; });
+
+// ---------- takes in the room's own storage (recorded before a Google Drive was linked) to the Drive, one at a time:
+// main PUTs each from the disk cache, the room swaps the clip to the Drive file and frees its rows (rules.js jamMove).
+// Others' apps download it again once (their cache is by blob id); ours renames its cached file.
+function paintMove() {
+  const n = clips().filter((c) => !c.drive).length, m = jam.moving;
+  $('jam-move').hidden = !m && !(desktop && state.drive?.linked && n);
+  $('jam-move-text').textContent = m ? `Moving ${m.at} of ${m.total}…` : '';
+  $('jam-move-go').textContent = m ? (m.cancel ? 'Stopping after this take…' : 'Cancel') : `Move ${n} take${n === 1 ? '' : 's'} to Google Drive`;
+  $('jam-move-go').disabled = !!m?.cancel || (!m && !canEdit());
+}
+$('jam-move-go').onclick = async () => {
+  if (jam.moving) { jam.moving.cancel = true; return paintMove(); }
+  const song = jam.song?.id, todo = clips().filter((c) => !c.drive).map((c) => c.id);
+  if (!song || !todo.length || !canEdit()) return;
+  const m = jam.moving = { at: 0, total: todo.length, cancel: false };
+  jamStatus('');
+  try {
+    for (const id of todo) {
+      if (m.cancel || jam.openId !== song) break;
+      m.at++;
+      paintMove();
+      const t = jam.song.tracks.find((x) => x.clips.some((c) => c.id === id)), c = t?.clips.find((x) => x.id === id);
+      try {
+        if (c && !c.drive) await moveTake(song, t, c, m); // else deleted, or moved by someone else meanwhile
+      } catch (e) { if (!/moved already|is gone|on the Drive already/.test(e.message)) throw e; } // the same, meanwhile
+    }
+    jamStatus(m.cancel ? 'Stopped: the other takes stay in the room.' : '');
+  } catch (e) { jamStatus(`Moving takes to Google Drive stopped: ${e.message}`); }
+  jam.moving = null;
+  paintMove();
+};
+async function moveTake(song, t, c, m) {
+  await cacheOf(c); // downloaded first if this computer doesn't have it
+  let ticket;
+  for (;;) { // the room's upload ration (10 a minute): wait it out
+    try { ticket = await roomAsk({ do: 'upload', song, track: t.id, clip: c.id, name: t.name }); break; } catch (e) {
+      if (m.cancel || !/Slow down/.test(e.message)) throw e;
+      jamStatus('Waiting for the room\'s upload limit…');
+      await new Promise((r) => setTimeout(r, 10000));
+    }
+  }
+  const file = { blob: c.blob, ext: c.ext }, id = await drivePut(ticket, file);
+  // the cached file and the waveform under the new id before the room answers: its jamSong comes first
+  const renamed = await jamFile('move', { ...file, to: id }).then(() => true, () => false); // in use (pf-host): downloaded again
+  if (jam.peaks.has(c.blob)) jam.peaks.set(id, jam.peaks.get(c.blob));
+  try { await roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: id }, 30000); } catch (e) {
+    if (renamed) await jamFile('move', { blob: id, ext: c.ext, to: c.blob }).catch(() => {});
+    throw e;
+  }
+  jamStatus('');
+}
 // Import a file as a new track (from the start of the song), after checking that it decodes here
 $('jam-import').onchange = async (e) => {
   const file = e.target.files[0];
