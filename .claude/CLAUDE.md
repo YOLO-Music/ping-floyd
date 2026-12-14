@@ -33,7 +33,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 | `scripts/monitor-latency.js` | `npm run monitor-latency`: what Chromium reports for hearing yourself, one muted copy: per output (`SINKS=<regex>`, default the system default) `baseLatency`/`outputLatency` over `SECS`, underruns and clock speed with `latencyHint` `'interactive'` and `0`; per input `track.stats` capture latency. Extra args are Chromium switches. Not a cable measurement. |
 | `scripts/linux-docker/` | Runs the Linux AppImage in Ubuntu 24.04 (Docker + Xvfb) and makes a real call to it (`start.sh`, then `node scripts/linux-docker/call.js`). |
 | `shared.test.js`, `scripts/check-scripts.js` | In `npm test`: the renderer's copies of server limits (jam.js `TRACKS`, `CLIPS`, `JAM_FILE_MAX`, `JAM_EXTS`; app.js `NAME_COLORS`/`NAME_FONTS` keys) equal rules.js's; index.html's scripts compiled as one script in load order (syntax errors, a top-level `let`/`const`/`class` declared in two files). |
-| `.github/workflows/ci.yml` | Every PR: `npm test` (no Electron binary, no pf-host: those parts skip), the server tests, `node --check` on every tracked .js, `check-scripts.js`. Ubuntu, Node 22. |
+| `.github/workflows/ci.yml` | Every PR: `npm test` (no Electron binary, no pf-host: those parts skip), the server tests, `node --check` on every tracked .js. Ubuntu, Node 22. |
 
 **Shared code:** helpers both the page and Node use are dual-format files in `renderer/` (`sdp.js`, `highlight.js`, `native-pick.js`, `jam-pass.js`: plain scripts that set `module.exports` when it exists); server rules live in `rules.js` (both servers and main.js; the page keeps its own copies, checked by `shared.test.js`). `renderer/` is the public web root: never put a secret there.
 
@@ -44,7 +44,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 | sessionStorage | retry, left, removed |
 | IndexedDB | `tones` (legacy, migrated once to racks, then deleted) |
 | userData (desktop) | chat.json (+ .tmp/.bad, when hosting), jam/ (hosting), `racks/<key>.json`, plugins.json, `jam-cache/<blob>.<ext>`, `takes/<uuid>.flac\|wav`, update/, pf-update.log, pf-update.failed |
-| Room server (Durable Object per room) | SQLite: chat, pics, profiles, admins, jam_songs, jam_chunks; storage: channels, voiceChannels, board, drive (sealed), driveTrash, `jamUp:*`; the `registry!` DO (who's in voice, for `/busy`) |
+| Room server (Durable Object per room) | SQLite: chat, fails, bans, pics, profiles, admins, jam_songs, jam_chunks; storage: password (hash), nextId, channels, voiceChannels, board, drive (sealed), driveTrash, `jamUp:*`; the `registry!` DO (who's in voice, for `/busy`) |
 | Secrets | Worker: KLIPY_API_KEY, TURN_*, GOOGLE_CLIENT_ID/SECRET, DRIVE_KEY, GITHUB_TOKEN (unused: delete it); Actions: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID |
 
 ## Key rules (each was learned the hard way; see history.md)

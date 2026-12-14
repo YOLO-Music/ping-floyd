@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, NAME_COLORS, NAME_FONTS } = require('./rules');
+const { JAM, NAME_COLORS, NAME_FONTS, REACTIONS } = require('./rules');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -21,8 +21,9 @@ test("jam.js's limits match rules.js JAM", () => {
   assert.deepStrictEqual(value(jam, /\bJAM_EXTS = (\[[^\]]*\])/), JAM.EXTS);
 });
 
-test("app.js's name colors and fonts are rules.js's keys", () => {
+test("app.js's name colors and fonts are rules.js's keys, its reactions rules.js's list", () => {
   const app = src('app.js');
+  assert.deepStrictEqual(value(app, /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);
   assert.deepStrictEqual(Object.keys(value(app, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
   assert.deepStrictEqual(Object.keys(value(app, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });

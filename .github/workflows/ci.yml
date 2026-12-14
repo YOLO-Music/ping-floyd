@@ -5,6 +5,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,4 +35,3 @@ jobs:
           npm test
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
-      - run: node scripts/check-scripts.js
