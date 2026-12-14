@@ -545,6 +545,7 @@ async function dropChecks(A, hostDir) {
 }
 
 async function jamChecks(A, B, hostDir) {
+  const kept = fs.existsSync(path.join(hostDir, 'jam')) ? fs.readdirSync(path.join(hostDir, 'jam')).length : 0; // riffChecks' riff: chat keeps it
   const WAITJ = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const made = await A(`${WAITJ} $('add-jam').click(); await until(() => jam.song);
     $('jam-name').value = 'E2E song'; $('jam-name').dispatchEvent(new Event('change')); $('jam-bpm').value = 100; $('jam-bpm').dispatchEvent(new Event('change'));
@@ -806,7 +807,7 @@ async function jamChecks(A, B, hostDir) {
   await shot(B, 'e2e-jam-bob.png');
 
   const jamDir = path.join(hostDir, 'jam');
-  const files = fs.readdirSync(jamDir).length;
+  const files = fs.readdirSync(jamDir).length - kept;
   const cached = await B(`${WAITJ} const f = jam.fetches; $('jam-close').click(); jam.buffers.clear(); jam.peaks.clear(); jam.downloads.clear(); document.querySelector('#jams .jam-song').click();
     await until(() => jam.song && jam.peaks.size === 2); return { again: jam.fetches - f }`);
   check('jam: a reopened song comes from the local disk cache (no downloads)', cached.again === 0, JSON.stringify(cached));
@@ -815,8 +816,8 @@ async function jamChecks(A, B, hostDir) {
     return { open: $('jam-dialog').open, list: jam.list.length, users: rtc.nativeUsers }`);
   await sleep(500);
   check('jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
-    files === 5 /* the import, the loop take, two strips' takes, the punch take */ && !gone.open && gone.list === 0 && fs.readdirSync(jamDir).length === 0 && gone.users === 0
-      && !(await A(`return [...document.querySelectorAll('#messages li')].some((li) => /E2E song|take/i.test(li.textContent))`)) && !(await B(`return $('jam-dialog').open || jam.list.length`)), JSON.stringify({ files, gone, after: fs.readdirSync(jamDir).length }));
+    files === 5 /* the import, the loop take, two strips' takes, the punch take */ && !gone.open && gone.list === 0 && fs.readdirSync(jamDir).length === kept && gone.users === 0
+      && !(await A(`return [...document.querySelectorAll('#messages li')].some((li) => /E2E song|take/i.test(li.textContent))`)) && !(await B(`return $('jam-dialog').open || jam.list.length`)), JSON.stringify({ files, kept, gone, after: fs.readdirSync(jamDir).length }));
 }
 
 // Playing together (together.js), A and B in one voice channel: A starts the click from the voice bar's popover; B's app
