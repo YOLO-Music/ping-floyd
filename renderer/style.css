@@ -760,6 +760,8 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 #jam-settings { font-size: 18px; line-height: 1; }
 .jam-recbox { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
 .jam-rec-why { font-size: 12px; color: var(--muted); }
+.jam-arms { display: inline-flex; gap: 4px; }
+.jam-arms:empty { display: none; }
 .jam-pending { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: 13px; color: #f0b232; }
 .jam-pending[hidden] { display: none; }
 .jam-count-long { display: none; }

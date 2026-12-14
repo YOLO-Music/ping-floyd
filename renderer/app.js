@@ -2111,8 +2111,6 @@ try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
     rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, send: i?.send !== false, channel: [0, 1].includes(i?.channel) ? i.channel : null, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
-    // 0.2.32 allowed several In-app guitars; one native one now (one interface): the others would get the same feed twice
-    rtc.inputs.filter((x) => x.type).slice(1).forEach((x) => { delete x.type; x.channel = null; });
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
@@ -2346,9 +2344,12 @@ $('sound-search').onkeydown = (e) => {
 // Every strip has a fader and its own Mute, except a lone plain input: it is sent as-is
 const hasFaders = () => rtc.inputs.length > 1 || rtc.inputs.some((x) => x.app || x.type);
 // A strip made Guitar never starts muted: an old Mute carried through left friends hearing nothing. Its ASIO driver is
-// picked now, or by listNative once one is listed.
+// picked now (the other guitar strips' interface: one at a time), or by listNative once one is listed. A new one starts
+// on the next input after the other guitar strips' (main.js falls back to the first if the interface has fewer).
+const GUITARS = 16; // pf-host's strips
 const asGuitar = (input) => {
-  Object.assign(input, { type: 'guitar', channel: input.channel ?? 0, key: input.key ?? crypto.randomUUID(), muted: false, native: input.native ?? {} });
+  const others = rtc.inputs.filter((x) => x !== input && x.type === 'guitar').length;
+  Object.assign(input, { type: 'guitar', channel: input.channel ?? others, key: input.key ?? crypto.randomUUID(), muted: false, native: input.native ?? {} });
   useNative(input);
   return input;
 };
@@ -2419,7 +2420,9 @@ function renderMixer() {
     const n = i + 1;
     const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
     const analyser = rtc.direct() ? rtc.mic && tap(rtc.mic) : rtc.part(input)?.meter; // post-fader: Send off still shows
-    if (analyser) meters.push({ el: meter, analyser });
+    // a guitar's meter is pf-host's (its levels events, post-fader dBFS): the PCM here is every strip's and the track
+    if (rtc.part(input)?.native) meters.push({ el: meter, db: () => nativeState.levels?.[input.key]?.peak ?? -100 });
+    else if (analyser) meters.push({ el: meter, analyser });
 
     const body = el('div', { className: 'strip-body' }, meter);
     const error = rtc.part(input)?.error;
@@ -2494,8 +2497,9 @@ function renderMixer() {
   };
   const add = el('button', { className: 'strip add', ariaLabel: 'Add input to the mix' }, el('span', { textContent: '+' }), 'Add input');
   add.onclick = () => changeInputs(() => rtc.inputs.push({ id: unusedMic(), gain: 1, muted: false }));
-  // only with the native engine (pf-host: the Windows desktop app for now), one at a time (one interface)
-  const addGuitar = el('button', { className: 'strip add', ariaLabel: 'Add guitar to the mix', disabled: guitar, title: guitar ? 'One guitar at a time' : '' }, el('span', {}, iconOf('guitar')), 'Add guitar');
+  // only with the native engine (pf-host: the Windows and Mac desktop apps); up to 16, each an input of the one interface
+  const full = rtc.inputs.filter((x) => x.type === 'guitar').length >= GUITARS;
+  const addGuitar = el('button', { className: 'strip add', ariaLabel: 'Add guitar to the mix', disabled: full, title: full ? `${GUITARS} guitar strips at most` : 'Another input of your interface, with its own rack' }, el('span', {}, iconOf('guitar')), 'Add guitar');
   // its setup is in its row under the console, off screen at 150% zoom: show it
   addGuitar.onclick = () => changeInputs(() => rtc.inputs.push(asGuitar({ id: unusedMic(), gain: 1, muted: false })))
     .then(() => [...$('noise').querySelectorAll('.guitar-row')].at(-1)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
@@ -2509,7 +2513,8 @@ function renderMixer() {
   $('strips').replaceChildren(...strips, add, ...(rtc.nativeOk ? [addGuitar] : []), ...(desktop ? [addApp] : []));
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88 });
+  // pf-host's call bus before its clamp (several hot guitar strips summed) lights it too
+  if (rtc.mic) meters.push({ el: $('master-meter'), analyser: tap(rtc.mic), clip: rtc.direct() ? 0.99 : 0.88, hot: () => rtc.mixParts.some((p) => p.native) && (nativeState.bus?.call?.peak ?? -100) >= 0 });
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   const stereoLamp = $('stereo').parentElement;
@@ -2526,7 +2531,8 @@ function drawMeters() {
   if (!$('mixer').open) return;
   const now = performance.now();
   for (const m of meters) {
-    m.analyser.getFloatTimeDomainData(meterBuf);
+    if (m.db) meterBuf.fill(10 ** (m.db() / 20)); // pf-host's peak (levels)
+    else m.analyser.getFloatTimeDomainData(meterBuf);
     if (m.gate) { // a gate's level bar: RMS, as the gate measures; green while it's open
       let sum = 0;
       for (const v of meterBuf) sum += v * v;
@@ -2540,7 +2546,7 @@ function drawMeters() {
     const level = Math.min(1, Math.max(0, (20 * Math.log10(peak || 1e-6) + 60) / 60)); // -60..0 dBFS
     m.shown = Math.max(level, (m.shown ?? 0) - 0.025); // fast attack, slow fall, like a real meter
     if (level >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: level, holdAt: now }); // peak hold, 1 s
-    if (peak >= (m.clip ?? 0.99)) {
+    if (peak >= (m.clip ?? 0.99) || m.hot?.()) {
       if (m.clipped && now - clipSaid > 5000) { announce(m.clipped); clipSaid = now; } // the meters are visual only
       m.clipAt = now; // at full scale: the clip LED holds 1 s
     }
@@ -2596,7 +2602,7 @@ function renderNoise() {
     if (rtc.nativeOk || input.type) { // Guitar needs the native engine (pf-host); a saved guitar elsewhere can go back to Voice
       const type = el('select', { ariaLabel: `Input ${n} type`, title: `Voice, or a guitar through your interface (${DRIVER}) and the TONE3000 plug-in` }, new Option('Voice', 'voice'), new Option('Guitar', 'guitar'));
       type.value = input.type ?? 'voice';
-      type.options[1].disabled = !rtc.nativeOk || rtc.inputs.some((x) => x !== input && x.type); // one guitar at a time (one interface)
+      type.options[1].disabled = !rtc.nativeOk || (input.type !== 'guitar' && rtc.inputs.filter((x) => x.type === 'guitar').length >= GUITARS);
       type.onchange = () => changeInputs(() => {
         if (type.value === 'guitar') asGuitar(input);
         else { delete input.type; input.channel = null; } // keeps its key: back to Guitar finds its tone; a voice's channel pick is opt-in
@@ -2653,11 +2659,12 @@ function channelPick(input, n, both) {
 // ---------- native guitar engine
 // A Guitar strip (desktop, only where main.js found pf-host: Windows and macOS) runs in pf-host: the interface (ASIO
 // on Windows, CoreAudio on macOS) and the strip's rack (PRE effects, the TONE3000 plug-in or none, POST effects) in the driver's callback, a few
-// ms to hear yourself (rtc.openNative). One guitar strip at a time (one interface). main.js saves the rack (channels,
-// effects, plug-in states) per strip (input.key) and restores it; the page only draws main's answer (part.native.rack).
+// ms to hear yourself (rtc.openNatives). Up to 16 guitar strips, each an input (or pair) of the one interface with its own
+// rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
+// (input.key) and restores it; the page only draws main's answer (part.native.rack).
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
 const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js)
-const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event
+const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
 let lateLines = []; // the guitar row's latency and dropout lines, refreshed each second by drawMeters
 window.pingFloyd?.native?.available().then((ok) => {
   rtc.nativeOk = ok;
@@ -2700,6 +2707,7 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
+  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
@@ -2713,7 +2721,7 @@ function nativeEvent(ev) {
     nativeState.note = { restarting: 'The guitar engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
     if (ev.event === 'restarted' || ev.event === 'closed') nativeState.stats = null;
     if (ev.event === 'restarted') { // pf-host gave the effects new ids
-      window.pingFloyd.native.call('rack').then((r) => { const part = rtc.mixParts.find((x) => x.native); if (part) part.native.rack = r; renderMixer(); }, () => {});
+      for (const part of rtc.mixParts.filter((x) => x.native)) window.pingFloyd.native.call('rack', { key: part.input.key }).then((r) => { part.native.rack = r; renderMixer(); }, () => {});
     }
     renderMixer();
   }
@@ -2739,9 +2747,10 @@ function useNative(input) {
   const devices = nativeState.devices ?? [];
   if (!devices.length) return;
   const mics = state.devices.filter((x) => x.kind === 'audioinput');
-  const d = asioFor(mics.find((x) => x.deviceId === input.id)?.label ?? input.label, devices, mics.map((x) => x.label));
+  const other = rtc.inputs.find((x) => x !== input && x.type === 'guitar' && devices.some((d) => d.name === x.native?.device))?.native; // one interface at a time
+  const d = other ? { type: other.type, name: other.device } : asioFor(mics.find((x) => x.deviceId === input.id)?.label ?? input.label, devices, mics.map((x) => x.label));
   input.muted = false;
-  input.native = { buffer: 64, ...input.native, type: d.type, device: d.name };
+  input.native = { buffer: other?.buffer ?? 64, ...input.native, type: d.type, device: d.name };
 }
 
 // A muted guitar says so in its row: the strip's small Mute lamp was missed and friends heard nothing
@@ -2772,7 +2781,7 @@ function nativeRow(input, i, head) {
     ...[64, 128, 256].map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   // what doesn't fit on the strip: the monitor outputs, the buffer, the readouts and prompts
-  const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []),
+  const row = el('div', { className: 'noise-row guitar-row' }, ...head, ...(rack && firstGuitar(input) ? [el('label', {}, 'Hear on ', routePick(input, n, rack, 'outputs'))] : []), // the interface's monitor pair, for every strip
     el('label', {}, 'Buffer ', buffer), el('div', { className: 'row-break' }));
   if (!nativeState.devices?.length) {
     row.append(el('p', { className: 'strip-error', textContent: DRIVER === 'ASIO' ? 'Guitar needs an audio interface with an ASIO driver.' : 'Guitar needs an audio interface.' }),
@@ -2788,20 +2797,23 @@ function nativeRow(input, i, head) {
   } else if (part?.native && rack?.ampOn !== false) row.append(el('span', { className: 'powered', textContent: 'Powered by TONE3000' }));
   if (!part?.native) row.append(el('p', { className: 'hint', textContent: 'Your effects and backing track show on the strip once your interface opens.' }));
 
-  // the driver's own figures (in + out + the plug-ins), not a cable measurement
-  const late = el('p', { className: 'hint late' });
+  // the driver's own figures (in + out + this strip's plug-ins), not a cable measurement
+  const late = el('p', { className: 'hint late' }), count = el('p', { className: 'hint plugin-count' });
   const drops = el('p', { className: 'cpu-warn', hidden: true, textContent: 'Dropouts (clicks): pick a bigger buffer.' });
   const show = () => {
-    const s = nativeState.stats?.open ? nativeState.stats : part?.native, ms = s?.roundTripMs;
+    const s = nativeState.stats?.open ? nativeState.stats : part?.native, mine = nativeState.stats?.strips?.find((x) => x.key === input.key);
+    // roundTripMs counts the first strip's plug-ins: this strip's instead
+    const ms = s?.roundTripMs && s.roundTripMs + ((mine?.latencySamples ?? rack?.latencySamples ?? 0) - (s.pluginLatencySamples ?? 0)) / 48;
     late.textContent = ms ? `You hear yourself ${ms.toFixed(1)} ms late: ${ms < 10 ? 'feels instant' : ms < 15 ? 'playable' : ms < 25 ? 'OK' : 'laggy'}` : '';
     late.title = ms ? `The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
+    count.textContent = mine ? `${mine.plugins} plug-in${mine.plugins === 1 ? '' : 's'} on this strip` : '';
     const hide = performance.now() - nativeState.dropAt > 10000;
     if (drops.hidden && !hide) announce(drops.textContent);
     drops.hidden = hide;
   };
   show();
   lateLines.push(show);
-  row.append(late, drops);
+  row.append(late, count, drops);
   if (rack) {
     if (!rack.pre.length && !rack.post.length) row.append(el('div', { className: 'hint fx-empty' }, 'Add effects: chorus, delay, reverb… (any VST3 you\'ve installed) ', freeEffects()));
     const slow = [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0);
@@ -2809,7 +2821,7 @@ function nativeRow(input, i, head) {
       row.append(el('p', { className: 'cpu-warn', textContent: `Adds delay to what you hear: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.` }));
     }
   }
-  if (nativeState.track?.loaded) {
+  if (nativeState.track?.loaded && firstGuitar(input)) {
     const sync = el('span', { className: 'track-sync', title: 'Friends get the track this much later, the time your playing takes to come back through your interface and plug-ins, so it lines up with you' });
     trackLines.push(() => { sync.textContent = `Track synced (+${nativeState.track.syncMs.toFixed(1)} ms)`; });
     row.append(sync);
@@ -2821,6 +2833,9 @@ function nativeRow(input, i, head) {
   trackLines.forEach((f) => f());
   return row;
 }
+
+// The backing track sits on the first guitar strip (pf-host has one, on its track bus)
+const firstGuitar = (input) => rtc.inputs.find((x) => x.type === 'guitar') === input;
 
 // The guitar's input (one, or a stereo pair kept stereo) or the output pair you hear it on, by the driver's names
 function routePick(input, n, rack, which) {
@@ -2865,7 +2880,7 @@ function nativeTop(input, n) {
     const led = button({ className: 'slot-led', ariaLabel: `${s.name} on`, title: s.bypass ? 'Bypassed: click to turn on' : 'On: click to bypass', onclick: () => rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass }) });
     led.setAttribute('aria-pressed', !s.bypass);
     const name = button({ className: 'slot-name', ariaLabel: `Insert ${pos}: ${s.name}, ${s.bypass ? 'bypassed' : 'on'}`, title: s.hasEditor ? `${s.name}: open its window (drag to move)` : `${s.name} has no window`,
-      disabled: !s.hasEditor, onclick: () => call('editor', { slot: s.slot, show: true }).catch(oops) }, s.name);
+      disabled: !s.hasEditor, onclick: () => call('editor', { key: input.key, slot: s.slot, show: true }).catch(oops) }, s.name);
     // the menu: what dragging does, for the keyboard too
     const items = [
       ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
@@ -2898,7 +2913,7 @@ function nativeTop(input, n) {
   amp.onchange = () => rackDo(input, 'amp', { on: amp.value === 'on' });
   const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
     : part.native.missing ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
-      : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { show: true }).catch(oops) }, 'TONE3000');
+      : button({ className: 'slot-name', ariaLabel: `Input ${n} open TONE3000`, title: 'The TONE3000 plug-in\'s window: pick a tone, set the amp', onclick: () => call('editor', { key: input.key, show: true }).catch(oops) }, 'TONE3000');
   const hear = el('select', { className: 'strip-select', ariaLabel: `Input ${n} hear`, title: 'What Listen plays on your interface. Track only: your hardware amp or modeler already lets you hear your guitar' },
     new Option('Guitar + track', 'both', false, rack.hear === 'both'), new Option('Track only', 'track', false, rack.hear === 'track'));
   hear.onchange = () => rackDo(input, 'hear', { mode: hear.value });
@@ -2907,7 +2922,7 @@ function nativeTop(input, n) {
     el('div', { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
         el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)), ...inserts('post')),
-    trackStrip(), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear));
+    ...(firstGuitar(input) ? [trackStrip()] : []), el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'HEAR' }), hear));
 }
 
 // ---------- backing track (native guitar)
@@ -2987,7 +3002,7 @@ const fx = { input: null, side: 'pre', replace: null, list: null }; // the effec
 async function rackDo(input, cmd, args) {
   const part = rtc.part(input);
   try {
-    const rack = await window.pingFloyd.native.call(cmd, args);
+    const rack = await window.pingFloyd.native.call(cmd, { key: input.key, ...args });
     if (part?.native) part.native.rack = rack;
     nativeState.note = '';
   } catch (e) { nativeState.note = e.message; }

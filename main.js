@@ -229,12 +229,14 @@ app.on('will-quit', () => {
 });
 
 // ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
-// pf-host runs the interface (ASIO on Windows, CoreAudio on macOS) and the strip's rack of VST3 plug-ins in the
-// driver's callback: PRE effects, the amp (the TONE3000 plug-in, or none for a hardware amp), POST effects. Commands go
-// to its stdin as JSON lines, replies and events come back on stderr, and its stdout is the processed stereo as 16-bit
-// 48 kHz PCM, sent to the page like Add app's chunks (app-audio.js). Started on demand. After a crash it is restarted with the last device, rack and
-// monitoring (the call goes on: the page's worklet plays silence meanwhile). The rack is saved per guitar strip (the
-// page's input.key) in userData/racks/<key>.json and restored when it opens. The page never names a file: effects are
+// pf-host runs the interface (ASIO on Windows, CoreAudio on macOS) and a console of up to 16 strips, each an input (or
+// stereo pair) of that one interface with its own rack of VST3 plug-ins in the driver's callback: PRE effects, the amp
+// (the TONE3000 plug-in, or none for a hardware amp), POST effects, then its fader. Commands go to its stdin as JSON
+// lines, replies and events come back on stderr, and its stdout is the call's stereo (the strips with Send on, plus the
+// track) as 16-bit 48 kHz PCM, sent to the page like Add app's chunks (app-audio.js). Started on demand. After a crash
+// it is restarted with the last device, strips, racks, mixes and monitoring (the call goes on: the page's worklet plays
+// silence meanwhile). The page names strips by its input.key; pf-host knows them by short ids ("main" first) that never
+// reach the page. Each rack is saved per key in userData/racks/<key>.json and restored when the strip opens. The page never names a file: effects are
 // picked by the uid of a scanned plug-in (`pf-host --scan`, its own process, cached in userData/plugins.json), and a
 // backing track by main's own file dialog.
 // A test copy (--mute-audio, which doesn't reach pf-host) or PF_NATIVE_NULL gets only pf-host's null device (no audio
@@ -246,11 +248,13 @@ const NATIVE_TYPE = { win32: 'ASIO', darwin: 'CoreAudio' }[process.platform];
 const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
 const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
-const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, loaded: null, wasLoaded: false, monitor: null, crashes: [],
-  key: null, rack: {}, applied: false, adding: null, plugins: null, scanning: null, track: null,
+const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, open: null, opened: null, master: null, crashes: [],
+  strips: [], ids: 0, adding: null, plugins: null, scanning: null, track: null,
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
+// strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), rack, restored, applied, missing, error, mix }]
 // rack: { amp: base64 state, ampOn, hear: 'both' | 'track', inputs: [i] | [i, i+1], outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
-// (slot: pf-host's id for a running effect, not saved). plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
+// (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo }.
+// plugins: { plugins: [{ name, vendor, category, file, uid, bundle }], bad: [bundle] }
 const RACK_KEY = /^[\w-]{1,64}$/;
 const SIDES = ['pre', 'post'];
 const rackFile = (key) => path.join(app.getPath('userData'), 'racks', `${key}.json`);
@@ -260,11 +264,18 @@ function writeJson(f, value) { // never a half-written file
   fs.writeFileSync(`${f}.tmp`, JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v)));
   fs.renameSync(`${f}.tmp`, f);
 }
-function rackSave() {
-  if (!native.key) return;
-  try { writeJson(rackFile(native.key), native.rack); } catch (e) { nativeSend({ event: 'error', message: `Your guitar settings weren't saved: ${e.message}` }); }
+const stripOf = (key) => native.strips.find((s) => s.key === key);
+const keyOf = (id) => native.strips.find((s) => s.id === id)?.key;
+function stripFor(key) { // a rack command's strip, by the page's key
+  const st = stripOf(String(key));
+  if (!st?.applied) throw new Error('The guitar engine isn\'t ready.');
+  return st;
 }
-const effects = () => SIDES.flatMap((s) => native.rack[s] ?? []);
+function rackSave(st) {
+  if (!stripOf(st.key)) return; // forgotten (removed)
+  try { writeJson(rackFile(st.key), st.rack); } catch (e) { nativeSend({ event: 'error', message: `Your guitar settings weren't saved: ${e.message}` }); }
+}
+const effects = (st) => SIDES.flatMap((s) => st.rack[s] ?? []);
 function pluginsLoad() {
   try { native.plugins ??= JSON.parse(fs.readFileSync(pluginsFile(), 'utf8')); } catch {} // not scanned yet
   return native.plugins;
@@ -310,54 +321,87 @@ async function scanPlugins() {
   throw new Error('The plug-in scan failed.');
 }
 
-// Monitoring (Hear yourself): the guitar and the backing track, or the track only (default with a hardware amp, which
-// monitors the guitar itself). Off is silence; Deafen turns it off.
-const hearOf = (r = native.rack) => r.hear ?? (r.ampOn === false ? 'track' : 'both');
-const monitorCmd = () => nativeCmd('monitor', { on: !!native.monitor?.on, guitar: hearOf() === 'both' });
+// Monitoring (Hear yourself, per strip: the page's Listen): the strip, or nothing of it with Hear "track only" (default
+// with a hardware amp, which monitors the guitar itself). `monitor {on}` is the master switch for the strips, the track
+// and the click: the page turns it off when no strip is heard, and on Deafen.
+const hearOf = (r) => r.hear ?? (r.ampOn === false ? 'track' : 'both');
+const mixCmd = (st) => st.mix && nativeCmd('mix', { strip: st.id, ...st.mix, monitor: !!st.mix.monitor && hearOf(st.rack) === 'both' });
 const TRACK_DIALOG = { title: 'Backing track', properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['wav', 'aiff', 'aif', 'flac', 'ogg', 'mp3'] }] };
 
 // The saved channels if the open device has them, else its first input and outputs 1 + 2
 const chans = (a, n, sizes) => Array.isArray(a) && sizes.includes(a.length) && a.every((c, k) => Number.isInteger(c) && c >= 0 && c < n && c === a[0] + k);
-function routeOf(r = native.rack) {
+function routeOf(r) {
   const { inputNames = [], outputNames = [] } = native.opened?.reply ?? {};
   return { inputs: chans(r.inputs, inputNames.length, [1, 2]) ? r.inputs : [0], outputs: chans(r.outputs, outputNames.length, [2]) ? r.outputs : [0, 1] };
 }
 // What the page draws: pf-host's rack (names, latency, bypass) and the channels. Brings our order in line with pf-host's.
-async function rackView() {
-  const r = await nativeCmd('rack');
-  const all = effects();
-  for (const s of SIDES) native.rack[s] = r[s].map((x) => all.find((e) => e.slot === x.slot)).filter(Boolean);
-  rackSave();
+async function rackView(st) {
+  const r = await nativeCmd('rack', { strip: st.id });
+  const all = effects(st);
+  for (const s of SIDES) st.rack[s] = r[s].map((x) => all.find((e) => e.slot === x.slot)).filter(Boolean);
+  rackSave(st);
   const { inputNames = [], outputNames = [] } = native.opened?.reply ?? {};
-  return { pre: r.pre, post: r.post, amp: r.amp, ampOn: r.ampOn, hear: hearOf(), latencySamples: r.latencySamples, ...routeOf(), inputNames, outputNames };
+  return { pre: r.pre, post: r.post, amp: r.amp, ampOn: r.ampOn, hear: hearOf(st.rack), latencySamples: r.latencySamples, ...routeOf(st.rack), inputNames, outputNames };
 }
-async function rackAdd(side, index, e) {
+async function rackAdd(st, side, index, e) {
   const p = pluginsLoad()?.plugins.find((x) => x.uid === e.uid);
   if (!p) throw new Error('it isn\'t installed (any more?)');
   native.adding = p; // if pf-host dies now, this plug-in did it
-  try { e.slot = (await nativeCmd('add', { side, index, file: p.file, uid: p.uid })).slot; } finally { native.adding = null; }
+  try { e.slot = (await nativeCmd('add', { strip: st.id, side, index, file: p.file, uid: p.uid })).slot; } finally { native.adding = null; }
 }
-// The saved rack into pf-host (on open, after a crash, and when another strip's rack was running)
-async function rackApply() {
-  const r = native.rack, warn = (e) => console.warn('rack', e.message);
-  const running = await nativeCmd('rack').catch(() => ({ pre: [], post: [] }));
-  for (const s of [...running.pre, ...running.post]) await nativeCmd('remove', { slot: s.slot }).catch(warn);
-  await nativeCmd('route', routeOf()).catch(warn);
-  await nativeCmd('amp', { on: r.ampOn !== false }).catch(warn);
-  if (typeof r.amp === 'string') await nativeCmd('setState', { state: r.amp }).catch(warn);
+// The amp plug-in into the strip: missing (not installed) is told to the page, which offers the download
+async function ampLoad(st) {
+  st.error = '';
+  try { await nativeCmd('load', { strip: st.id }); st.missing = false; } catch (e) {
+    st.missing = /not installed/.test(e.message);
+    if (!st.missing) st.error = `Sending your dry guitar: ${e.message}`;
+  }
+}
+// The saved rack into its pf-host strip (when the strip opens, and after a crash)
+async function rackApply(st) {
+  const r = st.rack, strip = st.id, warn = (e) => console.warn('rack', e.message);
+  await ampLoad(st);
+  const running = await nativeCmd('rack', { strip }).catch(() => ({ pre: [], post: [] }));
+  for (const s of [...running.pre, ...running.post]) await nativeCmd('remove', { strip, slot: s.slot }).catch(warn);
+  await nativeCmd('route', { strip, ...routeOf(r) }).catch(warn);
+  await nativeCmd('amp', { strip, on: r.ampOn !== false }).catch(warn);
+  if (typeof r.amp === 'string') await nativeCmd('setState', { strip, state: r.amp }).catch(warn);
   for (const side of SIDES) {
     for (const e of r[side]) {
       e.slot = null;
       try {
-        await rackAdd(side, 6, e);
-        if (typeof e.state === 'string') await nativeCmd('setState', { slot: e.slot, state: e.state });
-        if (e.bypass) await nativeCmd('bypass', { slot: e.slot, on: true });
+        await rackAdd(st, side, 6, e);
+        if (typeof e.state === 'string') await nativeCmd('setState', { strip, slot: e.slot, state: e.state });
+        if (e.bypass) await nativeCmd('bypass', { strip, slot: e.slot, on: true });
       } catch (err) { nativeSend({ event: 'error', message: `An effect in your rack didn't load: ${err.message}` }); }
     }
   }
-  native.applied = true;
-  await monitorCmd().catch(warn); // this strip's monitor mode
-  return rackView(); // what didn't load is dropped
+  st.applied = true;
+  await mixCmd(st)?.catch(warn); // its fader, Send and monitor as the page last set them
+  return rackView(st); // what didn't load is dropped
+}
+// The page's strip list into pf-host. A strip that stays keeps its pf-host id, rack and mix; the first new one gets
+// "main" (pf-host's one strip before any `strips`), later ones a fresh id, and its saved rack (channel: the strip's input
+// from before racks were saved).
+async function stripsSet(list) {
+  const next = list.map(({ key, channel }) => stripOf(key) ?? { key, rack: null, channel });
+  for (const st of next.filter((s) => !s.id)) {
+    st.id = native.ids++ ? `s${native.ids}` : 'main'; // never reused: a removed strip's rack may still be in pf-host
+    let rack = null;
+    try { rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8')); } catch {} // none yet
+    const r = rack && typeof rack === 'object' ? rack : { inputs: [Number.isInteger(st.channel) ? st.channel : 0] };
+    for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
+    Object.assign(st, { rack: r, restored: !!rack, applied: false });
+  }
+  await nativeCmd('strips', { list: next.map((st) => ({ id: st.id, ...routeOf(st.rack), outputs: undefined })) });
+  native.strips = next;
+  const out = {};
+  for (const st of next) {
+    if (st.applied && st.missing && st.rack.ampOn !== false) await ampLoad(st); // Check again: installed meanwhile?
+    const rack = st.applied ? await rackView(st) : await rackApply(st);
+    out[st.key] = { rack, restored: st.restored, missing: !!st.missing, error: st.error || undefined };
+  }
+  return out;
 }
 const nativeSend = (ev) => native.owner && !native.owner.isDestroyed() && native.owner.send('native-event', ev);
 
@@ -386,19 +430,21 @@ function nativeStart() {
   proc.on('exit', (code) => nativeExit(proc, code));
   // the plug-ins' states (the tone) change in their own windows: fetch them now and then to save, and to restore after a crash
   native.poll = setInterval(async () => {
-    if (!native.applied || native.proc !== proc || native.polling) return;
+    if (native.proc !== proc || native.polling) return;
     native.polling = true;
-    const rack = native.rack;
-    const get = (slot) => nativeCmd('getState', { slot }).then((r) => r.state, () => null);
-    let changed = false;
-    const amp = await get(0);
-    if (amp && amp !== rack.amp) { rack.amp = amp; changed = true; }
-    for (const e of SIDES.flatMap((s) => rack[s])) {
-      const state = e.slot && await get(e.slot);
-      if (state && state !== e.state) { e.state = state; changed = true; }
+    for (const st of native.strips.filter((s) => s.applied)) {
+      const rack = st.rack;
+      const get = (slot) => nativeCmd('getState', { strip: st.id, slot }).then((r) => r.state, () => null);
+      let changed = false;
+      const amp = await get(0);
+      if (amp && amp !== rack.amp) { rack.amp = amp; changed = true; }
+      for (const e of SIDES.flatMap((s) => rack[s])) {
+        const state = e.slot && await get(e.slot);
+        if (state && state !== e.state) { e.state = state; changed = true; }
+      }
+      if (changed && st.applied) rackSave(st); // still running (rackSave skips a forgotten strip)
     }
     native.polling = false;
-    if (changed && rack === native.rack && native.applied) rackSave(); // still this strip's rack
   }, 5000);
   return native.ready;
 }
@@ -412,6 +458,10 @@ function nativeLine(line) {
   if (m.event === 'closed') native.opened = null; // the interface went away
   if (m.event === 'track' && native.track) native.track.seek = m.pos; // where it comes back after a crash
   if (m.event === 'take.done') m = takeDone(m);
+  // pf-host's strip ids never reach the page: its keys instead
+  if (m.event === 'levels') m.strips = Object.fromEntries(Object.entries(m.strips ?? {}).map(([id, v]) => [keyOf(id), v]).filter(([k]) => k));
+  if (m.event === 'stats' && Array.isArray(m.strips)) m.strips = m.strips.map(({ id, ...s }) => ({ ...s, key: keyOf(id) }));
+  if ('strip' in m) { m.key = keyOf(m.strip); delete m.strip; }
   nativeSend(m);
 }
 
@@ -443,86 +493,91 @@ async function nativeRun(cmd, args = {}) {
     native.opened = null;
     const reply = await nativeCmd('open', { ...open, rate: 48000 });
     native.opened = { key, reply };
-    if (native.applied) await nativeCmd('route', routeOf()); // another interface may have fewer channels
+    for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...routeOf(st.rack) }); // another interface may have fewer channels
     return reply;
   }
   if (cmd === 'close') {
-    native.open = native.opened = native.monitor = native.track = null; // pf-host keeps the track loaded: unloaded below
+    native.open = native.opened = native.master = native.track = null; // pf-host keeps the track loaded: unloaded below
     await nativeCmd('track', { unload: true }).catch(() => {});
     nativeSend({ event: 'track', loaded: false });
     return nativeCmd('close');
   }
-  if (cmd === 'load') {
-    native.loaded ??= nativeCmd('load').then((r) => { native.wasLoaded = true; return r; });
-    return native.loaded.catch((e) => {
-      native.loaded = null; // tried again next time (installed meanwhile)
-      if (/not installed/.test(e.message)) return { missing: true };
-      throw e;
-    });
-  }
-  // the strip's saved rack (input.key), applied once per running engine; channel: a strip's input from before the rack
-  if (cmd === 'restore') {
-    const key = String(args.key);
-    if (!RACK_KEY.test(key)) throw new Error('Bad guitar strip key.');
-    if (native.key === key && native.applied) return { restored: true, rack: await rackView() };
-    let rack = null;
-    try { rack = JSON.parse(fs.readFileSync(rackFile(key), 'utf8')); } catch {} // none yet
-    const r = rack && typeof rack === 'object' ? rack : { inputs: [0, 1].includes(args.channel) ? [args.channel] : [0] };
-    for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
-    Object.assign(native, { key, rack: r, applied: false });
-    return { restored: !!rack, rack: await rackApply() };
+  // The page's interface strips (input.key; channel: a strip's input from before racks were saved), in its order, all on
+  // the open interface: each strip's saved rack is applied once per running engine. Answers each strip's rack.
+  if (cmd === 'strips') {
+    if (!native.opened) throw new Error('Your interface isn\'t open.');
+    const list = Array.isArray(args.list) ? args.list : [];
+    if (!list.length || list.length > 16) throw new Error('1 to 16 interface strips.');
+    const keys = list.map((x) => String(x?.key));
+    if (keys.some((k) => !RACK_KEY.test(k)) || new Set(keys).size !== keys.length) throw new Error('Bad guitar strip key.');
+    return { strips: await stripsSet(list.map((x, k) => ({ key: keys[k], channel: Number.isInteger(x.channel) && x.channel >= 0 && x.channel < 64 ? x.channel : 0 }))) };
   }
   if (cmd === 'forget') { // the strip was removed
     if (!RACK_KEY.test(String(args.key))) throw new Error('Bad guitar strip key.');
-    if (native.key === args.key) Object.assign(native, { key: null, rack: {}, applied: false });
+    native.strips = native.strips.filter((s) => s.key !== args.key); // pf-host drops it with the page's next strip list
     return fs.promises.rm(rackFile(args.key), { force: true });
   }
   if (cmd === 'setState') { // a state saved by an older version (the page's IndexedDB)
-    if (typeof args.state !== 'string' || !native.applied) return {};
-    native.rack.amp = args.state;
-    rackSave();
-    return nativeCmd('setState', { state: args.state });
+    const st = stripOf(String(args.key));
+    if (typeof args.state !== 'string' || !st?.applied) return {};
+    st.rack.amp = args.state;
+    rackSave(st);
+    return nativeCmd('setState', { strip: st.id, state: args.state });
   }
   if (cmd === 'plugins') { // the effects to pick from (never their files)
     if (args.rescan || !pluginsLoad()) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; }));
     return native.plugins.plugins.map(({ name, vendor, category, uid }) => ({ name, vendor, category, uid }));
   }
-  if (!native.applied && ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'route'].includes(cmd)) throw new Error('The guitar engine isn\'t ready.');
-  if (cmd === 'rack') return rackView();
+  if (cmd === 'monitor') { native.master = { on: !!args.on }; return nativeCmd('monitor', native.master); } // the master switch
+  // A strip's fader (dB), Send (the app's Mute too: off), Listen (monitor) and Solo
+  if (cmd === 'mix') {
+    const st = stripOf(String(args.key)), m = {};
+    if (!st) throw new Error('No such interface strip.');
+    if (args.gain !== undefined) {
+      if (!Number.isFinite(args.gain)) throw new Error('A fader level is a number of dB.');
+      m.gain = Math.min(18, Math.max(-100, args.gain));
+    }
+    for (const k of ['send', 'monitor', 'solo']) if (typeof args[k] === 'boolean') m[k] = args[k];
+    st.mix = { ...st.mix, ...m };
+    return st.applied ? mixCmd(st) : {}; // not yet: rackApply sends it (a restart under way)
+  }
+  const RACK_CMDS = ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'hear', 'route'];
+  const st = RACK_CMDS.includes(cmd) || (cmd === 'editor' && args.key !== undefined) ? stripFor(args.key) : null, strip = st?.id;
+  if (cmd === 'rack') return rackView(st);
   if (cmd === 'add') {
     const side = args.side === 'post' ? 'post' : 'pre', e = { uid: String(args.uid), bypass: false };
-    await rackAdd(side, Number(args.index) || 0, e);
-    native.rack[side].push(e); // rackView puts it in pf-host's order
-    return rackView();
+    await rackAdd(st, side, Number(args.index) || 0, e);
+    st.rack[side].push(e); // rackView puts it in pf-host's order
+    return rackView(st);
   }
   if (cmd === 'remove' || cmd === 'move' || cmd === 'bypass') {
-    const e = effects().find((x) => x.slot === slot);
+    const e = effects(st).find((x) => x.slot === slot);
     if (!e) throw new Error('No such effect.');
-    if (cmd === 'bypass') await nativeCmd('bypass', { slot, on: e.bypass = !!args.on });
-    else if (cmd === 'move') await nativeCmd('move', { slot, side: args.side === 'post' ? 'post' : 'pre', index: Number(args.index) || 0 });
-    else await nativeCmd('remove', { slot });
-    return rackView();
+    if (cmd === 'bypass') await nativeCmd('bypass', { strip, slot, on: e.bypass = !!args.on });
+    else if (cmd === 'move') await nativeCmd('move', { strip, slot, side: args.side === 'post' ? 'post' : 'pre', index: Number(args.index) || 0 });
+    else await nativeCmd('remove', { strip, slot });
+    return rackView(st);
   }
   if (cmd === 'amp') { // TONE3000, or none (a hardware amp)
-    native.rack.ampOn = !!args.on;
-    await nativeCmd('amp', { on: native.rack.ampOn });
-    await monitorCmd(); // the default monitor mode follows the amp
-    return rackView();
+    st.rack.ampOn = !!args.on;
+    await nativeCmd('amp', { strip, on: st.rack.ampOn });
+    await mixCmd(st); // the default monitor mode follows the amp
+    return rackView(st);
   }
   if (cmd === 'hear') {
     if (!['both', 'track'].includes(args.mode)) throw new Error('Hear the guitar and track, or the track only.');
-    native.rack.hear = args.mode;
-    await monitorCmd();
-    return rackView();
+    st.rack.hear = args.mode;
+    await mixCmd(st);
+    return rackView(st);
   }
-  if (cmd === 'route') { // the guitar's input (one, or a stereo pair) and the monitor's output pair, on the open device
+  if (cmd === 'route') { // the strip's input (one, or a stereo pair), and the monitor's output pair (the interface's: every strip's), on the open device
     const { inputNames = [], outputNames = [] } = native.opened?.reply ?? {};
     if (!chans(args.inputs, inputNames.length, [1, 2]) || !chans(args.outputs, outputNames.length, [2])) throw new Error('No such channel on this interface.');
-    Object.assign(native.rack, { inputs: args.inputs, outputs: args.outputs });
-    await nativeCmd('route', routeOf());
-    return rackView();
+    st.rack.inputs = args.inputs;
+    for (const s of native.strips) { s.rack.outputs = args.outputs; if (s !== st) rackSave(s); }
+    await nativeCmd('route', { strip, ...routeOf(st.rack) });
+    return rackView(st);
   }
-  if (cmd === 'monitor') { native.monitor = { on: !!args.on }; return monitorCmd(); }
   // the backing track: a file picked in main's own dialog (the page never names one), played into the outputs and the call
   if (cmd === 'trackFile') {
     if (!native.opened) throw new Error('Join voice first: the track plays through your interface.');
@@ -545,8 +600,9 @@ async function nativeRun(cmd, args = {}) {
     if (Number.isFinite(args.seek)) native.track.seek = t.seek = Math.max(0, args.seek);
     return nativeCmd('track', t);
   }
-  if (cmd === 'editor') return nativeCmd('editor', args.slot === undefined ? { show: !!args.show } : { slot: Number.isInteger(slot) ? slot : -1, show: !!args.show });
-  if (cmd === 'stats') return nativeCmd('stats');
+  // a strip's amp (no slot) or effect window; no strip and show false: every window
+  if (cmd === 'editor') return nativeCmd('editor', { ...(st && { strip }), ...(args.slot !== undefined && { slot: Number.isInteger(slot) ? slot : -1 }), show: !!args.show });
+  if (cmd === 'stats') { const s = await nativeCmd('stats'); return { ...s, strips: (s.strips ?? []).map(({ id, ...x }) => ({ ...x, key: keyOf(id) })) }; }
   if (cmd.startsWith('jam.')) return jamRun(cmd.slice(4), args);
   throw new Error(`Unknown guitar engine command: ${cmd}`);
 }
@@ -606,15 +662,21 @@ async function jamFiles(cmd, a) {
 }
 // A take pf-host finished: the page gets its take id, not its file
 // (<take>.flac, or <take>.flac.wav when pf-host couldn't convert it: renamed <take>.wav so the extension says what it is)
+// A multi-strip take has one per armed strip (`takes`), each its own file, all from the same sample; the first one's
+// fields stay at the top as before.
 function takeDone(m) {
-  const name = path.basename(String(m.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
-  if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', m.file);
-  if (name.endsWith('.flac.wav')) try { fs.renameSync(m.file, takeFile(take, 'wav')); } catch (e) { console.warn('jam: take rename', e.message); }
-  const { file, dry, takes, ...rest } = m; // no paths for the page (takes: every armed strip's, a multi-strip take; the app arms one)
-  let size = 0;
-  try { size = fs.statSync(takeFile(take, ext)).size; } catch {}
-  native.takes.set(take, { ...rest, take, ext, size }); // pending until uploaded (keep) or dropped
-  return { ...rest, take, ext, size };
+  const { file, dry, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
+  const done = takes.map((t) => {
+    const name = path.basename(String(t.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
+    if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', t.file);
+    if (name.endsWith('.flac.wav')) try { fs.renameSync(t.file, takeFile(take, 'wav')); } catch (e) { console.warn('jam: take rename', e.message); }
+    let size = 0;
+    try { size = fs.statSync(takeFile(take, ext)).size; } catch {}
+    const one = { dropped: rest.dropped, underruns: rest.underruns, latencySamples: t.latencySamples, passes: t.passes, take, ext, size, key: keyOf(t.strip) };
+    native.takes.set(take, one); // pending until uploaded (keep) or dropped
+    return one;
+  });
+  return { ...rest, ...done[0], takes: done };
 }
 // A take with no take.done (pf-host or the app stopped mid-take): its WAV is all but ~the last second (pf-host rewrites
 // the header every second). Pending as { take, ext, crashed: true }; nothing on disk: forgotten.
@@ -656,14 +718,18 @@ async function jamRun(cmd, a) {
       }),
     })) });
   }
-  if (cmd === 'arm') { // a new take file (FLAC, 24-bit; a fresh name: pf-host refuses one that exists); {off: true} disarms
-    if (a.off) { for (const [t, d] of native.takes) if (d === null) native.takes.delete(t); return nativeCmd('jam.arm', { file: null }); } // pf-host deletes the empty file
-    const take = crypto.randomUUID(), file = takeFile(take);
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  // {keys: the interface strips to record}: a new take file each (FLAC, 24-bit; a fresh name: pf-host refuses one that
+  // exists), all starting on the same sample; {off: true} disarms
+  if (cmd === 'arm') {
+    if (a.off) { for (const [t, d] of native.takes) if (d === null) native.takes.delete(t); return nativeCmd('jam.arm', { file: null }); } // pf-host deletes the empty files
+    const keys = (Array.isArray(a.keys) && a.keys.length ? a.keys : native.strips.slice(0, 1).map((s) => s.key)).map(String);
+    if (!keys.length || new Set(keys).size !== keys.length) throw new Error('Arm one or more interface strips.');
+    const takes = keys.map((key) => ({ key, strip: stripFor(key).id, take: crypto.randomUUID() }));
+    await fs.promises.mkdir(path.dirname(takeFile(takes[0].take)), { recursive: true });
     // adjust: the "Recording offset" (converter delay the driver doesn't report), in samples
-    const reply = await nativeCmd('jam.arm', { file, adjust: jamInt(a.adjust, -48000, 48000, 0) });
-    native.takes.set(take, null); // armed: recording until take.done
-    return { ...reply, take };
+    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take) })), adjust: jamInt(a.adjust, -48000, 48000, 0) });
+    for (const t of takes) native.takes.set(t.take, null); // armed: recording until take.done
+    return { ...reply, take: takes[0].take, takes: takes.map(({ key, take }) => ({ key, take })) };
   }
   throw new Error(`Unknown jam command: ${cmd}`);
 }
@@ -675,12 +741,15 @@ function nativeExit(proc, code) {
   native.polling = false;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
   for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
-  const { open, wasLoaded, applied, adding } = native;
-  Object.assign(native, { opened: null, loaded: null, wasLoaded: false, applied: false, adding: null });
-  if (adding) { // that plug-in took the engine down: out of the rack, and left out of the list from now on
+  const { open, adding } = native, applied = native.strips.filter((st) => st.applied);
+  Object.assign(native, { opened: null, adding: null });
+  for (const st of native.strips) st.applied = false;
+  if (adding) { // that plug-in took the engine down: out of every rack, and left out of the list from now on
     pluginsSave({ plugins: native.plugins.plugins.filter((p) => p.bundle !== adding.bundle), bad: [...native.plugins.bad, adding.bundle] });
-    for (const s of SIDES) native.rack[s] = native.rack[s]?.filter((e) => e.uid !== adding.uid);
-    rackSave();
+    for (const st of native.strips) {
+      for (const s of SIDES) st.rack[s] = st.rack[s]?.filter((e) => e.uid !== adding.uid);
+      rackSave(st);
+    }
     nativeSend({ event: 'error', message: `${adding.name} stopped the guitar engine, so it was taken out of your rack and the effects list.` });
   }
   if (!open || native.quitting) return;
@@ -694,9 +763,8 @@ function nativeExit(proc, code) {
     if (native.open !== open) return; // the page closed the device (left voice) or opened another meanwhile
     try {
       await nativeRun('open', open);
-      if (wasLoaded) await nativeRun('load');
-      if (applied) await rackApply();
-      if (native.monitor) await nativeRun('monitor', native.monitor); // as it is now: a Deafen may have come meanwhile
+      if (applied.length) await stripsSet(native.strips.filter((st) => applied.includes(st))); // their racks and mixes
+      if (native.master) await nativeRun('monitor', native.master); // as it is now: a Deafen may have come meanwhile
       if (native.track) await nativeCmd('track', native.track).catch(() => { native.track = null; nativeSend({ event: 'track', loaded: false }); }); // paused where it was
       nativeSend({ event: 'restarted' });
     } catch (e) { nativeSend({ event: 'error', message: `The guitar engine stopped and couldn't restart: ${e.message}` }); }
