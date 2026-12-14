@@ -429,14 +429,16 @@ async function multiChecks(X, Y, xPid) {
     Math.abs(trimmed.after.peak - trimmed.before.peak - 6) < 1 && Math.abs(trimmed.after.in - trimmed.before.in) < 1 && trimmed.slot, JSON.stringify(trimmed));
   // privacy through a crash: strip 1 sent but at -100 dB (the PCM part stays open), strip 2 at +18 with Send off; pf-host
   // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
-  await X(`${PRE} rtc.setGain(0, 0); renderMixer(); await wait(300);`);
+  await X(`${PRE} rtc.setGain(0, 0); rtc.setTrim(1, 6); renderMixer(); await wait(300);`); // strip 2 also trimmed +6 dB: its trim must come back after the restart
   await sends([true, false]);
   const quiet0 = await energy();
   killPf(xPid);
   await sleep(4000);
-  const crash = { leak: (await energy()) - quiet0, ...(await X(`return { natives: rtc.mixParts.filter((p) => p.native).length, note: nativeState.note }`)) };
+  const crash = { leak: (await energy()) - quiet0, ...(await X(`await new Promise((r) => setTimeout(r, 400)); const l = nativeState.levels?.[rtc.inputs[1].key]; return { natives: rtc.mixParts.filter((p) => p.native).length, note: nativeState.note, gainIn: l && +(l.peak - l.in).toFixed(1) }`)) };
   check('guitar strips: through a pf-host restart a strip with Send off stays out of the call (new strips are private until their mix sends them)',
     crash.leak < 0.0005 && crash.natives === 2, JSON.stringify(crash));
+  check('guitar strips: a strip\'s trim comes back after a pf-host restart (post-fader minus its input = fader + trim, 18 + 6 dB)', Math.abs(crash.gainIn - 24) <= 1, JSON.stringify(crash));
+  await X(`${PRE} rtc.setTrim(1, 0); renderMixer();`);
   await X(`${PRE} rtc.setGain(0, fromDb(18)); renderMixer(); await wait(300);`);
   await sends([true, true]); await sleep(1000);
   const both = await gained();

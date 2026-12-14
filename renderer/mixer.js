@@ -566,7 +566,8 @@ function trimSettings(input, i, n, set) {
   const db = trimOf(input.trim), value = el('small', { textContent: trimText(db) });
   const slot = setSlot(set.pop, `Input ${n} trim`, { ariaLabel: `Input ${n} trim: ${trimText(db)}`, title: 'Trim: the input\'s level, before everything else' }, !!db, 'Trim', value);
   const out = el('output', { value: trimText(db), ariaHidden: 'true' });
-  const slider = el('input', { type: 'range', min: -24, max: 24, step: 0.5, value: db, ariaLabel: `Input ${n} trim`, ariaValueText: trimText(db), title: 'Up for a quiet input, down for a hot one. Double-click: 0 dB' });
+  const slider = el('input', { type: 'range', min: -24, max: 24, step: 0.5, value: db, ariaLabel: `Input ${n} trim`, ariaValueText: trimText(db),
+    title: `Up for a quiet input, down for a hot one. Double-click: 0 dB${rtc.direct() ? '. Any trim takes this mic off Direct (a little delay).' : ''}` });
   slider.oninput = () => { rtc.setTrim(i, +slider.value); out.value = slider.ariaValueText = value.textContent = trimText(trimOf(slider.value)); slot.querySelector('.led').classList.toggle('on', !!trimOf(slider.value)); saveInputs(); };
   slider.onchange = () => { if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer); }; // a lone mic off or back onto the direct path: once let go
   slider.ondblclick = () => { slider.value = 0; slider.oninput(); slider.onchange(); };
