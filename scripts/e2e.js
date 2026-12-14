@@ -354,6 +354,22 @@ async function jamChecks(A, B, hostDir) {
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
   check('jam: bob sees the song with a dot (gone once open), its track and waveform', seen.dot && !seen.dotAfter && seen.rows === 1, JSON.stringify(seen));
+  // a take that won't download says so on the clip (not just the status line), and Retry loads it
+  const failed = await B(`${WAITJ} const c = jam.song.tracks[0].clips[0], key = jam.key;
+    await window.pingFloyd.jamFile('forget', { clips: [c] }); jam.downloads.clear(); jam.buffers.clear(); jam.peaks.clear(); jam.key = 'wrong';
+    jam.rows.clear(); renderSong(); await until(() => document.querySelector('.jam-clip-err'));
+    const r = { text: document.querySelector('.jam-clip-err')?.textContent, label: document.querySelector('.jam-clip').getAttribute('aria-label'), retry: !!document.querySelector('.jam-retry') };
+    jam.key = key; document.querySelector('.jam-retry')?.click(); await until(() => jam.peaks.has(c.blob) && !document.querySelector('.jam-clip-err, .jam-retry'));
+    r.back = jam.peaks.has(c.blob) && !document.querySelector('.jam-clip-err, .jam-retry'); return r`);
+  check('jam: a take that fails to download says "Couldn\'t load: <why>" on the clip (and its label), and Retry loads it',
+    /^Couldn't load: Join the room first/.test(failed.text) && /Couldn't load: Join the room first/.test(failed.label) && failed.retry && failed.back, JSON.stringify(failed));
+  // Move to Google Drive: only with a linked Drive (the app's own hosting has none: it refuses)
+  const move = await A(`${WAITJ} const r = { before: $('jam-move').hidden }; handle({ t: 'drive', linked: true }); // the room's status repaints the button
+    r.shown = !$('jam-move').hidden; r.label = $('jam-move-go').textContent; $('jam-move-go').click();
+    await until(() => !jam.moving && /Link a Google Drive/.test($('jam-status').textContent)); r.status = $('jam-status').textContent; r.after = $('jam-move-go').textContent;
+    handle({ t: 'drive', linked: false }); r.hidden = $('jam-move').hidden; jamStatus(''); return r`);
+  check('jam: "Move 1 take to Google Drive" shows only with a linked Drive; the app\'s own hosting (no Drive) refuses the move',
+    move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
   if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
