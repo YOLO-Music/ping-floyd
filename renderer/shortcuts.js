@@ -123,7 +123,7 @@ function places() {
   const of = (sel, kind, name) => [...document.querySelectorAll(sel)].map((b) => ({ label: name(b), kind, b }));
   return [...of('#channels .channel', 'Text channel', (b) => b.firstChild.textContent.replace(/^# /, '')),
     ...of('#dms .channel.dm', 'Direct message', (b) => b.textContent.replace(/^@/, '')),
-    ...of('#voice-channels .voice-channel', 'Voice channel', (b) => b.textContent.replace(/^🔊 /, '')),
+    ...of('#voice-channels .voice-channel', 'Voice channel', (b) => b.textContent),
     ...of('#jams .jam-song', 'Song', (b) => b.querySelector('.jam-song-name').textContent.replace(/^♫ /, '')),
     ...of('#rail-rooms .rail-room', 'Room', (b) => b.getAttribute('aria-label'))];
 }

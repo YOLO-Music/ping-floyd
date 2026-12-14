@@ -908,6 +908,37 @@ const shot = async (t, name) => {
       await B.run(`unfake(); $('mixer').close()`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }
+    // a computer in a call, like Discord desktop: one set of call controls (ids kept), moved. The call view: a dock at the bottom
+    // of the call, the tiles above it, the sidebar's voice panel only its status. The chat view: the panel's status with Mixer and
+    // Leave, Share and the rest under it, Mute and Deafen by your name; no dock.
+    const ids = (box) => `[...${box}.querySelectorAll('button')].filter((b) => b.checkVisibility()).map((b) => b.id || b.getAttribute('aria-label'))`;
+    const dock = { call: await B.run(`setView('call'); await new Promise((r) => setTimeout(r, 300));
+      const box = (e) => e.getBoundingClientRect(), btns = [...document.querySelectorAll('#call .call-dock button')].filter((b) => b.checkVisibility()), c = box($('call'));
+      return { ids: ${ids("document.querySelector('#call .call-dock')")}.join(), oneRow: btns.every((b) => Math.abs(box(b).top - box(btns[0]).top) < 1),
+        inside: btns.every((b) => box(b).bottom <= c.bottom && box(b).left >= c.left && box(b).right <= c.right),
+        above: [...$('call-grid').children].every((t) => box(t).bottom <= box(btns[0]).top), panel: ${ids("$('voice-bar')")}.join(), title: $('call-title').textContent }`) };
+    const sh = (await B.run(`return $('share-btn').hidden`)) ? '' : 'share-btn,'; // not where the browser can't share
+    await shot(B, 'web-3c-call-dock-computer.png');
+    dock.chat = await B.run(`setView('chat'); await new Promise((r) => setTimeout(r, 300));
+      return { me: ${ids("$('me-settings').parentNode")}.join(), head: ${ids("$('voice-head')")}.join(), row: ${ids("$('voice-bar').querySelector('.buttons')")}.join(),
+        dock: !!document.querySelector('.call-dock'), status: $('me-status').textContent }`);
+    await shot(B, 'web-3d-voice-panel-computer.png');
+    await B.run(`setView('call')`);
+    check('computer in a call: the call view docks the controls at the bottom of the call (one row, the tiles above it); the chat view puts Mute and Deafen by your name, Mixer and Leave by the status',
+      dock.call.ids === `mute-btn,deafen-btn,${sh}camera-btn,sound-btn,mixer-btn,leave-btn` && dock.call.oneRow && dock.call.inside && dock.call.above && dock.call.panel === '' && dock.call.title === 'Lounge'
+        && dock.chat.me === 'me-pic,me-name,mute-btn,deafen-btn,me-settings' && dock.chat.head === 'mixer-btn,leave-btn' && dock.chat.row === `${sh}camera-btn,sound-btn` && !dock.chat.dock
+        && dock.chat.status === 'In Lounge', JSON.stringify(dock));
+    // User settings (the gear by your name): Do Not Disturb, the keyboard shortcuts, the profile, Zoom (desktop) and the version in one place
+    const us = await B.run(`$('me-settings').click(); const d = $('user-settings');
+      const r = { open: d.open, has: ['dnd-btn', 'keys-open', 'zoom', 'us-profile', 'us-rename'].every((id) => d.contains($(id))), version: d.querySelector('.version').textContent, fits: d.getBoundingClientRect().bottom <= innerHeight };
+      $('dnd-btn').click(); r.dnd = $('me-status').textContent; $('dnd-btn').click(); r.off = $('me-status').textContent;
+      $('keys-open').click(); r.keys = $('keys-dialog').open && !d.open; $('keys-dialog').close();
+      $('me-settings').click(); $('us-profile').click(); r.profile = $('profile-dialog').open && !d.open; $('profile-dialog').close();
+      $('me-settings').click(); return r`);
+    await shot(B, 'web-4b-user-settings-computer.png');
+    await B.run(`$('user-settings').close()`);
+    check('User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
+      us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile, JSON.stringify(us));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;
@@ -996,11 +1027,11 @@ const shot = async (t, name) => {
       return { list: [...document.querySelectorAll('#voice-channels .voice-channel')].map((b) => [b.textContent, on(b) && b.getBoundingClientRect().height >= 40]),
         who: [...document.querySelectorAll('#voice-channels .voice-members li')].filter(on).map((li) => li.textContent).join() }`);
     await shot(A, 'web-9b-drawer-voice-channels.png');
-    check('phone drawer: each voice channel listed (like a computer\'s sidebar), with who is in it', tabs.list.length === 2 && tabs.list.every(([, shown]) => shown) && tabs.list[1][0] === '🔊 Jam' && tabs.who === 'Bbobby', JSON.stringify(tabs));
-    await A.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '🔊 Jam').click()`); await sleep(2000);
+    check('phone drawer: each voice channel listed (like a computer\'s sidebar), with who is in it', tabs.list.length === 2 && tabs.list.every(([, shown]) => shown) && tabs.list[1][0] === 'Jam' && tabs.who === 'Bbobby', JSON.stringify(tabs));
+    await A.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === 'Jam').click()`); await sleep(2000);
     const apart = { ann: await A.run(`return rtc.peers.size`), bob: await B.run(`return rtc.peers.size`), lounge: await A.run(`return $('voice-channels').textContent`) };
     check('different voice channels don\'t connect; the list shows who is in Lounge', apart.ann === 0 && apart.bob === 0 && /Lounge.*bob.*Jam/s.test(apart.lounge), JSON.stringify(apart));
-    await B.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '🔊 Jam').click()`);
+    await B.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === 'Jam').click()`);
     const t2 = Date.now(); st = '';
     while (Date.now() - t2 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
     check('switching into the same channel connects', st === 'connected', `${Date.now() - t2} ms`);
