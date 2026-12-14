@@ -2579,9 +2579,8 @@ function renderMixer() {
 
 const meterBuf = new Float32Array(512);
 let lateAt = 0, meterAt = 0;
-function drawMeters() {
+function drawMeters(now) { // now: the frame's time (rAF), so a late callback doesn't skip a frame
   if (!$('mixer').open) return;
-  const now = performance.now();
   // 30 fps: each drawn frame costs a composite of the window (renderer + GPU); 60 fps meters doubled that for no visible gain
   if (now - meterAt < 30) return requestAnimationFrame(drawMeters);
   const dt = Math.min(100, now - meterAt);
