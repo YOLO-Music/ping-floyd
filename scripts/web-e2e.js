@@ -1171,6 +1171,46 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       delete rtc.inputs[0].trim; await rtc.restartMic(); r.direct = rtc.micDirect; return r`);
     check('Protect from clipping: an offline render holds +12 dBFS at the ceiling with no lag (the quiet part bit-exact); a mixed call bus has it, on by default, its lamp saved',
       prot.exact && prot.peak <= 0.5 + 1e-7 && prot.limit && prot.gr <= 0 && prot.pressed === 'true' && prot.off && prot.on && prot.direct, JSON.stringify(prot));
+    // Scenes and strip presets (scenes.js): a two-strip mix saved as a scene from the master strip's Scenes; everything
+    // changed (one strip, other settings, Protect off); loading it asks once (that mix isn't saved) and brings every
+    // field back in one rebuild. Input 1's settings saved as a strip preset and loaded onto input 2: its processing, its
+    // own source, name and fader. A scene with a device that's gone (kept: the mixer's missing-device path), one found by
+    // its name on a new id, and a Low latency strip (left out here: no pf-host, and said)
+    const scn = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), r = {};
+      const until = async (f) => { for (let k = 0; k < 80 && !f(); k++) await wait(100); return f(); };
+      const yes = async () => { await wait(100); const open = $('confirm-dialog').open; if (open) $('confirm-yes').click(); return open; };
+      localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
+      const mic = state.devices.find((d) => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId)) ?? { deviceId: '', label: '' };
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: mic.deviceId, gain: 0.5, muted: false, send: false, name: 'Vox', color: 'teal', trim: 4, ns: 'off', gate: true, threshold: -42, agc: false },
+        { id: '', gain: 1.5, muted: true, name: 'Room' }));
+      const want = JSON.stringify(sceneInputs(rtc.inputs));
+      $('scenes-open').click(); $('scene-name').value = 'Gig'; $('scene-save').click(); await until(() => savedScenes().length);
+      Object.assign(r, { open: $('scenes-dialog').open, saved: savedScenes().map((x) => x.name).join(), listed: $('scene-list').textContent.includes('Gig') });
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false, ns: 'strong' })); $('protect').click();
+      let builds = 0; const real = rtc.restartMic; rtc.restartMic = function (...a) { builds++; return real.apply(this, a); };
+      [...$('scene-list').querySelectorAll('button.preset')].find((b) => b.textContent.includes('Gig')).click();
+      r.asked = await yes(); await until(() => /Loaded/.test($('scenes-status').textContent)); await rtc.rebuilding;
+      rtc.restartMic = real;
+      Object.assign(r, { back: JSON.stringify(sceneInputs(rtc.inputs)) === want, now: JSON.stringify(sceneInputs(rtc.inputs)), want, protect: rtc.protect, builds, status: $('scenes-status').textContent, parts: rtc.mixParts.length });
+      $('scenes-dialog').close(); renderMixer();
+      q('Input 1 preset name').value = 'Vox chain'; q('Input 1 save as preset').click(); await until(() => savedPresets().length);
+      r.preset = savedPresets().map((x) => x.name).join(); r.offered = [...q('Input 2 load preset').options].map((o) => o.textContent).join('|');
+      const sel = q('Input 2 load preset'); sel.value = savedPresets()[0].id; sel.dispatchEvent(new Event('change'));
+      await until(() => rtc.inputs[1].gate); await rtc.rebuilding; const x = rtc.inputs[1];
+      r.onto = [x.id, x.name, x.gain, x.muted, x.ns, x.gate, x.threshold, x.trim, x.agc, rtc.inputs[0].name].join();
+      localStorage.scenes = JSON.stringify([...savedScenes(), { id: crypto.randomUUID(), name: 'Away', inputs: [{ id: 'gone-device', label: 'Nowhere Mic', gain: 1 },
+        { id: 'old-id', label: mic.label, gain: 1, name: 'Found' }, { id: '', type: 'guitar', key: 'k1', gain: 1, name: 'Gtr', native: { type: 'ASIO', device: 'X' } }] }]);
+      $('scenes-open').click(); [...$('scene-list').querySelectorAll('button.preset')].find((b) => b.textContent.includes('Away')).click();
+      r.askedAgain = await yes(); await until(() => /Loaded "Away"/.test($('scenes-status').textContent)); await rtc.rebuilding;
+      Object.assign(r, { away: rtc.inputs.map((i) => i.id).join(), awayStatus: $('scenes-status').textContent, mic: !!rtc.mic });
+      $('scenes-dialog').close(); localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false })); return { ...r, micId: mic.deviceId }`);
+    check('scenes: saved from the master strip, everything changed, loaded back (asked once over an unsaved mix) in one rebuild, Protect too',
+      scn.open && scn.saved === 'Gig' && scn.listed && scn.asked && scn.back && scn.protect && scn.builds === 1 && scn.status === 'Loaded "Gig".' && scn.parts === 2, JSON.stringify(scn));
+    check('strip presets: input 1\'s settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)',
+      scn.preset === 'Vox chain' && scn.offered === 'Load preset…|Vox chain' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox', JSON.stringify(scn));
+    check('a scene with a missing device keeps it (the missing-device path), finds another by its name, leaves a Low latency strip out and says so; the mix builds',
+      scn.askedAgain && scn.away === `gone-device,${scn.micId}` && /Left out \(not on this device\): Gtr\./.test(scn.awayStatus) && scn.mic, JSON.stringify(scn));
     // a strip's settings: its Noise slot opens a popover on screen (390 px) with focus on the suppression pick; a render (a
     // gate turned on: the mix rebuilt) keeps it open with focus on the gate; a real Escape closes it back on the slot
     const sets = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), pop = () => $('strips').querySelector('.strip-pop');

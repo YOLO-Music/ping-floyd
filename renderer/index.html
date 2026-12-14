@@ -341,6 +341,7 @@
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
           <button id="protect" type="button" class="lamp" aria-pressed="true" title="Protect from clipping: turns loud peaks down before friends hear them, with no added delay. It can't fix a signal that clipped in your interface.">Protect</button>
           <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
+          <button id="scenes-open" type="button" class="lamp" aria-haspopup="dialog" title="Scenes: save your whole mix (every input, its settings and effects) and load it back; strip presets too">Scenes</button>
         </div>
       </section>
     </div>
@@ -388,6 +389,23 @@
         <p id="daw-hear">To hear your DAW, turn Hear on for that input, unless you already hear it another way (an interface's loopback, Voicemeeter's A1, a Mac Multi-Output Device). Then keep Hear off, or you hear it twice.</p>
         <p id="daw-get">No virtual cable found on this computer. Free ones: <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">VB-CABLE</a> (Windows) or <a href="https://github.com/ExistentialAudio/BlackHole" target="_blank" rel="noopener noreferrer">BlackHole</a> (Mac). Install one, then Add input again.</p>
         <div class="dialog-buttons"><button value="close">Got it</button></div>
+      </form>
+    </dialog>
+    <!-- scenes and strip presets (scenes.js) -->
+    <dialog id="scenes-dialog" class="card ll-help" aria-labelledby="scenes-title">
+      <form method="dialog">
+        <h2 id="scenes-title">Scenes</h2>
+        <p class="hint">A scene is your whole mix: every input, its settings and effects. Click one to load it.</p>
+        <ul id="scene-list" class="presets scene-list" aria-label="Scenes"></ul>
+        <p id="scene-none" class="hint">No scenes yet.</p>
+        <div class="scene-save"><input id="scene-name" maxlength="40" placeholder="Name (Scene 1)" aria-label="New scene name"><button type="button" id="scene-save">Save current as scene</button></div>
+        <h3>Strip presets</h3>
+        <p class="hint">One input's settings and effects: save or load one in an input's settings (a slot on its strip).</p>
+        <ul id="preset-list" class="presets scene-list" aria-label="Strip presets"></ul>
+        <p id="preset-none" class="hint">No strip presets yet.</p>
+        <p id="scenes-where" class="hint"></p>
+        <p id="scenes-status" class="hint" role="status"></p>
+        <div class="dialog-buttons"><button value="close">Done</button></div>
       </form>
     </dialog>
   </dialog>
@@ -845,6 +863,8 @@
   <script src="app.js"></script>
   <script src="native-strip.js"></script>
   <script src="mixer.js"></script>
+  <script src="presets.js"></script>
+  <script src="scenes.js"></script>
   <script src="admin.js"></script>
   <script src="chat.js"></script>
   <script src="files.js"></script>

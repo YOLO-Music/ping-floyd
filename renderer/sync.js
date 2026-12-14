@@ -1,8 +1,9 @@
 // Which settings follow a signed-in account (server/accounts.js keeps them; renderer/account.js syncs them): localStorage
-// keys by name or prefix, one value each, last write wins per key. Anything else stays on the device: inputs, mixer,
+// keys by name or prefix, one value each, last write wins per key. Mixer scenes and strip presets sync (their devices are
+// found by name on another computer; their plug-in states stay in userData). Anything else stays on the device: inputs,
 // output, camera, speaker, zoom, jamOffset:*, takes, drafts, MIDI (it names a device), userData. A plain script that
 // also sets module.exports: the page and the room server (wrangler bundles it) share this one copy.
-const SYNC_KEYS = ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'notify', 'msgSound', 'jamAlerts', 'dnd', 'people', 'pttKey'];
+const SYNC_KEYS = ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'notify', 'msgSound', 'jamAlerts', 'dnd', 'people', 'pttKey', 'scenes', 'stripPresets'];
 const SYNC_PREFIXES = ['adminKey:', 'notify:']; // a room admin's key and a room's channel levels, per room URL
 const SYNC_MAX = 65536; // characters of one account's settings (JSON), checked by the server
 const SYNC_PREFIX_MAX = 50; // keys per prefix

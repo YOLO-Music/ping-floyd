@@ -267,9 +267,12 @@ function nativeStart() {
   proc.on('error', (e) => nativeExit(proc, e.code)); // a failed spawn (antivirus, EACCES) has no 'exit': the next use spawns again
   proc.on('exit', (code) => nativeExit(proc, code));
   // the plug-ins' states (the tone) change in their own windows: fetch them now and then to save, and to restore after a crash
-  native.poll = setInterval(async () => {
-    if (native.proc !== proc || native.polling) return;
-    native.polling = true;
+  native.poll = setInterval(() => native.proc === proc && pollStates(), 5000);
+  return native.ready;
+}
+async function pollStates() {
+  if (!native.proc || native.polling) return native.polling; // one at a time: a preset's save waits for the running one
+  native.polling = (async () => {
     for (const st of native.strips.filter((s) => s.applied)) {
       const rack = st.rack;
       const get = (slot) => nativeCmd('getState', { strip: st.id, slot }).then((r) => r.state, () => null);
@@ -282,9 +285,58 @@ function nativeStart() {
       }
       if (changed && st.applied) rackSave(st); // still running (rackSave skips a forgotten strip)
     }
-    native.polling = false;
-  }, 5000);
-  return native.ready;
+  })().finally(() => { native.polling = null; });
+  return native.polling;
+}
+
+// Mixer scenes' and strip presets' racks (renderer/presets.js; the page keeps the rest in localStorage): one file per
+// scene or preset, userData/presets/<uuid>.json = { racks: { <strip key>: rack } }, a copy of racks/<key>.json as it is
+// now (plug-in states fetched first). The page names only the uuid and strip keys, never a path. Load copies a saved rack
+// to a new strip's key (not running yet), so the page's next strip list applies it like any saved rack (rackApply: an
+// effect that isn't installed is left out and said). Doesn't start pf-host.
+const PRESET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const PRESET_MAX = 16 << 20; // characters of one file (plug-in states are base64: a few MB at most)
+const presetFile = (id) => path.join(app.getPath('userData'), 'presets', `${id}.json`);
+const readRack = (key) => fs.promises.readFile(rackFile(key), 'utf8').then(JSON.parse).catch(() => null);
+const presetKeys = (a, n) => (Array.isArray(a) && a.length <= 16 && a.every((k) => Array.isArray(k) ? k.length <= n && k.every((x) => RACK_KEY.test(String(x))) : RACK_KEY.test(String(k))) ? a : null);
+async function writeJsonAsync(f, value) { // never a half-written file, off main's thread's way
+  await fs.promises.mkdir(path.dirname(f), { recursive: true });
+  const text = JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v));
+  if (text.length > PRESET_MAX) throw new Error('Too big to save (plug-in states over 16 MB).');
+  await fs.promises.writeFile(`${f}.tmp`, text);
+  await fs.promises.rename(`${f}.tmp`, f);
+}
+async function presetRun(a) {
+  if (!PRESET_ID.test(String(a.id))) throw new Error('Bad preset id.');
+  const f = presetFile(a.id);
+  if (a.do === 'drop') return fs.promises.rm(f, { force: true });
+  if (a.do === 'save') { // keys: the strips whose racks it keeps
+    const keys = presetKeys(a.keys, 0);
+    if (!keys?.length) throw new Error('No Low latency strips to save.');
+    await pollStates()?.catch(() => {});
+    const racks = {};
+    for (const k of keys) { const r = stripOf(k)?.rack ?? await readRack(k); if (r && typeof r === 'object') racks[k] = r; }
+    await writeJsonAsync(f, { racks });
+    return { saved: Object.keys(racks) };
+  }
+  if (a.do === 'load') { // map: [[saved key, new key, old key?]]: a saved rack onto a new strip key, keeping the old key's channels
+    const map = presetKeys(a.map, 3);
+    if (!map || map.some((m) => !Array.isArray(m) || m.length < 2 || stripOf(m[1]))) throw new Error('Bad preset map.');
+    const st = await fs.promises.stat(f).catch(() => null);
+    if (!st || st.size > PRESET_MAX) return { loaded: [] }; // saved on another computer (or by the web app): no plug-in settings here
+    const racks = JSON.parse(await fs.promises.readFile(f, 'utf8')).racks ?? {};
+    const loaded = [];
+    for (const [from, to, route] of map) {
+      const r = racks[from];
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      const old = route && (stripOf(route)?.rack ?? await readRack(route));
+      if (Array.isArray(old?.inputs)) r.inputs = old.inputs; // a strip preset keeps the strip's own channels
+      await writeJsonAsync(rackFile(to), r);
+      loaded.push(to);
+    }
+    return { loaded };
+  }
+  throw new Error('Unknown preset command.');
 }
 
 function nativeLine(line) {
@@ -631,6 +683,7 @@ function ipc() {
   ipcMain.handle('native-call', (e, cmd, args) => {
     if (!NATIVE_EXE) throw new Error('The native guitar engine isn\'t in this build.');
     native.owner = e.sender; // events and PCM go to this window
+    if (cmd === 'preset') return presetRun(args && typeof args === 'object' ? args : {}); // files only: no pf-host
     return nativeRun(String(cmd), args && typeof args === 'object' ? args : {});
   });
   // Install free effects (fx-install.js: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page

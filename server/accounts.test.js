@@ -153,6 +153,21 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);
 });
 
+test('settings: mixer scenes and strip presets are cleaned by renderer/presets.js; junk and oversized ones left out', async () => {
+  const ip = '10.0.5.9';
+  const { token } = await call('signup', { user: 'mixer', password: 'mixer password' }, ip);
+  const id = '00000000-0000-4000-8000-000000000001', t = Date.now();
+  const scene = { id, name: 'Band', at: 1, inputs: [{ id: 'abc', label: 'USB Mic', gain: 99, listen: true, evil: '<b>' }], protect: true, extra: 1 };
+  const preset = { id, name: 'Crunch', strip: { type: 'guitar', key: 'k1', trim: 3, id: 'device' } };
+  const out = await call('settings', { token, set: { scenes: { v: JSON.stringify([scene, { id: 'bad' }]), t }, stripPresets: { v: JSON.stringify([preset]), t } } }, ip);
+  assert.deepStrictEqual(JSON.parse(out.settings.scenes.v), [{ id, name: 'Band', at: 1, inputs: [{ id: 'abc', label: 'USB Mic', gain: 8 }], protect: true }]);
+  assert.deepStrictEqual(JSON.parse(out.settings.stripPresets.v), [{ id, name: 'Crunch', at: 0, strip: { type: 'guitar', trim: 3, key: 'k1' } }]);
+  const junk = await call('settings', { token, set: { scenes: { v: '{"a":1}', t: t + 1 }, stripPresets: { v: `[${'"x",'.repeat(5000)}"x"]`, t: t + 1 } } }, ip);
+  assert.deepStrictEqual(junk.skipped.sort(), ['scenes', 'stripPresets']);
+  assert.equal(JSON.parse(junk.settings.scenes.v).length, 1, 'the good one stays');
+});
+
+
 test('password change (others signed out) and the recovery code (a new one only with the password; recover signs out all)', async () => {
   const ip = '10.0.6.1';
   const up = await call('signup', { user: 'eve', password: 'eve password' }, ip);
