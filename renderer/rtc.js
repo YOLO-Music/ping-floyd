@@ -95,7 +95,7 @@ const rtc = {
   },
 
   async getMic() {
-    const guitar = this.inputs.some((i) => i.type === 'guitar'); // a guitar in the call: music mode, no voice processing
+    const guitar = this.inputs.some((i) => i.type === 'guitar' || i.music); // a guitar or a DAW strip (Add input's preset): music mode, no voice processing
     if (guitar && !this.stereo) this.guitarStereo = this.stereo = true;
     else if (!guitar && this.guitarStereo) this.guitarStereo = this.stereo = false; // the guitar turned it on: voice mode is back
     const jam = this.onlyJam(), inputs = jam ? this.inputs.filter((i) => i.type === 'guitar') : this.inputs;

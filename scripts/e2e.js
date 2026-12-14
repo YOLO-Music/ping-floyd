@@ -308,7 +308,7 @@ async function multiChecks(X, Y, xPid) {
     if ((b.getAttribute('aria-pressed') === 'true') !== v) { b.click(); await rtc.rebuilding; } } await wait(400);`);
   // no unused mic left but the interface: Add input is another Low latency input of it, on the next free input (In 2)
   const two = await X(`${PRE} const devices = state.devices; state.devices = devices.filter((d) => d.kind !== 'audioinput' || d.deviceId === 'default'); renderMixer();
-    q('Add input to the mix').click(); state.devices = devices; const added = { type: rtc.inputs[1].type, channel: rtc.inputs[1].channel };
+    q('Add input to the mix').click(); $('add-dialog').querySelector('[autofocus]').click(); state.devices = devices; const added = { type: rtc.inputs[1].type, channel: rtc.inputs[1].channel };
     await until(() => rtc.part(rtc.inputs[1])?.native?.rack); await rtc.rebuilding;
     const [a, b] = rtc.inputs;
     await set('Input 1 input channels', '0', () => rtc.part(a).native.rack.inputs.join() === '0');
@@ -340,7 +340,7 @@ async function multiChecks(X, Y, xPid) {
   check('guitar strips: both reach the other copy, and each strip\'s Send takes exactly it out (energy adds up; all off is silence)',
     only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005, JSON.stringify({ both, only1, only2, none }));
   // the loopback strip: what the monitor outputs play, sent to Y
-  const loop = await X(`${PRE} q('Add input to the mix').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack); await rtc.rebuilding;
+  const loop = await X(`${PRE} q('Add input to the mix').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack); await rtc.rebuilding;
     const c = rtc.inputs[2]; await set('Input 3 input channels', '2', () => rtc.part(c).native.rack.inputs.join() === '2'); rtc.setGain(2, fromDb(18));
     const b = q('Input 3 send to voice'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(400);
     return { sends: rtc.inputs.map((x) => x.send !== false).join() }`);
@@ -466,7 +466,7 @@ async function jamChecks(A, B, hostDir) {
   check('jam: a BPM edit with Loop on moves pf-host\'s loop to the new bar (bar 1 at 120 BPM: 96000 samples)',
     tempo.bpm === 120 && tempo.loop?.start === 0 && tempo.loop?.end === 96000 && JSON.stringify(tempo.loop) === JSON.stringify(tempo.want), JSON.stringify(tempo));
   // two guitar strips armed: one take records both, each onto its own new track, from the same sample
-  const multi = await A(`${WAITJ} $('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); await rtc.rebuilding; $('mixer').querySelector('[aria-label="Input 2 low latency"]').click();
+  const multi = await A(`${WAITJ} $('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; $('mixer').querySelector('[aria-label="Input 2 low latency"]').click();
     await until(() => rtc.part(rtc.inputs[1])?.native); await rtc.rebuilding; $('mixer').close(); await until(() => $('jam-arms').children.length === 2);
     const pressed = () => [...$('jam-arms').children].map((b) => b.getAttribute('aria-pressed')).join(), r = { arms: pressed() };
     $('jam-arms').children[1].click(); r.armed = pressed(); r.how = $('jam-how').textContent;
@@ -633,10 +633,11 @@ async function popoutChecks(X, port) {
     const r = { own: d !== document && w === mixWin && d.body.classList.contains('mixer-window'), open: m.open, title: d.title, frames, moves: moves.size,
       css: w.getComputedStyle(m).position === 'static' && w.getComputedStyle(d.querySelector('.icons')).display === 'none',
       icon: m.querySelector('use')?.getBBox().width > 0, preload: typeof w.pingFloyd };
-    for (const id of ['ll-help', 'fx-dialog']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
+    for (const id of ['ll-help', 'fx-dialog', 'add-dialog', 'daw-help']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
+    m.querySelector('[aria-label="Add input to the mix"]').click(); r.guessFocused = d.activeElement === $('add-dialog').querySelector('[autofocus]') && !!d.activeElement; $('add-dialog').close();
     r.stillOpen = m.open; return r`);
-  check('desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs open in it',
-    out.own && out.open && out.title === 'Mixer · Ping Floyd' && out.css && out.icon && out.frames > 0 && out.moves > 1 && out['ll-help'] && out['fx-dialog'] && out.stillOpen, JSON.stringify(out));
+  check('desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs open in it, Add input\'s guess focused there',
+    out.own && out.open && out.title === 'Mixer · Ping Floyd' && out.css && out.icon && out.frames > 0 && out.moves > 1 && out['ll-help'] && out['fx-dialog'] && out['add-dialog'] && out['daw-help'] && out.guessFocused && out.stillOpen, JSON.stringify(out));
   check('the mixer\'s window has no window.pingFloyd', out.preload === 'undefined', out.preload);
   const n = await pages();
   // a page there would get the mixer's controls (and its links open in the browser): no navigation, no popups (not even about:blank)
@@ -770,9 +771,36 @@ if (require.main !== module) return;
     const picked = await A(`$('mixer').showModal(); await fillDevices();
       state.devices = [['default', 'hw1'], ['communications', 'hw1'], ['mic-a', 'hw1'], ['mic-b', 'hw2']]
         .map(([deviceId, groupId]) => ({ kind: 'audioinput', deviceId, groupId, label: deviceId }));
-      renderMixer(); document.querySelector('.strip.add').click();
+      renderMixer(); document.querySelector('.strip.add').click(); $('add-dialog').querySelector('[autofocus]').click();
       const id = rtc.inputs[1]?.id; rtc.inputs.splice(1); saveInputs(); $('mixer').close(); return id;`);
     check('add input skips a mic already in the mix', picked === 'mic-b', picked);
+    // Add input's presets: the guess from the next unused device is focused (Enter or one click adds it); each sets the input's
+    // usual fields. A virtual cable guesses DAW / Music (stereo, no voice processing, music mode), a mic Voice; no cable: DAW
+    // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
+    const presets = await A(`${WAIT} $('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
+      const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
+      const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
+        return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset }; };
+      const add = (key) => { const r = open(); d.querySelector(key ? \`[data-preset="\${key}"]\` : '[autofocus]').click(); r.closed = !d.open;
+        const x = rtc.inputs.at(-1); r.input = { id: x.id, type: x.type, channel: x.channel, ns: x.ns, nsMusic: x.nsMusic, gate: x.gate, name: x.name, color: x.color, music: x.music }; return r; };
+      rtc.nativeOk = false; rtc.inputs = [{ id: '', gain: 1, muted: false }];
+      state.devices = [mic('cable', 'CABLE Output (VB-Audio Virtual Cable)'), mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
+      const r = { daw: add() }; await rtc.rebuilding; r.stereo = rtc.stereo; r.saved = JSON.parse(localStorage.inputs).at(-1).music;
+      r.voice = add(); r.vocal = add('vocal'); await rtc.rebuilding;
+      open(); d.querySelector('[aria-label="How to send your DAW here"]').click(); r.help = { open: $('daw-help').open, links: !$('daw-get').hidden }; $('daw-help').close(); d.close();
+      rtc.inputs = [{ id: '', gain: 1, muted: false }]; state.devices = [mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
+      const none = open(); d.querySelector('[data-preset="daw"]').click(); r.none = { ...none, added: rtc.inputs.length, help: $('daw-help').open, links: !$('daw-get').hidden, still: d.open }; $('daw-help').close(); d.close();
+      rtc.nativeOk = true; nativeState.devices = [{ type: 'null', name: 'Null' }]; state.devices = [mic('focusrite', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
+      r.iface = open(); d.close(); // Cancel: nothing added
+      r.cancelled = rtc.inputs.length;
+      rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
+    check('add input presets: a virtual cable guesses DAW / Music (stereo, no processing, music mode on and saved), a mic Voice (Standard), Vocal no suppression; the DAW help, with download links only when no cable is found; an interface guesses Instrument',
+      presets.daw.open && presets.daw.closed && presets.daw.guess === 'daw' && presets.daw.focused === 'daw' && presets.daw.keys === 'voice,vocal,daw'
+        && JSON.stringify(presets.daw.input) === JSON.stringify({ id: 'cable', channel: null, ns: 'off', nsMusic: 'off', gate: false, name: 'DAW', color: 'purple', music: true }) && presets.stereo && presets.saved === true
+        && presets.voice.guess === 'voice' && presets.voice.input.id === 'realtek' && presets.voice.input.ns === 'standard' && !presets.voice.input.type
+        && presets.vocal.input.ns === 'off' && presets.vocal.input.nsMusic === 'off' && presets.vocal.input.gate === false && !presets.vocal.input.type
+        && presets.help.open && !presets.help.links && presets.none.guess === 'voice' && presets.none.added === 1 && presets.none.help && presets.none.links && presets.none.still
+        && presets.iface.guess === 'instrument' && presets.iface.keys === 'voice,instrument,vocal,daw' && presets.cancelled === 1 && !presets.after && !presets.box, JSON.stringify(presets));
     const lone = await A(`const keep = rtc.inputs; rtc.inputs = [{ id: '', gain: 1, muted: false }, { id: '', app: 'Nope', gain: 0.5, muted: true }];
       changeInputs(() => rtc.inputs.splice(0, 1)); const r = { ...rtc.inputs[0] }; rtc.inputs = keep; saveInputs(); return r`);
     check('a lone app strip keeps its fader and Mute when the other strip goes', lone.app === 'Nope' && lone.muted && lone.gain === 0.5, JSON.stringify(lone));
