@@ -3,6 +3,7 @@ globalThis.document?.documentElement.classList.toggle('mac', /Mac/.test(navigato
 
 // Edits a remote SDP so our Opus encoder sends stereo at up to 510 kbps in 10 ms packets.
 // The receiver's SDP tells the sender what it accepts, so we "ask" on the remote's behalf.
+// Our own offer/answer gets it too (rtc.setLocal): Chrome's Opus decoder plays stereo only when our local SDP says stereo=1.
 // Every Opus line must get identical params (mic + shared audio are bundled; a mismatch fails negotiation).
 function mungeOpus(sdp) {
   const pt = sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/i)?.[1];

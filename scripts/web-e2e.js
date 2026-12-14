@@ -8,6 +8,17 @@ const WebSocket = require(path.join(ROOT, 'node_modules', 'ws'));
 // a copy of e2e.js's TONE (keep them alike): requiring e2e.js loads Electron, which CI's web e2e doesn't install
 const TONE = `const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination();
   o.connect(d); o.start(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
+// e2e.js's copies too (keep them alike). A sends 1 kHz left / 2 kHz right; B counts each channel's zero crossings in that friend's received voice (a mono decode reads ~2000 / 2000)
+const LR_TONE = `const c = new AudioContext(), m = new ChannelMergerNode(c, { numberOfInputs: 2 }), d = c.createMediaStreamDestination();
+  for (const [ch, f] of [[0, 1000], [1, 2000]]) { const o = new OscillatorNode(c, { frequency: f }); o.connect(m, 0, ch); o.start(); }
+  m.connect(d); await c.resume(); for (const p of rtc.peers.values()) await p.micSender.replaceTrack(d.stream.getAudioTracks()[0]);`;
+const LR_HEARD = (name) => `const s = [...state.media.values()].find((x) => x.el && !x.guitar && nameOf(x.peerId) === '${name}').stream;
+  const c = new AudioContext(); await c.resume(); const sp = c.createScriptProcessor(4096, 2, 1); sp.channelInterpretation = 'discrete';
+  const zc = [0, 0]; let n = 0;
+  sp.onaudioprocess = (e) => { n++; for (let ch = 0; ch < 2; ch++) { const x = e.inputBuffer.getChannelData(ch); for (let i = 1; i < x.length; i++) if ((x[i] >= 0) !== (x[i - 1] >= 0)) zc[ch]++; } };
+  c.createMediaStreamSource(s).connect(sp).connect(new GainNode(c, { gain: 0 })).connect(c.destination);
+  await new Promise((r) => setTimeout(r, 2000)); c.close(); return zc.map((z) => Math.round(z / 2 / (n * 4096 / c.sampleRate)));`;
+const lrOk = ([l, r] = []) => Math.abs(l - 1000) < 100 && Math.abs(r - 2000) < 150;
 const CHROME = process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
 // PF_PORT_OFFSET=<n> shifts every port, so several runs (parallel agents) don't collide
@@ -521,6 +532,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await sleep(3000);
     const energy = await B.run(`let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`);
     check('voice audio arrives', energy > 0.1, `energy ${energy.toFixed(2)}`);
+    await A.run(LR_TONE);
+    await sleep(2500);
+    const lr = await B.run(LR_HEARD('ann'));
+    check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
+    await A.run(TONE);
     // Seamless reconnect: the room server restarts mid-call (as a deploy: every socket goes, the storage stays). Calls are
     // peer to peer: no reload, the same RTCPeerConnection stays connected and B keeps hearing A; "Reconnecting…" shows,
     // both come back under their own ids, and chat works after.
