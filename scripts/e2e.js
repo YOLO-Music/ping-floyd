@@ -633,10 +633,11 @@ async function popoutChecks(X, port) {
     const r = { own: d !== document && w === mixWin && d.body.classList.contains('mixer-window'), open: m.open, title: d.title, frames, moves: moves.size,
       css: w.getComputedStyle(m).position === 'static' && w.getComputedStyle(d.querySelector('.icons')).display === 'none',
       icon: m.querySelector('use')?.getBBox().width > 0, preload: typeof w.pingFloyd };
-    for (const id of ['ll-help', 'fx-dialog']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
+    for (const id of ['ll-help', 'fx-dialog', 'add-dialog', 'daw-help']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
+    m.querySelector('[aria-label="Add input to the mix"]').click(); r.guessFocused = d.activeElement === $('add-dialog').querySelector('[autofocus]') && !!d.activeElement; $('add-dialog').close();
     r.stillOpen = m.open; return r`);
-  check('desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs open in it',
-    out.own && out.open && out.title === 'Mixer · Ping Floyd' && out.css && out.icon && out.frames > 0 && out.moves > 1 && out['ll-help'] && out['fx-dialog'] && out.stillOpen, JSON.stringify(out));
+  check('desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs open in it, Add input\'s guess focused there',
+    out.own && out.open && out.title === 'Mixer · Ping Floyd' && out.css && out.icon && out.frames > 0 && out.moves > 1 && out['ll-help'] && out['fx-dialog'] && out['add-dialog'] && out['daw-help'] && out.guessFocused && out.stillOpen, JSON.stringify(out));
   check('the mixer\'s window has no window.pingFloyd', out.preload === 'undefined', out.preload);
   const n = await pages();
   // a page there would get the mixer's controls (and its links open in the browser): no navigation, no popups (not even about:blank)

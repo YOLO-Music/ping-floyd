@@ -156,9 +156,9 @@ test('open errors: how to set 48 kHz, and what to try when nothing opens a Windo
 test('virtual devices a DAW plays into are told apart from mics and interfaces (Windows and Mac labels)', () => {
   const virtual = ['CABLE Output (VB-Audio Virtual Cable)', 'Default - CABLE Output (VB-Audio Virtual Cable)', 'CABLE-A Output (VB-Audio Cable A)', 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)',
     'Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'VoiceMeeter Output (VB-Audio VoiceMeeter VAIO)', 'VoiceMeeter Aux Output (VB-Audio VoiceMeeter AUX VAIO)', 'Voicemeeter Out B3 (VB-Audio Voicemeeter VAIO3)',
-    'BlackHole 2ch', 'BlackHole 16ch (Virtual)', 'Loopback Audio', 'Soundflower (2ch)', 'Background Music'];
+    'BlackHole 2ch', 'BlackHole 16ch (Virtual)', 'Loopback Audio', 'Line 1 (Virtual Audio Cable)', 'Soundflower (2ch)', 'Background Music'];
   const real = ['Microphone (Realtek(R) Audio)', 'MacBook Pro Microphone', 'Analogue 1 + 2 (Focusrite USB Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Headset Microphone (Jabra Evolve 65)',
-    'Microphone (Logitech BRIO)', 'Line (Steinberg UR22C)', 'Cable Guy USB Mic', 'Fake Default Audio Input', ''];
+    'Microphone (Logitech BRIO)', 'Line (Steinberg UR22C)', 'Cable Guy USB Mic', 'Loopback 1 + 2 (Focusrite USB Audio)', 'Fake Default Audio Input', ''];
   assert.deepStrictEqual(virtual.filter((l) => !VIRTUAL.test(l)), []);
   assert.deepStrictEqual(real.filter((l) => VIRTUAL.test(l)), []);
   // Low latency only for Voicemeeter, and only when pf-host lists its ASIO driver; nativeFor then picks that driver
