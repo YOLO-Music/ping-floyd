@@ -425,7 +425,7 @@ function nativeStart() {
   let rest = Buffer.alloc(0), text = '';
   proc.stdout.on('data', (d) => {
     const all = rest.length ? Buffer.concat([rest, d]) : d;
-    const n = all.length - (all.length % 4); // whole stereo frames only
+    const n = all.length - (all.length % 8); // whole stereo float32 frames only
     rest = all.subarray(n);
     if (n && native.owner && !native.owner.isDestroyed()) native.owner.send('native-pcm', all.subarray(0, n));
   });

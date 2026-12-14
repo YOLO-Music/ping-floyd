@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
   installUpdate: () => ipcRenderer.invoke('install-update'),
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
-  // restarts and errors; onPcm(cb) gets the processed stereo (16-bit 48 kHz) and returns a function that stops it.
+  // restarts and errors; onPcm(cb) gets the call bus (float32 stereo 48 kHz) and returns a function that stops it.
   native: {
     available: () => ipcRenderer.invoke('native-available'),
     call: (cmd, args) => call('native-call', cmd, args),

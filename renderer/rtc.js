@@ -677,7 +677,7 @@ Object.assign(rtc, {
         if (old) await native.call('setState', { key: i.key, state: old });
       }
       await (this.appWorklet ??= this.audio().audioWorklet.addModule('app-audio.js'));
-      const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
+      const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
       const stop = native.onPcm((chunk) => node.port.postMessage(chunk));
       return { node, open, strips, errors, stop: () => { stop(); node.disconnect(); release(); } };
     } catch (e) {
