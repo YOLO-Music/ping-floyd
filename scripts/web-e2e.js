@@ -1005,6 +1005,16 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('audio quality: Max by default; High, Data saver and Max set each sender\'s maxBitrate (voice, instrument), both pickers and the saved choice follow; speech 128 on Max, music on the voice track 510 (High 320), Max everything 510; the packet-loss hint suggests the next step',
       quality.start === 'max' && quality.high === '96000,320000,high,high' && quality.saver === '64000,128000,saver,saver' && quality.max === '128000,510000,max,max'
         && quality.music === '510000,320000' && quality.guitarOnly === 128000 && quality.byHand === 510000 && quality.maxAll === '510000,true,on' && quality.maxAllOff === 128000 && quality.hint === 'Audio to friends is losing packets: try High.' && quality.mirror && quality.cleared, JSON.stringify(quality));
+    // Fixed bitrate (cbr=1 in mungeOpus): over 10 s each sender sends its chosen rate, the fake mic's beeps and a sine alike
+    const fixed = await B.run(`${W} await wait(1000); const p = [...rtc.peers.values()][0], senders = { voice: p.micSender, guitar: p.guitarSender };
+      const mid = (s) => p.pc.getTransceivers().find((t) => t.sender === s).mid;
+      const sent = async () => { const o = {}; (await p.pc.getStats()).forEach((s) => { if (s.type === 'outbound-rtp' && s.kind === 'audio') o[s.mid] = s; }); return o; };
+      const a = await sent(); await wait(10000); const b = await sent(), r = {};
+      for (const [k, s] of Object.entries(senders)) { const x = a[mid(s)], y = b[mid(s)];
+        r[k] = { kbps: Math.round(((y.bytesSent - x.bytesSent) * 8) / (y.timestamp - x.timestamp)), want: s.getParameters().encodings[0].maxBitrate / 1000 }; }
+      return r`);
+    check('fixed bitrate: the voice and guitar senders each send their chosen rate (±10%) over 10 s',
+      Object.values(fixed).every((x) => x.want > 0 && Math.abs(x.kbps - x.want) <= x.want * 0.1), JSON.stringify(fixed));
     const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
       const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
       const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;
