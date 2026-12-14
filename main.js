@@ -17,6 +17,7 @@ const { nativeTypes, openArgs, checkNames, guarded, openNative } = require('./re
 let LoopbackCapture = null;
 try { ({ LoopbackCapture } = require('loopback-capture')); } catch {}
 const captures = new Map(); // key from the renderer -> { cap: LoopbackCapture, port: its chunks' MessagePortMain }
+let loads = 0; // page loads: a capture started for an older page must not reach the new one (its keys start at app1 again)
 
 const PORT = 7777;
 let host = null;
@@ -30,6 +31,7 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.webContents.on('did-start-loading', () => { // page reloads on disconnect
+    loads++;
     [...captures.keys()].forEach(stopCapture);
     native.pcm.forEach((p) => p.close()); // the old page's worklets are gone
     if (native.open) nativeRun('editor', { show: false }).then(() => nativeRun('close')).catch(() => {}); // the page reopens it if it rejoins voice
@@ -95,9 +97,11 @@ app.whenReady().then(() => {
 
   // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)
   ipcMain.handle('start-app-audio', async (e, key, name) => {
+    const load = loads;
     if (!LoopbackCapture || process.platform !== 'win32') throw new Error(appAudioMissing());
     let app = name && apps.find((a) => a.name === name);
     if (name && !(app && alive(app.pid))) app = (await listApps()).find((a) => a.name === name);
+    if (loads !== load) throw new Error('The page reloaded.'); // during listApps
     if (name && !app) throw new Error(`${name} isn't open.`);
     const cap = new LoopbackCapture();
     const { port1, port2 } = new MessageChannelMain();
@@ -108,6 +112,7 @@ app.whenReady().then(() => {
       const build = Number(os.release().split('.')[2]);
       throw new Error(build < 20348 ? 'Capturing one app\'s sound needs Windows 11.' : `Could not capture ${app?.label ?? 'sound'}: ${err.message}`);
     }
+    stopCapture(key); // never two under one key: the older one could never be stopped
     captures.set(key, { cap, port: port1 });
     // the chunks go straight into the page's worklet (preload, rtc.pcmInto): a UI stall can't starve it
     e.sender.postMessage('pcm-port', key, [port2]);

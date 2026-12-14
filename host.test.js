@@ -303,6 +303,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.deepEqual([out[0][5], out[1][5]], [1.5, -1.5]);
   p.port.onmessage({ data: 'close' }); // the strip went: main stops posting to it
   assert.ok(pcm.closed);
+  assert.equal(p.process([], [[new Float32Array(128), new Float32Array(128)]]), false); // ended: collectable
 });
 
 test('app-audio worklet tracks ±0.1% clock drift for 2 minutes: no dropout, no skip, a continuous sine', () => {

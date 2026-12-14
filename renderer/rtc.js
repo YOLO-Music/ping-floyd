@@ -153,7 +153,7 @@ const rtc = {
     const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
     const key = `app${++this.appKeys}`;
     const stop = await this.pcmInto(node, key, () => window.pingFloyd.startAppAudio(key, name));
-    return { node, stop: () => { stop(); node.disconnect(); } }; // main closes the port
+    return { node, stop: () => { stop(); node.port.postMessage('close'); node.disconnect(); } }; // 'close': the worklet ends
   },
   appKeys: 0,
   // Main's PCM stream key straight into node's worklet (preload passes its MessagePort on by window.postMessage), so a

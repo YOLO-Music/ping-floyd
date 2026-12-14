@@ -1,6 +1,6 @@
 // AudioWorklet: plays another app's sound (16-bit stereo 48 kHz PCM chunks; float32 with processorOptions.float,
 // pf-host's unclamped call bus) into the mixer. The chunks come on main's MessagePort ({ pcm: port } on this node's
-// port, rtc.pcmInto), never through the page's main thread; 'close' closes it. Posts 'dry' when it runs dry.
+// port, rtc.pcmInto), never through the page's main thread; 'close' closes it and ends the processor. Posts 'dry' when it runs dry.
 // Keeps only a small buffer: starts once TARGET is queued, refills after running dry, and drops backlog past MAX.
 // The sender's clock differs from ours by up to ~100 ppm, so the read rate is steered (cubic interpolation) to hold
 // the buffer at TARGET: steady drift never runs it dry or into MAX.
@@ -42,12 +42,13 @@ class AppAudio extends AudioWorkletProcessor {
       this.level += (this.queued - this.level) * 0.02;
     };
     this.port.onmessage = ({ data }) => {
-      if (data === 'close') this.pcm?.close();
+      if (data === 'close') { this.pcm?.close(); this.done = true; }
       else (this.pcm = data.pcm).onmessage = feed;
     };
   }
 
   process(_inputs, [[left, right]]) {
+    if (this.done) return false; // its strip went: let the processor be collected
     const n = left.length;
     if (!this.playing && this.queued >= TARGET) { this.playing = true; this.level = this.queued; }
     // ran dry (app paused): wait for TARGET again. The last sample reads up to 2 frames past offset 128 (rate ≤ 1.002)

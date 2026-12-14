@@ -172,7 +172,8 @@ async function nativeChecks(X, Y, xPid, dir) {
   const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
   check('native guitar: friends receive it', sent > 0.005, `energy +${sent.toFixed(4)}`);
   // pf-host's PCM goes main → MessagePort → worklet, not through the page's main thread: X's UI stalls leave no gap at Y
-  await X('window.dry = 0; rtc.part(rtc.inputs[0]).node.port.onmessage = (e) => { if (e.data === \'dry\') window.dry++; }');
+  // zeroed after the handler has drained any 'dry' queued before (the strip's start)
+  await X(`${WAIT} window.dry = 0; rtc.part(rtc.inputs[0]).node.port.onmessage = (e) => { if (e.data === 'dry') window.dry++; }; await wait(100); window.dry = 0;`);
   const s0 = await energy();
   await X(`${WAIT} for (let k = 0; k < 5; k++) { const end = performance.now() + 200; while (performance.now() < end); await wait(100); }`); // 5 × 200 ms busy
   const stalled = (await energy()) - s0, dry = await X('return window.dry');
