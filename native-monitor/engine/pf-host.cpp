@@ -20,10 +20,11 @@
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
 // The console: strips {list: [{id, inputs: [i] | [i, j]}]} (1-16; a surviving id keeps its rack and mix, a new
 //   one starts with send off: private until its mix sends it); mix {strip?,
-//   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?}. The rack commands and route's inputs take strip? (an id;
+//   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?}; mix {strip: "track", send?} is the track bus's own
+//   Send (only send; default on; "track" is no strip's id). The rack commands and route's inputs take strip? (an id;
 //   none: the first). Until the first strips command there is one strip, "main", and monitor {on, guitar?} also sets its
 //   monitor (as before strips); after it, monitor {on} is the master switch. The call = the send strips post-fader + the
-//   delayed track; the monitor = the monitor strips (the soloed ones while any is) + track + click. "levels" (20x a second):
+//   delayed track while its send is on; the monitor = the monitor strips (the soloed ones while any is) + track + click. "levels" (20x a second):
 //   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0 is over full
 //   scale: the monitor clamps it, the call goes on unclamped), once a strips command came.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
@@ -603,6 +604,7 @@ public:
     // Monitoring, the master switch: off (exact silence on every output) or on. Unity: no gain stage between the rack
     // and your ears but each strip's fader.
     void setMonitor (bool on) { monTarget = on ? 1.0f : 0.0f; }
+    std::atomic<bool> trackSend { true }; // the track bus (backing track, jam song) in the call: its own Send
     void setDeviceLatency (int samples) { deviceLatency = samples; } // the driver's input + output latency
     int getDeviceLatency() const { return deviceLatency; }
     int trackDelay() const { return trackDelayNow; }
@@ -756,13 +758,14 @@ public:
         mon = m1;
         monPeak = jmax (monPeak.load(), mp);
 
-        // The call: the strips sent + the track. You hear the track after the output latency, and what you play to it
+        // The call: the strips sent + the track (while its own Send is on). You hear the track after the output latency, and what you play to it
         // comes back after the input latency and the plug-ins': the track waits that long here, so both reach friends as
         // you played. shortcut: one delay for the track (the slowest rack), none per strip; PDC per strip if a faster
         // rack audibly leads
         const int d = jlimit (0, MAX_DELAY, deviceLatency.load() + pl);
         trackDelayNow = d;
         auto& buf = callBus;
+        const float s0 = ts, s1 = trackSend ? 1.0f : 0.0f; // the track's Send, ramped over the block; its delay line runs either way
         for (int c = 0; c < 2; ++c)
         {
             auto* ring = trackRing.getWritePointer (c);
@@ -771,12 +774,13 @@ public:
             for (int i = 0; i < n; ++i)
             {
                 ring[(tw + i) & TRACK_MASK] = t[i];
-                const float v = o[i] + ring[(tw + i - d) & TRACK_MASK];
+                const float v = o[i] + ring[(tw + i - d) & TRACK_MASK] * (s0 + (s1 - s0) * (float) i / (float) n);
                 cp = jmax (cp, std::abs (v));
                 o[i] = v; // unclamped: the page's soft clip shapes it
             }
         }
         tw = (tw + n) & TRACK_MASK;
+        ts = s1;
         callPeak = jmax (callPeak.load(), cp);
         outPeak = jmax (outPeak.load(), buf.getMagnitude (0, 0, n));
         push (buf, n);
@@ -887,7 +891,7 @@ private:
     std::atomic<int> out0 { 0 };
     std::atomic<bool> clockRunning { false };
     std::atomic<float> monTarget { 0 };
-    float mon = 0;
+    float mon = 0, ts = 1; // the monitor's gain and the track's send in the last block
     // the track's delay line for the call: up to 200 ms
     static constexpr int MAX_DELAY = 9600, TRACK_MASK = 16383;
     AudioBuffer<float> trackRing { 2, TRACK_MASK + 1 };
@@ -990,6 +994,13 @@ public:
         if (cmd == "open") { const auto err = open (msg); return err.isEmpty() ? reply (deviceInfo()) : refuse (err); }
         if (cmd == "route") { const auto err = route (msg); return err.isEmpty() ? reply (object ({})) : refuse (err); }
         if (cmd == "strips") { const auto err = setStrips (msg); return err.isEmpty() ? reply (stripList()) : refuse (err); }
+        if (cmd == "mix" && msg["strip"].isString() && msg["strip"].toString() == TRACK) // the track bus: only its Send
+        {
+            for (auto* k : { "gain", "pan", "mute", "solo", "monitor" }) if (msg.hasProperty (k)) return refuse ("the track bus takes only send");
+            if (msg.hasProperty ("send") && ! msg["send"].isBool()) return refuse ("send must be true or false");
+            if (msg.hasProperty ("send")) engine->trackSend = (bool) msg["send"];
+            return reply (object ({ { "strip", TRACK }, { "send", engine->trackSend.load() } }));
+        }
         if (cmd == "mix") { const auto err = mix (msg); return err.isEmpty() ? reply (mixInfo (*stripOf (msg))) : refuse (err); }
         if (cmd == "close") { closeDevice(); return reply (object ({})); }
         if (cmd == "monitor")
@@ -1172,6 +1183,7 @@ private:
     }
 
     // ---------- the console: up to 16 strips, each with its rack and fader
+    static constexpr const char* TRACK = "track"; // mix's name for the track bus (the backing track and the jam song)
     Strip* stripOf (const var& msg)
     {
         if (msg["strip"].isVoid()) return strips[0].get();
@@ -1190,6 +1202,7 @@ private:
         {
             const auto& sid = v["id"];
             if (! v.isObject() || ! sid.isString() || sid.toString().isEmpty() || sid.toString().length() > 32) return "each strip needs an id (1-32 characters)";
+            if (sid.toString() == TRACK) return "\"track\" is the track bus";
             if (ids.contains (sid.toString())) return "strip ids must differ";
             ids.add (sid.toString());
             int i0, i1;

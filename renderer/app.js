@@ -500,6 +500,9 @@ try {
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
+// the track bus's Send (rtc.trackSend): kept across launches and reconnects, so a private track never goes out after a blip
+const loadTrackSend = () => { rtc.trackSend = { true: true, false: false }[localStorage.trackSend]; };
+loadTrackSend();
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -1291,8 +1294,14 @@ async function trackDo(args, file) {
 }
 function trackStrip() {
   const t = nativeState.track, button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
+  // pf-host's track bus has its own Send: the backing track and the jam song in what friends hear (rtc.trackSends)
+  const send = button({ className: 'track-btn', ariaLabel: 'Track send to voice', title: 'Send to voice: friends hear the backing track and the jam song, in time with you. Off: only you hear them. Until you press it, it follows your guitar\'s Send.',
+    onclick: () => { rtc.setTrackSend(!rtc.trackSends()); localStorage.trackSend = rtc.trackSend; renderMixer(); } });
+  send.replaceChildren(iconOf('send'));
+  send.setAttribute('aria-pressed', rtc.trackSends());
   if (!t?.loaded) {
-    return el('div', { className: 'strip-track' }, button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): friends hear it in time with you', onclick: () => trackDo({}, true) }, '+ Backing track'));
+    return el('div', { className: 'strip-track' }, el('div', { className: 'track-controls' },
+      button({ className: 'slot-add', ariaLabel: 'Load a backing track', title: 'A song to play along to (WAV, AIFF, FLAC, Ogg or MP3): friends hear it in time with you', onclick: () => trackDo({}, true) }, '+ Backing track'), send));
   }
   const name = button({ className: 'track-name', ariaLabel: 'Change the backing track', title: `${t.name}: click to pick another song`, onclick: () => trackDo({}, true) }, t.name);
   const play = button({ className: 'track-btn', ariaLabel: 'Backing track play', title: t.playing ? 'Pause' : 'Play', onclick: () => trackDo({ play: !t.playing }) }, t.playing ? '❚❚' : '▶');
@@ -1317,7 +1326,7 @@ function trackStrip() {
     seek.setAttribute('aria-valuetext', `${clock(now.pos)} of ${clock(now.dur)}`);
   });
   return el('div', { className: 'strip-track', role: 'group', ariaLabel: 'Backing track' }, el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'TRACK' }), name),
-    el('div', { className: 'track-controls' }, play, loop, time, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
+    el('div', { className: 'track-controls' }, play, loop, time, send, remove), seek, el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume));
 }
 
 // ---------- effects (native guitar)
