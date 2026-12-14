@@ -8,6 +8,7 @@ const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 const macUpdate = require('./mac-update');
 const { globalOk, MAC_TAKEN } = require('./renderer/keys');
+const { dawsIn } = require('./renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
 const { native, nativeRun, nativeStop } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
@@ -26,7 +27,7 @@ let picked = null; // { id, name } chosen in our share picker
 // ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
 let win = null, tray = null, quitting = false;
 const POPS = { // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
-  'pf-mixer': { width: 900, height: 640, minWidth: 480, minHeight: 440, title: 'Mixer' }, // outer: three strips whole need a page ~386 px tall (macOS's title bar 32, Windows' ~40)
+  'pf-mixer': { width: 900, height: 640, minWidth: 640, minHeight: 440, title: 'Mixer' }, // outer: three strips whole need a page ~386 px tall (macOS's title bar 32, Windows' ~40); the two end strips need 640 wide
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
 };
 const pops = {}; // name: the open window (createWindow); hidden with win in the tray
@@ -281,6 +282,7 @@ app.whenReady().then(() => {
   ipcMain.handle('mic-access', () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('microphone'));
 
   ipcMain.handle('list-apps', () => listApps());
+  ipcMain.handle('daws', () => runningDaws()); // no arguments; answers only names from native-pick.js's DAWS
 
   // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)
   ipcMain.handle('start-app-audio', async (e, key, name) => {
@@ -427,6 +429,18 @@ function listApps() {
       .sort((a, b) => a.label.localeCompare(b.label));
     resolve(apps);
   }));
+}
+
+// The DAWs running now (the mixer's DAW help asks when it opens): the windowed processes on Windows (as listApps), every
+// process's executable on a Mac (and Linux), in a child process; one ask at a time. Only the fixed list's names leave here,
+// never the process list. Nothing found or a failure: [] (the help shows its general steps).
+let dawsAsk = null;
+function runningDaws() {
+  const [cmd, args] = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-Command', 'Get-Process | Where-Object MainWindowTitle | Select-Object -ExpandProperty ProcessName']]
+    : ['ps', ['-axo', 'comm=']];
+  return (dawsAsk ??= new Promise((resolve) => execFile(cmd, args, { windowsHide: true, timeout: 10000, maxBuffer: 8 << 20 },
+    (err, out) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/))))).finally(() => { dawsAsk = null; }));
 }
 
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };
