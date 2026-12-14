@@ -629,20 +629,26 @@ async function jamChecks(A, B, hostDir) {
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     const r = { armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000);
-    const at = jam.rec.at, buf = new AudioBuffer({ length: 128, sampleRate: 48000 }); buf.getChannelData(0)[0] = 0.9;
-    const click = new AudioBufferSourceNode(ctx, { buffer: buf }); click.connect(dest); const s = jam.ctx.getOutputTimestamp(), m = ctx.getOutputTimestamp(); // the mixer's time heard with the song's record point
-    click.start(m.contextTime + (s.performanceTime + (jam.rec.t0 - s.contextTime) * 1000 - m.performanceTime) / 1000 + 0.5); // 0.5 s past it
+    // a 20 ms burst of 1 kHz at 0.5 (a lone sample may be smoothed on the MediaStream hop), timed as placeWeb maps the
+    // contexts: stampOf, the app's, which falls back to currentTime when a (muted, fake) output reports no timestamp
+    const at = jam.rec.at, buf = new AudioBuffer({ length: 960, sampleRate: 48000 }); buf.getChannelData(0).forEach((_, i, d) => { d[i] = 0.5 * Math.sin(2 * Math.PI * 1000 * i / 48000); });
+    await wait(300); const click = new AudioBufferSourceNode(ctx, { buffer: buf }); click.connect(dest); const s = stampOf(jam.ctx), m = stampOf(ctx); // the mixer's time heard with the song's record point
+    const when = m.contextTime + (s.performanceTime + (jam.rec.t0 - s.contextTime) * 1000 - m.performanceTime) / 1000 + 0.5; click.start(when); // 0.5 s past it
+    r.ahead = Math.round((when - ctx.currentTime) * 1000); r.stamps = [s, m].map((x) => [Math.round(x.contextTime * 1000), Math.round(x.performanceTime)]);
+    const probe = new AnalyserNode(ctx, { fftSize: 256 }), pb = new Float32Array(256); rtc.part(rtc.inputs[1]).pre.connect(probe); // did it reach the strip?
+    const heard = setInterval(() => { probe.getFloatTimeDomainData(pb); if (r.strip === undefined && pb.some((x) => Math.abs(x) > 0.1)) r.strip = Math.round(ctx.currentTime * 1000 - when * 1000); }, 5);
     r.counting = $('jam-bar').textContent; r.held = rtc.holds.has('rec');
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
-    const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.3) : -1;
+    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
+    r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`${WAITJ} return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
   const want = web.at + 24000 - web.lat;
   check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
     web.armed === 'Click' && /placed from what the browser reports/.test(web.how) && web.counting === 'count-in' && web.held && web.ext === 'wav' && web.by === 'alice'
-      && Math.abs(web.start - (web.at - web.lat)) <= 48 && web.length > 1.9 * 48000 && web.length < 2.6 * 48000 && web.clickAt - want >= -480 && web.clickAt - want <= 1920
+      && Math.abs(web.start - (web.at - web.lat)) <= 48 && web.length > 1.9 * 48000 && web.length < 2.6 * 48000 && web.peak?.[1] >= 0 && web.clickAt - want >= -480 && web.clickAt - want <= 1920
       && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
   await A(`${WAITJ} send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${web.tracks} - 1)`); // the later checks count tracks
   // a lone fake mic (sent direct: the take records a clone of its track, enabled while the take mutes it in voice) records

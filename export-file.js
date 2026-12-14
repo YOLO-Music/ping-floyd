@@ -85,4 +85,13 @@ async function writeNew(dir, base, ext, bytes) {
 // plain name (another region, or the same one changed, never collides). ext: one main checked (JAM.EXTS, or wav).
 const dragTarget = (root, name, ext) => path.join(root, crypto.randomUUID(), `${safeName(name)}.${ext}`);
 
-module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, wavHeader, encode, safeName, writeNew, dragTarget };
+// A disk error as the page may see it: never a path (fs errors name theirs). Our own messages pass as they are.
+const PLAIN = { EPERM: 'the file is busy', EBUSY: 'the file is busy', EACCES: 'the file is busy', ENOENT: 'the file is gone', ENOSPC: 'the disk is full', EEXIST: 'the file is already there' };
+const PATHLIKE = /[A-Za-z]:[\\/]|\\\\|(^|[\s'"])\/(Users|home|private|var|tmp|Volumes)\//;
+function fileError(err) {
+  if (!err?.code && !err?.syscall && !err?.path && !PATHLIKE.test(String(err?.message ?? ''))) return err;
+  const code = /^E[A-Z]+$/.test(err?.code ?? '') ? err.code : '';
+  return new Error(code ? `${PLAIN[code] ?? 'a file error'} (${code})` : 'a file error');
+}
+
+module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, wavHeader, encode, safeName, writeNew, dragTarget, fileError };

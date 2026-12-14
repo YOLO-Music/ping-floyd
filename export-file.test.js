@@ -83,3 +83,14 @@ test('a region dragged out: its own folder under the root, a safe name, never tw
   assert.notStrictEqual(path.dirname(a), path.dirname(b));
   assert.strictEqual(path.basename(dragTarget(root, '', 'flac')), 'Song.flac');
 });
+
+test('a disk error reaches the page without its path; our own messages pass', () => {
+  const { fileError } = require('./export-file');
+  const fsErr = (code, msg) => Object.assign(new Error(msg), { code, syscall: 'rename', path: 'C:\\Users\\x\\AppData\\takes\\a.flac' });
+  assert.equal(fileError(fsErr('EPERM', "EPERM: operation not permitted, rename 'C:\\Users\\x\\takes\\a.flac' -> 'C:\\Users\\x\\jam-cache\\b.flac'")).message, 'the file is busy (EPERM)');
+  assert.equal(fileError(fsErr('ENOENT', "ENOENT: no such file or directory, open '/Users/x/Library/a.wav'")).message, 'the file is gone (ENOENT)');
+  assert.equal(fileError(fsErr('EWHAT', 'odd')).message, 'a file error (EWHAT)');
+  assert.equal(fileError(new Error('bad /home/x/takes/a.wav')).message, 'a file error'); // a path in any message
+  assert.equal(fileError(new Error('That take is over.')).message, 'That take is over.');
+  for (const m of ['the file is busy (EPERM)', 'a file error']) assert.ok(!/[\\/]/.test(m));
+});

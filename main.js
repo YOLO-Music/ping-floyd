@@ -306,7 +306,7 @@ app.whenReady().then(() => {
     return nativeRun(String(cmd), args && typeof args === 'object' ? args : {});
   });
 
-  ipcMain.handle('jam-file', (e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e));
+  ipcMain.handle('jam-file', (e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e).catch((err) => { throw exportFile.fileError(err); })); // the page never sees a path
   // Install free effects (fx-install.js: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page
   let fxBusy = null;
   ipcMain.handle('fx-install', (e) => {
@@ -866,12 +866,18 @@ const jamInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= 
 const jamNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const jamBool = (v) => v === true;
 // The disk side, with or without pf-host (the desktop app without it still caches downloads)
-// Windows: a file just written can be held for a moment (pf-host closing it, an antivirus scan): EPERM/EBUSY/EACCES on rename. Retry ~1 s.
+// Windows: a file just written can be held for a while (pf-host's converter closing it, an antivirus scan or the indexer):
+// EPERM/EBUSY/EACCES on rename. Retry ~5 s, backing off; then copy it and delete the original (its own retries; a file
+// still held stays behind: a later launch offers it again as a take, which only costs a duplicate prompt).
 async function renameRetry(from, to) {
-  for (let i = 0; ; i++) {
-    try { return await fs.promises.rename(from, to); } catch (err) { if (i >= 10 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err; }
-    await new Promise((r) => setTimeout(r, 100));
+  const busy = (err) => ['EPERM', 'EBUSY', 'EACCES'].includes(err.code);
+  for (let i = 0, wait = 50, waited = 0; ; i++) {
+    try { return await fs.promises.rename(from, to); } catch (err) { if (!busy(err)) throw err; if (waited >= 5000) break; }
+    await new Promise((r) => setTimeout(r, wait));
+    waited += wait; wait = Math.min(1000, wait * 2);
   }
+  await fs.promises.copyFile(from, to);
+  await fs.promises.rm(from, { force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
 }
 async function jamFiles(cmd, a, e) {
   if (cmd === 'has') return (Array.isArray(a.clips) ? a.clips : []).filter((c) => { try { return fs.existsSync(cached(c)); } catch { return false; } }).map((c) => c.blob);
