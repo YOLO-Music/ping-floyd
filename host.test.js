@@ -291,6 +291,40 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
 });
 
+test('app-audio worklet tracks ±0.1% clock drift for 10 minutes: no dropout, no skip, a continuous sine', () => {
+  let Proc;
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
+    AudioWorkletProcessor: class { constructor() { this.port = {}; } },
+    registerProcessor: (_name, cls) => { Proc = cls; },
+    Int16Array, Float32Array,
+  });
+  for (const ratio of [1.001, 0.999]) {
+    const p = new Proc();
+    const w = 2 * Math.PI * 440 / 48000 / ratio; // a 440 Hz sine at the sender's clock
+    let sent = 0, started = false, last = null, worst = 0;
+    const out = [new Float32Array(128), new Float32Array(128)];
+    for (let q = 0; q < 600 * 48000 / 128; q++) {
+      // 10 ms chunks (480 frames of the sender's clock) that have arrived by this quantum
+      while (sent / (48000 * ratio) <= q * 128 / 48000) {
+        const pcm = new Int16Array(960);
+        for (let i = 0; i < 480; i++) pcm[i * 2] = pcm[i * 2 + 1] = Math.round(16384 * Math.sin(w * (sent + i)));
+        sent += 480;
+        p.port.onmessage({ data: new Uint8Array(pcm.buffer) });
+        assert.ok(p.queued <= 4800, `${ratio}: backlog dropped at ${q} quanta`);
+      }
+      out[0].fill(0);
+      p.process([], [out]);
+      if (p.playing) started = true;
+      else assert.ok(!started, `${ratio}: ran dry at ${(q * 128 / 48000).toFixed(1)} s`);
+      if (!started) continue;
+      for (const v of out[0]) { if (last !== null) worst = Math.max(worst, Math.abs(v - last)); last = v; }
+    }
+    // a sine step is at most 0.5·w, plus 0.2% steering; a skip or silence would be far bigger
+    assert.ok(worst < 0.5 * w * 1.002 + 2 / 32768, `${ratio}: jump of ${worst}`);
+    assert.ok(Math.abs(p.level - 960) < 480, `${ratio}: buffer near 20 ms (${p.level})`);
+  }
+});
+
 test('message ids, reactions, replies, edits, deletes and pins; kept across a restart', async () => {
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   // an old message without an id: nothing can be done to it
