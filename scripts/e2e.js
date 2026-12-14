@@ -1112,8 +1112,9 @@ async function anytimeChecks(A, B) {
   const gained = async () => { const e0 = await energy(); await sleep(1500); return (await energy()) - e0; };
   // B's energy once a toggle's tail has drained (packets in flight and B's jitter buffer, deeper on a loaded machine: one
   // run read 0.0061 where passing runs read 0.0004-0.003): 250 ms slices until one is quiet, at most 2 s, then gained().
-  // A leak never goes quiet, so it is still measured in full.
-  const silence = async () => { for (let k = 0; k < 8; k++) { const e0 = await energy(); await sleep(250); if ((await energy()) - e0 < 0.0003) break; } return gained(); };
+  // A leak never goes quiet, so it is still measured in full. k: the loud slices before the quiet one; the checks take
+  // k ≤ 3 (quiet within 1 s), so a mute or Send off that acts late (a slow ramp, the next rebuild) still fails.
+  const silence = async () => { let k = 0; for (; k < 8; k++) { const e0 = await energy(); await sleep(250); if ((await energy()) - e0 < 0.0003) break; } return { e: await gained(), k }; };
   const connected = async () => { for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100); return A(STATE); };
   const native = await A('return rtc.nativeOk');
   await A(`$('leave-btn').click()`);
@@ -1152,7 +1153,7 @@ async function anytimeChecks(A, B) {
     const off = await silence();
     await A(`${UNTIL} ${SEND}`);
     check('guitar Send off: B stops hearing it (its PCM is muted in the voice bus); the strip still plays and hears itself',
-      on > 0.005 && off < 0.005 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen, JSON.stringify({ on, off, hush }));
+      on > 0.005 && off.e < 0.005 && off.k <= 3 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen, JSON.stringify({ on, off, hush }));
     await A(`$('leave-btn').click()`);
     const left = await A(`${UNTIL} return { inVoice: state.inVoice, same: rtc.mic === mic0, users: rtc.nativeUsers, device: await opened(), rms: await level(), listen: rtc.inputs[0].listen }`);
     A(`$('voice-channel').click()`);
@@ -1172,7 +1173,7 @@ async function anytimeChecks(A, B) {
     rtc.setListen(0, true); return { now, direct: rtc.direct(), send: rtc.inputs[0].send, listen: await heard() }`);
   const voiceOff = await silence();
   check('Send off: a lone voice input leaves the direct path, B hears nothing of it, Listen still hears it',
-    direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && hushed.now.onAir && hushed.now.enabled === false && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff < 0.005,
+    direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && hushed.now.onAir && hushed.now.enabled === false && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff.e < 0.005 && voiceOff.k <= 3,
     JSON.stringify({ direct, voiceOn, hushed, voiceOff }));
   // (b) Send toggled while a mix is being built: the new mix gets it (two strips, the second muted: a Web Audio mix)
   const race = await A(`${UNTIL} ${SEND} rtc.inputs.push({ id: '', gain: 1, muted: true }); await rtc.restartMic();
@@ -1188,9 +1189,9 @@ async function anytimeChecks(A, B) {
       direct: rtc.direct(), rms: await level(), listen: await heard() }`);
   const muteOff = await silence();
   await A(`${UNTIL} rtc.inputs.pop(); rtc.inputs[0].send = true; rtc.inputs[0].muted = false; await rtc.restartMic(); renderMixer();`);
-  check('Send toggled during a rebuild: the new mix has it off and B hears nothing', race.send === false && race.gain === 0 && !race.direct && raceOff < 0.005, JSON.stringify({ race, raceOff }));
+  check('Send toggled during a rebuild: the new mix has it off and B hears nothing', race.send === false && race.gain === 0 && !race.direct && raceOff.e < 0.005 && raceOff.k <= 3, JSON.stringify({ race, raceOff }));
   check('a browser strip\'s Mute: B hears nothing of it, its meter and Listen still get it',
-    muteOn > 0.005 && muteOff < 0.005 && mute.muted && mute.send === true && mute.pressed === 'true' && !mute.direct && mute.rms > -40 && mute.listen > 0,
+    muteOn > 0.005 && muteOff.e < 0.005 && muteOff.k <= 3 && mute.muted && mute.send === true && mute.pressed === 'true' && !mute.direct && mute.rms > -40 && mute.listen > 0,
     JSON.stringify({ muteOn, mute, muteOff }));
   // (d) a strip added or removed in place (the persistent bus): the first input a 330 Hz tone (sent direct, then taken into
   // the mix as a clone of its track), the added ones silent and muted, opens counted. Only the new device opens, the first
