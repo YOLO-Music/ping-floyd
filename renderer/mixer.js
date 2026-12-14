@@ -404,7 +404,7 @@ function fitFaders() {
   const cs = getComputedStyle(lane), room = h(lane) - (lane.offsetHeight - lane.clientHeight) - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   const strips = [...lane.querySelectorAll(':scope > .strip:not(.add)')];
   const need = Math.max(0, ...strips.map(h)); // each whole, its fader at 120
-  const least = Math.max(0, ...strips.map((x) => h(x) - h(x.querySelector('.strip-top')) + 48)); // its well at 48
+  const least = Math.max(0, ...strips.map((x) => h(x) - (x.querySelector('.strip-top')?.getBoundingClientRect().height ?? 0) + 48)); // its well at 48
   m.classList.remove('measuring');
   const fh = need <= room ? Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 440 : 200) : Math.max(80, Math.min(120, 120 + room - least));
   m.style.setProperty('--fh', `${Math.floor(fh)}px`);
