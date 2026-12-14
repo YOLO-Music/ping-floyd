@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // The tray menu (main.js): cb('mute' | 'deafen') on its clicks; trayState tells it what Mute and Deafen show
   onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
   trayState: (s) => ipcRenderer.send('tray-state', s),
+  // Global hotkeys (main.js): keys({mute, deafen}) sets them (accelerators or null), keys() only asks; resolves to
+  // { keys, status: {action: '' | why not} }. They arrive as onTray's 'mute'/'deafen'. fire: test copies only.
+  keys: (keys, fire) => call('keys', keys, fire),
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
   focusPop: (name) => ipcRenderer.send('focus-pop', name), // the mixer's or the song's own window ('pf-mixer', 'pf-jam') to the front (app.js popOut)
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,

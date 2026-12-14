@@ -211,6 +211,28 @@ const shot = async (t, name) => {
         && drawer.expanded === 'true' && drawer.room === 'webtest' && drawer.label === 'W', JSON.stringify(drawer));
     check('phone: the scrim closes the drawer; picking a channel there closes it and shows that channel on the Chat tab',
       picked.scrim && picked.closed && picked.tab === 'chat' && picked.title === '# random' && picked.box && picked.back === '# general', JSON.stringify(picked));
+    // keybinds (shortcuts.js), real keys: Ctrl/⌘ + K opens the quick switcher (a listbox), typing ranks, Enter goes there; Escape
+    // closes it; Alt + ↑ is the previous channel
+    const press = async (key, code, vk, modifiers = 0, text) => {
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, modifiers, ...(text && { text }) });
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers });
+    };
+    const MODK = process.platform === 'darwin' ? 4 : 2; // ⌘ : Ctrl
+    await press('k', 'KeyK', 75, MODK); await sleep(200);
+    const sw = await A.run(`return { open: $('switcher').open, focus: document.activeElement?.id, role: $('switcher-list').getAttribute('role'),
+      kinds: [...new Set([...$('switcher-list').children].map((li) => li.lastChild.textContent))].join() }`);
+    await A.cdp('Input.insertText', { text: 'rand' }); await sleep(100);
+    Object.assign(sw, await A.run(`const li = $('switcher-list').firstElementChild; return { first: li?.firstChild.textContent, selected: li?.getAttribute('aria-selected'),
+      active: $('switcher-input').getAttribute('aria-activedescendant') === li?.id }`));
+    await press('Enter', 'Enter', 13, 0, '\r'); await sleep(400);
+    Object.assign(sw, await A.run(`return { closed: !$('switcher').open, title: $('channel-title').textContent }`));
+    await press('k', 'KeyK', 75, MODK); await sleep(200); await press('Escape', 'Escape', 27); await sleep(200);
+    sw.escaped = await A.run(`return !$('switcher').open`);
+    await A.run(`document.activeElement?.blur()`); await press('ArrowUp', 'ArrowUp', 38, 1); await sleep(400);
+    sw.up = await A.run(`return $('channel-title').textContent`);
+    check('keys: Ctrl/⌘ + K opens the quick switcher (focus in it, a listbox of channels, voice channels, songs, rooms), "rand" ranks #random first, Enter goes there, Escape closes; Alt + ↑ goes back to #general',
+      sw.open && sw.focus === 'switcher-input' && sw.role === 'listbox' && /Text channel/.test(sw.kinds) && /Voice channel/.test(sw.kinds) && /Room/.test(sw.kinds)
+        && sw.first === 'random' && sw.selected === 'true' && sw.active && sw.closed && sw.title === '# random' && sw.escaped && sw.up === '# general', JSON.stringify(sw));
     // a swipe right from the left edge opens it, a swipe left closes it (real touch events)
     const swipe = async (x0, x1) => { await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: 400 }] });
       for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + (x1 - x0) * i / 5, y: 400 }] });
