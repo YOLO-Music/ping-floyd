@@ -39,9 +39,14 @@ contextBridge.exposeInMainWorld('pingFloyd', {
     onEvent: (cb) => ipcRenderer.on('native-event', (_e, ev) => cb(ev)),
     pcm: (key) => call('native-pcm', key),
   },
-  // The jam room's files on disk (main.js jamFiles: has, get, put, take, keep, drop), by blob or take id, never a path.
-  // pf-host's jam commands go through native.call('jam.<cmd>').
-  jamFile: (cmd, args) => call('jam-file', cmd, args),
+  // The jam room's files on disk (main.js jamFiles: has, get, put, take, keep, drop, export…), by blob or take id, never a
+  // path. pf-host's jam commands go through native.call('jam.<cmd>'). progress(0..1): an MP3 export's encoding.
+  jamFile: (cmd, args, progress) => {
+    if (!progress) return call('jam-file', cmd, args);
+    const listener = (_e, p) => progress(p);
+    ipcRenderer.on('jam-progress', listener);
+    return call('jam-file', cmd, args).finally(() => ipcRenderer.removeListener('jam-progress', listener));
+  },
   // Its 16-bit stereo 48 kHz PCM comes on a MessagePort posted as { pcmPort: key }; resolves to a function that stops it
   startAppAudio: async (key, name) => {
     await call('start-app-audio', key, name);

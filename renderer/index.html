@@ -557,6 +557,13 @@
         <button id="jam-click" type="button" class="jam-pill" aria-pressed="false" title="Metronome (only you hear it)">Click</button>
         <button id="jam-snap" type="button" class="jam-pill desktop-only" aria-pressed="true" title="Moving a take snaps to whole beats (hold Alt or Shift to move freely)">Snap</button>
         <span class="jam-zoom"><button id="jam-zoom-out" type="button" class="jam-pill" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out">−</button><button id="jam-zoom-in" type="button" class="jam-pill" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in">+</button></span>
+        <button id="jam-export" type="button" class="jam-pill desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file">Export</button>
+        <div id="jam-export-pop" class="jam-pop" popover>
+          <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
+          <label class="jam-pop-row"><span>Range</span><select id="jam-export-range" aria-label="Export range"><option value="song">Song</option><option value="cycle">Cycle</option></select></label>
+          <label class="jam-pop-row"><span>Format</span><select id="jam-export-format" aria-label="Export format"><option value="wav24">WAV 24-bit</option><option value="wav16">WAV 16-bit</option><option value="mp3-320">MP3 320</option><option value="mp3-192">MP3 192</option></select></label>
+          <button id="jam-export-go" type="button" class="jam-pill">Export</button>
+        </div>
         <button id="jam-settings" type="button" class="jam-icon" popovertarget="jam-settings-pop" title="Settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         <div id="jam-settings-pop" class="jam-pop" popover>
           <div class="jam-pop-row"><span>Loop bars</span><input id="jam-loop-from" type="number" min="1" max="999" step="1" value="1" aria-label="Loop from bar"><span>to</span><input id="jam-loop-to" type="number" min="1" max="999" step="1" value="4" aria-label="Loop through bar (included)"></div>
@@ -597,6 +604,7 @@
   <script src="jam.js"></script>
   <script src="jam-timeline.js"></script>
   <script src="jam-play.js"></script>
+  <script src="jam-export.js"></script>
   <script src="boot.js"></script>
 </body>
 </html>
