@@ -12,11 +12,11 @@ const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', p
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function start(...args) { // '--test': load {path} takes any file as the amp
-  const p = spawn(EXE, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const p = spawn(EXE, args, { stdio: ['pipe', 'pipe', 'ignore', 'pipe'] }); // fd 3: replies and events
   const waiting = new Map(), events = [], eventWaiters = [];
   let id = 0, buf = '', pcm = [];
   p.stdout.on('data', (d) => pcm.push(d));
-  p.stderr.on('data', (d) => {
+  p.stdio[3].on('data', (d) => {
     buf += d;
     for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
       let m;
@@ -213,7 +213,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     const huge = readFileSync(f('huge.wav'));
     huge.writeUInt32LE(0xffffffff, 24); // a header claiming 4 GHz: the resampler would take ~730 MB
     writeFileSync(f('huge.wav'), huge);
-    assert.match((await h.send('jam.load', { tracks: [{ clips: [{ file: f('huge.wav'), start: 0 }] }] })).error, /unsupported file/, 'a rate past 384 kHz is refused');
+    assert.match((await h.send('jam.load', { tracks: [{ clips: [{ file: f('huge.wav'), start: 0 }] }] })).error, /unsupported file/, 'a rate past 768 kHz is refused');
     assert.strictEqual((await h.send('jam.record', { on: true })).ok, false, 'nothing armed');
     // track 1: a.wav from 2400 (a click every 4800); track 2: c.wav, 44.1 kHz, its first 0.1 s skipped, from 7000 (muted for now)
     const loaded = await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }, { mute: true, clips: [{ file: f('c.wav'), start: 7000, in: 4800 }] }] });
@@ -877,7 +877,7 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   t.after(() => h.p.kill());
   await h.event('ready');
   let levels = 0;
-  h.p.stderr.on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  h.p.stdio[3].on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   await sleep(300);
   assert.strictEqual(levels, 0, 'the one-strip protocol has no levels events (today\'s page re-renders on any unknown event)');
