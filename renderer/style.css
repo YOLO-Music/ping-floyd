@@ -417,25 +417,21 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
   background: var(--surface); border: 1px solid var(--line); box-shadow: inset 0 3px var(--strip-color, transparent);
 }
 .strip:is(:hover, :focus-within) { border-color: var(--line-2); }
-.strip-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.strip-head { display: flex; align-items: center; gap: 4px; min-height: 24px; }
 /* the color: a numbered dot with an invisible select over it (Input N color stays a select) */
-.swatch { position: relative; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; }
-.swatch::before { content: ""; position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border-radius: 50%; background: var(--strip-color, transparent); box-shadow: inset 0 0 0 1px var(--line-2); }
-.swatch:hover::before { box-shadow: inset 0 0 0 1px var(--line-2), 0 0 0 2px var(--line-2); }
-.swatch:has(select:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 1px; }
+.strip-head .swatch { position: relative; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; }
+.strip-head .swatch::before { content: ""; position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border-radius: 50%; background: var(--strip-color, transparent); box-shadow: inset 0 0 0 1px var(--line-2); }
+.strip-head .swatch:hover::before { box-shadow: inset 0 0 0 1px var(--line-2), 0 0 0 2px var(--line-2); }
+.strip-head .swatch:has(select:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 1px; }
 .strip-num { position: relative; font-size: 11px; font-weight: 700; color: var(--muted); pointer-events: none; }
-.strip[style*="--strip-color"] .strip-num { color: #111214; } /* dark on every STRIP_COLORS dot: 5:1 or more */
+.strip[style*="--strip-color"] .strip-num { color: #111214; } /* dark on every STRIP_COLORS dot: 4.5:1 or more */
 .strip-color { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
 /* the name reads as text until hovered or focused */
 .strip-name { flex: 1; min-width: 0; width: auto; height: 24px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); font-size: 13px; font-weight: 600; text-overflow: ellipsis; }
 .strip-name::placeholder { color: #b5bac1; opacity: 1; }
 .strip-name:is(:hover, :focus) { background: var(--well); border-color: var(--line-2); }
-.strip-remove { position: absolute; top: 0; right: -4px; width: 24px; height: 24px; padding: 0; border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 17px; line-height: 1; opacity: 0; }
-.strip:is(:hover, :focus-within) .strip-remove { opacity: 1; }
+.strip-remove { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 17px; line-height: 1; }
 .strip-remove:hover { color: #fa777c; background: var(--raised); filter: none; }
-.strip-remove:disabled { opacity: 0; }
-.strip:is(:hover, :focus-within) .strip-remove:disabled { opacity: .5; }
-@media (hover: none) { .strip .strip-remove { opacity: 1; } } /* touch: no hover to reveal it */
 
 /* the source picker: a compact pill */
 .tape {
@@ -455,7 +451,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-error { color: #fa777c; }
 
 /* meter: a smooth scale, a cover (b) hiding the unlit part and the peak line (u) moved by drawMeters' transforms; the clip LED is the dot on top */
-.meter { position: relative; flex: none; width: 6px; clip-path: inset(-8px -8px 0); } /* the LED's glow shows; the parked peak line below doesn't */
+.meter { position: relative; flex: none; width: 6px; overflow: hidden; } /* hides the parked peak line below */
 .master .meter { width: 8px; }
 .meter > :is(i, b, u) { position: absolute; inset: 10px 0 0; display: block; border-radius: 3px; }
 .master .meter > :is(i, b, u) { top: 12px; }
@@ -465,7 +461,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .meter b { transform-origin: top; }
 .meter u { border-radius: 0; border-top: 2px solid rgba(255, 255, 255, .8); transform: translateY(100%); will-change: transform; }
 .meter::before { content: ""; position: absolute; inset: 0 0 auto; aspect-ratio: 1; border-radius: 50%; background: #3a1f1f; }
-.meter.clip::before { background: var(--led-red); box-shadow: 0 0 6px var(--led-red); }
+.meter.clip::before { background: var(--led-red); }
 
 /* fader: a slim well with 6 dB ticks (from max down to -60) and 0 dB brighter, a flat cap with a centre line */
 .fader-slot { display: flex; justify-content: center; }
@@ -486,7 +482,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .fader:focus-visible { outline: none; }
 .fader:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px #00a8fc, 0 2px 6px rgba(0, 0, 0, .5); }
 
-/* lamps (aria-pressed): off a quiet outline, on a tint of their color with a lit dot; each on text is 5:1 or more on its tint */
+/* lamps (aria-pressed): off a quiet outline, on a tint of their color with a lit dot; each on text is 4.5:1 or more on its tint */
 .lamps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 6px; }
 .lamp {
   --lc: var(--led-green); --lt: #6be39a;
@@ -499,7 +495,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .lamp:is([aria-pressed="true"], :has(input:checked))::before { background: var(--lc); }
 .lamp.listen { --lc: var(--led-listen); --lt: #5cc8ff; }
 .lamp.mute { --lc: var(--led-amber); --lt: #ffc966; }
-.lamp.send { --lc: #f23f43; --lt: #ff8a8c; } /* on air */
+.lamp.send { --lc: var(--accent); --lt: #a5adff; } /* on air; red is for clip and record */
 .lamp.send .icon { width: 14px; height: 14px; margin: 0; }
 .lamp input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .lamp:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; }
@@ -565,7 +561,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .strip-in { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 4px; }
 .mixer .strip-top select { width: 100%; height: 26px; padding: 0 6px; font-size: 12px; background-color: var(--raised); }
 /* the chain: slots on a 1 px signal line (it scrolls with them) */
-.inserts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 330px; overflow: hidden auto; background: linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat local; }
+.inserts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; max-height: 330px; overflow: hidden auto; background: linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat local; }
 .inserts > .ins-label { justify-self: center; padding: 0 6px; background: var(--well); }
 .slot { display: flex; align-items: center; min-width: 0; height: 28px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line); cursor: grab; }
 .slot:hover { border-color: var(--line-2); }
@@ -626,24 +622,22 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 
 /* phones: the mixer fills the screen, strips snap as they scroll, 16 px text in fields (iPhones zoom in on smaller) */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  .mixer:modal { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
-  .mixer-head { padding: calc(6px + env(safe-area-inset-top)) 6px 6px 12px; }
-  .strips { padding: 12px; scroll-snap-type: x mandatory; scroll-padding-inline: 12px; }
-  .strips > .strip { scroll-snap-align: start; }
-  .strips > .strip:not(.add, .native) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
-  .console > .master { flex-basis: 104px; margin: 12px; }
-  .noise { padding: 0 12px 12px; }
-  .mixer-foot { padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
-  .strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.noise-row, .strip-top, .mixer-foot) select { font-size: 16px; }
+  :where(body:not(.mixer-window)) .mixer:modal { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
+  :where(body:not(.mixer-window)) .mixer-head { padding: calc(6px + env(safe-area-inset-top)) 6px 6px 12px; }
+  :where(body:not(.mixer-window)) .strips { padding: 12px; scroll-snap-type: x mandatory; scroll-padding-inline: 12px; }
+  :where(body:not(.mixer-window)) .strips > .strip { scroll-snap-align: start; }
+  :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
+  :where(body:not(.mixer-window)) .console > .master { flex-basis: 104px; margin: 12px; }
+  :where(body:not(.mixer-window)) .noise { padding: 0 12px 12px; }
+  :where(body:not(.mixer-window)) .mixer-foot { padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
+  :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.noise-row, .strip-top, .mixer-foot) select) { font-size: 16px; }
 }
 /* touch: 40 px targets */
 @media (pointer: coarse) {
   .mixer { --th: 22px; }
-  .mixer-close, .strip-remove, .swatch, .lamp-help { width: 40px; height: 40px; }
+  .mixer-close, .strip-remove, .strip-head .swatch, .lamp-help { width: 40px; height: 40px; }
   .strip-head { min-height: 40px; }
   .strip-name, .tape, .mixer .strip-top select, .mixer :is(.noise-row, .mixer-foot) select, .slot, .slot-add, .file-btn, .track-btn { min-height: 40px; }
-  .strip-remove { right: -8px; }
-  .strip-head:has(.strip-remove) .strip-name { padding-right: 34px; }
   .lamp { height: 40px; }
   .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
   .slot-led, .slot-menu, .amp-menu, .track-btn { min-width: 40px; }
@@ -812,11 +806,11 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .jam-field select { width: auto; padding: 5px 6px; text-transform: none; letter-spacing: 0; color: var(--text); }
 .jam-field input[readonly] { background: none; width: 40px; padding: 0; }
 .jam-loopbox { display: inline-flex; align-items: center; gap: 6px; }
-/* toggles and keys look like the mixer's lamps: an outline off, a tint of their color on (text 5:1 or more on the tint) */
+/* toggles and keys look like the mixer's lamps: an outline off, a tint of their color on (text 4.5:1 or more on the tint) */
 .jam-pill, .jam-tog { --lc: var(--led-listen); --lt: #5cc8ff; border: 1px solid var(--line-2); background: none; color: #b5bac1; font-weight: 600; cursor: pointer;
   transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out; }
 .jam-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border-radius: 6px; font-size: 13px; }
-.jam-pill:hover, .jam-tog:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, .04); filter: none; }
+.jam-pill:hover, .jam-tog:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: rgba(255, 255, 255, .04); filter: none; }
 :is(.jam-pill, .jam-tog)[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); border-color: color-mix(in srgb, var(--lc) 60%, transparent); color: var(--lt); }
 .jam-pill:has(input:focus-visible) { outline: 2px solid #00a8fc; outline-offset: 2px; }
 .jam-pill:has(input:disabled) { opacity: .5; cursor: default; }
