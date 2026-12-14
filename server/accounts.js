@@ -11,7 +11,7 @@
 // app's file: page), the token in the body, never in a URL. No cookies, so `Access-Control-Allow-Origin: *` gives a
 // page elsewhere nothing it doesn't already hold.
 import { DurableObject } from 'cloudflare:workers';
-import { lockoutKey } from './ip.js';
+import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced } from '../renderer/sync.js';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../rules.js';
 
@@ -143,13 +143,16 @@ export class Accounts extends DurableObject {
   locked(keys) { const now = Date.now(); return keys.some((k) => (this.sql('SELECT until FROM fails WHERE key = ?', k)[0]?.until ?? 0) > now); }
   failed(key, max, ms) {
     const n = (this.sql('SELECT n FROM fails WHERE key = ?', key)[0]?.n ?? 0) + 1;
-    this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, n >= max ? 0 : n, n >= max ? Date.now() + ms : 0);
+    // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
+    this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, n >= max ? 0 : n, n >= max ? Date.now() + ms : Date.now());
+    sweepFails(this);
   }
   // a ration kept in fails (survives a restart): over: max used within the window; spend counts one (a row write)
   over(key, max) { const r = this.sql('SELECT n, until FROM fails WHERE key = ?', key)[0]; return !!r && r.until > Date.now() && r.n >= max; }
   spend(key, ms) {
     const now = Date.now(), r = this.sql('SELECT n, until FROM fails WHERE key = ?', key)[0], live = r && r.until > now;
     this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, live ? r.n + 1 : 1, live ? r.until : now + ms);
+    sweepFails(this);
   }
   busy() { return limited(this.hashes ??= new Map(), 'all', { n: HASHES_PER_MINUTE, ms: 60000, error: BUSY }); }
   wrong(ip, user) { this.failed(`ip:${ip}`, 5, 60000); this.failed(`user:${user}`, 10, 15 * 60000); return { status: 403, error: WRONG }; }
