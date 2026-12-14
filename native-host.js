@@ -355,7 +355,7 @@ async function nativeRun(cmd, args = {}) {
   }
   if (cmd === 'close') {
     native.open = native.opened = native.master = native.track = native.aux = null; // pf-host keeps the track loaded: unloaded below; closes the aux device too
-    for (const st of native.strips) await nativeCmd('mix', { strip: st.id, tune: false, mute: false }).catch(() => {}); // no tuner (or its mute) outlives the mix, nor a reloaded page
+    await Promise.all(native.strips.map((st) => nativeCmd('mix', { strip: st.id, tune: false, mute: false }).catch(() => {}))); // no tuner (or its mute) outlives the mix, nor a reloaded page
     await nativeCmd('track', { unload: true }).catch(() => {});
     nativeSend({ event: 'track', loaded: false });
     return nativeCmd('close');

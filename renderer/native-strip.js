@@ -161,11 +161,11 @@ function nativeSettings(input, i, n) {
 // that strip's levels (20x a second) only while it is open. One strip at a time; it closes with the mixer. Mute while
 // tuning (off by default, kept in localStorage.tunerMute) takes the strip out of the call and your ears (pf-host's mute).
 // The web app's strips have none (no pf-host).
-const tuner = { key: null, draw: null };
+const tuner = { key: null, draw: null, asked: 0 };
+const tuneCall = (key, tune) => { tuner.asked = performance.now(); window.pingFloyd.native.call('mix', { key, tune, mute: tune && localStorage.tunerMute === 'on' }).catch(() => {}); };
 function tunerSet(key) {
-  const call = (k, tune) => window.pingFloyd.native.call('mix', { key: k, tune, mute: tune && localStorage.tunerMute === 'on' }).catch(() => {});
-  if (tuner.key && tuner.key !== key) call(tuner.key, false);
-  if (key) call(key, true); // again for a changed Mute while tuning
+  if (tuner.key && tuner.key !== key) tuneCall(tuner.key, false);
+  if (key) tuneCall(key, true); // again for a changed Mute while tuning
   Object.assign(tuner, { key, draw: null });
   renderMixer();
 }
@@ -183,7 +183,10 @@ function tunerView(input, n) {
   const box = el('div', { className: 'tuner', role: 'group', ariaLabel: `Tuner for input ${n}` }, note, el('div', { className: 'tuner-bar', ariaHidden: 'true' }, needle),
     el('div', { className: 'tuner-read' }, cents, hz), el('label', { className: 'tuner-mute', title: 'Friends and you hear nothing of this input while the tuner is open' }, mute, 'Mute while tuning'));
   tuner.draw = () => {
-    const v = nativeState.levels?.[input.key]?.hz, t = noteOf(v), c = t ? Math.round(t.cents) : 0;
+    const lv = nativeState.levels?.[input.key], v = lv?.hz, t = noteOf(v), c = t ? Math.round(t.cents) : 0;
+    // levels with no pitch: pf-host's tuner is off under an open one (the strip re-made, its device closed and reopened,
+    // the tune sent before the strip was applied): ask again, once a second
+    if (lv && !('hz' in lv) && performance.now() - tuner.asked > 1000) tuneCall(input.key, true);
     note.textContent = t ? `${t.name}${t.octave}` : '–';
     cents.textContent = t ? `${c > 0 ? '+' : ''}${c} cents` : 'Play one string';
     hz.textContent = t ? `${v.toFixed(1)} Hz` : '';
