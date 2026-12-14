@@ -16,4 +16,21 @@ function mungeOpus(sdp) {
   });
 }
 
-if (typeof module !== 'undefined') module.exports = { mungeOpus };
+// Audio quality (owner: a choice per device, Max by default): each track's Opus ceiling in bps, set by what's in the
+// stream (owner: never per strip, never by the network): the voice track carrying speech, or music (musicOnMic: a DAW
+// or app strip, or Stereo by hand), and the instrument track. Only the encoder's rate changes: echo cancelling and
+// noise suppression stay as set. The SDP asks stereo on every Opus line (BUNDLE), so a mono voice still costs the
+// stereo rate.
+const QUALITY = {
+  max: { speech: 128000, music: 510000, instrument: 510000, name: 'Max', label: 'Max: speech 128 kbps (already sounds like the original), music and instruments 510 kbps' },
+  high: { speech: 96000, music: 320000, instrument: 320000, name: 'High', label: 'High: speech 96 kbps, music and instruments 320 kbps' },
+  saver: { speech: 64000, music: 128000, instrument: 128000, name: 'Data saver', label: 'Data saver: speech 64 kbps, music and instruments 128 kbps' },
+};
+// The voice track's rate: music's when music rides on it, or with Max everything (speech at the music rate too)
+const micRate = (quality, music, maxAll) => QUALITY[quality][music || maxAll ? 'music' : 'speech'];
+// Is audio to a friend losing packets? polls: one per friend every 2 s, { lost: 0–1, remote-inbound-rtp fractionLost }.
+// Sustained = the last 5 (10 s) each lost over 5% (the loss may be on their side, so the hint says "try", never switches).
+// shortcut: the threshold is picked, not measured on a real weak line; tune it if the hint shows on good lines.
+const struggling = (polls) => polls.length >= 5 && polls.slice(-5).every((p) => p.lost > 0.05);
+
+if (typeof module !== 'undefined') module.exports = { mungeOpus, QUALITY, micRate, struggling };

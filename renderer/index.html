@@ -218,6 +218,10 @@
             <h3 id="us-audio-title">Voice and audio</h3>
             <div class="us-row"><span>Mixer<small>Your inputs, what friends hear from you (To call), where you hear them (Output), and friends' instruments</small></span>
               <button id="us-mixer" type="button" class="btn-secondary" aria-label="Open the mixer">Open</button></div>
+            <div class="us-row"><label for="us-quality">Audio quality<small>What you send friends. Max by default; High or Data saver for a weak or mobile upload</small><small id="us-quality-hint" class="mixer-hint" hidden></small></label>
+              <select id="us-quality"></select></div>
+            <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
+              <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
           </section>
           <section class="set-section desktop-only" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
@@ -314,11 +318,13 @@
         <div class="tape fixed" title="What friends get from you">To call</div>
         <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
         <div class="master-notes"> <!-- the mix's well: its mode, and what's no one input's (mixer.js renderMixer) -->
-          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends 510 kbps stereo. Use headphones.">
+          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends stereo (at the Audio quality's rate). Use headphones.">
             <input id="stereo" type="checkbox"><span>Stereo</span>
           </label>
           <p class="hint">Inputs with To call on go to friends. Turn it off to practise privately: Hear still plays it for you.</p>
           <p id="mixer-hint" class="mixer-hint" hidden></p>
+          <select id="audio-quality" class="tape" aria-label="Audio quality" title="Audio quality: how much you send friends, set by what you send (speech, or music and instruments). Only the rate changes."></select>
+          <p id="quality-hint" class="mixer-hint" hidden></p>
         </div>
         <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
         <div class="strip-body">
