@@ -315,6 +315,7 @@ function handle(msg) {
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
       $('connect').hidden = true;
+      showConnectError(''); // its "Connecting…" (the card is hidden; a reconnect left it there)
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
@@ -610,7 +611,8 @@ function popOut(node, kind, title, gone) {
   for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
-  w.addEventListener('pagehide', gone);
+  // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one
+  w.addEventListener('pagehide', () => w.name && (kind === 'mixer' ? mixWin : jamWin) === w && gone());
   return w;
 }
 // a popped-out node back into this page and its window w closed
@@ -618,6 +620,7 @@ function dock(node, w) {
   if (!w) return;
   w.document.querySelectorAll('dialog[open]').forEach((x) => x !== node && x.close()); // else #fx-dialog comes back open (not modal) and showModal throws; ask()'s too
   document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog')); // ask() may have moved it there
+  w.name = ''; // closing takes a while on Linux: a reopen meanwhile must get a new window from window.open('', 'pf-…'), not this one
   w.close();
 }
 addEventListener('pagehide', () => {
