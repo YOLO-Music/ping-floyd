@@ -627,7 +627,7 @@ async function jamChecks(A, B, hostDir) {
     started.state === 'recording' && started.mine && started.counting === 'count-in' && /You are recording/.test(started.banner) && started.label === 'Stop'
       && /^alice is recording/.test(locked.banner) && locked.rec === 'REC' && locked.ro && locked.recBtn && /alice is recording/.test(locked.refused), JSON.stringify({ started, locked }));
   const during = await gained(2400 + 2400 * 2.5 - 500); // the rest of the take: the song and her guitar both play
-  const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
+  const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2 && !jam.uploading.size, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
     r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; r.muted = state.muted; r.button = $('mute-btn').getAttribute('aria-label'); return r`);
   check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
