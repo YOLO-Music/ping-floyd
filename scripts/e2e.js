@@ -235,6 +235,15 @@ async function nativeChecks(X, Y, xPid, dir) {
     ? /Low latency needs an audio device: none is listed\..*ASIO driver is best/.test(on.noAsio) : /Low latency needs an audio device: none is listed\..*Audio MIDI Setup/.test(on.noAsio), on.noAsio);
   check('native guitar: the ASIO driver matching the interface\'s Windows name (most brand words, USB breaks a tie), else one matching another input, else the first',
     on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium|NeuralDSP Quad Cortex|Focusrite USB ASIO', on.asio);
+  // DAW / Music with the interface open in pf-host: a Low latency strip on its loopback pair (the null device's "Loopback 1" + "Loopback 2"), Hear off
+  const loop = await X(`${WAIT} const d = $('add-dialog'); $('strips').querySelector('[aria-label="Add input to the mix"]').click();
+    const b = d.querySelector('[data-preset="daw"]'), r = { uses: b?.querySelector('small')?.textContent }; b?.click();
+    for (let k = 0; k < 100 && !$('daw-help').open; k++) await wait(100);
+    const x = rtc.inputs.at(-1), rack = rtc.part(x)?.native?.rack;
+    Object.assign(r, { help: $('daw-help').open, type: x.type, listen: !!x.listen, names: rack ? rack.inputs.map((c) => rack.inputNames[c]).join('|') : null, hear: $('daw-hear').textContent });
+    $('daw-help').close(); $('strips').querySelector(\`[aria-label="Remove input \${rtc.inputs.length}"]\`).click(); await wait(100); await rtc.rebuilding; r.left = rtc.inputs.length; return r`);
+  check('DAW / Music with the interface open in pf-host: a Low latency strip on its loopback pair, Hear off (the interface plays it), the help says why',
+    loop.uses === "Uses Null (test tone)'s loopback" && loop.help && loop.type === 'guitar' && !loop.listen && loop.names === 'Loopback 1|Loopback 2' && /^Hear is off: your interface already plays your DAW/.test(loop.hear) && loop.left === 1, JSON.stringify(loop));
   const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
   check('native guitar: friends receive it', sent > 0.005, `energy +${sent.toFixed(4)}`);
   // the guitar's own track: pf-host's PCM on rtc.gbus, its own sender per peer (labelled 'guitar' first), added once:
@@ -762,6 +771,24 @@ async function jamChecks(A, B, hostDir) {
   check('jam: a lone mic (sent direct) records from the browser, and a rebuild mid-take (its gate on) keeps recording: both halves have sound',
     lone.inputs === 1 && lone.direct && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && lone.status === '', JSON.stringify(lone));
   await A(`${WAITJ} send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${lone.tracks} - 1)`); // the later checks count tracks
+  // Measure (⚙): an input whose other end isn't listed says to set the offset by hand; a made-up cable (its other end a real
+  // output, renamed) plays its clicks, and with its input silent (a test copy is muted anyway) says none came back, keeping the offset
+  const measure = await A(`const keep = { devices: state.devices, open: rtc.openInput, label: rtc.inputs[0].label, id: rtc.inputs[0].id }, said = () => $('jam-measure-said').textContent;
+    jam.arms.clear(); const key = 'jamOffset:CABLE Output (VB-Audio Virtual Cable) (browser)'; localStorage[key] = 7;
+    Object.assign(rtc.inputs[0], { id: 'made-up-cable', label: 'CABLE Output (VB-Audio Virtual Cable)' });
+    const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && !['default', 'communications'].includes(d.deviceId));
+    state.devices = [{ kind: 'audioinput', deviceId: 'made-up-cable', label: 'CABLE Output (VB-Audio Virtual Cable)' }];
+    await $('jam-measure').onclick(); const r = { none: said(), outs: outs.length };
+    if (outs[0]) {
+      state.devices.push({ kind: 'audiooutput', deviceId: outs[0].deviceId, label: 'CABLE Input (VB-Audio Virtual Cable)' });
+      const quiet = new AudioContext(); rtc.openInput = async () => quiet.createMediaStreamDestination().stream; // silence: nothing comes back
+      const run = $('jam-measure').onclick(); r.busy = $('jam-measure').disabled; await run; quiet.close();
+      Object.assign(r, { back: said(), kept: localStorage[key], free: !$('jam-measure').disabled });
+    }
+    rtc.openInput = keep.open; state.devices = keep.devices; Object.assign(rtc.inputs[0], { id: keep.id, label: keep.label }); delete localStorage[key]; return r`);
+  check('jam: Measure says to set the offset by hand when the input\'s other end isn\'t listed; listed, it plays its clicks and, none coming back, says so and keeps the offset',
+    /has no other end listed as an output, so it can't be measured: set the offset by hand/.test(measure.none)
+      && (!measure.outs || (measure.busy && /^No click came back on CABLE Output/.test(measure.back) && measure.kept === '7' && measure.free)), JSON.stringify(measure));
   if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
@@ -1498,20 +1525,35 @@ if (require.main !== module) return;
     const presets = await A(`${WAIT} $('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
       const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
       const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
-        return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset }; };
+        return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset,
+          uses: Object.fromEntries([...d.querySelectorAll('[data-preset]')].map((b) => [b.dataset.preset, b.querySelector('small').textContent])), about: d.querySelector('[data-preset="daw"] span')?.textContent }; };
+      const til = async (f, ms = 3000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
       const add = (key) => { const r = open(); d.querySelector(key ? \`[data-preset="\${key}"]\` : '[autofocus]').click(); r.closed = !d.open;
         const x = rtc.inputs.at(-1); r.input = { id: x.id, type: x.type, channel: x.channel, ns: x.ns, nsMusic: x.nsMusic, gate: x.gate, name: x.name, color: x.color, music: x.music }; return r; };
       rtc.nativeOk = false; rtc.inputs = [{ id: '', gain: 1, muted: false }];
       state.devices = [mic('cable', 'CABLE Output (VB-Audio Virtual Cable)'), mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
       const r = { daw: add() }; await rtc.rebuilding; r.stereo = rtc.stereo; r.saved = JSON.parse(localStorage.inputs).at(-1).music;
+      // the DAW help opens on the new strip: its signal check waits for sound, then a tone into the strip turns it ✓
+      r.check = { open: await til(() => $('daw-help').open), shown: !$('daw-check').hidden, text: $('daw-check-text').textContent, links: !$('daw-get').hidden, hear: $('daw-hear').textContent, listen: rtc.inputs.at(-1).listen };
+      const tone = new OscillatorNode(rtc.actx, { frequency: 440 }); tone.connect(rtc.part(rtc.inputs.at(-1)).gain); tone.start();
+      r.check.ok = await til(() => /^✓ Got it: your DAW is coming through/.test($('daw-check-text').textContent)); r.check.meter = $('daw-meter').value; tone.stop(); tone.disconnect(); $('daw-help').close();
       r.voice = add(); r.vocal = add('vocal'); await rtc.rebuilding;
       open(); d.querySelector('[aria-label="How to send your DAW here"]').click(); r.help = { open: $('daw-help').open, links: !$('daw-get').hidden }; $('daw-help').close(); d.close();
       rtc.inputs = [{ id: '', gain: 1, muted: false }]; state.devices = [mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
       const none = open(); d.querySelector('[data-preset="daw"]').click(); r.none = { ...none, added: rtc.inputs.length, help: $('daw-help').open, links: !$('daw-get').hidden, still: d.open }; $('daw-help').close(); d.close();
+      // a Focusrite's loopback (no cable): guessed as DAW, never a mic's source; Hear off (the interface plays it), and turned on the strip warns
+      rtc.inputs = [{ id: '', gain: 1, muted: false }]; state.devices = [mic('loop', 'Loopback 1 + 2 (Focusrite USB Audio)'), mic('analogue', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
+      r.loop = add(); await rtc.rebuilding; r.loop.help = await til(() => $('daw-help').open); r.loop.hear = $('daw-hear').textContent; r.loop.listen = rtc.inputs.at(-1).listen; $('daw-help').close();
+      rtc.setListen(1, true); renderMixer(); r.loop.twice = $('strips').querySelector('section[aria-label="Input 2"] .strip-alert')?.textContent; rtc.setListen(1, false); rtc.inputs = [{ id: '', gain: 1, muted: false }];
       rtc.nativeOk = true; nativeState.devices = [{ type: 'null', name: 'Null' }]; state.devices = [mic('focusrite', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
       r.iface = open(); d.close(); // Cancel: nothing added
       r.cancelled = rtc.inputs.length;
       rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
+    check('add input: a DAW strip opens its help with a signal check ("Press play…", ✓ once a tone plays) and Hear on for a cable; an interface\'s loopback guesses DAW, never a mic\'s source, Hear off and a warning when turned on',
+      presets.check.open && presets.check.shown && presets.check.text === 'Press play in your DAW…' && !presets.check.links && presets.check.listen === true && /^Hear is on: you hear your DAW through Ping Floyd/.test(presets.check.hear)
+        && presets.check.ok && presets.check.meter > -50
+        && presets.loop.guess === 'daw' && presets.loop.input.id === 'loop' && /^Your interface's loopback: no virtual cable needed/.test(presets.loop.about) && presets.loop.uses.vocal === 'Uses Analogue 1 + 2 (Focusrite USB Audio)' && presets.loop.uses.voice === 'Uses Analogue 1 + 2 (Focusrite USB Audio)'
+        && presets.loop.help && presets.loop.listen === false && /^Hear is off: your interface already plays your DAW/.test(presets.loop.hear) && presets.loop.twice === 'Heard twice? Turn Hear off', JSON.stringify({ check: presets.check, loop: presets.loop }));
     check('add input presets: a virtual cable guesses DAW / Music (stereo, no processing, music mode on and saved), a mic Voice (Standard), Vocal no suppression; the DAW help, with download links only when no cable is found; an interface guesses Instrument',
       presets.daw.open && presets.daw.closed && presets.daw.guess === 'daw' && presets.daw.focused === 'daw' && presets.daw.keys === 'voice,vocal,daw'
         && JSON.stringify(presets.daw.input) === JSON.stringify({ id: 'cable', channel: null, ns: 'off', nsMusic: 'off', gate: false, name: 'DAW', color: 'purple', music: true }) && presets.stereo && presets.saved === true

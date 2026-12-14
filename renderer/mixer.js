@@ -60,7 +60,7 @@ function sourceName(input) {
 }
 const asGuitar = (input) => {
   // the first input no other Low latency strip uses (null: the pair In 1 + 2)
-  const used = new Set(rtc.inputs.filter((x) => x !== input && x.type === 'guitar').flatMap((x) => (x.channel == null ? [0, 1] : [x.channel])));
+  const used = new Set(rtc.inputs.filter((x) => x !== input && x.type === 'guitar').flatMap((x) => (x.channel == null ? [0, 1] : x.music ? [x.channel, x.channel + 1] : [x.channel]))); // a DAW strip holds a pair (dawRoute)
   let free = 0;
   while (used.has(free)) free++;
   Object.assign(input, { type: 'guitar', channel: input.channel ?? free, key: input.key ?? crypto.randomUUID(), muted: false, native: input.native ?? {} });
@@ -84,18 +84,21 @@ function lowLatencyHelp(from) {
 // input's usual fields (Low latency, channel, noise, gate, name, color, music): all stay editable on the strip and its row.
 function choosePreset(mics, unusedMic) {
   const labelOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.label ?? '';
-  const isInterface = (l) => INTERFACE.test(l) && !VIRTUAL.test(l);
+  const isInterface = (l) => INTERFACE.test(l) && !dawSource(l);
   const fits = rtc.nativeOk && rtc.inputs.filter((x) => x.type).length < GUITARS;
   // Low latency at once when it's an interface, another input of the interface pf-host already has open, or nothing but
   // that interface is left (id '', on the next free input of it)
   const open = rtc.inputs.find((x) => x.type && x.native?.device)?.native.device;
   const lowFirst = (id) => fits && ((open && (!id || brandWords(open).some((w) => brandWords(labelOf(id)).includes(w)))) || lowLatencyFirst(labelOf(id)));
-  const realMic = () => unusedMic((l) => !VIRTUAL.test(l)); // a mic or interface, never a virtual cable
+  const realMic = () => unusedMic((l) => !dawSource(l)); // a mic or interface, never a virtual cable or a loopback
   const onInterface = () => unusedMic(isInterface) || (open ? '' : realMic()); // an instrument or a sung mic: the interface first
   const off = { ns: 'off', nsMusic: 'off', gate: false }; // nothing that eats music
   const talkers = rtc.inputs.some((x) => !x.type && !x.app && !x.music); // mics that lose echo cancelling in music mode
+  // a DAW's source: the open interface's loopback pair in pf-host (its channel names), else an unused cable or loopback input
+  const nat = rtc.mixParts.find((p) => p.native?.rack)?.native, loop = fits && open ? loopbackPair(nat?.rack.inputNames ?? nat?.inputNames) : null;
+  const dawId = loop != null ? '' : unusedMic(dawSource), viaLoop = loop != null || isLoopback(labelOf(dawId));
   const presets = [
-    { key: 'voice', title: 'Voice', about: rtc.stereo ? 'A mic you talk into: noise suppression. Music mode is on, so no echo cancelling: wear headphones.' : 'A mic you talk into: noise suppression and echo cancelling.', id: () => realMic() || unusedMic(),
+    { key: 'voice', title: 'Voice', about: rtc.stereo ? 'A mic you talk into: noise suppression. Music mode is on, so no echo cancelling: wear headphones.' : 'A mic you talk into: noise suppression and echo cancelling.', id: () => realMic() || unusedMic((l) => !isLoopback(l)),
       set: (input) => Object.assign(input, { ns: 'standard', nsMusic: 'standard', gate: false }) },
     rtc.nativeOk && { key: 'instrument', title: 'Instrument / Low latency', about: 'Guitar, bass or keys on an audio interface: you hear yourself in a few ms, with plug-ins.', id: onInterface,
       set: (input) => (fits ? asGuitar(input) : Object.assign(input, off)) },
@@ -103,24 +106,27 @@ function choosePreset(mics, unusedMic) {
     { key: 'vocal', title: 'Vocal', about: `A mic you sing into: no noise suppression or gate, so notes aren't cut.${rtc.nativeOk ? ' Low latency on an interface, sent with your voice.' : ''}`, id: rtc.nativeOk ? onInterface : realMic,
       set: (input) => (Object.assign(input, { vocal: true }), lowFirst(input.id) ? asGuitar(input) : Object.assign(input, off)) },
     // a DAW's stereo out, no voice processing: music mode (input.music holds it on while the strip is there, rtc.getMic)
-    (desktop || mics.some((d) => VIRTUAL.test(d.label))) && { key: 'daw', title: 'DAW / Music', about: `Your DAW or a music app through a virtual cable: stereo, no voice processing.${talkers && !rtc.stereo ? ' It turns on music mode, so your talking mic loses echo cancelling: wear headphones.' : ''}`, id: () => unusedMic((l) => VIRTUAL.test(l)),
+    (desktop || mics.some((d) => dawSource(d.label))) && { key: 'daw', title: 'DAW / Music', about: `${viaLoop ? 'Your interface\'s loopback: no virtual cable needed. Stereo' : 'Your DAW or a music app through a virtual cable: stereo'}, no voice processing.${talkers && !rtc.stereo ? ' It turns on music mode, so your talking mic loses echo cancelling: wear headphones.' : ''}`, id: () => dawId,
       set: (input) => {
-        Object.assign(input, off, { channel: null, name: 'DAW', color: 'purple', music: true });
-        if (fits && !open && dawLowLatency(labelOf(input.id), nativeState.devices ?? [])) asGuitar(input).channel = null; // Voicemeeter's ASIO driver: In 1 + 2
+        // Hear on unless you already hear the DAW another way (dawHear): never twice, and never a loopback fed back into itself
+        Object.assign(input, off, { channel: null, name: 'DAW', color: 'purple', music: true, listen: dawHear(loop != null ? 'Loopback' : labelOf(input.id), systemOut()).listen });
+        if (loop != null) asGuitar(input).channel = loop; // routed as the pair once open (dawRoute)
+        else if (fits && !open && dawLowLatency(labelOf(input.id), nativeState.devices ?? [])) asGuitar(input).channel = null; // Voicemeeter's ASIO driver: In 1 + 2 (dawRoute)
       } },
   ].filter(Boolean);
   const first = unusedMic();
-  const guess = VIRTUAL.test(first && labelOf(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
+  const guess = dawSource(first && labelOf(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
   $('add-presets').replaceChildren(...presets.map((p) => {
-    const id = p.id(), none = p.key === 'daw' && !id; // no unused virtual cable: how to get one instead of a strip on a mic
+    const id = p.id(), none = p.key === 'daw' && !id && loop == null; // no unused virtual cable or loopback: how to get one instead of a strip on a mic
     const b = el('button', { type: 'button', className: 'preset', autofocus: p.key === guess },
       el('b', { textContent: p.title }), el('span', { textContent: p.about }),
-      el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${shortLabel(id === '' && open && ['instrument', 'vocal'].includes(p.key) ? open : labelOf(id) || 'the default mic')}` }));
+      el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${p.key === 'daw' && loop != null ? `${shortLabel(open)}'s loopback` : shortLabel(id === '' && open && ['instrument', 'vocal'].includes(p.key) ? open : labelOf(id) || 'the default mic')}` }));
     b.dataset.preset = p.key;
     b.onclick = () => {
       if (none) return dawHelp(b);
       $('add-dialog').close();
-      changeInputs(() => { const input = { id, gain: 1, muted: false }; p.set(input); rtc.inputs.push(input); });
+      const input = { id, gain: 1, muted: false }, added = changeInputs(() => { p.set(input); rtc.inputs.push(input); });
+      if (p.key === 'daw') added.then(() => dawRoute(input)).then(() => dawHelp(null, input)); // its signal check and the steps for your DAW
     };
     if (p.key !== 'daw') return b;
     const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: 'How to send your DAW here', title: 'How to send your DAW here' });
@@ -129,11 +135,78 @@ function choosePreset(mics, unusedMic) {
   }));
   $('add-dialog').showModal();
 }
-function dawHelp(from) {
-  $('daw-get').hidden = state.devices.some((d) => d.kind === 'audioinput' && VIRTUAL.test(d.label));
-  $('daw-help').onclose = () => from.isConnected && from.focus();
+// #daw-help: how to send a DAW here; for a DAW strip just added (input) also its signal check, its Hear note and the
+// steps for its device. The DAWs running are asked for only now (main.js runningDaws: names from a fixed list).
+function dawHelp(from, input) {
+  if (input && !$('mixer').open) return; // closed meanwhile
+  const to = input ? dawOut(dawLabel(input)) : DRIVER === 'CoreAudio' ? 'BlackHole (or your Loopback device)' : 'CABLE Input', hear = $('daw-hear');
+  $('daw-get').hidden = !!input || state.devices.some((d) => d.kind === 'audioinput' && dawSource(d.label));
+  hear.dataset.text ??= hear.textContent;
+  hear.textContent = input ? dawNote(input) : hear.dataset.text;
+  $('daw-steps').hidden = true;
+  window.pingFloyd?.daws?.().then((names) => {
+    const steps = names.filter((n) => DAW_STEPS[n]).map((n) => el('p', {}, el('b', { textContent: `${n} is open: ` }), DAW_STEPS[n](to)));
+    $('daw-steps').replaceChildren(...steps);
+    $('daw-steps').hidden = !steps.length;
+  }).catch(() => {}); // none found: the general steps below
+  $('daw-check').hidden = !input;
+  if (input) dawCheck(input);
+  $('daw-help').onclose = () => (from?.isConnected ? from : input && $('strips').querySelector(`[aria-label="Input ${rtc.inputs.indexOf(input) + 1} name"]`))?.focus();
   $('daw-help').showModal();
 }
+// The signal check: the new strip's level (its part's level(), once a frame while the help is open), ✓ once it has been
+// over −50 dBFS for 300 ms
+function dawCheck(input) {
+  const d = $('daw-help'), w = d.ownerDocument.defaultView, say = $('daw-check-text'), run = (dawCheck.run = {});
+  let above = 0, then = 0;
+  say.textContent = 'Press play in your DAW…';
+  const frame = (now) => {
+    if (!d.open || dawCheck.run !== run) return;
+    const peak = rtc.part(input)?.level?.().peak ?? -100;
+    $('daw-meter').value = Math.max(-60, peak);
+    above = peak > -50 ? above + Math.min(100, now - (then || now)) : 0;
+    then = now;
+    if (above >= 300 && !run.ok) { run.ok = true; say.textContent = '✓ Got it: your DAW is coming through.'; }
+    w.requestAnimationFrame(frame);
+  };
+  w.requestAnimationFrame(frame);
+}
+// A Low latency DAW strip records a stereo pair: the interface's loopback channels when pf-host names some, else 1 + 2
+async function dawRoute(input) {
+  const rack = input.type && rtc.part(input)?.native?.rack, c = loopbackPair(rack?.inputNames) ?? 0;
+  if (rack?.inputNames && c + 1 < rack.inputNames.length && rack.inputs.join() !== `${c},${c + 1}`) await rackDo(input, 'route', { inputs: [c, c + 1], outputs: rack.outputs });
+}
+// A DAW strip's source as dawHear reads it: pf-host's channel when it records the interface's loopback, else its device
+const dawLabel = (input) => {
+  const r = rtc.part(input)?.native?.rack, ch = r?.inputNames?.[r.inputs?.[0]];
+  return isLoopback(ch) ? ch : labelOf('audioinput', input.id || 'default') ?? input.label ?? '';
+};
+// The system's output and the one friends play through (a Mac's Multi-Output Device plays the DAW already)
+const systemOut = () => state.devices.filter((d) => d.kind === 'audiooutput' && [state.outputId || 'default', 'default'].includes(d.deviceId)).map((d) => d.label).join(' | ');
+// A DAW strip's one line on Hear: why it is on or off, and a warning when it feeds back or you probably hear it twice
+function dawNote(input) {
+  const { why, feeds } = dawHear(dawLabel(input), systemOut());
+  if (why) return input.listen ? `Hear is on, but ${why}${feeds ? '' : ': you probably hear it twice'}. Turn Hear off.` : `Hear is off: ${why}. Hear nothing? Turn Hear on.`;
+  return input.listen ? 'Hear is on: you hear your DAW through Ping Floyd. Hear it twice? Turn Hear off.' : 'Hear is off: turn it on to hear your DAW (it plays only into the cable).';
+}
+// #daw-help's steps for a DAW that is running: where it sets its output device, `to` the one to pick (text only)
+const DAW_STEPS = ((mac) => {
+  const cubase = (to) => `Studio → Studio Setup → Audio System: pick the driver for ${to}${mac ? '' : ' (Generic Low Latency, with it as the output)'}, then Studio → Audio Connections → Outputs: send Stereo Out to it.`;
+  return {
+    Reaper: (to) => `${mac ? 'REAPER → Settings' : 'Options → Preferences'} → Audio → Device: set the output device to ${to}${mac ? '' : ' (Audio system: WASAPI)'}.`,
+    'Ableton Live': (to) => `${mac ? 'Live' : 'Options'} → Settings → Audio: set Audio Output Device to ${to}${mac ? '' : ' (Driver Type: MME/DirectX)'}.`,
+    'FL Studio': (to) => (mac ? `Options → Audio settings: set Output to ${to}.` : `Options → Audio settings: Device "FL Studio ASIO", then Show ASIO panel: set Output to ${to}.`),
+    Cubase: cubase,
+    Nuendo: cubase,
+    'Studio One': (to) => `Studio One → ${mac ? 'Settings' : 'Options'} → Audio Setup: set the playback device to ${to}${mac ? '' : ' (Audio Device: Windows Audio)'}.`,
+    'Bitwig Studio': (to) => `Settings → Audio: set the output device to ${to}${mac ? '' : ' (Driver model: WASAPI)'}.`,
+    'Logic Pro': (to) => `Logic Pro → Settings → Audio → Devices: set Output Device to ${to}.`,
+    GarageBand: (to) => `GarageBand → Settings → Audio/MIDI: set Output Device to ${to}.`,
+    'Pro Tools': (to) => `Setup → Playback Engine: pick ${to}${mac ? '' : ' (on Windows it needs an ASIO driver for it, such as Voicemeeter\'s)'}.`,
+    Reason: (to) => `${mac ? 'Reason → Settings' : 'Edit → Preferences'} → Audio: set Audio Device to ${to}.`,
+    Ardour: (to) => `Window → Audio/MIDI Setup: set the output device to ${to}.`,
+  };
+})(DRIVER === 'CoreAudio');
 
 function changeInputs(edit) {
   edit();
@@ -271,7 +344,10 @@ function renderMixer() {
     // the height left, so the dB readout, fader and lamps line up across the console; then what needs doing, in red
     const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs in the Song strip: Into the call keeps it in sync for friends
       ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.' })] : []));
-    const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })); // a guitar's is set.alert
+    if (input.music && set) set.pop.append(el('p', { className: 'hint', textContent: dawNote(input) })); // a DAW strip: why Hear is on or off
+    const warn = input.music && input.listen && dawHear(dawLabel(input), systemOut()).warn; // sure only: feedback or a loopback heard twice
+    const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
+      || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
     strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear

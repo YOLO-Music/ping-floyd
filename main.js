@@ -8,6 +8,7 @@ const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 const macUpdate = require('./mac-update');
 const { globalOk } = require('./renderer/keys');
+const { dawsIn } = require('./renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
 const { native, nativeRun, nativeStop } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
@@ -280,6 +281,7 @@ app.whenReady().then(() => {
   ipcMain.handle('mic-access', () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('microphone'));
 
   ipcMain.handle('list-apps', () => listApps());
+  ipcMain.handle('daws', () => runningDaws()); // no arguments; answers only names from native-pick.js's DAWS
 
   // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)
   ipcMain.handle('start-app-audio', async (e, key, name) => {
@@ -426,6 +428,18 @@ function listApps() {
       .sort((a, b) => a.label.localeCompare(b.label));
     resolve(apps);
   }));
+}
+
+// The DAWs running now (the mixer's DAW help asks when it opens): the windowed processes on Windows (as listApps), every
+// process's executable on a Mac (and Linux), in a child process; one ask at a time. Only the fixed list's names leave here,
+// never the process list. Nothing found or a failure: [] (the help shows its general steps).
+let dawsAsk = null;
+function runningDaws() {
+  const [cmd, args] = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-Command', 'Get-Process | Where-Object MainWindowTitle | Select-Object -ExpandProperty ProcessName']]
+    : ['ps', ['-axo', 'comm=']];
+  return (dawsAsk ??= new Promise((resolve) => execFile(cmd, args, { windowsHide: true, timeout: 10000, maxBuffer: 8 << 20 },
+    (err, out) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/))))).finally(() => { dawsAsk = null; }));
 }
 
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };
