@@ -659,6 +659,20 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   });
 });
 
+test('run without fd 3 (by hand): replies on stderr, nothing on stdout', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => p.kill());
+  let err = '', out = 0;
+  p.stdout.on('data', (d) => { out += d.length; });
+  p.stderr.on('data', (d) => { err += d; });
+  for (const t0 = Date.now(); !err.includes('\n') && Date.now() - t0 < 10000;) await sleep(50);
+  assert.strictEqual(JSON.parse(err.slice(0, err.indexOf('\n'))).event, 'ready', 'ready is the first stderr line');
+  p.stdin.write(`${JSON.stringify({ id: 1, cmd: 'list' })}\n`);
+  for (const t0 = Date.now(); !err.includes('"id": 1') && Date.now() - t0 < 10000;) await sleep(50);
+  assert.ok(err.includes('"id": 1'), 'the reply on stderr');
+  assert.strictEqual(out, 0, 'no reply bytes on stdout (the PCM stream)');
+});
+
 test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());

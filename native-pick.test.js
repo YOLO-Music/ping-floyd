@@ -169,3 +169,15 @@ test('virtual devices a DAW plays into are told apart from mics and interfaces (
   assert.strictEqual(dawLowLatency('CABLE Output (VB-Audio Virtual Cable)', asio), false, 'VB-CABLE has no ASIO driver');
   assert.strictEqual(dawLowLatency('BlackHole 2ch', [{ type: 'CoreAudio', name: 'BlackHole 2ch' }]), false);
 });
+
+// native-host.js's crash blame (nativeExit): the item in flight, guilty only on its second crash in a row
+test('crash blame: two strikes in a row for the plug-in in flight, nothing for a crash with none', () => {
+  require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
+  const { strike } = require('./native-host');
+  const fx = { uid: 'fx', name: 'Fx' }, other = { uid: 'other' };
+  assert.deepStrictEqual(strike(null, fx), { id: 'fx', guilty: false }, 'first strike: a warning');
+  assert.deepStrictEqual(strike('fx', fx), { id: 'fx', guilty: true }, 'second in a row: out');
+  assert.deepStrictEqual(strike('fx', null), { id: null, guilty: false }, 'nothing loading: no blame (and the suspect goes)');
+  assert.deepStrictEqual(strike('fx', other), { id: 'other', guilty: false }, 'another plug-in replaces the suspect');
+  assert.deepStrictEqual(strike('amp:k', { amp: { key: 'k' } }), { id: 'amp:k', guilty: true }, 'the amp\'s settings by strip key');
+});

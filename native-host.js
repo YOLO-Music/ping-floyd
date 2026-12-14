@@ -135,8 +135,14 @@ async function rackAdd(st, side, index, e) {
     if (typeof e.state === 'string') await nativeCmd('setState', { strip: st.id, slot: e.slot, state: e.state });
     if (e.bypass) await nativeCmd('bypass', { strip: st.id, slot: e.slot, on: true });
     await new Promise((r) => setTimeout(r, 100)); // its first blocks run with it in flight
+    if (native.suspect === p.uid) native.suspect = null; // it loaded fine: an old strike was something else
   } finally { native.adding = null; }
 }
+// What pf-host's death blames: the item in flight (an effect's uid, or amp:<key>), guilty on its second crash in a row
+const strike = (suspect, adding) => {
+  const id = adding ? (adding.amp ? `amp:${adding.amp.key}` : adding.uid) : null;
+  return { id, guilty: !!id && suspect === id };
+};
 // The amp plug-in into the strip: missing (not installed) is told to the page, which offers the download
 async function ampLoad(st) {
   st.error = '';
@@ -158,6 +164,7 @@ async function rackApply(st) {
     await nativeCmd('setState', { strip, state: r.amp }).catch(warn);
     await new Promise((res) => setTimeout(res, 100)); // its first blocks with that state
     native.adding = null;
+    if (native.suspect === `amp:${st.key}`) native.suspect = null;
   }
   for (const side of SIDES) {
     for (const e of r[side]) {
@@ -513,10 +520,11 @@ function nativeExit(proc, code) {
   const { open, adding } = native;
   Object.assign(native, { opened: null, adding: null });
   for (const st of native.strips) st.applied = false;
-  // what was in flight is blamed on its second crash in a row (the restart adds it again): a one-off driver crash bans nothing
-  const id = adding && (adding.amp ? `amp:${adding.amp.key}` : adding.uid), guilty = !!id && native.suspect === id;
+  // what was in flight is blamed on its second crash in a row (a restart restores a saved rack's again; an effect the user
+  // was adding they add again themselves): a one-off driver crash bans nothing
+  const { id, guilty } = strike(native.suspect, adding);
   native.suspect = guilty ? null : id;
-  if (id && !guilty) nativeSend({ event: 'error', message: `${adding.amp ? 'Your amp\'s saved settings' : adding.name} may have stopped the guitar engine: if it does again, it'll be taken out.` });
+  if (id && !guilty) nativeSend({ event: 'error', message: adding.amp ? 'Your amp\'s saved settings may have stopped the guitar engine: if they do again, they\'ll be reset.' : `${adding.name} may have stopped the guitar engine: if it does again, it'll be taken out.` });
   else if (adding?.amp) { // the amp's saved state: back to the plug-in's default
     delete adding.amp.rack.amp;
     rackSave(adding.amp);
@@ -577,4 +585,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, ipc };
+module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, ipc, strike };
