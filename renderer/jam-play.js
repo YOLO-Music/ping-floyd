@@ -80,10 +80,11 @@ async function measureOffset() {
   const devices = state.devices.length ? state.devices : await navigator.mediaDevices.enumerateDevices(); // the mixer not opened yet
   const label = input && !input.type && !input.app ? devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label ?? '' : '';
   const out = label && cableEnd(label, devices.filter((d) => d.kind === 'audiooutput'));
+  if (jam.rec) return say('Stop the take first: Measure plays clicks into your input.');
   if (!out) return say(!label ? 'Measure is for an input on a virtual cable or an interface\'s loopback: set this one\'s offset by hand.'
     : `${shortLabel(label)} has no other end listed as an output, so it can't be measured: set the offset by hand.`);
   $('jam-measure').disabled = true;
-  say(`Measuring: stop your DAW for a moment (three clicks through ${shortLabel(out.label)})…`);
+  say(`Measuring: stop your DAW for a moment. You (and anyone in the call) will hear three quiet clicks through ${shortLabel(out.label)}…`);
   const ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
   let stream;
   try {
@@ -96,7 +97,7 @@ async function measureOffset() {
     const ended = new Promise((res) => { node.port.onmessage = ({ data }) => (data.end ? res(data) : chunks.push(data.bytes)); });
     ctx.createMediaStreamSource(stream).connect(node);
     const t0 = ctx.currentTime + 0.4, clicks = [0, 0.7, 1.4].map((x) => t0 + x);
-    for (const t of clicks) { const o = new OscillatorNode(ctx, { frequency: 1000 }); o.connect(new GainNode(ctx, { gain: 0.5 })).connect(ctx.destination); o.start(t); o.stop(t + 0.004); }
+    for (const t of clicks) { const o = new OscillatorNode(ctx, { frequency: 1000 }); o.connect(new GainNode(ctx, { gain: 0.1 })).connect(ctx.destination); o.start(t); o.stop(t + 0.004); }
     await new Promise((r) => setTimeout(r, (t0 + 2 - ctx.currentTime) * 1000));
     node.port.postMessage('stop');
     const { from } = await ended, bytes = new Uint8Array(await new Blob(chunks).arrayBuffer()); // jam-rec's 24-bit PCM

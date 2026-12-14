@@ -215,6 +215,15 @@ test('the DAW\'s output for the input picked here, the cable\'s other end for Me
   assert.strictEqual(dawHear('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', '').listen, false);
   assert.strictEqual(dawHear('BlackHole 2ch', 'Default - Multi-Output Device (Aggregate)').listen, false);
   assert.strictEqual(dawHear('BlackHole 2ch', 'Default - MacBook Pro Speakers (Built-in)').listen, true);
+  // the cable's other end is your output: Listen would feed it back into itself (a sure warning); the guesses warn nothing
+  for (const [l, out] of [['CABLE Output (VB-Audio Virtual Cable)', 'Default - CABLE Input (VB-Audio Virtual Cable)'], ['BlackHole 2ch', 'BlackHole 2ch (Virtual)'], ['Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'Default - VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)']]) {
+    const h = dawHear(l, out);
+    assert.ok(!h.listen && h.feeds && /is also your output: Listen would feed it back into itself$/.test(h.why) && h.warn === 'Feeds back: turn Listen off', `${l} on ${out}`);
+  }
+  assert.strictEqual(dawHear('Loopback 1 + 2 (Focusrite USB Audio)', '').warn, 'Heard twice? Turn Listen off');
+  assert.strictEqual(dawHear('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'Speakers (Realtek(R) Audio)').warn, undefined, 'A1 is a guess');
+  assert.strictEqual(dawHear('BlackHole 2ch', 'Multi-Output Device').warn, undefined, 'so is what a Multi-Output Device holds');
+  assert.strictEqual(dawHear('', 'Speakers (Realtek(R) Audio)').listen, true);
 });
 
 test('Measure: the clicks\' round trip in frames, none when nothing came back or the DAW was playing', () => {

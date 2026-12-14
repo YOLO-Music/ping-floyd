@@ -62,7 +62,7 @@ function sourceName(input) {
 }
 const asGuitar = (input) => {
   // the first input no other Low latency strip uses (null: the pair In 1 + 2)
-  const used = new Set(rtc.inputs.filter((x) => x !== input && x.type === 'guitar').flatMap((x) => (x.channel == null ? [0, 1] : [x.channel])));
+  const used = new Set(rtc.inputs.filter((x) => x !== input && x.type === 'guitar').flatMap((x) => (x.channel == null ? [0, 1] : x.music ? [x.channel, x.channel + 1] : [x.channel]))); // a DAW strip holds a pair (dawRoute)
   let free = 0;
   while (used.has(free)) free++;
   Object.assign(input, { type: 'guitar', channel: input.channel ?? free, key: input.key ?? crypto.randomUUID(), muted: false, native: input.native ?? {} });
@@ -100,7 +100,7 @@ function choosePreset(mics, unusedMic) {
   const nat = rtc.mixParts.find((p) => p.native?.rack)?.native, loop = fits && open ? loopbackPair(nat?.rack.inputNames ?? nat?.inputNames) : null;
   const dawId = loop != null ? '' : unusedMic(dawSource), viaLoop = loop != null || isLoopback(labelOf(dawId));
   const presets = [
-    { key: 'voice', title: 'Voice', about: rtc.stereo ? 'A mic you talk into: noise suppression. Music mode is on, so no echo cancelling: wear headphones.' : 'A mic you talk into: noise suppression and echo cancelling.', id: () => realMic() || unusedMic(),
+    { key: 'voice', title: 'Voice', about: rtc.stereo ? 'A mic you talk into: noise suppression. Music mode is on, so no echo cancelling: wear headphones.' : 'A mic you talk into: noise suppression and echo cancelling.', id: () => realMic() || unusedMic((l) => !isLoopback(l)),
       set: (input) => Object.assign(input, { ns: 'standard', nsMusic: 'standard', gate: false }) },
     rtc.nativeOk && { key: 'instrument', title: 'Instrument / Low latency', about: 'Guitar, bass or keys on an audio interface: you hear yourself in a few ms, with plug-ins.', id: onInterface,
       set: (input) => (fits ? asGuitar(input) : Object.assign(input, off)) },
@@ -118,7 +118,7 @@ function choosePreset(mics, unusedMic) {
   const first = unusedMic();
   const guess = dawSource(first && labelOf(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
   $('add-presets').replaceChildren(...presets.map((p) => {
-    const id = p.id(), none = p.key === 'daw' && !id; // no unused virtual cable: how to get one instead of a strip on a mic
+    const id = p.id(), none = p.key === 'daw' && !id && loop == null; // no unused virtual cable or loopback: how to get one instead of a strip on a mic
     const b = el('button', { type: 'button', className: 'preset', autofocus: p.key === guess },
       el('b', { textContent: p.title }), el('span', { textContent: p.about }),
       el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${p.key === 'daw' && loop != null ? `${shortLabel(open)}'s loopback` : shortLabel(id === '' && open && ['instrument', 'vocal'].includes(p.key) ? open : labelOf(id) || 'the default mic')}` }));
@@ -184,10 +184,10 @@ const dawLabel = (input) => {
 };
 // The system's output and the one friends play through (a Mac's Multi-Output Device plays the DAW already)
 const systemOut = () => state.devices.filter((d) => d.kind === 'audiooutput' && [state.outputId || 'default', 'default'].includes(d.deviceId)).map((d) => d.label).join(' | ');
-// A DAW strip's one line on Listen: why it is on or off, and a warning when you probably hear it twice
+// A DAW strip's one line on Listen: why it is on or off, and a warning when it feeds back or you probably hear it twice
 function dawNote(input) {
-  const { why } = dawHear(dawLabel(input), systemOut());
-  if (why) return input.listen ? `Listen is on, but ${why}: you probably hear it twice. Turn Listen off.` : `Listen is off: ${why}. Hear nothing? Turn Listen on.`;
+  const { why, feeds } = dawHear(dawLabel(input), systemOut());
+  if (why) return input.listen ? `Listen is on, but ${why}${feeds ? '' : ': you probably hear it twice'}. Turn Listen off.` : `Listen is off: ${why}. Hear nothing? Turn Listen on.`;
   return input.listen ? 'Listen is on: you hear your DAW through Ping Floyd. Hear it twice? Turn Listen off.' : 'Listen is off: turn it on to hear your DAW (it plays only into the cable).';
 }
 // #daw-help's steps for a DAW that is running: where it sets its output device, `to` the one to pick (text only)
@@ -346,9 +346,9 @@ function renderMixer() {
     const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs on the guitar strip: friends get it in sync with you
       ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track on a Low latency input; it stays in sync for friends.' })] : []));
     if (input.music && set) set.pop.append(el('p', { className: 'hint', textContent: dawNote(input) })); // a DAW strip: why Listen is on or off
-    const twice = input.music && input.listen && dawHear(dawLabel(input), systemOut()).why; // heard twice (or a loopback fed back)
+    const warn = input.music && input.listen && dawHear(dawLabel(input), systemOut()).warn; // sure only: feedback or a loopback heard twice
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
-      || (twice && el('p', { className: 'strip-error strip-alert', textContent: 'Heard twice? Turn Listen off', title: dawNote(input) }));
+      || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
     strip.append(zone, ...(alert ? [alert] : []), ...(readout ? [readout] : []), body);
     // Send: in what friends hear in voice (off: practise privately, still heard with Listen). Listen and Solo change only
     // what you hear yourself; Mute changes what friends hear

@@ -143,9 +143,13 @@ function cableEnd(label, outputs) {
   if (isLoopback(name)) { const dev = /\(([^()]+)\)$/.exec(name)?.[1]; return dev ? own.find((d) => plainName(d.label).endsWith(`(${dev})`)) : undefined; }
   return own.find((d) => plainName(d.label) === name || plainName(d.label) === out || plainName(d.label).startsWith(`${out} (`));
 }
-// Whether a new DAW strip's Listen starts on: off when you already hear the DAW another way (why), so not twice
+// Whether a new DAW strip's Listen starts on: off when it would feed the cable back into itself (its other end is your
+// output) or you already hear the DAW another way (why), so not twice. warn: the strip's red line while Listen is on
+// anyway, only where that is sure (feedback, a loopback), not for the guesses (Voicemeeter's A1, a Multi-Output Device).
 function dawHear(label, systemOutput) {
-  if (isLoopback(label)) return { listen: false, why: 'your interface already plays your DAW' };
+  const end = dawOut(label);
+  if (end && String(systemOutput ?? '').toLowerCase().includes(end.toLowerCase())) return { listen: false, why: `${end} is also your output: Listen would feed it back into itself`, warn: 'Feeds back: turn Listen off', feeds: true };
+  if (isLoopback(label)) return { listen: false, why: 'your interface already plays your DAW', warn: 'Heard twice? Turn Listen off' };
   if (/voicemeeter/i.test(label ?? '')) return { listen: false, why: 'Voicemeeter plays your DAW on A1 (when its A1 is on)' };
   if (/multi-output/i.test(systemOutput ?? '')) return { listen: false, why: 'your Mac\'s Multi-Output Device already plays it' };
   return { listen: true };
