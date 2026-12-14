@@ -383,17 +383,24 @@ async function rackApply(st) {
 // The page's strip list into pf-host. A strip that stays keeps its pf-host id, rack and mix; the first new one gets
 // "main" (pf-host's one strip before any `strips`), later ones a fresh id, and its saved rack (channel: the strip's input
 // from before racks were saved).
+// One strip list at a time (the page's, a crash restart's): two interleaved would mix up ids and racks
+const stripsQueued = (list) => (native.stripsQ = (native.stripsQ ?? Promise.resolve()).catch(() => {}).then(() => stripsSet(list)));
 async function stripsSet(list) {
   const next = list.map(({ key, channel }) => stripOf(key) ?? { key, rack: null, channel });
   for (const st of next.filter((s) => !s.id)) {
-    st.id = native.ids++ ? `s${native.ids}` : 'main'; // never reused: a removed strip's rack may still be in pf-host
+    st.id = native.ids++ ? `s${native.ids}` : 'main'; // main, then s2, s3…, never reused: a removed strip's rack may still be in pf-host
     let rack = null;
     try { rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8')); } catch {} // none yet
     const r = rack && typeof rack === 'object' ? rack : { inputs: [Number.isInteger(st.channel) ? st.channel : 0] };
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
     Object.assign(st, { rack: r, restored: !!rack, applied: false });
   }
+  // the monitor pair is the interface's: a new strip takes the running one, so adding a strip never moves Hear on
+  const outputs = (next.find((s) => s.applied) ?? next[0]).rack.outputs;
+  for (const st of next) if (outputs) st.rack.outputs = outputs;
   await nativeCmd('strips', { list: next.map((st) => ({ id: st.id, ...routeOf(st.rack), outputs: undefined })) });
+  // private until the page's mix sends it (pf-host starts a new strip unsent; a reused implicit main was sent)
+  for (const st of next) if (!st.applied) await nativeCmd('mix', { strip: st.id, send: false });
   native.strips = next;
   const out = {};
   for (const st of next) {
@@ -488,13 +495,14 @@ async function nativeRun(cmd, args = {}) {
     const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64 };
     if (open.type !== (NATIVE_TEST ? 'null' : NATIVE_TYPE)) throw new Error('No such device.'); // only what list offers: never WASAPI/DirectSound speakers
     // CoreAudio: a device with no outputs (a Mac's built-in mic, a USB mic) plays you back on another device (ASIO is one driver)
-    if (args.output != null && open.type !== 'ASIO') {
+    const output = args.output != null && open.type !== 'ASIO' ? String(args.output) : undefined;
+    const key = JSON.stringify({ output, ...open });
+    if (native.opened?.key === key) return native.opened.reply; // a rebuild: no rescan of the devices
+    if (output !== undefined) {
       const t = (await nativeCmd('list')).types.find((x) => x.type === open.type);
-      if (!t?.outputs.includes(String(args.output))) throw new Error(`No output device ${args.output}.`);
-      open.output = String(args.output);
+      if (!t?.outputs.includes(output)) throw new Error(`No output device ${output}.`);
+      open.output = output;
     }
-    const key = JSON.stringify(open);
-    if (native.opened?.key === key) return native.opened.reply;
     native.open = open;
     native.opened = null;
     const reply = await nativeCmd('open', { ...open, rate: 48000 }).catch((e) => {
@@ -519,7 +527,7 @@ async function nativeRun(cmd, args = {}) {
     if (!list.length || list.length > 16) throw new Error('1 to 16 interface strips.');
     const keys = list.map((x) => String(x?.key));
     if (keys.some((k) => !RACK_KEY.test(k)) || new Set(keys).size !== keys.length) throw new Error('Bad guitar strip key.');
-    return { strips: await stripsSet(list.map((x, k) => ({ key: keys[k], channel: Number.isInteger(x.channel) && x.channel >= 0 && x.channel < 64 ? x.channel : 0 }))) };
+    return { strips: await stripsQueued(list.map((x, k) => ({ key: keys[k], channel: Number.isInteger(x.channel) && x.channel >= 0 && x.channel < 64 ? x.channel : 0 }))) };
   }
   if (cmd === 'forget') { // the strip was removed
     if (!RACK_KEY.test(String(args.key))) throw new Error('Bad guitar strip key.');
@@ -691,7 +699,7 @@ function takeDone(m) {
 // the header every second). Pending as { take, ext, crashed: true }; nothing on disk: forgotten.
 function strand(take) {
   const flac = takeFile(take), wav = takeFile(take, 'wav');
-  fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true }); // pf-host's FLAC cut short: the .flac.wav beside it is the take
+  try { fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true }); } catch {} // pf-host's FLAC cut short: the .flac.wav beside it is the take
   try { if (fs.existsSync(`${flac}.wav`)) fs.renameSync(`${flac}.wav`, wav); } catch (e) { console.warn('jam: take rename', e.message); }
   const ext = fs.existsSync(flac) ? 'flac' : fs.existsSync(wav) ? 'wav' : null;
   if (ext) native.takes.set(take, { take, ext, size: fs.statSync(takeFile(take, ext)).size, crashed: true }); else native.takes.delete(take);
@@ -751,7 +759,7 @@ function nativeExit(proc, code) {
   native.polling = false;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
   for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
-  const { open, adding } = native, applied = native.strips.filter((st) => st.applied);
+  const { open, adding } = native;
   Object.assign(native, { opened: null, adding: null });
   for (const st of native.strips) st.applied = false;
   if (adding) { // that plug-in took the engine down: out of every rack, and left out of the list from now on
@@ -773,7 +781,7 @@ function nativeExit(proc, code) {
     if (native.open !== open) return; // the page closed the device (left voice) or opened another meanwhile
     try {
       await nativeRun('open', open);
-      if (applied.length) await stripsSet(native.strips.filter((st) => applied.includes(st))); // their racks and mixes
+      if (native.strips.length) await stripsQueued(native.strips); // every strip, its rack and mix
       if (native.master) await nativeRun('monitor', native.master); // as it is now: a Deafen may have come meanwhile
       if (native.track) await nativeCmd('track', native.track).catch(() => { native.track = null; nativeSend({ event: 'track', loaded: false }); }); // paused where it was
       nativeSend({ event: 'restarted' });

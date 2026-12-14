@@ -643,6 +643,7 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   t.after(() => h.p.kill());
   await h.event('ready');
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.strictEqual((await h.send('mix', {})).send, true, 'the one-strip protocol\'s implicit main strip is sent, as before');
   const sixteen = Array.from({ length: 16 }, (_, i) => ({ id: `s${i}`, inputs: [i % 4] }));
   for (const list of [undefined, [], 'x', [...sixteen, { id: 'x', inputs: [0] }], [{ id: 'a' }], [{ id: '', inputs: [0] }], [{ id: 'a'.repeat(33), inputs: [0] }],
     [{ id: 'a', inputs: [0] }, { id: 'a', inputs: [1] }], [{ id: 'a', inputs: [0, 1, 2] }], [{ id: 'a', inputs: [64] }], [{ id: 'a', inputs: [-1] }], [{ id: 'a', inputs: ['0'] }], [{ id: 5, inputs: [0] }], [null]])
@@ -653,11 +654,14 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }])
     assert.strictEqual((await h.send('mix', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
   const { id: _, ...defaults } = await h.send('mix', { strip: 'b' });
-  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: true, monitor: false }, 'the defaults, unchanged by the refusals');
+  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
 
-  // the call: every strip sent at unity by default
+  // a new strip isn't in the call, not even for a block; sent, each at unity
   const call = async () => { await sleep(100); const b = await h.feed(600); return [side(b, 0), side(b, 1)]; };
   let [L, R] = await call();
+  assert.ok(L.every((v) => v === 0) && R.every((v) => v === 0), 'new strips: the call is exact silence');
+  for (const strip of ['a', 'b']) assert.ok((await h.send('mix', { strip, send: true })).ok);
+  [L, R] = await call();
   assert.ok([L, R].every((x) => near(amp(x, 110), 0.05) && near(amp(x, 220), 0.05)), `both strips in the call, both sides: ${amp(L, 110)} ${amp(L, 220)}`);
   assert.ok((await h.fresh('stats')).outPeaks.every((x) => x === 0), 'monitoring off: silence on every output');
 
@@ -793,7 +797,7 @@ test('console: no levels without strips; the call bus\'s peak before the clamp s
   assert.strictEqual(levels, 0, 'the one-strip protocol has no levels events (today\'s page re-renders on any unknown event)');
   // three strips of the 0.05 tone at +18 dB: 1.19 summed, past full scale
   assert.ok((await h.send('strips', { list: ['a', 'b', 'c'].map((id) => ({ id, inputs: [0] })) })).ok);
-  for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, gain: 18 })).ok);
+  for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, gain: 18, send: true })).ok);
   const lv = await h.fresh('levels');
   assert.ok(near(lv.bus.call.peak, 20 * Math.log10(3 * 0.05 * 10 ** (18 / 20)), 0.3) && lv.bus.monitor.peak === -100, `call bus over 0 dBFS, monitor off: ${JSON.stringify(lv.bus)}`);
   assert.ok(Math.max(...side(await h.feed(300), 0)) === 32767, 'the PCM itself is clamped');

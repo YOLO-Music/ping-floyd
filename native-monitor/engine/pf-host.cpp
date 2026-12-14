@@ -16,7 +16,8 @@
 //   close; load {path?} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
-// The console: strips {list: [{id, inputs: [i] | [i, j]}]} (1-16; a surviving id keeps its rack and mix); mix {strip?,
+// The console: strips {list: [{id, inputs: [i] | [i, j]}]} (1-16; a surviving id keeps its rack and mix, a new
+//   one starts with send off: private until its mix sends it); mix {strip?,
 //   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?}. The rack commands and route's inputs take strip? (an id;
 //   none: the first). Until the first strips command there is one strip, "main", and monitor {on, guitar?} also sets its
 //   monitor (as before strips); after it, monitor {on} is the master switch. The call = the send strips post-fader + the
@@ -1189,7 +1190,9 @@ private:
         for (int k = 0; k < ids.size(); ++k)
         {
             auto it = std::find_if (strips.begin(), strips.end(), [&] (auto& s) { return s && s->id == ids[k]; });
-            auto st = it != strips.end() ? std::move (*it) : std::make_unique<Strip>();
+            const bool fresh = it == strips.end();
+            auto st = fresh ? std::make_unique<Strip>() : std::move (*it);
+            if (fresh) { st->send = false; st->s = 0; } // a new strip stays out of the call (not even a ramp) until its mix sends it
             st->id = ids[k];
             st->in0 = ins[(size_t) k].first; st->in1 = ins[(size_t) k].second;
             next.push_back (std::move (st));

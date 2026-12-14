@@ -252,9 +252,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     check('native guitar: the plug-in state is saved for the strip (userData/racks)', typeof saved?.amp === 'string' && saved.amp.length > 10, file);
   }
   // pf-host dies: main.js restarts it with the same device, and the mix plays again (the call never dropped)
-  if (process.platform === 'win32') require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
-    `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);
-  else require('child_process').execFileSync('pkill', ['-KILL', '-P', String(xPid), '-x', 'pf-host']);
+  killPf(xPid);
   const back = await X(`${WAIT} await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('noise').querySelector('.guitar-row .strip-error')?.textContent ?? '',
       pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
@@ -268,7 +266,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     check('native rack: the effect comes back after the restart (bypassed, before the amp) and is saved for the strip',
       back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && typeof saved.pre[0].uid === 'string' && !('slot' in saved.pre[0]), JSON.stringify({ back, saved: saved.pre }));
   }
-  await multiChecks(X, Y);
+  await multiChecks(X, Y, xPid);
   const off = await X(`${WAIT} const q = (l) => $('noise').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
     $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; await wait(300);
@@ -280,7 +278,13 @@ async function nativeChecks(X, Y, xPid, dir) {
 // coming back): two strips on In 1 and In 2 both reach Y, each strip's Send gates it out of the call, the meters come from
 // pf-host's levels; a third strip on the loopback (Send on, the others off) carries exactly what the monitor plays, so
 // Listen on one strip is heard and Listen off is silence. Ends with X back on one guitar strip, Send on.
-async function multiChecks(X, Y) {
+// X's pf-host, killed (main.js restarts it)
+function killPf(xPid) {
+  if (process.platform === 'win32') require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
+    `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);
+  else require('child_process').execFileSync('pkill', ['-KILL', '-P', String(xPid), '-x', 'pf-host']);
+}
+async function multiChecks(X, Y, xPid) {
   const mac = await X(`const err = await window.pingFloyd.native.call('open', { type: 'null', device: 'Null (test tone)', output: 'Nope' }).then(() => '', (e) => e.message);
     const outs = ['MacBook Pro Speakers', 'External Headphones', 'BlackHole 2ch'];
     return { err, users: rtc.nativeUsers, speakers: outputMatch('Default - MacBook Pro Speakers (Built-in)', outs), phones: outputMatch('Default - External Headphones (Built-in)', outs), none: outputMatch('', outs) }`);
@@ -303,11 +307,24 @@ async function multiChecks(X, Y) {
     await set('Input 2 input channels', '1', () => rtc.part(b).native.rack.inputs.join() === '1');
     for (const k of [0, 1]) rtc.setGain(k, fromDb(18)); await wait(1200); renderMixer(); // after a stats event with both strips
     return { added, types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
-      natives: rtc.mixParts.filter((p) => p.native).length, levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: meters.filter((m) => m.db).map((m) => m.db()),
+      natives: rtc.mixParts.filter((p) => p.native).length, outs: [a, b].map((x) => rtc.part(x).native.rack.outputs?.join()), levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: meters.filter((m) => m.db).map((m) => m.db()),
       tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('noise').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
   check('guitar strips: with no unused mic but the interface, Add input is Low latency on In 2, on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
     two.added.type === 'guitar' && two.added.channel === 1 && two.types === 'guitar,guitar' && two.same && two.pcm === 1 && two.natives === 2 && two.tracks === 1 && /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts), JSON.stringify(two));
   check('guitar strips: each strip\'s meter is pf-host\'s levels (post-fader peak)', two.levels.every((p) => p > -60) && two.meters.length === 2 && two.meters.every((p) => p > -60), JSON.stringify(two));
+  check('guitar strips: a new strip takes the running monitor outputs (adding one never moves Hear on)', two.outs[0] === two.outs[1], JSON.stringify(two.outs));
+  // privacy through a crash: strip 1 sent but at -100 dB (the PCM part stays open), strip 2 at +18 with Send off; pf-host
+  // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
+  await X(`${PRE} rtc.setGain(0, 0); renderMixer(); await wait(300);`);
+  await sends([true, false]);
+  const quiet0 = await energy();
+  killPf(xPid);
+  await sleep(4000);
+  const crash = { leak: (await energy()) - quiet0, ...(await X(`return { natives: rtc.mixParts.filter((p) => p.native).length, note: nativeState.note }`)) };
+  check('guitar strips: through a pf-host restart a strip with Send off stays out of the call (new strips are private until their mix sends them)',
+    crash.leak < 0.0005 && crash.natives === 2, JSON.stringify(crash));
+  await X(`${PRE} rtc.setGain(0, fromDb(18)); renderMixer(); await wait(300);`);
+  await sends([true, true]); await sleep(1000);
   const both = await gained();
   await sends([false, true]); const only2 = await gained();
   await sends([true, false]); const only1 = await gained();
