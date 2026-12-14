@@ -868,11 +868,21 @@ test('riffs: a ticket, the bytes post the chat message, download with the key; k
   const m2 = (await until(a, 'chat', (m) => m.msg.riff)).msg;
   const blob2 = m2.riff.blob;
   assert.equal((await http(`/jam/blob/${blob2}?key=${wa.jamKey}`)).status, 200);
+  // a member can't post a riff itself: chat drops the field (else it could point at anyone's audio)
+  a.send({ t: 'chat', channel: 'general', text: 'fake', riff: { blob: blob2, ext: 'mp3', length: 1, peaks: [] } });
+  assert.equal((await until(a, 'chat', (m) => m.msg.text === 'fake')).msg.riff, undefined);
+  // a pinned riff outlives the trim, and so does its audio
+  const { ticket: t3 } = await ask(1000, 8);
+  assert.equal((await http(`/jam/${t3}`, { method: 'POST', body: new Uint8Array(1000) })).status, 200);
+  const m3 = (await until(a, 'chat', (m) => m.msg.riff && m.msg.id > m2.id)).msg;
+  a.send({ t: 'pin', channel: 'general', id: m3.id, pinned: true });
+  assert.equal((await until(a, 'update', (m) => m.msg.id === m3.id)).msg.pinned, true);
   const senders = [b, ...[42, 43, 44, 45, 46].map((k) => client('riffs', { ip: `198.51.100.${k}` }))]; // 10 messages per 2 s per address
   for (const [i, c] of senders.slice(1).entries()) { await c.join(`p${i}`, 'pw'); await c.next('welcome'); }
   for (let n = m2.id + 1, i = 0; n % 50 !== 1; n++, i++) senders[Math.floor(i / 10)].send({ t: 'chat', channel: 'general', text: `m${n}` });
   await until(a, 'chat', (m) => m.msg.id % 50 === 0);
   assert.equal((await http(`/jam/blob/${blob2}?key=${wa.jamKey}`)).status, 404, 'trimmed with its message');
+  assert.equal((await http(`/jam/blob/${m3.riff.blob}?key=${wa.jamKey}`)).status, 200, 'a pinned riff keeps its audio');
   for (const c of [a, ...senders]) c.ws.close();
 });
 

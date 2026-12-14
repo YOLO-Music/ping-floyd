@@ -1386,9 +1386,15 @@ test('riffs on the host: a ticket, the bytes over HTTP post the chat message, do
     assert.ok(await gone(m2.riff.blob), 'a deleted channel frees its riffs');
 
     const m3 = await riff('general', 3);
+    a.send({ t: 'chat', channel: 'general', text: 'fake', riff: m3.riff }); // a member can't post a riff itself
+    assert.equal((await a.next('chat')).msg.riff, undefined);
+    const m4 = await riff('general', 4);
+    a.send({ t: 'pin', channel: 'general', id: m4.id, pinned: true });
+    assert.equal((await a.next('update')).msg.pinned, true);
     for (let i = 0; i < KEEP; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
     for (let i = 0; i < KEEP; i++) await a.next('chat');
     assert.ok(await gone(m3.riff.blob), 'the history trim frees a trimmed riff');
+    assert.ok(fs.existsSync(file(m4.riff.blob)), 'a pinned riff outlives the trim, and so does its file');
     a.ws.close();
   } finally {
     await host.close();

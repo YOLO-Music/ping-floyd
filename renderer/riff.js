@@ -19,8 +19,19 @@ function riffPeaks(channels, n = RIFF_PEAKS) {
 // ---------- the player: play/pause, the waveform (a click or the arrow keys seek), the time. One plays at a time;
 // Deafen pauses it. load(): the audio as a Blob, or null (it failed and said why; a click tries again).
 let riffNow = null; // the <audio> playing
-const riffUrls = new Map(); // blob or file id -> { url, peaks? }: a redrawn chat doesn't download (or decode) again
-// shortcut: the URLs live until the page closes (riffs are ≤ 2 MB); revoke old ones if long sessions grow heavy
+const riffUrls = new Map(); // blob or file id -> { url, size, peaks? }: a redrawn chat doesn't download (or decode) again
+const RIFF_URLS_MAX = 200e6; // shared files may be big: past this the oldest URLs go (not the one playing)
+function keepUrl(key, blob, peaks) {
+  riffUrls.set(key, { url: URL.createObjectURL(blob), size: blob.size, peaks });
+  let total = [...riffUrls.values()].reduce((n, u) => n + u.size, 0);
+  for (const [k, u] of riffUrls) {
+    if (total <= RIFF_URLS_MAX) break;
+    if (k === key || riffNow?.src === u.url) continue;
+    URL.revokeObjectURL(u.url); // a player still holding it loads again on its next play (ready() sees it gone)
+    riffUrls.delete(k);
+    total -= u.size;
+  }
+}
 function audioPlayer({ key, name, length = 0, peaks, load }) {
   const play = el('button', { type: 'button', className: 'riff-play' });
   const wave = el('canvas', { className: 'riff-wave', tabIndex: 0, height: 32 });
@@ -53,28 +64,33 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
     });
   };
   const frames = () => { paint(); if (audio && !audio.paused) requestAnimationFrame(frames); };
-  const ready = () => (loading ??= (async () => {
-    if (!riffUrls.has(key)) {
-      const blob = await load();
-      if (!blob) return (loading = null);
-      if (!peaks?.length && blob.size < 50e6) { // a shared file: its waveform from the audio
-        try { peaks = riffPeaks(audioOf(await new OfflineAudioContext(1, 1, 48000).decodeAudioData(await blob.arrayBuffer()))); } catch {}
+  const ready = () => {
+    if (audio && !riffUrls.has(key)) loading = null; // its URL was let go (keepUrl): load it again
+    return (loading ??= (async () => {
+      if (!riffUrls.has(key)) {
+        const blob = await load();
+        if (!blob) return (loading = null);
+        if (!peaks?.length && blob.size < 50e6) { // a shared file: its waveform from the audio
+          // decoded at 3 kHz: enough for 100 bars, and a 45-min file is ~30 MB, not ~1 GB at 48 kHz stereo
+          try { peaks = riffPeaks(audioOf(await new OfflineAudioContext(1, 1, 3000).decodeAudioData(await blob.arrayBuffer()))); } catch {}
+        }
+        keepUrl(key, blob, peaks);
       }
-      riffUrls.set(key, { url: URL.createObjectURL(blob), peaks });
-    }
-    audio = new Audio(riffUrls.get(key).url);
-    if (state.outputId) audio.setSinkId?.(state.outputId).catch(() => {});
-    audio.onplay = audio.onpause = audio.onended = audio.onseeked = frames;
-    await new Promise((r) => { audio.onloadedmetadata = audio.onerror = r; });
-    paint();
-    return audio;
-  })());
+      audio?.pause();
+      audio = new Audio(riffUrls.get(key).url);
+      audio.onplay = audio.onpause = audio.onended = audio.onseeked = frames;
+      await new Promise((r) => { audio.onloadedmetadata = audio.onerror = r; });
+      paint();
+      return audio;
+    })());
+  };
   play.onclick = async () => {
     const a = await ready();
     if (!a) return;
     if (!a.paused) return a.pause();
     if (riffNow !== a) riffNow?.pause();
     riffNow = a;
+    if (state.outputId && a.sinkId !== state.outputId) await routeOutput(a); // Play friends through changed since it loaded
     a.play().catch(() => {});
   };
   const seek = async (to) => {
@@ -107,7 +123,8 @@ function audioFile(m, id) {
   const name = m.text.match(/^📎 (.*) \([^)]*\)\n\[file:/)?.[1];
   if (!name || !AUDIO_FILE.test(name)) return null;
   const status = el('span', { className: 'file-note' });
-  const player = audioPlayer({ key: id, name, load: () => (m.from === state.me ? Promise.resolve(sharedFiles.get(id) ?? null)
+  const player = audioPlayer({ key: id, name, load: () => (m.from === state.me ? Promise.resolve(sharedFiles.get(id)
+    ?? (notice('Share the file again to play it here.'), null)) // shared before a rejoin: that copy's memory is gone
     : new Promise((res) => downloadFile(m.from, id, status, name, res))) });
   player.append(status);
   return player;
@@ -158,6 +175,9 @@ async function startRiff() {
     rec.src.connect(rec.meter);
     rec.node.port.onmessage = ({ data }) => {
       if (data === 'done') return riffDone(rec);
+      rec.track.enabled = track.enabled; // Mute while recording silences the riff too
+      // a rebuild that swapped the sent track (direct <-> mixed): the clone hears the old one, so stop here
+      if (rtc.mic?.getAudioTracks()[0] !== track && !rec.stopping) { notice('Your mix changed, so the riff stopped there.'); stopRiff(); }
       data.forEach((c, k) => rec.parts[k].push(c));
       rec.frames += data[0].length;
       if (rec.frames >= RIFF_SECONDS * 48000) stopRiff();
