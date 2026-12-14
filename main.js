@@ -7,7 +7,7 @@ const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
 const macUpdate = require('./mac-update');
-const { globalOk } = require('./renderer/keys');
+const { globalOk, MAC_TAKEN } = require('./renderer/keys');
 const { dawsIn } = require('./renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
 const { native, nativeRun, nativeStop } = nativeHost;
@@ -73,6 +73,7 @@ function setHotkeys(keys) {
   hotkeys = {};
   for (const [action, acc] of Object.entries(keys)) {
     if (!acc) continue;
+    if (process.platform === 'darwin' && MAC_TAKEN.has(acc)) { hotkeys[action] = 'macOS uses this key. Pick another.'; continue; } // register says yes for these (see MAC_TAKEN)
     let ok = false;
     try { ok = TEST_COPY || globalShortcut.register(acc, () => pressed(action)); } catch {} // a bad saved one throws
     hotkeys[action] = ok ? '' : 'Another app (or the other hotkey) has this key. Pick another.';
@@ -96,7 +97,9 @@ function createTray() {
   trayIcons = { plain: trayIcon(), dot: trayIcon(dotted) };
   tray = new Tray(trayIcons.plain);
   tray.setToolTip('Ping Floyd');
-  tray.on('click', showWindow); // Windows (mac opens the menu)
+  // Windows. Not mac: a left click there opens the menu and also emits 'click' (on mouse-down), so every menu opened
+  // (to Mute, Quit) would bring the window and the mixer back from the tray behind it.
+  if (process.platform !== 'darwin') tray.on('click', showWindow);
   trayMenu();
 }
 // ---------- unread badge and attention (the page's alerts.js decides what counts): Windows' taskbar overlay (the page
@@ -234,8 +237,9 @@ app.whenReady().then(() => {
   try { clearDrags(); } catch (e) { console.warn('jam-drag', e.message); } // regions made ready to drag last time
   pruneDragged();
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
-  // Win/Linux hide the menu bar but its shortcuts still fire (Ctrl+R reload drops the call). Mac keeps it for Cmd+C/V.
-  else Menu.setApplicationMenu(null);
+  // The default menu's shortcuts fire even hidden: Ctrl/Cmd+R reload drops the call, its zoom isn't the app's (zoomKeys).
+  // Mac keeps Edit (Cmd+C/V/Z in text fields; the page's own keydown goes first) and Cmd+W/Q/H/M, View has only Full Screen (Ctrl+Cmd+F).
+  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'fileMenu' }, { role: 'editMenu' }, { label: 'View', submenu: [{ role: 'togglefullscreen' }] }, { role: 'windowMenu' }]) : null);
 
   // No permission handler: Electron grants all, which the MIDI pedal needs (shortcuts.js). Electron 45 names any Web MIDI
   // request 'midiSysex', so a handler can't refuse only SysEx: the page asks without it (sysexEnabled false), and only our

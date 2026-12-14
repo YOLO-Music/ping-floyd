@@ -2,7 +2,7 @@
 // talks to either. Voice/video never touch it (peer to peer, or Cloudflare TURN when a direct path fails).
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
-import { lockoutKey } from './ip.js';
+import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
@@ -13,6 +13,8 @@ const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat,
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
 const RESUMES = 500; // resume rows kept (the newest ids): connected members' and ones that may still come back
+const JOIN_WAIT_MS = 10000; // a socket that hasn't joined by then may be closed (JOIN_WAIT_MS var: tests)
+const WAITING_MAX = 16; // sockets per address that haven't joined yet
 
 const REPO = 'awgibson/ping-floyd';
 
@@ -98,13 +100,16 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS resumes (id INTEGER PRIMARY KEY, hash TEXT); -- seamless reconnect: each id's resume secret, hashed
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
       CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
-      CREATE INDEX IF NOT EXISTS chat_riffs ON chat (n) WHERE json_extract(msg, '$.riff') IS NOT NULL`); // only riffs: riffs()
+      CREATE INDEX IF NOT EXISTS chat_riffs ON chat (n) WHERE json_extract(msg, '$.riff') IS NOT NULL; -- only riffs: riffs()
+      CREATE INDEX IF NOT EXISTS chat_images ON chat (channel, n) WHERE json_extract(msg, '$.image') IS NOT NULL`); // only pictures: postChat's preview trim
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
   async voiceChannels() { return (await this.ctx.storage.get('voiceChannels')) ?? VOICE_CHANNELS; }
 
   async alarm() {
-    if (this.ctx.getWebSockets().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
+    // only members keep a room: a stranger's socket that never joined goes with it
+    if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
+    for (const ws of this.ctx.getWebSockets()) try { ws.close(1001, 'room deleted'); } catch {}
     await this.ctx.storage.deleteAll();
     this.schema(); // deleteAll drops the tables too; this object may get the next join
   }
@@ -112,10 +117,22 @@ export class Room extends DurableObject {
   fetch(req) {
     const jam = new URL(req.url).pathname.match(/^\/room\/[a-z0-9-]+(\/jam\/.*)$/)?.[1]; // checked by the Worker
     if (jam) return this.jamHttp(req, jam);
+    // Strangers: an address's sockets that haven't joined within JOIN_WAIT_MS are closed as its next one comes in (no
+    // timer: a pending one keeps the room from hibernating; the alarm closes any left), and at most WAITING_MAX wait.
+    // Members' sockets don't count, so a household's seamless reconnects are never refused.
+    const ip = lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'), now = Date.now();
+    let waiting = 0;
+    for (const ws of this.ctx.getWebSockets(ip)) {
+      const { id, at = 0 } = ws.deserializeAttachment() ?? {};
+      if (id) continue;
+      if (now - at < (Number(this.env.JOIN_WAIT_MS) || JOIN_WAIT_MS)) waiting++;
+      else try { ws.close(1008, 'join first'); } catch {}
+    }
+    if (waiting >= WAITING_MAX) return new Response('Too many connections from your address.', { status: 429 });
     const [client, server] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, [ip]); // tagged: getWebSockets(ip)
     const room = new URL(req.url).pathname.slice(6); // /room/<name>, checked by the Worker
-    server.serializeAttachment({ ip: lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'), room });
+    server.serializeAttachment({ ip, room, at: now });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -253,9 +270,11 @@ export class Room extends DurableObject {
     this.sql('INSERT INTO chat (n, channel, msg) VALUES (?, ?, ?)', n, channel, JSON.stringify(entry));
     if (entry.image) this.sql(`UPDATE chat SET msg = json_remove(msg, '$.image', '$.w', '$.h') WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL
       AND n < (SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.image') IS NOT NULL ORDER BY n DESC LIMIT 1 OFFSET ?)`, channel, channel, PIC_KEEP - 1);
-    // trimmed every 50th message, not every one: each trim reads ~KEEP rows, and the free plan counts rows read per day.
-    // Pins stay; a trimmed riff's audio goes. CHAT_KEEP: tests make it small.
-    if (n % 50 === 0) this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
+    // trimmed after 1 message in 50 on average, not every one: each trim reads ~KEEP rows, and the free plan counts rows
+    // read per day. By chance, not every 50th n (global across channels): a client could time its messages so the 50th
+    // always lands in another channel and grow its own for ever. Pins stay; a trimmed riff's audio goes. CHAT_KEEP: tests
+    // make it small, and get every 50th n, so they can tell when it runs.
+    if (this.env.CHAT_KEEP ? n % 50 === 0 : Math.random() < 1 / 50) this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
       AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob`, channel, channel, Number(this.env.CHAT_KEEP) || KEEP));
     this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
   }
@@ -290,10 +309,9 @@ export class Room extends DurableObject {
     this.gifCache ??= new Map();
     const hit = this.gifCache.get(key);
     if (hit && now - hit.at < GIF_CACHE_MS) return hit.found;
-    this.gifTimes ??= new Map();
-    const times = (this.gifTimes.get(member) ?? []).filter((t) => now - t < 60000);
-    if (times.length >= GIF_PER_MINUTE) return { error: 'Slow down a little: too many GIF searches this minute.' };
-    this.gifTimes.set(member, [...times, now]);
+    const error = limited(this.gifTimes ??= new Map(), member, { n: GIF_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many GIF searches this minute.' })
+      ?? limited(this.roomSearches ??= new Map(), 'gifs', LIMITS.roomSearch);
+    if (error) return { error };
     const found = await searchGifs(this.env, q, pos);
     if (found.results) {
       if (this.gifCache.size > 200) this.gifCache.delete(this.gifCache.keys().next().value);
@@ -303,13 +321,11 @@ export class Room extends DurableObject {
   }
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
-  // at most every stored message (KEEP per channel). Rationed per address like GIF searches.
+  // at most every stored message (KEEP per channel). Rationed per address like GIF searches, and per room (LIMITS.roomSearch).
   search(ip, q) {
-    const now = Date.now();
-    this.searchTimes ??= new Map();
-    const times = (this.searchTimes.get(ip) ?? []).filter((t) => now - t < 60000);
-    if (times.length >= SEARCH_PER_MINUTE) return { error: 'Slow down a little: too many searches this minute.' };
-    this.searchTimes.set(ip, [...times, now]);
+    const error = limited(this.searchTimes ??= new Map(), ip, { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' })
+      ?? limited(this.roomSearches ??= new Map(), 'chat', LIMITS.roomSearch);
+    if (error) return { error };
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
     return { results: this.sql(`SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
       json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
@@ -321,10 +337,9 @@ export class Room extends DurableObject {
     this.soundCache ??= new Map();
     const hit = this.soundCache.get(q);
     if (hit && now - hit.at < SOUND_CACHE_MS) return hit.found;
-    this.soundSearches ??= new Map();
-    const times = (this.soundSearches.get(member) ?? []).filter((t) => now - t < 60000);
-    if (times.length >= SOUND_SEARCHES_PER_MINUTE) return { error: 'Slow down a little: too many sound searches this minute.' };
-    this.soundSearches.set(member, [...times, now]);
+    const error = limited(this.soundSearches ??= new Map(), member, { n: SOUND_SEARCHES_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many sound searches this minute.' })
+      ?? limited(this.roomSearches ??= new Map(), 'sounds', LIMITS.roomSearch);
+    if (error) return { error };
     const found = await searchSounds(q, this.env.MYINSTANTS);
     if (found.results) {
       if (this.soundCache.size > 200) this.soundCache.delete(this.soundCache.keys().next().value);
@@ -377,6 +392,9 @@ export class Room extends DurableObject {
     if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
     if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
+    // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is
+    const joins = !(await this.resumeOk(msg.resume)) && limited(this.joinTimes ??= new Map(), me.ip, LIMITS.join);
+    if (joins) return this.reject(ws, joins);
     const password = String(msg.password ?? '');
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
@@ -389,7 +407,9 @@ export class Room extends DurableObject {
     }
     if (hash !== stored) {
       const n = fail.n + 1; // 5 tries, then 1 minute out
-      this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, n >= 5 ? 0 : n, n >= 5 ? now + 60000 : 0);
+      // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
+      this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, n >= 5 ? 0 : n, n >= 5 ? now + 60000 : now);
+      sweepFails(this);
       return this.reject(ws, 'Wrong password');
     }
     this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
@@ -434,10 +454,12 @@ export class Room extends DurableObject {
   // Its old socket, if the room hasn't seen it close yet (a network blip), leaves the roster quietly (one id, one member),
   // handing over its voice channel, click, clip flag and record lock, so friends' rosters never show it out of voice (their apps would hang up).
   // The app re-sends its voice, clip flag and record lock itself. Else undefined: a new id.
+  async resumeOk(r) { // the resume, if its secret is the one kept for its id (a row read, nothing changed)
+    const row = (r = resumeOf(r)) && this.sql('SELECT hash FROM resumes WHERE id = ?', r.id)[0];
+    return row && row.hash === await sha(r.secret) ? r : undefined;
+  }
   async resumed(r) {
-    if (!(r = resumeOf(r))) return;
-    const row = this.sql('SELECT hash FROM resumes WHERE id = ?', r.id)[0];
-    if (!row || row.hash !== await sha(r.secret)) return;
+    if (!(r = await this.resumeOk(r))) return;
     let was = {};
     for (const m of this.members().filter((x) => x.id === r.id)) {
       was = m;
@@ -648,14 +670,15 @@ export class Room extends DurableObject {
   async admin(ws, me, msg) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
-    if (msg.do === 'claim') { // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
+    const claim = msg.do === 'claim'; // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
+    if (claim) {
       if (this.sql('SELECT 1 FROM admins LIMIT 1').length) return tell('This room already has an admin.');
       msg = { do: 'admin', id: me.id };
       me = { ...me, admin: true };
     }
     const target = this.members().find((m) => m.id === msg.id); // after the claim's rewrite: admin.js sends no id
-    const self = msg.do === 'admin' && msg.id === me.id; // only through claim
-    const error = self ? null : adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
+    // only a claim skips adminError: do 'admin' with your own id is refused like any other non-admin request
+    const error = claim ? null : adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
     if (error) return tell(error);
     const { ws: tws, ...them } = target ?? {};
     switch (msg.do) {
