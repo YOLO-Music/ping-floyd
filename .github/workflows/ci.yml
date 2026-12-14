@@ -51,10 +51,10 @@ jobs:
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
 
-  # Pull requests that touch only docs (.md, .claude/) or pf-host's sources (native-monitor/engine/: Linux builds no
-  # pf-host, so neither e2e runs them; native-mac.yml does) skip the e2e jobs below. A job skipped by its `if` counts as
-  # passed, so they can become required checks later; never filter with `paths` (a required check that never runs stays
-  # pending).
+  # Pull requests that touch only docs (.md, .claude/) or pf-host's sources (native-monitor/engine/: nothing on a PR
+  # builds pf-host, so neither e2e runs them; run native-mac.yml by hand on engine PRs) skip the e2e jobs below. A job
+  # skipped by its `if` counts as passed, so they can become required checks later; never filter with `paths` (a
+  # required check that never runs stays pending).
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
