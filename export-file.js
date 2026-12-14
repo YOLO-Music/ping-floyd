@@ -1,4 +1,4 @@
-// The jam room's Export, main's side (main.js jamFiles export/exportDir): the WAV writer and the MP3 encoder
+// The jam room's Export, main's side (jam-files.js jamFiles export/exportDir): the WAV writer and the MP3 encoder
 // (renderer/mp3.js), both in a worker thread, file names and never overwriting. No Electron here: export-file.test.js.
 const fs = require('fs');
 const path = require('path');
@@ -35,7 +35,7 @@ function wavBytes(channels, bits, rand = Math.random) {
   }
   return b;
 }
-// A PCM WAV's 44-byte header for `size` bytes of data (also a browser strip's take, main.js jamFile rec: rewritten as it grows)
+// A PCM WAV's 44-byte header for `size` bytes of data (also a browser strip's take, jam-files.js recTake: rewritten as it grows)
 function wavHeader(size, ch, bits, rate) {
   const b = Buffer.alloc(44), bytes = bits / 8;
   b.write('RIFF', 0); b.writeUInt32LE(36 + size, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
@@ -81,7 +81,7 @@ async function writeNew(dir, base, ext, bytes) {
   throw new Error('Too many files with that name.');
 }
 
-// A region dragged out (main.js dragFile): root/<uuid>/<safe name>.<ext>, a folder of its own so the file keeps its
+// A region dragged out (jam-files.js dragFile): root/<uuid>/<safe name>.<ext>, a folder of its own so the file keeps its
 // plain name (another region, or the same one changed, never collides). ext: one main checked (JAM.EXTS, or wav).
 const dragTarget = (root, name, ext) => path.join(root, crypto.randomUUID(), `${safeName(name)}.${ext}`);
 

@@ -20,6 +20,8 @@
     "productName": "Ping Floyd",
     "files": [
       "main.js",
+      "native-host.js",
+      "jam-files.js",
       "preload.js",
       "host.js",
       "fx-install.js",

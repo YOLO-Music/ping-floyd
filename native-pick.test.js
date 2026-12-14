@@ -1,4 +1,4 @@
-// Which device and API a Low latency strip opens (renderer/native-pick.js): the page's choice, main.js's open order and
+// Which device and API a Low latency strip opens (renderer/native-pick.js): the page's choice, native-host.js's open order and
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -52,7 +52,7 @@ test('a changed hint: reopen, wait for the jam take to end, or nothing; a rebuil
   assert.strictEqual(hintToSend(true, undefined, true), true, 'nothing open yet');
 });
 
-test('main.js\'s open check: WASAPI only on Windows (ASIO builds), never in tests; names from the list', () => {
+test('native-host.js\'s open check: WASAPI only on Windows (ASIO builds), never in tests; names from the list', () => {
   assert.deepStrictEqual(openArgs({ type: 'WASAPI', device: 'Mic', output: 'Out', buffer: 128, shared: true }, 'ASIO', false),
     { type: 'WASAPI', device: 'Mic', buffer: 128, output: 'Out', shared: true });
   assert.deepStrictEqual(openArgs({ type: 'WASAPI', device: 'Mic', shared: 'yes', buffer: 99 }, 'ASIO', false), { type: 'WASAPI', device: 'Mic', buffer: 64, shared: false });
