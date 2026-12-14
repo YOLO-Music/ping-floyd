@@ -508,7 +508,8 @@ function openEdit(anchor, t, c, first) {
   };
   const ms = (s) => `${Math.round((s / RATE) * 1000)} ms`;
   const slider = (key, label, min, max, step, value, text, set) => {
-    const r = el('input', { type: 'range', min, max, step, value });
+    const r = el('input', { type: 'range', className: 'slider', min, max, step, value });
+    fillSlider(r);
     const out = el('output', { textContent: text(value) });
     out.setAttribute('aria-hidden', 'true');
     r.setAttribute('aria-label', label);
@@ -516,6 +517,7 @@ function openEdit(anchor, t, c, first) {
     r.dataset.k = key;
     r.oninput = () => {
       r.value = set(Number(r.value)); // a fade stops where the other begins
+      fillSlider(r);
       out.textContent = text(Number(r.value));
       r.setAttribute('aria-valuetext', out.textContent);
       const b = boxOf();
