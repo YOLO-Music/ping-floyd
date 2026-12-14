@@ -848,7 +848,8 @@ async function jamRun(cmd, a) {
       clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
         const file = cached(c);
         if (!fs.existsSync(file)) throw new Error('A clip isn\'t downloaded yet.');
-        return { file, start: jamInt(c.start, 0, HOUR, 0), in: jamInt(c.in, 0, HOUR, 0), length: jamInt(c.length, 1, HOUR, 1) };
+        const length = jamInt(c.length, 1, HOUR, 1), fadeIn = Math.min(jamInt(c.fadeIn, 0, HOUR, 0), length); // fades: whole samples, within the clip
+        return { file, start: jamInt(c.start, 0, HOUR, 0), in: jamInt(c.in, 0, HOUR, 0), length, gain: jamNum(c.gain, 0, 4, 1), fadeIn, fadeOut: Math.min(jamInt(c.fadeOut, 0, HOUR, 0), length - fadeIn) };
       }),
     })) });
   }
