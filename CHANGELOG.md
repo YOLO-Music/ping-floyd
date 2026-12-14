@@ -7,8 +7,8 @@ notes. Work in progress collects under **Unreleased**; the release PR renames it
 
 ### New
 - **Opens straight into your last room.** The join screen shows only the first time, or when a room can't be joined
-  (wrong password, banned). Add rooms with the **+** on the left rail; leave a room with the new Leave button next to the
-  room's settings, and forget one by right-clicking it in the rail (or Shift+F10).
+  (wrong password, banned). Add rooms with the **+** on the left rail; leave a room with the new **Leave this room** button (the door icon) next to the
+  room's name, and forget one by right-clicking it in the rail (or Shift+F10).
 - **Recording in the jam room mutes you in voice** until the take is done, so friends don't hear the take while you
   record. If you unmute yourself during the take, that sticks.
 

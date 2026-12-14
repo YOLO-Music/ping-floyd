@@ -134,6 +134,7 @@ jobs:
       - run: |
           # this version's section of CHANGELOG.md (## <version>), then the install line
           awk -v v="## ${TAG#v}" '$0 == v || index($0, v " ") == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md || true
+          [ -s notes.md ] || echo "::warning::No '## ${TAG#v}' section in CHANGELOG.md; the release notes are just the install line."
           printf '\nInstallers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README.\n' >> notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."
