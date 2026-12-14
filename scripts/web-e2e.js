@@ -637,6 +637,18 @@ const shot = async (t, name) => {
     check('jam take folder: ▸ "3 takes" opens the loop take\'s passes as lanes under it (newest on top), each with its waveform, the comp lit on each (read-only on the web: a swipe or a header changes nothing); closing keeps the comp',
       folder.closed === '▸ 3 takes,false,true' && folder.open && folder.order === '2,1,0' && folder.drawn && folder.lit === '0-1.25/3.75-5|2.5-3.75|1.25-2.5'
         && folder.name === 'Rhythm guitar · Comp' && folder.pressed === 'false,false,false' && folder.ro && folder.collapsed, JSON.stringify(folder));
+    // a take recorded over that folder (rules.js intoFolder): every lane names its file, the new one from another file plays
+    const overFolder = await B.run(`const c = shotSong.tracks[2].clips[0], own = (l) => ({ ...l, blob: 'b4', ext: 'wav', size: 1, by: 'bob' });
+      jam.peaks.set('b4x', Float32Array.from({ length: Math.ceil(c.length / 240) + 1 }, () => 0.8));
+      const over = { ...c, lanes: [...c.lanes.map(own), { start: c.start, in: 0, length: c.length, blob: 'b4x', ext: 'wav', size: 1, by: 'cat' }], lane: 3, comp: undefined, blob: 'b4x', in: 0 };
+      openSong('shot3', { ...shotSong, id: 'shot3', tracks: shotSong.tracks.map((t, i) => (i === 2 ? { ...t, clips: [over, t.clips[1]] } : t)) });
+      await new Promise((res) => setTimeout(res, 300));
+      const row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]');
+      if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await new Promise((res) => setTimeout(res, 300)); }
+      const takes = [...row().querySelectorAll('.jam-take')];
+      return { n: takes.length, top: takes[0]?.getAttribute('aria-label'), drawn: takes.every((x) => x.drawn && x.wave.canvas.width > 0), noDel: !row().querySelector('.jam-take-del'), pressed: takes[0]?.getAttribute('aria-pressed') }`);
+    check('jam take folder with a take recorded over it: each lane drawn from its own file, the new one playing and named by its recorder, read-only (no delete on the web)',
+      overFolder.n === 4 && overFolder.top === 'Take 4 of 4 by cat, playing' && overFolder.drawn && overFolder.noDel && overFolder.pressed === 'true', JSON.stringify(overFolder));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it; an empty song says what to do',

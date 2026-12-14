@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, ownerKey, applyMicState */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -244,7 +244,7 @@ function commitNudge() {
   moveClip(n.t, n.c, n.c.start, { start: n.from });
 }
 // ---------- take folders (Logic's): ▸ on a loop take's name strip opens its passes as lanes under it (newest on top; open
-// or closed is yours: jam.folds), each its waveform from the same file, the comp lit. Desktop: a swipe across a lane plays
+// or closed is yours: jam.folds), each its waveform (from its own file for a take recorded over the clip), the comp lit. Desktop: a swipe across a lane plays
 // that range from it (Quick Swipe Comping: `comp`, snapped like a move), a lane's header the whole take (`lane`, no comp);
 // the keyboard: Enter on a lane, or Shift + ← → to mark from the playhead and then Enter. Both undo like any edit.
 function takeFolder(w, t, c, color, ro) {
@@ -265,26 +265,31 @@ function takeFolder(w, t, c, color, ro) {
   w.append(panel);
 }
 function takeLane(panel, t, c, k, color, ro) {
-  const whole = k === c.lane && !c.comp, pieces = (c.comp ?? []).filter((s) => s.lane === k).length;
+  const whole = k === c.lane && !c.comp, pieces = (c.comp ?? []).filter((s) => s.lane === k).length, l = c.lanes[k], by = l.by && l.by !== c.by ? ` by ${l.by}` : '';
   const lane = el('div', { className: 'jam-take', tabIndex: 0 });
   lane.setAttribute('role', 'button');
   lane.setAttribute('aria-pressed', whole);
-  lane.setAttribute('aria-label', `Take ${k + 1} of ${c.lanes.length}${whole ? ', playing' : pieces ? `, ${pieces} piece${pieces > 1 ? 's' : ''} of the comp` : ''}`);
+  lane.setAttribute('aria-label', `Take ${k + 1} of ${c.lanes.length}${by}${whole ? ', playing' : pieces ? `, ${pieces} piece${pieces > 1 ? 's' : ''} of the comp` : ''}`);
   lane.dataset.lane = k;
   lane.dataset.f = `take-${c.id}-${k}`;
-  const head = el('span', { className: 'jam-take-head', textContent: `Take ${k + 1}`, title: ro ? '' : 'Play this whole take (for everyone)' });
+  const head = el('span', { className: 'jam-take-head', textContent: `Take ${k + 1}${by}`, title: ro ? '' : 'Play this whole take (for everyone)' });
   const canvas = el('canvas');
   lane.append(canvas, head);
   lane.wave = { c: { ...c, comp: [{ lane: k, from: 0 }], gain: 1, fadeIn: 0, fadeOut: 0 }, canvas, color: darker(color, 0.45) }; // drawn by paintWave: this pass under the region
   if (ro) { lane.setAttribute('aria-disabled', 'true'); return lane; }
-  lane.setAttribute('aria-description', 'Enter plays this whole take; Shift + Left and Right arrows mark from the playhead, then Enter plays this take there.');
+  const gone = canDelLane(c, k);
+  lane.setAttribute('aria-description', `Enter plays this whole take; Shift + Left and Right arrows mark from the playhead, then Enter plays this take there${gone ? '; Delete deletes it' : ''}.`);
   head.onclick = () => pickTake(t, c, k);
+  if (gone) lane.append(el('span', { className: 'jam-take-del', textContent: '×', title: 'Delete this take (for everyone)', onclick: () => delLane(t, c, k) }));
   lane.onpointerdown = (e) => swipeTake(e, panel, lane, t, c, k);
   lane.onkeydown = (e) => takeKey(e, panel, t, c, k);
   lane.onblur = () => { if (takeMark?.id === c.id && takeMark.k === k) { takeMark = null; compPreview(panel, c, c.comp); } };
   return lane;
 }
 const pickTake = (t, c, k) => (k !== c.lane || c.comp) && doEdit(clipEdit(t, c, { lane: k }));
+// a take out of the folder (rules.js dellane): who recorded it (a retake's own by), or an admin; not the last one
+const canDelLane = (c, k) => c.lanes.length > 1 && mine(c.lanes[k].by ? c.lanes[k] : c);
+const delLane = (t, c, k) => ask(`Delete Take ${k + 1} of this folder for everyone?`, 'Delete', () => send({ t: 'jam', do: 'dellane', song: jam.song.id, track: t.id, clip: c.id, lane: k }));
 const COMP_CAP = `A take's comp has ${COMP} pieces at most: swipe over whole pieces to join them.`;
 function sendComp(t, c, comp) { // false: nothing changed
   if (JSON.stringify(comp) === JSON.stringify(c.comp ?? null)) return false;
@@ -316,7 +321,7 @@ function compPreview(panel, c, comp) { // a swipe or a mark as it would play (co
 }
 // A swipe across a lane: that range plays from it. Snap: whole beats; else 10 ms; Alt: free. One edit when it ends.
 function swipeTake(e, panel, lane, t, c, k) {
-  if (e.button !== 0 || !canEdit() || e.target.closest('.jam-take-head')) return; // the header is a click (a capture would take it)
+  if (e.button !== 0 || !canEdit() || e.target.closest('.jam-take-head, .jam-take-del')) return; // the header and × are clicks (a capture would take them)
   try { lane.setPointerCapture(e.pointerId); } catch {}
   // timeline samples under the pointer, measured each time (the view may scroll under it while playing: followHead)
   const pos = (ev) => c.start + ((ev.clientX - lane.getBoundingClientRect().left) / jam.pps) * RATE, x0 = pos(e);
@@ -352,6 +357,10 @@ function takeKey(e, panel, t, c, k) {
     const comp = swipeComp(c, k, takeMark.from, takeMark.to), bb = (x) => `${Math.floor(x / bar()) + 1}.${Math.floor((x % bar()) / beat()) + 1}`;
     jamStatus(comp === undefined ? COMP_CAP : `Bars ${bb(Math.min(from, takeMark.to))} to ${bb(Math.max(from, takeMark.to))}: Enter plays Take ${k + 1} there.`); // the screen reader hears it
     compPreview(panel, c, comp === undefined ? c.comp : comp);
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && canDelLane(c, k)) {
+    e.preventDefault();
+    e.stopPropagation(); // not the selected regions
+    delLane(t, c, k);
   } else if (e.key === 'Escape' && m) { // the mark goes (not the song)
     e.preventDefault();
     takeMark = null;
@@ -560,12 +569,12 @@ const WAVES = '.jam-clip, .jam-take'; // a region, a take folder's lane
 const paintWaves = () => $('jam-rows').querySelectorAll(WAVES).forEach((b) => b.seen && paintWave(b));
 // the loudest sample per pixel column, mirrored around the middle (a comp's pieces each from its pass)
 function paintWave(box) {
-  const { c, canvas, color } = box.wave, peaks = jam.peaks.get(c.blob), view = $('jam-tracks');
-  if (!peaks || !box.isConnected) return;
+  const { c, canvas, color } = box.wave, peaks = filesOf(c).map((f) => jam.peaks.get(f.blob)), view = $('jam-tracks'); // a take folder's files
+  if (!peaks.some(Boolean) || !box.isConnected) return;
   const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn;
   const dpr = jview().devicePixelRatio || 1;
-  if (d?.peaks === peaks && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return; // still covers what shows
+  if (d?.peaks.length === peaks.length && d.peaks.every((p, i) => p === peaks[i]) && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return; // still covers what shows
   const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)];
   const h = canvas.offsetHeight;
   if (b <= a || !h) return;
@@ -578,8 +587,9 @@ function paintWave(box) {
   g.fillStyle = color;
   for (let x = 0; x < canvas.width; x++) {
     const u = (a * dpr + x) * per * 240, s = sourceAt(c, u), from = (u + s.off) / 240; // samples into the clip: drawn as it plays, its gain and fades applied
+    const pk = jam.peaks.get(s.blob) ?? [];
     let p = 0;
-    for (let i = Math.max(Math.floor(from), Math.floor(s.lo / 240)), end = Math.min(Math.max(Math.floor(from) + 1, Math.floor(from + per)), Math.ceil(s.hi / 240), peaks.length); i < end; i++) p = Math.max(p, peaks[i]);
+    for (let i = Math.max(Math.floor(from), Math.floor(s.lo / 240)), end = Math.min(Math.max(Math.floor(from) + 1, Math.floor(from + per)), Math.ceil(s.hi / 240), pk.length); i < end; i++) p = Math.max(p, pk[i]);
     p *= gain * Math.min(1, fi ? u / fi : 1, fo ? (c.length - u) / fo : 1);
     const y = Math.max(dpr / 2, Math.min(1, p) * mid * 0.9);
     g.fillRect(x, mid - y, 1, 2 * y);
@@ -589,8 +599,9 @@ function paintWave(box) {
 // The clip's waveform. A take that won't download or decode says why on the clip itself (the status line gets
 // overwritten), with Retry: it drops the failed download, the cached file and the buffer, and loads it again.
 function loadWave(w, box, c) {
-  if (jam.peaks.has(c.blob)) return;
-  bufferOf(c).then(() => w.querySelectorAll(WAVES).forEach((b) => paintWave(b))).catch((e) => {
+  const files = filesOf(c).filter((f) => !jam.peaks.has(f.blob)); // a take folder's retakes have files of their own
+  if (!files.length) return;
+  Promise.all(files.map(bufferOf)).then(() => w.querySelectorAll(WAVES).forEach((b) => paintWave(b))).catch((e) => {
     const label = box.getAttribute('aria-label'), why = `Couldn't load: ${e.message}`;
     const msg = el('span', { className: 'jam-clip-err', textContent: why });
     const retry = el('button', { type: 'button', className: 'jam-retry', textContent: 'Retry' });
@@ -600,8 +611,8 @@ function loadWave(w, box, c) {
       retry.remove();
       box.setAttribute('aria-label', label);
       box.focus();
-      jam.downloads.delete(c.blob); // a download that worked but won't decode (a failed one is dropped already)
-      if (desktop) await jamFile('forget', { clips: [{ blob: c.blob, ext: c.ext }] }).catch(() => {});
+      files.forEach((f) => jam.downloads.delete(f.blob)); // a download that worked but won't decode (a failed one is dropped already)
+      if (desktop) await jamFile('forget', { clips: files.map(({ blob, ext }) => ({ blob, ext })) }).catch(() => {});
       loadWave(w, box, c);
       if (engHas()) cacheAll().then(() => eng(engineSync)).catch(engError); // pf-host skipped it: load the song again
     };

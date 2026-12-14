@@ -17,6 +17,7 @@ test("jam.js's limits match rules.js JAM", () => {
   const jam = src('jam.js');
   assert.equal(value(jam, /\bTRACKS = (\d+)/), JAM.TRACKS);
   assert.equal(value(jam, /\bCLIPS = (\d+)/), JAM.CLIPS);
+  assert.equal(value(jam, /\bLANES = (\d+)/), JAM.LANES);
   assert.equal(value(jam, /\bJAM_FILE_MAX = ([^;]+);/), JAM.FILE_MAX);
   assert.deepStrictEqual(value(jam, /\bJAM_EXTS = (\[[^\]]*\])/), JAM.EXTS);
   assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11

@@ -213,10 +213,12 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
 // A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track] }
 // a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, color? (0-11), clips: [clip] }
-// a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane?, gain?, fadeIn?, fadeOut?, comp?, end? }:
+// a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane?, gain?, fadeIn?, fadeOut?, comp?, end?, drive? }:
 // positions in 48 kHz samples (pf-host's); the clip plays its file from `in` for `length` at timeline `start` (the window:
 // older apps play only that). A loop take has `lanes` (each pass: {start, in, length}, one file); `lane` is the pass the
-// window plays (picking one keeps a trimmed window). gain: linear 0-4 (1); fadeIn/fadeOut: linear, in samples, together no
+// window plays (picking one keeps a trimmed window). A take recorded over a clip goes into it (Logic's take folder,
+// intoFolder): then every lane carries its own file (blob, ext, size, by, byKey?, drive?) and the window's blob, ext,
+// size and drive are the playing lane's (so older apps play the right file). gain: linear 0-4 (1); fadeIn/fadeOut: linear, in samples, together no
 // longer than the clip; comp: [{lane, from}] plays lanes from `from` (relative to the clip's start) to the next one's.
 // end: how far into the file the clip may play (endOf). Split clips share one blob: it is freed when no clip plays it.
 // by: a member name, shown; byKey: the SHA-256 (hex) of its maker's ownerKey (ownerKeyOf),
@@ -243,13 +245,15 @@ const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Mat
 const jamInt = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
 const bpmOf = (v) => (typeof v === 'number' && v >= 30 && v <= 300 ? Math.round(v) : undefined);
 const clipsOf = (song) => song.tracks.flatMap((t) => t.clips);
-// every file a clip plays (lanes with their own blob: none yet)
-const blobsOf = (c) => [c.blob, ...(c.lanes ?? []).map((l) => l.blob)].filter(Boolean);
-// what deleting these clips frees, given the room's songs after the change: blobs no clip or lane left plays (split
-// clips share one; a blob is in one song, but every song is looked at), each once; the server deletes the stored ones
-// (freed) and trashes the Drive files (trash)
+// every file a clip plays, one per blob ({blob, drive, size, by, …}: a retake lane's own entry over the window's)
+const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, x])).values()];
+// every file the room's songs play (the servers: orphaned rows, Drive files the room may stream)
+const jamFiles = (songs) => songs.flatMap(clipsOf).flatMap(filesOf);
+// what deleting these files (filesOf the deleted clips, or a lane) frees, given the room's songs after the change: blobs
+// no clip or lane left plays (split clips share one; a blob is in one song, but every song is looked at), each once; the
+// server deletes the stored ones (freed) and trashes the Drive files (trash)
 function freedOf(gone, songs) {
-  const used = new Set(songs.flatMap(clipsOf).flatMap(blobsOf));
+  const used = new Set(jamFiles(songs).map((f) => f.blob));
   const free = [...new Map(gone.filter((c) => !used.has(c.blob)).map((c) => [c.blob, c])).values()];
   return { freed: free.filter((c) => !c.drive).map((c) => c.blob), trash: free.filter((c) => c.drive).map((c) => c.blob) };
 }
@@ -258,8 +262,55 @@ const segmentsOf = (song) => clipsOf(song).reduce((n, c) => n + (c.comp?.length 
 // How far into its file a clip may play. The server never decodes the audio, so this is what it was told at upload:
 // the window and every pass (a pass is audio in the file), kept as `end` once the clip is trimmed or split, so a trim
 // can grow back. A file shorter than that was announced wrong by its uploader; the player clamps or skips a clip past
-// the file's real end.
-const endOf = (c) => c.end ?? Math.max(c.in + c.length, ...(c.lanes ?? []).map((l) => l.in + l.length));
+// the file's real end. blob: another file of a take folder (only its lanes say how long it is).
+const endOf = (c, blob = c.blob) => Math.max(blob === c.blob ? c.end ?? c.in + c.length : 0,
+  ...(c.lanes ?? []).filter((l) => (l.blob ?? c.blob) === blob).map((l) => l.in + l.length));
+// The clip playing its lane k, or undefined (that pass has nothing in the window). Untrimmed (the window is the playing
+// pass): the whole pass, as older apps do; trimmed: the same window over that pass, cut (never shifted: it stays in time)
+// to its file. The window plays the lane's file (a retake's own). No comp.
+function pickLane(c, k) {
+  const l = c.lanes[k], was = c.lanes[c.lane], blob = l.blob ?? c.blob;
+  let n;
+  if (!was || (was.start === c.start && was.in === c.in && was.length === c.length)) {
+    n = { ...c, start: l.start, in: l.in, length: l.length, lane: k };
+    if (blob !== c.blob) delete n.end; // the other file's
+  } else {
+    const end = endOf(c, blob);
+    let { start, length } = c, at = l.in + (start - l.start);
+    if (at < 0) [start, length, at] = [start - at, length + at, 0];
+    length = Math.min(length, end - at);
+    if (length < 1) return undefined;
+    n = { ...c, start, in: at, length, end, lane: k };
+  }
+  delete n.comp;
+  if (blob !== c.blob) {
+    Object.assign(n, { blob, ext: l.ext, size: l.size });
+    if (l.drive) n.drive = true;
+    else delete n.drive;
+  }
+  return n;
+}
+// A take recorded over clip c (Logic's take folder; jamAdd's `into`): its passes become new lanes of c, each with the
+// take's file (blob, ext, size, by, byKey?, drive?) and cut to c's window (the folder keeps its range, as a punch cuts
+// its passes); c's own lanes get their file too (a plain clip becomes a folder whose one lane is its window). The newest
+// (the longest new pass, the last of equals) plays: picked when it covers the window, else comped in over what it covers
+// (the rest plays as before). undefined: no pass in the window, or past JAM.LANES (the take lands as a clip of its own).
+function intoFolder(c, passes, file) {
+  const a = c.start, b = c.start + c.length;
+  const cut = passes.map((p) => { const s = Math.max(p.start, a), e = Math.min(p.start + p.length, b); return { start: s, in: p.in + s - p.start, length: e - s, ...file }; })
+    .filter((p) => p.length > 0);
+  const own = (l) => ({ start: l.start, in: l.in, length: l.length, blob: c.blob, ext: c.ext, size: c.size, by: c.by, ...(c.byKey && { byKey: c.byKey }), ...(c.drive && { drive: true }) });
+  const old = c.lanes ? c.lanes.map((l) => (l.blob ? l : own(l))) : [own(c)];
+  if (!cut.length || old.length + cut.length > JAM.LANES) return undefined;
+  const longest = Math.max(...cut.map((p) => p.length)), k = old.length + cut.findLastIndex((p) => p.length === longest);
+  const n = { ...c, lanes: [...old, ...cut], lane: c.lanes ? c.lane : 0 }, l = n.lanes[k];
+  if (l.length === c.length) return fitFades(pickLane(n, k));
+  const base = n.comp ?? [{ lane: n.lane, from: 0 }], from = l.start - a, to = from + l.length;
+  const at = (x) => base.findLast((s) => s.from <= x).lane;
+  const all = [...base.filter((s) => s.from < from), { lane: k, from }, ...(to < c.length ? [{ lane: at(to), from: to }] : []), ...base.filter((s) => s.from > to)];
+  const comp = all.reduce((o, s) => (o.at(-1)?.lane === s.lane ? o : [...o, s]), []);
+  return comp.length <= JAM.COMP ? { ...n, comp } : fitFades(pickLane(n, k) ?? n);
+}
 // a comp cut to the window [from, from + length) of its clip (relative to the clip's start), rebased to that window
 function cutComp(comp, from, length) {
   const k = Math.max(0, comp.findLastIndex((s) => s.from <= from)); // the segment playing at from (before the clip: the first)
@@ -283,9 +334,8 @@ const placeOf = (p) => {
 };
 // bytes stored in the room (or by one name): what the caps count; a blob several clips play (a split) once
 function jamUsed(songs, by) {
-  const sizes = new Map();
-  for (const c of songs.flatMap(clipsOf)) if (!c.drive && (by === undefined || c.by === by)) sizes.set(c.blob, c.size ?? 0);
-  return [...sizes.values()].reduce((n, size) => n + size, 0);
+  const files = [...new Map(jamFiles(songs).map((f) => [f.blob, f])).values()]; // a retake lane's own file: its maker's
+  return files.filter((f) => !f.drive && (by === undefined || f.by === by)).reduce((n, f) => n + (f.size ?? 0), 0);
 }
 // The room's and the member's budgets for size more bytes: an error, or null
 function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive } = {}) {
@@ -320,8 +370,8 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
   if (!song) return { error: 'That song is gone.' };
   const track = song.tracks.find((t) => t.id === msg.track);
   const clip = track?.clips.find((c) => c.id === msg.clip);
-  // made by me (its byKey; an item from before byKey: its name), or I'm an admin
-  const mine = (x) => !!me.admin || (x.byKey ? x.byKey === me.byKey : x.by === me.name);
+  // made by me (its byKey; an item from before byKey: its name), or I'm an admin; a take folder: every take recorded over it too
+  const mine = (x) => !!me.admin || ((x.byKey ? x.byKey === me.byKey : x.by === me.name) && (x.lanes ?? []).every((l) => !l.by || mine(l)));
   const changed = (tracks, extra) => ({ song: { ...song, ...extra, tracks, changed: now } });
   const withTrack = (t, extra) => changed(song.tracks.map((x) => (x === track ? t : x)), extra);
   const withClips = (clips, extra) => {
@@ -330,7 +380,7 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
     return segmentsOf(r.song) > Math.max(JAM.SEGMENTS, segmentsOf(song)) ? { error: `A song plays ${JAM.SEGMENTS} pieces at most: join or delete some first.` } : r;
   };
   // a delete: what it frees, against the songs as they are after it
-  const freeing = (r, gone) => ({ ...r, ...freedOf(gone, r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
+  const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
   switch (msg.do) {
     case 'lock': return { lock: { song: song.id, since: now } };
     case 'edit': {
@@ -360,23 +410,15 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
     case 'clip': { // anyone: move it (start alone: its lanes with it), trim it (in and/or length, start with them: the
       // window moves over the file, the lanes stay), play another lane, a comp, its gain and fades
       if (!clip) return { error: 'That take is gone.' };
-      const end = endOf(clip);
       let c = { ...clip }; // unknown fields (newer apps') stay
       // the lane first, then a window sent with it: an undo of a lane pick puts back the lane, its window, then its comp
       if (msg.lane !== undefined) {
         const lane = jamInt(msg.lane, 0, (c.lanes?.length ?? 0) - 1);
         if (lane === undefined) return { error: 'No such pass.' };
-        const l = c.lanes[lane], was = c.lanes[c.lane];
-        if (!was || (was.start === c.start && was.in === c.in && was.length === c.length)) c = { ...c, ...l, lane }; // untrimmed: the whole pass, as before
-        else { // trimmed: the same window over the other pass, cut (never shifted: it stays in time) to the file
-          let { start, length } = c, at = l.in + (start - l.start);
-          if (at < 0) [start, length, at] = [start - at, length + at, 0];
-          length = Math.min(length, end - at);
-          if (length < 1) return { error: 'That pass has nothing there.' };
-          c = { ...c, start, in: at, length, end, lane };
-        }
-        delete c.comp;
+        c = pickLane(c, lane);
+        if (!c) return { error: 'That pass has nothing there.' };
       }
+      const end = endOf(c); // the window's file (a pick may have changed it)
       if (msg.in !== undefined || msg.length !== undefined) {
         const p = placeOf({ start: msg.start ?? c.start, in: msg.in ?? c.in, length: msg.length ?? c.length });
         if (!p) return { error: 'That take has no place on the timeline.' };
@@ -433,20 +475,45 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
       if (!clip) return { error: 'That take is gone.' };
       if (!mine(clip)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
       return freeing(withTrack({ ...track, clips: track.clips.filter((c) => c !== clip) }), [clip]);
+    case 'dellane': { // a take out of a take folder: by who recorded it (or an admin); its file goes once nothing plays it
+      const k = jamInt(msg.lane, 0, (clip?.lanes?.length ?? 0) - 1), l = clip?.lanes?.[k];
+      if (!clip) return { error: 'That take is gone.' };
+      if (!l || clip.lanes.length < 2) return { error: 'No such pass.' };
+      if (!mine(l.by ? l : clip)) return { error: 'Only whoever recorded it (or an admin) can delete a take.' };
+      // it plays: the newest other take plays instead
+      let c = clip.lane !== k ? clip : [...clip.lanes.keys()].reverse().filter((i) => i !== k).map((i) => pickLane(clip, i)).find(Boolean);
+      if (!c) return { error: 'Pick another take first.' };
+      const shift = (i) => (i > k ? i - 1 : i), lanes = c.lanes.filter((_, i) => i !== k);
+      c = { ...c, lanes, lane: shift(c.lane) };
+      if (c.comp?.some((s) => s.lane === k)) delete c.comp;
+      else if (c.comp) c.comp = c.comp.map((s) => ({ lane: shift(s.lane), from: s.from }));
+      if (lanes.length === 1) { // one take left: a plain clip again (its file's end kept for trims), that take's maker's
+        const [only] = lanes, end = endOf(c);
+        delete c.lanes; delete c.lane; delete c.comp;
+        if (end > c.in + c.length) c.end = end;
+        if (only.by) { c.by = only.by; delete c.byKey; if (only.byKey) c.byKey = only.byKey; }
+      }
+      return freeing(withTrack({ ...track, clips: track.clips.map((x) => (x === clip ? fitFades(c) : x)) }), l.blob ? [l] : []);
+    }
     case 'delsong':
       if (!mine(song)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
       return freeing({ removed: song.id }, clipsOf(song));
     case 'upload': { // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
       if (msg.clip !== undefined) { // or a move: a take in room storage to the linked Drive, same bytes (jamMove); anyone may
         if (!caps.drive) return { error: 'Link a Google Drive first (Room settings) to move takes there.' };
-        if (!clip) return { error: 'That take is gone.' };
-        if (clip.drive) return { error: 'That take is on the Drive already.' };
-        if (!Number.isInteger(clip.size) || clip.size < 1) return { error: 'That take\'s size is unknown.' };
-        return { upload: { song: song.id, track: track.id, clip: clip.id, blob: clip.blob, name: plain(msg.name, 40), ext: clip.ext, size: clip.size, drive: true, move: true } };
+        const f = clip && filesOf(clip).find((x) => x.blob === (msg.blob ?? clip.blob)); // a take folder's lane: its own file
+        if (!f) return { error: 'That take is gone.' };
+        if (f.drive) return { error: 'That take is on the Drive already.' };
+        if (!Number.isInteger(f.size) || f.size < 1) return { error: 'That take\'s size is unknown.' };
+        return { upload: { song: song.id, track: track.id, clip: clip.id, blob: f.blob, name: plain(msg.name, 40), ext: f.ext ?? clip.ext, size: f.size, drive: true, move: true } };
       }
       if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
       if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
-      if (clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
+      // into: a take recorded over that clip of the track goes into it as new lanes (intoFolder), not a clip of its own
+      const into = msg.into === undefined ? undefined : track?.clips.find((x) => x.id === msg.into);
+      if (msg.into !== undefined && !into) return { error: 'That take is gone.' };
+      if (into && (into.lanes?.length ?? 1) + (Array.isArray(msg.lanes) ? msg.lanes.length : 1) > JAM.LANES) return { error: `A take folder holds ${JAM.LANES} takes. Delete some first.` };
+      if (!into && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
       if (segmentsOf(song) >= JAM.SEGMENTS) return { error: `A song plays ${JAM.SEGMENTS} pieces at most: join or delete some first.` };
       if (!JAM.EXTS.includes(msg.ext)) return { error: 'WAV, AIFF, FLAC, Ogg or MP3 only.' };
       if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > (caps.drive ? JAM.DRIVE_MAX : JAM.FILE_MAX)) {
@@ -458,30 +525,34 @@ function jamChange(songs, msg, me, { now = Date.now(), lock = null, ...caps } = 
       const full = jamRoom(songs, msg.size, me, caps);
       if (full) return { error: full };
       const lane = lanes && (jamInt(msg.lane, 0, lanes.length - 1) ?? lanes.length - 1); // the pass that plays: the last full one
-      return { upload: { song: song.id, track: track?.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, ...place, ...(lanes?.length && { lanes, lane }), ...(caps.drive && { drive: true }) } };
+      return { upload: { song: song.id, track: track?.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, ...place, ...(lanes?.length && { lanes, lane }), ...(into && { into: into.id }), ...(caps.drive && { drive: true }) } };
     }
   }
   return { error: 'Unknown jam change.' };
 }
 const newTrack = (song, name, me) => ({ id: song.next, name: plain(name, 40) || `${me.name}'s track`, by: me.name, ...byKeyOf(me), gain: 1, pan: 0, stereo: true, mute: false, clips: [] });
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
-// a new one if it went meanwhile), or { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
+// a new one if it went meanwhile; into: as new lanes of that clip, or a clip of its own if it went or is full), or
+// { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
 function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: up.drive });
   if (full) return { error: full };
   let track = song.tracks.find((t) => t.id === up.track), next = song.next;
+  const { start, in: at, length, lanes, lane, ext, size } = up;
+  const folder = up.into !== undefined && track?.clips.find((c) => c.id === up.into);
+  const retake = folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }) });
+  if (retake) return { song: { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) } };
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
-  const { start, in: at, length, lanes, lane, ext, size } = up;
   const clip = { id: next++, blob, ext, by: me.name, ...byKeyOf(me), size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }), ...(up.drive && { drive: true }) };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
   return { song: { ...song, next, changed: now, tracks } };
 }
-// A move's bytes are on the Drive as file (jamChange's move upload): { song } with every clip that plays the stored
-// blob (a split's parts) swapped to the file (drive: true, their places and lanes kept) and freed: [the stored blob], or
+// A move's bytes are on the Drive as file (jamChange's move upload): { song } with every clip and lane that plays the
+// stored blob (a split's parts, a take folder's retake) swapped to the file (drive: true, places kept) and freed: [the stored blob], or
 // { error } (the take went, was moved meanwhile, or someone is recording). The song's changed time stays: where the
 // bytes live is no musical change.
 function jamMove(songs, up, file, { lock = null } = {}) {
@@ -489,10 +560,12 @@ function jamMove(songs, up, file, { lock = null } = {}) {
   const song = songs.find((s) => s.id === up.song);
   const track = song?.tracks.find((t) => t.id === up.track);
   const clip = track?.clips.find((c) => c.id === up.clip);
-  if (!clip || clip.drive || clip.blob !== up.blob) return { error: 'That take is gone, or was moved already.' };
-  const tracks = song.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (c.blob === up.blob ? { ...c, blob: file, drive: true } : c)) }));
-  return { song: { ...song, tracks }, freed: [clip.blob] };
+  const f = clip && filesOf(clip).find((x) => x.blob === up.blob);
+  if (!f || f.drive) return { error: 'That take is gone, or was moved already.' };
+  const swap = (x) => (x.blob === up.blob ? { ...x, blob: file, drive: true } : x);
+  const tracks = song.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...swap(c), ...(c.lanes && { lanes: c.lanes.map(swap) }) })) }));
+  return { song: { ...song, tracks }, freed: [up.blob] };
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf });
+Object.assign(module.exports, { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLockOf, recOf, jamFiles });

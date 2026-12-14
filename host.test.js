@@ -1069,6 +1069,99 @@ test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, tr
   assert.match(old({ do: 'clip', comp: [{ lane: 0, from: 0 }] }).error, /comp/, 'no lanes: no comp');
 });
 
+test('jam take folders: a take recorded over a clip goes into it (lanes with their own file), caps, dellane, refcount, moves', () => {
+  const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
+  const { playable } = require('./renderer/jam-pass');
+  const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
+  let songs = [];
+  const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Retakes' }, alice)).song;
+  apply(jamChange(songs, { do: 'addtrack', song: s.id }, alice));
+  const t = songs[0].tracks[0].id;
+  const clips = () => songs[0].tracks[0].clips;
+  const up = (msg, who, blob, caps) => { const r = jamChange(songs, { do: 'upload', song: s.id, track: t, ...msg }, who, caps); assert.ok(r.upload, r.error); return apply(jamAdd(songs, r.upload, blob, who)); };
+  const ch = (msg, who = bob) => jamChange(songs, { song: s.id, track: t, ...msg }, who);
+  // alice's loop take (two passes of one file), then bob's two passes recorded over it
+  const A = [0, 1].map((k) => ({ start: 96000, in: 128 + k * 96000, length: 96000 }));
+  up({ ext: 'flac', size: 1000, ...A[1], lanes: A }, alice, 'blob-A');
+  const id = clips()[0].id;
+  const B = [0, 1].map((k) => ({ start: 96000, in: k * 96000, length: 96000 }));
+  assert.equal(jamChange(songs, { do: 'upload', song: s.id, track: t, into: id, ext: 'wav', size: 500, ...B[1], lanes: B }, bob).upload.into, id);
+  assert.match(jamChange(songs, { do: 'upload', song: s.id, track: t, into: 999, ext: 'wav', size: 5, start: 0, length: 9 }, bob).error, /gone/);
+  up({ into: id, ext: 'wav', size: 500, ...B[1], lanes: B }, bob, 'blob-B');
+  const fa = { blob: 'blob-A', ext: 'flac', size: 1000, by: 'alice' }, fb = { blob: 'blob-B', ext: 'wav', size: 500, by: 'bob' };
+  let c = clips()[0];
+  assert.equal(clips().length, 1, 'no clip of its own');
+  assert.deepEqual(c.lanes, [{ ...A[0], ...fa }, { ...A[1], ...fa }, { ...B[0], ...fb }, { ...B[1], ...fb }]);
+  assert.deepEqual([c.lane, c.blob, c.ext, c.size, c.by, c.start, c.in, c.length, c.comp], [3, 'blob-B', 'wav', 500, 'alice', 96000, 96000, 96000, undefined], 'the newest plays; the folder stays alice\'s');
+  // the caps count each file once, as its recorder's
+  const probe = { do: 'upload', song: s.id, ext: 'wav', size: 1, start: 0, length: 10 };
+  assert.match(jamChange(songs, probe, bob, { memberMax: 500 }).error, /You have/);
+  assert.ok(jamChange(songs, probe, bob, { memberMax: 501 }).upload);
+  assert.match(jamChange(songs, probe, alice, { memberMax: 1000 }).error, /You have/);
+  assert.match(jamChange(songs, probe, alice, { roomMax: 1500 }).error, /room is full/);
+  assert.ok(jamChange(songs, probe, alice, { roomMax: 1501 }).upload);
+  // a pick plays that lane's file; a comp across files plays each piece from its own
+  apply(ch({ do: 'clip', clip: id, lane: 0 }));
+  c = clips()[0];
+  assert.deepEqual([c.blob, c.ext, c.size, c.in], ['blob-A', 'flac', 1000, 128]);
+  apply(ch({ do: 'clip', clip: id, comp: [{ lane: 1, from: 0 }, { lane: 3, from: 48000 }] }));
+  const pieces = playable(songs[0])[0];
+  assert.deepEqual(pieces.map((p) => [p.blob, p.ext, p.in - (p.start - 96000)]), [['blob-A', 'flac', 96128], ['blob-B', 'wav', 96000]], 'each piece in time in its own file');
+  // dellane: by its recorder or an admin; the playing one hands over to the newest other; a file goes when no lane plays it
+  apply(ch({ do: 'clip', clip: id, lane: 3 }));
+  assert.match(ch({ do: 'dellane', clip: id, lane: 3 }, alice).error, /Only whoever/);
+  assert.match(ch({ do: 'dellane', clip: id, lane: 0 }).error, /Only whoever/);
+  assert.match(ch({ do: 'dellane', clip: id, lane: 4 }).error, /No such pass/);
+  let r = apply(ch({ do: 'dellane', clip: id, lane: 3 }));
+  c = clips()[0];
+  assert.deepEqual([r.freed, r.trash, c.lanes.length, c.lane, c.blob, c.in], [[], [], 3, 2, 'blob-B', 0], 'blob-B still plays in lane 2');
+  r = apply(ch({ do: 'dellane', clip: id, lane: 2 }));
+  c = clips()[0];
+  assert.deepEqual([r.freed, c.lanes.length, c.lane, c.blob, c.ext, c.size, c.in], [['blob-B'], 2, 1, 'blob-A', 'flac', 1000, 96128]);
+  r = apply(ch({ do: 'dellane', clip: id, lane: 0 }, { ...bob, admin: true }));
+  c = clips()[0];
+  assert.deepEqual([r.freed, c.lanes, c.lane, c.blob, c.by, c.in, c.length], [[], undefined, undefined, 'blob-A', 'alice', 96128, 96000], 'one take left: a plain clip');
+  assert.match(ch({ do: 'dellane', clip: id, lane: 0 }).error, /No such pass/);
+
+  // over part of a plain clip: the clip's range stays, the new take is comped in where it was recorded (Logic's)
+  up({ ext: 'wav', size: 100, start: 300000, in: 0, length: 96000 }, alice, 'blob-P');
+  const p = clips().at(-1).id;
+  up({ into: p, ext: 'wav', size: 50, start: 348000, in: 0, length: 96000 }, bob, 'blob-Q');
+  c = clips().at(-1);
+  assert.deepEqual([c.id, c.start, c.in, c.length, c.blob, c.lane, c.comp], [p, 300000, 0, 96000, 'blob-P', 0, [{ lane: 0, from: 0 }, { lane: 1, from: 48000 }]]);
+  assert.deepEqual(c.lanes, [{ start: 300000, in: 0, length: 96000, blob: 'blob-P', ext: 'wav', size: 100, by: 'alice' }, { start: 348000, in: 0, length: 48000, blob: 'blob-Q', ext: 'wav', size: 50, by: 'bob' }], 'cut to the folder');
+  // no pass inside the clip, or the clip gone meanwhile: a clip of its own
+  const n = clips().length;
+  up({ into: p, ext: 'wav', size: 5, start: 900000, length: 1000 }, bob, 'blob-far');
+  assert.equal(clips().length, n + 1);
+  // a folder holds JAM.LANES takes
+  up({ ext: 'wav', size: 5, start: 500000, length: 1000, lanes: Array.from({ length: 31 }, () => ({ start: 500000, in: 0, length: 1000 })) }, alice, 'blob-31');
+  const x = clips().at(-1).id, two = [{ start: 500000, in: 0, length: 1000 }, { start: 500000, in: 1000, length: 1000 }];
+  assert.match(jamChange(songs, { do: 'upload', song: s.id, track: t, into: x, ext: 'wav', size: 5, ...two[1], lanes: two }, bob).error, /folder holds 32/);
+  assert.ok(jamChange(songs, { do: 'upload', song: s.id, track: t, into: x, ext: 'wav', size: 5, ...two[1] }, bob).upload);
+  assert.equal(JAM.LANES, 32);
+
+  // a lane's own file moves to the Drive like a take's: every lane playing it swaps, its rows go
+  const mv = jamChange(songs, { do: 'upload', song: s.id, track: t, clip: p, blob: 'blob-Q' }, bob, { drive: true }).upload;
+  assert.deepEqual([mv.blob, mv.size, mv.ext, mv.move], ['blob-Q', 50, 'wav', true]);
+  assert.match(jamChange(songs, { do: 'upload', song: s.id, track: t, clip: p, blob: 'nope' }, bob, { drive: true }).error, /gone/);
+  apply(jamChange(songs, { do: 'split', song: s.id, track: t, clip: p, at: 360000 }, bob)); // a split shares the lanes' files
+  const moved = apply(jamMove(songs, { ...mv, id: 2 }, 'drive-Q'));
+  assert.deepEqual(moved.freed, ['blob-Q']);
+  assert.deepEqual(clips().filter((k) => k.lanes?.length === 2).map((k) => [k.blob, k.lanes[1].blob, k.lanes[1].drive]), [['blob-P', 'drive-Q', true], ['blob-P', 'drive-Q', true]]);
+  assert.match(jamChange(songs, { do: 'upload', song: s.id, track: t, clip: p, blob: 'drive-Q' }, bob, { drive: true }).error, /on the Drive already/);
+  // deleting the folder frees its files once nothing plays them (the split part still does)
+  const parts = clips().filter((k) => k.lanes?.length === 2), admin = { ...alice, admin: true };
+  assert.match(ch({ do: 'delclip', clip: parts[0].id }, alice).error, /Only whoever/, 'bob\'s take is in alice\'s folder');
+  assert.match(ch({ do: 'deltrack' }, alice).error, /Only an admin/);
+  r = apply(ch({ do: 'delclip', clip: parts[0].id }, admin));
+  assert.deepEqual([r.freed, r.trash], [[], []]);
+  r = ch({ do: 'delclip', clip: parts[1].id }, admin);
+  assert.deepEqual([r.freed, r.trash], [['blob-P'], ['drive-Q']]);
+  assert.deepEqual(jamChange(songs, { do: 'delsong', song: s.id }, alice).freed.sort(), ['blob-31', 'blob-A', 'blob-P', 'blob-far']);
+});
+
 test('jam room on the host: songs, ticketed HTTP upload, download with the member key, files on disk, the record lock', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
   const df = path.join(dir, 'chat.json');
@@ -1353,9 +1446,10 @@ test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the p
   assert.equal(swipeComp(many(30), 0, at(0) + 13000, at(0) + 13500, 1).length, 32);
   assert.equal(swipeComp(many(31), 0, at(0) + 13000, at(0) + 13500, 1), undefined, 'past JAM.COMP pieces');
   // what draws the region: the pass each piece plays
-  assert.deepEqual(sourceAt({ ...c, comp: one }, 30000), { off: 84000, lo: 84000, hi: 180000 });
-  assert.deepEqual(sourceAt({ ...c, comp: one }, 50000), { off: 180000, lo: 180000, hi: 276000 });
-  assert.deepEqual(sourceAt(c, 50000), { off: 180000, lo: 180000, hi: 276000 });
+  assert.deepEqual(sourceAt({ ...c, comp: one }, 30000), { blob: 'b', off: 84000, lo: 84000, hi: 180000 });
+  assert.deepEqual(sourceAt({ ...c, comp: one }, 50000), { blob: 'b', off: 180000, lo: 180000, hi: 276000 });
+  assert.deepEqual(sourceAt(c, 50000), { blob: 'b', off: 180000, lo: 180000, hi: 276000 });
+  assert.equal(sourceAt({ ...c, lanes: c.lanes.map((l, i) => (i ? { ...l, blob: 'retake' } : l)), comp: one }, 50000).blob, 'retake', 'a retake lane: its own file');
   // the room takes it; a whole take (lane) clears it; undo puts the comp back, then none
   const me = { id: 1, name: 'ann', byKey: 'k' };
   let songs = [{ id: 's', name: 'S', bpm: 120, beats: 4, by: 'ann', byKey: 'k', ts: 0, changed: 0, next: 5, tracks: [{ id: 't', name: 'T', by: 'ann', gain: 1, pan: 0, stereo: true, mute: false, clips: [c] }] }];
