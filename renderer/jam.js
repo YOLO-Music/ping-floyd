@@ -622,7 +622,7 @@ function paintArms() {
   jam.armsKey = key;
   $('jam-arms').replaceChildren(...(all.length > 1 ? all : []).map((i) => {
     const n = rtc.inputs.indexOf(i) + 1;
-    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track`, `Record input ${n}`, armed.includes(i), () => {
+    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track`, `Record input ${n}${i.name ? `: ${i.name}` : ''}`, armed.includes(i), () => {
       if (!jam.arms.size) armed.forEach((x) => jam.arms.add(x.key)); // from the default (the first)
       if (!jam.arms.delete(i.key)) jam.arms.add(i.key);
       paintTransport();
@@ -633,7 +633,7 @@ function paintHow() {
   if (!desktop || !jam.song) return;
   const onto = jam.song.tracks.find((t) => t.id === jam.armed), n = armedStrips().length;
   if (document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // this interface's
-  $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs the guitar engine (the Windows or macOS app).'
+  $('jam-how').textContent = !rtc.nativeOk ? 'Recording needs Low latency (the Windows or macOS app).'
     : !engineOn() ? 'To record: turn on Low latency on an input in the Mixer, then open the song again. It then plays through your interface, and in voice the room hears it too.'
       : `Record takes ${n > 1 ? `your ${n} armed Low latency inputs (each after its plug-ins) onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your Low latency input (after its plug-ins) onto ${onto ? `“${onto.name}”` : 'a new track'}`}; in voice the room hears the song and you (unless the strip's Send is off).${guitarStrips()[0]?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${state.drive?.linked ? '' : ' A take can be up to about 4 minutes (the room\'s storage: 50 MB a file; a linked Google Drive allows far more).'}`;
 }
@@ -645,7 +645,7 @@ function engState(r) {
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
   paintTransport();
 }
-function engError(e) { jamStatus(`Guitar engine: ${e.message}`); paintTransport(); }
+function engError(e) { jamStatus(`Low latency engine: ${e.message}`); paintTransport(); }
 const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
@@ -691,7 +691,7 @@ function gotJamEngine(ev) {
     if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload
       jam.rec = null;
       unlock();
-      jamStatus('The guitar engine stopped while you recorded: the take so far is kept on this computer.');
+      jamStatus('The low latency engine stopped while you recorded: the take so far is kept on this computer.');
       checkPending();
     }
     paintTransport();

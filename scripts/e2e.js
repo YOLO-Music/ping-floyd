@@ -126,14 +126,14 @@ async function nativeChecks(X, Y, xPid, dir) {
     without.tiles === '+Add input|♪Add app' && !without.low && without.withTiles === '+Add input|♪Add app' && without.withLow === 'false' && without.voiceFirst === 'false,false,false,true,true', JSON.stringify(without));
   // the ? beside it explains it in plain words, by keyboard: Enter opens it with the focus inside, Escape closes it back onto the ?
   await X.key('Shift', 'ShiftLeft', 16); // focus emulation on before focus()
-  const reach = await X(`const b = document.querySelector('#mixer [aria-label="What is Low latency?"]'); b.focus(); return document.activeElement === b`);
+  const reach = await X(`const b = document.querySelector('#mixer [aria-label="Input 1: what is Low latency?"]'); b.focus(); return document.activeElement === b`);
   await X.key('Enter', 'Enter', 13); await sleep(300);
   const help = await X(`const d = $('ll-help'); return { open: d.open, focus: d.contains(document.activeElement), text: d.textContent.replace(/\\s+/g, ' ').trim(), wide: d.getBoundingClientRect().width }`);
   if (help.open) await X.key('Escape', 'Escape', 27); else await X(`$('ll-help').close()`); // never Escape the mixer itself
   await sleep(300);
   const closed = await X(`return { open: $('ll-help').open, back: document.activeElement?.getAttribute('aria-label'), mixer: $('mixer').open }`);
   check('Low latency: "What is Low latency?" opens a dialog by keyboard (On, Off, the tip), Escape closes it back on the button',
-    reach && help.open && help.focus && closed.mixer && /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) && help.wide <= 440 && !closed.open && closed.back === 'What is Low latency?', JSON.stringify({ reach, help, closed }));
+    reach && help.open && help.focus && closed.mixer && /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) && help.wide <= 440 && !closed.open && closed.back === 'Input 1: what is Low latency?', JSON.stringify({ reach, help, closed }));
   const named = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`), r = { placeholder: q('name').placeholder };
     q('name').value = ' Vocals '; q('name').dispatchEvent(new Event('change')); q('color').value = 'teal'; q('color').dispatchEvent(new Event('change'));
     Object.assign(r, { saved: JSON.parse(localStorage.inputs)[0], color: $('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color'), row: $('noise').querySelector('.noise-name').textContent });
@@ -161,7 +161,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const devices = nativeState.devices; nativeState.devices = []; renderMixer(); r.noAsio = $('noise').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
     return r`);
   check('native guitar: Low latency on runs the strip native at once (no engine choice), unmuted; no separate Add guitar; a muted one says so',
-    on.guitarMuted === false && !on.engine && !on.second && on.pressed === 'true' && /^Muted: friends can't hear your guitar/.test(on.mutedLine), JSON.stringify(on));
+    on.guitarMuted === false && !on.engine && !on.second && on.pressed === 'true' && /^Muted: friends can't hear this input/.test(on.mutedLine), JSON.stringify(on));
   check('native guitar: the null device streams its tone through pf-host into the mix; latency readout; Open TONE3000 or the install link; Listen says where; none of the in-app amp controls',
     on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error && /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency)
       && (on.open || on.get) && /on your interface's outputs/.test(on.hear) && !on.inApp.length, JSON.stringify(on));
@@ -294,16 +294,19 @@ async function multiChecks(X, Y) {
   // Send per strip, as the lamps set it: [strip 1, strip 2, ...]
   const sends = (on) => X(`${PRE} for (const [k, v] of ${JSON.stringify(on)}.entries()) { const b = q(\`Input \${k + 1} send to voice\`);
     if ((b.getAttribute('aria-pressed') === 'true') !== v) { b.click(); await rtc.rebuilding; } } await wait(400);`);
-  const two = await X(`${PRE} q('Add input to the mix').click(); await rtc.rebuilding; q('Input 2 low latency').click(); await until(() => rtc.part(rtc.inputs[1])?.native?.rack); await rtc.rebuilding;
+  // no unused mic left but the interface: Add input is another Low latency input of it, on the next free input (In 2)
+  const two = await X(`${PRE} const devices = state.devices; state.devices = devices.filter((d) => d.kind !== 'audioinput' || d.deviceId === 'default'); renderMixer();
+    q('Add input to the mix').click(); state.devices = devices; const added = { type: rtc.inputs[1].type, channel: rtc.inputs[1].channel };
+    await until(() => rtc.part(rtc.inputs[1])?.native?.rack); await rtc.rebuilding;
     const [a, b] = rtc.inputs;
     await set('Input 1 input channels', '0', () => rtc.part(a).native.rack.inputs.join() === '0');
     await set('Input 2 input channels', '1', () => rtc.part(b).native.rack.inputs.join() === '1');
     for (const k of [0, 1]) rtc.setGain(k, fromDb(18)); await wait(1200); renderMixer(); // after a stats event with both strips
-    return { types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
+    return { added, types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
       natives: rtc.mixParts.filter((p) => p.native).length, levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: meters.filter((m) => m.db).map((m) => m.db()),
       tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('noise').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
-  check('guitar strips: Low latency on a second input puts it on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
-    two.types === 'guitar,guitar' && two.same && two.pcm === 1 && two.natives === 2 && two.tracks === 1 && /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts), JSON.stringify(two));
+  check('guitar strips: with no unused mic but the interface, Add input is Low latency on In 2, on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
+    two.added.type === 'guitar' && two.added.channel === 1 && two.types === 'guitar,guitar' && two.same && two.pcm === 1 && two.natives === 2 && two.tracks === 1 && /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts), JSON.stringify(two));
   check('guitar strips: each strip\'s meter is pf-host\'s levels (post-fader peak)', two.levels.every((p) => p > -60) && two.meters.length === 2 && two.meters.every((p) => p > -60), JSON.stringify(two));
   const both = await gained();
   await sends([false, true]); const only2 = await gained();

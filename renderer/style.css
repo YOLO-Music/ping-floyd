@@ -432,6 +432,9 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-name:focus { border-color: #00a8fc; }
 .strip-color { width: 100%; font-size: 11px; }
 .ll-help { max-width: min(440px, calc(100vw - 32px)); box-sizing: border-box; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .strip-name, .strip-color, .tape { font-size: 16px; } /* after their own rules: iPhones zoom in on smaller text */
+}
 
 /* segmented LED meter: the gradient is the scale, the clip shows the level */
 .meter { width: 10px; border-radius: 2px; background: var(--slot); position: relative; overflow: hidden; }
@@ -500,7 +503,6 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
   display: flex; flex-direction: column; justify-content: center; gap: 6px; font-size: 13px;
 }
 .strip.add span { font-size: 26px; line-height: 1; }
-.strip.add .icon { width: 26px; height: 26px; }
 .strip.add:hover { border-color: var(--muted); color: var(--text); filter: none; }
 
 .master { flex-basis: 116px; background: linear-gradient(180deg, #383a42, #2f3138); border-left: 1px solid #44464d; }
