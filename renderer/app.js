@@ -384,8 +384,9 @@ function handle(msg) {
     case 'profile':
       return gotProfile(msg);
     case 'chat': {
-      const h = state.history[msg.msg.channel];
+      const h = state.history[msg.msg.channel] ??= []; // a song's chat not opened yet (chat.js song chat)
       h.push(msg.msg);
+      gotSongChat(msg.msg);
       const here = msg.msg.channel === state.channel && !state.dm;
       if (here) $('messages').append(...breaksBefore(msg.msg, h.at(-2), false)); // a new day
       const li = here && appendMessage(msg.msg);
@@ -428,6 +429,8 @@ function handle(msg) {
       return gotPlay(msg);
     case 'jams': // the jam room (jam.js)
       return window.gotJams?.(msg.jams);
+    case 'jamChat': // a song's chat history, on opening it (chat.js)
+      return gotSongHistory(msg);
     case 'jamSong':
       return window.gotJamSong?.(msg);
     case 'jamTicket':

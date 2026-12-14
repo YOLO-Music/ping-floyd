@@ -926,7 +926,50 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await A.run(`send({ t: 'click' })`);
     check('one metronome: Click for everyone is refused while a song plays for everyone; in a jam voice it is the song\'s tempo and follows a change to it',
       !refused.click && /playing for everyone/.test(refused.status) && refused.go && !!songClick && !!followed && (await waitFor(B, 'return !together.click')), JSON.stringify({ refused, songClick, followed }));
+    // the song's own chat (chat.js song chat, channel jam:<song>): ann (the phone) opens the song and posts from its Chat panel,
+    // bob sees the dot in the Jams list and the count on Chat, opens the panel and reads it, replies, ann reacts, bob shares a
+    // spot into it; the panel takes the phone's song view with a back button; reopening the song brings its history
+    await A.run('document.hasFocus = () => true'); await B.run('document.hasFocus = () => true'); // headless tabs: read only once looked at
+    const sc = await A.run(`$('jam-dialog').close(); $('jams').querySelector('.jam-song').click();
+      for (let i = 0; i < 50 && (!jam.song || !songChats.has('${jv}')); i++) await new Promise((r) => setTimeout(r, 100));
+      $('jam-chat-btn').click(); await new Promise((r) => setTimeout(r, 200));
+      const p = $('jam-chat').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
+      const r = { got: songChats.has('${jv}'), label: $('jam-chat-btn').textContent, pressed: $('jam-chat-btn').getAttribute('aria-pressed'), placeholder: $('jam-chat-input').placeholder,
+        note: $('jam-chat').querySelector('#jam-chat-note').hidden, fills: p.left <= d.left + 1 && p.width >= d.width - 1 && p.top <= d.top + 1 && p.bottom >= d.bottom - 1 && d.width <= 390,
+        back: $('jam-chat-back').checkVisibility(), bell: $('jam-chat-bell').getAttribute('aria-label') ?? $('jam-chat-bell').title };
+      $('jam-chat-input').value = 'that bridge needs a fill'; $('jam-chat-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      for (let i = 0; i < 50 && !$('jam-chat-list').textContent.includes('bridge'); i++) await new Promise((res) => setTimeout(res, 100));
+      r.drawn = $('jam-chat-list').textContent.includes('bridge'); r.cleared = $('jam-chat-input').value === ''; r.main = $('messages').textContent.includes('bridge'); return r`);
+    await shot(A, 'web-10k-jam-chat-phone.png');
+    const bobDot = await waitFor(B, `const s = $('jams').querySelector('.jam-song'); return s?.querySelector('.jam-chat-dot') && !$('jam-chat-count').hidden
+      && { count: $('jam-chat-count').textContent, title: $('jam-chat-btn').title, channels: state.channels.join() }`);
+    const bobRead = await B.run(`$('jam-chat-btn').click(); await new Promise((r) => setTimeout(r, 300));
+      return { text: [...$('jam-chat-list').querySelectorAll('li p')].map((p) => p.textContent).join('|'), count: $('jam-chat-count').hidden, dot: !!$('jams').querySelector('.jam-chat-dot'), unread: unread.has('${jv}') }`);
+    check('song chat: ann opens the song and posts from its Chat (Enter sends; not in the channel), bob sees a dot on the song and a count on Chat, opens it and reads it (the count and dot go)',
+      sc.got && /^Chat/.test(sc.label) && sc.pressed === 'true' && sc.placeholder === 'Message Web jam' && sc.note && sc.drawn && sc.cleared && !sc.main
+        && bobDot?.count === '1' && !bobDot.channels.includes('jam:') && bobRead.text === 'that bridge needs a fill' && bobRead.count && !bobRead.dot && !bobRead.unread, JSON.stringify({ sc, bobDot, bobRead }));
+    check('song chat at 390 px: the panel takes the song\'s view, with a back button and its own bell (Only @mentions)', sc.fills && sc.back && /Only @mentions/.test(sc.bell), JSON.stringify(sc));
+    const replied = await B.run(`startReply(state.history['${jv}'].at(-1)); const bar = !$('jam-chat-reply').hidden && $('jam-chat-reply-name').textContent;
+      $('jam-chat-input').value = 'on it'; $('jam-chat-form').requestSubmit(); return { bar, gone: $('jam-chat-reply').hidden }`);
+    const annReply = await waitFor(A, `const li = [...$('jam-chat-list').children].find((x) => x.textContent.includes('on it')); return li?.querySelector('.reply-quote') && { quote: li.querySelector('.reply-quote').textContent, id: Number(li.dataset.id) }`);
+    if (annReply) await A.run(`send({ t: 'react', channel: '${jv}', id: ${annReply.id}, emoji: '🔥' })`);
+    const bobReact = await waitFor(B, `return $('jam-chat-list').querySelector('.reactions')?.textContent`);
+    check('song chat: bob replies from the panel\'s reply bar, ann sees the quote, ann\'s reaction shows on bob\'s panel',
+      replied.bar === 'ann' && replied.gone && /bridge/.test(annReply?.quote) && /🔥/.test(bobReact), JSON.stringify({ replied, annReply, bobReact }));
+    const spot = await B.run(`shareSpot(2); return $('jam-status').textContent`);
+    const annSpot = await waitFor(A, `return $('jam-chat-list').querySelector('.jam-link')?.textContent`);
+    await sleep(300); await shot(B, 'web-10j-jam-chat-computer.png');
+    const reopened = await B.run(`$('jam-dialog').close(); state.history['${jv}'] = []; $('jams').querySelector('.jam-song').click();
+      for (let i = 0; i < 50 && (state.history['${jv}']?.length ?? 0) < 3; i++) await new Promise((r) => setTimeout(r, 100));
+      return { n: state.history['${jv}'].length, panel: !$('jam-chat').hidden, items: $('jam-chat-list').querySelectorAll('li[data-id]').length }`);
+    const backBtn = await A.run(`$('jam-chat-back').click(); return { hidden: $('jam-chat').hidden, focus: document.activeElement === $('jam-chat-btn') }`);
+    check('song chat: Share this spot posts to the song\'s chat while its panel is open; reopening the song brings its history; the phone\'s back button closes the panel',
+      /song's chat/.test(spot) && !!annSpot && reopened.n === 3 && reopened.panel && reopened.items === 3 && backBtn.hidden && backBtn.focus, JSON.stringify({ spot, annSpot, reopened, backBtn }));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
+    await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`); await sleep(600);
+    const chatGone = { a: await A.run(`return !('${jv}' in state.history) && !unread.has('${jv}')`), b: await B.run(`return state.history['${jv}'] === undefined && !$('jams').querySelector('.jam-chat-dot')`) };
+    check('song chat: deleting the song deletes its chat (forgotten in each app; a message to it is dropped by the room)', chatGone.a && chatGone.b, JSON.stringify(chatGone));
+    await A.run('delete document.hasFocus'); await B.run('delete document.hasFocus');
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat (but a spot shared on purpose)', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li:not(.notice)')].some((li) => /jam/i.test(li.textContent) && !li.querySelector('.jam-link'))`)));
     const dropped = { a: await waitFor(A, 'return !state.inVoice && $(\'messages\').textContent.includes(\'left its jam voice\')'), b: await waitFor(B, 'return !state.inVoice') };
