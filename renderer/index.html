@@ -29,6 +29,8 @@
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+    <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
     <symbol id="i-bell-ring" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></symbol>
     <symbol id="i-ear" viewBox="0 0 24 24"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/></symbol>
     <symbol id="i-phone-off" viewBox="0 0 24 24"><path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/></symbol>
@@ -54,6 +56,7 @@
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
     <symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
   <main id="connect" class="connect joining"><!-- .joining until boot.js knows there's no room to open: no flash of the form -->
@@ -132,7 +135,9 @@
           <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
           <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
           <span class="version"></span>
+          <button id="dnd-btn" type="button" class="me-mixer" aria-pressed="false"></button>
           <button id="mixer-open" type="button" class="me-mixer desktop-only" title="Mixer: your inputs, guitar and what goes to voice" aria-label="Open the mixer"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg></button>
+          <button id="keys-open" type="button" class="me-mixer" title="Keyboard shortcuts (and MIDI pedal)" aria-label="Keyboard shortcuts" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg></button>
           <label class="zoom desktop-only">Zoom <select id="zoom"></select></label>
         </div>
       </div>
@@ -409,6 +414,8 @@
       </label>
       <label>About me <textarea id="profile-about" maxlength="190" rows="3"></textarea></label>
       <p class="hint">Everyone in the room sees these.</p>
+      <label class="share-sound"><input id="msg-sound" type="checkbox"> Message sound (only for you)</label>
+      <label class="share-sound desktop-only"><input id="jam-alerts" type="checkbox"> Notify me when someone adds a take or track</label>
       <label>Chat font (only for you)
         <select id="chat-font">
           <option value="">Default</option>
@@ -528,6 +535,42 @@
     </section>
   </dialog>
 
+  <!-- keybinds (shortcuts.js): the shortcuts and their settings (Ctrl/⌘ + /), and the quick switcher (Ctrl/⌘ + K) -->
+  <dialog id="keys-dialog" class="card settings-dialog" aria-labelledby="keys-title">
+    <header class="settings-head">
+      <div class="settings-top">
+        <h2 id="keys-title">Keyboard shortcuts</h2>
+        <button id="keys-close" type="button" class="link" aria-label="Close keyboard shortcuts">×</button>
+      </div>
+      <p id="keys-status" class="hint" role="status"></p>
+    </header>
+    <section aria-labelledby="keys-app-title">
+      <h3 id="keys-app-title">In the app</h3>
+      <dl id="keys-list" class="keys-list"></dl>
+    </section>
+    <section class="desktop-only" aria-labelledby="keys-global-title">
+      <h3 id="keys-global-title">Hotkeys (work in any app)</h3>
+      <ul id="keys-global" class="set-list"></ul>
+      <p class="hint">Off until you set them: click one, then press the keys (Esc cancels). Try Ctrl+Shift+M and Ctrl+Shift+D (⌘⇧M and ⌘⇧D on a Mac). They work while another app has focus, and that app won't get them.</p>
+    </section>
+    <section aria-labelledby="keys-ptt-title">
+      <h3 id="keys-ptt-title">Push-to-talk</h3>
+      <ul id="keys-ptt" class="set-list"></ul>
+      <p class="hint">Push-to-talk works while Ping Floyd is focused (also the mixer's and the song's windows): mute yourself, then hold the key to talk.</p>
+    </section>
+    <section class="desktop-only" aria-labelledby="keys-midi-title">
+      <h3 id="keys-midi-title">MIDI pedal</h3>
+      <label>Device <select id="midi-device"><option value="">None</option></select></label>
+      <ul id="keys-midi" class="set-list"></ul>
+      <p class="hint">Click Learn, then press the pedal (any footswitch or sustain pedal on a MIDI interface). It works while Ping Floyd is in the background, push-to-talk too.</p>
+    </section>
+  </dialog>
+  <dialog id="switcher" class="card switcher" aria-label="Quick switcher">
+    <input id="switcher-input" role="combobox" aria-expanded="true" aria-controls="switcher-list" aria-autocomplete="list" aria-label="Go to a room, channel, person or song" placeholder="Where to?" autocomplete="off" maxlength="60">
+    <ul id="switcher-list" role="listbox" aria-label="Matches"></ul>
+    <p class="hint">↑ ↓ to pick, Enter to go, Esc to close</p>
+  </dialog>
+
   <!-- the page's own "are you sure?": test tools can't click native confirm() -->
   <dialog id="confirm-dialog" class="card confirm-dialog">
     <form method="dialog">
@@ -604,7 +647,9 @@
   <script src="rtc.js"></script>
   <script src="highlight.js"></script>
   <script src="native-pick.js"></script>
+  <script src="keys.js"></script>
   <script src="beth.js"></script>
+  <script src="alerts.js"></script>
   <script src="app.js"></script>
   <script src="admin.js"></script>
   <script src="chat.js"></script>
@@ -618,6 +663,7 @@
   <script src="jam-timeline.js"></script>
   <script src="jam-play.js"></script>
   <script src="jam-export.js"></script>
+  <script src="shortcuts.js"></script>
   <script src="boot.js"></script>
 </body>
 </html>

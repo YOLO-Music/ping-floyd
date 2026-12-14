@@ -195,7 +195,7 @@ async function engineSync() {
   if (!engineOn() || !s) return false;
   const play = playable(s), key = JSON.stringify([s.id, play]);
   if (jam.eng?.key !== key) {
-    const all = clips(), slow = setTimeout(() => jamStatus('Downloading takes…'), 300);
+    const all = songFiles(), slow = setTimeout(() => jamStatus('Downloading takes…'), 300); // a take folder's retakes too
     const got = await Promise.allSettled(all.map(cacheOf)); // done already, except for Play's first load
     clearTimeout(slow);
     const ok = new Set(all.filter((_, i) => got[i].status === 'fulfilled')), skipped = all.filter((c) => !ok.has(c));

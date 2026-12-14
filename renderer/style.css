@@ -738,6 +738,7 @@ button.me-name:hover { background: var(--bg-3); }
 button.me-mixer { background: none; color: var(--muted); padding: 4px; } /* the mixer outside voice (desktop) */
 button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .me-mixer .icon { width: 16px; height: 16px; }
+button.me-mixer[aria-pressed="true"] { color: var(--red); } /* Do Not Disturb on */
 
 /* ---------- profiles: a picture beside each message (Discord-style), name colors and fonts, the profile dialog */
 .messages { font-family: var(--chat-font); } /* your own chat font; unset: the app's */
@@ -849,6 +850,15 @@ button.me-mixer:hover { background: var(--bg-3); color: var(--text); }
 .settings-dialog .hint { margin: 4px 0 0; }
 .confirm-dialog { width: min(380px, 92vw); }
 .confirm-dialog p { margin: 0 0 12px; overflow-wrap: anywhere; }
+/* ---------- keybinds (shortcuts.js): the shortcuts dialog (the room settings' look) and the quick switcher (the / list's items) */
+.keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0; align-items: center; }
+.keys-list dd { margin: 0; }
+kbd { background: var(--bg-3); border-radius: 4px; padding: 1px 6px; font: inherit; font-size: 13px; }
+#keys-status { min-height: 1.4em; margin: 4px 0; color: var(--text); }
+.switcher { width: min(520px, 92vw); padding: 16px; margin-top: 15vh; }
+.switcher input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px; }
+.switcher ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow-y: auto; }
+.switcher .hint { margin: 8px 0 0; }
 /* ---------- jam room (jam.js, jam-timeline.js, jam-play.js): the song list in the sidebar, and a song's timeline filling the
    window, in the mixer's tokens and lamps: a control bar with an LCD on --well, a ruler with the cycle brace, track headers
    with lamps (M amber, S green, R red), regions in the track's color with a darker waveform */
@@ -1034,6 +1044,10 @@ body.web .jam-take, #jam-dialog.locked .jam-take { cursor: default; }
 .jam-take-head { position: absolute; top: 4px; left: 3px; height: 16px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; white-space: nowrap; }
 body:not(.web) #jam-dialog:not(.locked) .jam-take-head { cursor: pointer; }
 body:not(.web) #jam-dialog:not(.locked) .jam-take-head:hover { background: #000; }
+.jam-take-del { position: absolute; top: 4px; right: 3px; width: 16px; height: 16px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 12px; line-height: 16px; text-align: center; cursor: pointer; opacity: 0; }
+.jam-take:hover .jam-take-del, .jam-take:focus-visible .jam-take-del { opacity: 1; }
+.jam-take-del:hover { background: #000; }
+#jam-dialog.locked .jam-take-del { display: none; }
 .jam-take[aria-pressed="true"] .jam-take-head { background: var(--c); color: var(--ink); }
 .jam-grip { cursor: grab; }
 /* a file dragged over the song (jam.js dropGhost): where it lands, its solid left edge the start; below the tracks a new one */

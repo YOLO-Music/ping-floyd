@@ -927,6 +927,54 @@ test('jam: split takes share their audio (counted once, kept until the last part
   a.ws.close();
 });
 
+test('jam: a take recorded over a clip goes into its folder (its own file), survives a join\'s cleanup, and a deleted lane frees its rows', { timeout: 30000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jaminto${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('jaminto', { ip: '198.51.100.40' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Over' });
+  const s = (await a.next('jamSong')).song.id;
+  const take = async (req, bytes, more) => {
+    a.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: bytes.length, req, ...more });
+    const { ticket, error } = await a.next('jamTicket');
+    assert.ok(ticket, error);
+    return (await (await http(`/jam/${ticket}`, { method: 'POST', body: bytes })).json()).blob;
+  };
+  const one = new Uint8Array(1000).fill(1), two = new Uint8Array(2000).fill(2);
+  const lanes = [0, 1].map((k) => ({ start: 48000, in: k * 96000, length: 96000 }));
+  const first = await take(1, one, { start: 48000, in: 96000, length: 96000, lanes });
+  let song = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length)).song;
+  const track = song.tracks[0].id, id = song.tracks[0].clips[0].id;
+  const second = await take(2, two, { track, into: id, start: 48000, in: 96000, length: 96000, lanes });
+  song = (await until(a, 'jamSong', (m) => m.song.tracks[0].clips[0].lanes?.length === 4)).song;
+  const c = song.tracks[0].clips[0];
+  assert.deepEqual([song.tracks[0].clips.length, c.lane, c.blob, c.size, c.lanes.map((l) => l.blob)], [1, 3, second, 2000, [first, first, second, second]]);
+  // a join deletes rows no song lists: the first file is only in lanes now, and stays
+  const b = client('jaminto', { ip: '198.51.100.41' });
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const get = (blob) => http(`/jam/blob/${blob}?key=${wa.jamKey}`);
+  const kept = await get(first);
+  assert.equal(kept.status, 200);
+  assert.deepEqual(new Uint8Array(await kept.arrayBuffer()), one);
+  // a third file over 3 MB in all? the caps count the lanes' files: 1000 + 2000 bytes are in
+  a.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 3 * 2 ** 20 - 2999, start: 0, length: 10, req: 3 });
+  assert.match((await a.next('jamTicket')).error, /room is full/);
+  // deleting the first file's lanes frees its rows once the last goes
+  a.send({ t: 'jam', do: 'dellane', song: s, track, clip: id, lane: 0 });
+  await until(a, 'jamSong', (m) => m.song.tracks[0].clips[0].lanes?.length === 3);
+  assert.equal((await get(first)).status, 200, 'lane 1 still plays it');
+  a.send({ t: 'jam', do: 'dellane', song: s, track, clip: id, lane: 0 });
+  song = (await until(a, 'jamSong', (m) => m.song.tracks[0].clips[0].lanes?.length === 2)).song;
+  assert.equal((await get(first)).status, 404);
+  assert.equal((await get(second)).status, 200);
+  a.send({ t: 'jam', do: 'dellane', song: s, track, clip: id, lane: 5 });
+  assert.match(await noticeLike(a, /pass/), /No such pass/);
+  a.ws.close();
+  b.ws.close();
+});
+
 test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, not the name; admins still can', { timeout: 30000 }, async () => {
   const { createHash } = require('node:crypto');
   const hex = (s) => createHash('sha256').update(s).digest('hex');

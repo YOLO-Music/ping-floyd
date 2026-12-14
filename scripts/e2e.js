@@ -111,6 +111,56 @@ async function voiceChecks(X) {
   check('a missing voice mic uses the default and keeps its id; found by its name on a new id', missing.voice.join() === 'live,unplugged-mic' && missing.byName, JSON.stringify(missing));
 }
 
+// Keybinds (shortcuts.js, main.js) on X, in voice: a global hotkey's press through main's own handler (test copies register
+// no OS keys; keys(…, fire) runs what a press runs), Ctrl/⌘ + K with real keys, push-to-talk in the page and the mixer's
+// window, and a MIDI pedal through a fake MIDIAccess (learn, toggle, hold).
+async function keyChecks(X) {
+  const WAITK = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
+  const hot = await X(`${WAIT} const pf = window.pingFloyd, r = { start: await pf.keys() }; const m = state.muted, d = state.deafened;
+    r.none = await pf.keys(undefined, 'mute').then(() => state.muted === m); // opt-in: nothing registered, a press does nothing
+    r.on = await pf.keys({ mute: 'CommandOrControl+Shift+M', deafen: 'CommandOrControl+Shift+D' });
+    await pf.keys(undefined, 'mute'); await wait(300); r.muted = state.muted !== m; await pf.keys(undefined, 'mute'); await wait(300); r.back = state.muted === m;
+    await pf.keys(undefined, 'deafen'); await wait(300); r.deaf = state.deafened !== d; await pf.keys(undefined, 'deafen'); await wait(300); r.undeaf = state.deafened === d;
+    r.set = await pf.keys({ mute: 'Alt+F13', deafen: null }); await pf.keys(undefined, 'deafen'); await wait(300); r.noDeafen = state.deafened === d;
+    r.refused = await pf.keys({ mute: 'Shift+M', deafen: null }).then(() => 'taken', (e) => e.message);
+    r.reset = await pf.keys({ mute: null, deafen: null }); return r`);
+  check('global hotkeys: none by default (opt-in); Ctrl/⌘ + Shift + M and D set and registered, a press (main\'s handler) toggles Mute and Deafen through the tray\'s path; rebinding and None work, Shift + M alone is refused',
+    hot.start.keys.mute === null && hot.start.keys.deafen === null && hot.none && hot.on.status.mute === '' && hot.on.status.deafen === '' && hot.muted && hot.back && hot.deaf && hot.undeaf
+      && hot.set.keys.mute === 'Alt+F13' && hot.set.keys.deafen === null && hot.noDeafen && /Ctrl, Alt or ⌘/.test(hot.refused) && hot.reset.keys.mute === null, JSON.stringify(hot));
+
+  const view = await X(`return document.body.dataset.view`);
+  await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2); await sleep(300); // ⌘ : Ctrl
+  const sw = await X(`const r = { open: $('switcher').open, focus: document.activeElement?.id }; $('switcher-input').value = 'rand'; $('switcher-input').dispatchEvent(new Event('input'));
+    r.first = $('switcher-list').firstElementChild?.firstChild.textContent; return r`);
+  await X.key('Enter', 'Enter', 13); await sleep(400);
+  Object.assign(sw, await X(`const r = { closed: !$('switcher').open, title: $('channel-title').textContent, view: document.body.dataset.view };
+    $('channels').querySelector('.channel').click(); setView(${JSON.stringify(view)}); return r`));
+  check('Ctrl/⌘ + K opens the quick switcher; "rand" + Enter shows #random', sw.open && sw.focus === 'switcher-input' && sw.first === 'random' && sw.closed && sw.title === '# random' && sw.view === 'chat', JSON.stringify(sw));
+
+  const ptt = await X(`${WAITK} const key = (d, type) => d.dispatchEvent(new KeyboardEvent(type, { key: 'F9', code: 'F9', bubbles: true }));
+    const was = state.muted; localStorage.pttKey = 'F9'; if (!state.muted) $('mute-btn').click(); const r = {};
+    key(document, 'keydown'); r.down = !state.muted; key(document, 'keyup'); r.up = state.muted;
+    $('mixer-btn').click(); await until(() => mixWin && $('mixer').open);
+    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer').close();
+    delete localStorage.pttKey; key(document, 'keydown'); r.off = state.muted; if (state.muted !== was) $('mute-btn').click(); return r`);
+  check('push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer\'s window; no key, nothing', ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off, JSON.stringify(ptt));
+
+  const pedalR = await X(`${WAITK} const input = { name: 'Test pedal', onmidimessage: null }, fake = { inputs: new Map([['p1', input]]), onstatechange: null };
+    const real = navigator.requestMIDIAccess, was = state.muted; midi = null; navigator.requestMIDIAccess = async () => fake;
+    const send = (...data) => input.onmidimessage({ data: new Uint8Array(data) }); const r = {};
+    openKeys(); await until(() => midi === fake); r.devices = [...$('midi-device').options].map((o) => o.value).join();
+    $('midi-device').value = 'Test pedal'; $('midi-device').dispatchEvent(new Event('change')); r.listening = input.onmidimessage === gotMidi;
+    document.querySelector('[data-k="midi-mute"]').click(); send(0xb0, 64, 127); send(0xb0, 64, 0); r.learned = JSON.parse(localStorage.midi).binds['Test pedal'].mute;
+    send(0xb0, 64, 127); r.toggled = state.muted !== was; send(0xb0, 64, 0); r.upStays = state.muted !== was; send(0xb0, 64, 127); r.back = state.muted === was;
+    document.querySelector('[data-k="midi-ptt"]').click(); send(0x90, 60, 100); send(0x80, 60, 0); r.ptt = JSON.parse(localStorage.midi).binds['Test pedal'].ptt;
+    if (!state.muted) $('mute-btn').click(); send(0x90, 60, 100); r.held = !state.muted;
+    document.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', code: 'KeyA', bubbles: true })); r.keyupKeeps = !state.muted; send(0x80, 60, 0); r.released = state.muted;
+    if (state.muted !== was) $('mute-btn').click(); $('keys-dialog').close(); navigator.requestMIDIAccess = real; midi = null; delete localStorage.midi; pedal = { binds: {} }; return r`);
+  check('MIDI pedal (a fake MIDIAccess): its device listed and opened; Learn takes CC 64 for Mute and a note for push-to-talk; the CC toggles Mute on press only, the note holds talk until note off (a key-up elsewhere doesn\'t end it)',
+    pedalR.devices === ',Test pedal' && pedalR.listening && pedalR.learned === 'c0:64' && pedalR.toggled && pedalR.upStays && pedalR.back && pedalR.ptt === 'n0:60'
+      && pedalR.held && pedalR.keyupKeeps && pedalR.released, JSON.stringify(pedalR));
+}
+
 // The native guitar engine (main.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
 // device (internal clock, 4 test-tone inputs, 4 outputs, no audio I/O). Guitar is offered only with it; the strip streams
 // it into the mix and to Y, picks its channels, its amp (or none) and effects (any installed VST3: skipped without one),
@@ -606,7 +656,7 @@ async function jamChecks(A, B, hostDir) {
     started.state === 'recording' && started.mine && started.counting === 'count-in' && /You are recording/.test(started.banner) && started.label === 'Stop'
       && /^alice is recording/.test(locked.banner) && locked.rec === 'REC' && locked.ro && locked.recBtn && /alice is recording/.test(locked.refused), JSON.stringify({ started, locked }));
   const during = await gained(2400 + 2400 * 2.5 - 500); // the rest of the take: the song and her guitar both play
-  const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
+  const take = await A(`${WAITJ} $('jam-rec').click(); await until(() => jam.song.tracks.length === 2 && !jam.uploading.size, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
     r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; r.muted = state.muted; r.button = $('mute-btn').getAttribute('aria-label'); return r`);
   check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
@@ -665,6 +715,42 @@ async function jamChecks(A, B, hostDir) {
   check('jam: on a take lane Shift + → twice marks two beats from the playhead (said in the status line) and Enter plays that take there; Escape drops a mark, the song stays open and the comp as it was',
     /^Bars \d+\.2 to \d+\.4: Enter plays Take 2 there\.$/.test(keys.said) && keys.comp === keys.want && /Enter plays Take 2/.test(keys.marked)
       && keys.open && keys.mark === null && keys.after === keys.want && keys.lit === 1, JSON.stringify(keys));
+  // Logic's take folder: alice arms the loop take's track and records over it: the new passes go into its folder as new
+  // takes with a file of their own (the newest playing, no clip or track of their own), a comp across both files loads
+  // both into pf-host, bob sees them; deleting those takes frees the file on the host
+  const retake = await A(`${WAITJ} const clip = () => jam.song.tracks[1].clips[0], n = clip().lanes.length, first = clip().blob, tracks = jam.song.tracks.length;
+    jam.armed = jam.song.tracks[1].id; renderSong();
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400 * 3.3);
+    $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); jam.armed = null; renderSong();
+    const c = clip(), blobs = [...new Set(c.lanes.map((l) => l.blob))];
+    const r = { tracks: jam.song.tracks.length - tracks, clips: jam.song.tracks[1].clips.length, n, lanes: c.lanes.length, blobs: blobs.length, first: blobs[0] === first,
+      newest: c.lane >= n && c.blob === c.lanes[c.lane].blob && c.blob !== first && c.ext === 'flac', comp: c.comp ?? null, status: $('jam-status').textContent, blob: c.blob };
+    r.cached = (await window.pingFloyd.jamFile('has', { clips: filesOf(c).map(({ blob, ext }) => ({ blob, ext })) })).length;
+    send({ t: 'jam', do: 'clip', song: jam.song.id, track: jam.song.tracks[1].id, clip: c.id, comp: [{ lane: 0, from: 0 }, { lane: c.lane, from: Math.round(beat()) }] });
+    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.[1] ?? []).map((p) => p.blob))].sort().join();
+    await until(() => clip().comp && loaded() === blobs.slice().sort().join(), 10000); r.engine = loaded() === blobs.slice().sort().join(); return r`);
+  retake.onHost = fs.existsSync(path.join(hostDir, 'jam', retake.blob));
+  const bobSees = await B(`${WAITJ} await until(() => jam.song.tracks[1]?.clips[0]?.lanes?.length === ${retake.lanes} && jam.song.tracks[1].clips[0].comp, 10000);
+    const c = jam.song.tracks[1].clips[0], row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
+    if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') row().querySelector('.jam-fold').click();
+    await until(() => row().querySelectorAll('.jam-take').length === c.lanes.length && filesOf(c).every((f) => jam.peaks.has(f.blob)), 10000);
+    return { clips: jam.song.tracks[1].clips.length, files: filesOf(c).length, takes: row().querySelectorAll('.jam-take').length, del: row().querySelectorAll('.jam-take-del').length, admin: amAdmin() }`);
+  check('jam take folder: a loop recorded over the take goes into its folder (new takes from their own file, the newest playing, no new clip or track); a comp across both files loads both into pf-host; bob sees the folder',
+    retake.tracks === 0 && retake.clips === 1 && retake.lanes > retake.n && retake.blobs === 2 && retake.first && retake.newest && retake.comp === null && retake.status === ''
+      && retake.cached === 2 && retake.engine && retake.onHost && bobSees.clips === 1 && bobSees.files === 2 && bobSees.takes === retake.lanes && bobSees.del === (bobSees.admin ? bobSees.takes : 0) /* host.js: every loopback socket is an admin */, JSON.stringify({ retake, bobSees }));
+  const dropped = await A(`${WAITJ} const clip = () => jam.song.tracks[1].clips[0], blob = ${JSON.stringify(retake.blob)}, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
+    if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await until(() => row().querySelector('.jam-take')); }
+    const r = { own: row().querySelectorAll('.jam-take-del').length };
+    while (clip().lanes.some((l) => l.blob === blob)) {
+      const k = clip().lanes.findLastIndex((l) => l.blob === blob), n = clip().lanes.length;
+      row().querySelector('.jam-take[data-lane="' + k + '"] .jam-take-del').click(); $('confirm-yes').click();
+      await until(() => clip().lanes.length === n - 1, 5000);
+    }
+    return Object.assign(r, { lanes: clip().lanes.length, playing: clip().blob, files: filesOf(clip()).length })`);
+  await sleep(500);
+  dropped.onHost = fs.existsSync(path.join(hostDir, 'jam', retake.blob));
+  check('jam take folder: alice deletes the takes she recorded over it (× on each lane, asked first): the folder is as before and the host deletes their file',
+    dropped.own === retake.lanes && dropped.lanes === retake.n && dropped.files === 1 && dropped.playing !== retake.blob && !dropped.onHost, JSON.stringify(dropped));
   // a tempo change moves the loop's bars in pf-host (and the click with them)
   const tempo = await A(`${WAITJ} $('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
     await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));
@@ -696,12 +782,12 @@ async function jamChecks(A, B, hostDir) {
     $('jam-punch-from').value = 2; $('jam-punch-to').value = 3; $('jam-punch-to').dispatchEvent(new Event('change')); $('jam-punch').click();
     const r = { band: !$('jam-punch-band').hidden, range: punchRange() };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.counting = jam.eng.counting;
-    await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
-    const c = jam.song.tracks[n].clips[0];
+    r.landed = await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 80000); // the upload ration may make it wait (10 tickets a minute)
+    const c = jam.song.tracks[n]?.clips[0];
     Object.assign(r, { start: c?.start, length: c?.length, lanes: c?.lanes, bar: bar(), status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec });
     $('jam-punch').click(); if (jamPlaying()) stopPlayback(); await until(() => !jamPlaying()); return r`);
   check('jam punch: Punch 2–3 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 2',
-    punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
+    punched.landed && punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
       && !punched.rec && punched.status === '' && punched.lock === '', JSON.stringify(punched));
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
   const alone = await A(`${WAITJ} $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
@@ -999,6 +1085,8 @@ if (require.main !== module) return;
     await sleep(800);
     check('join with password', (await B(`return state.members.map((m) => m.name).join()`)) === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. port 7777 busy: another copy is hosting
 
+    // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
+    for (const X of [A, B]) await X(`document.hasFocus = () => true`);
     await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
     await sleep(400);
     check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
@@ -1051,6 +1139,25 @@ if (require.main !== module) return;
     const found = await B(`const hits = [...$('search-results').children]; const r = { open: $('search-dialog').open, hits: hits.length, first: hits[0]?.querySelector('p').textContent };
       hits[0]?.querySelector('.search-go').click(); r.closed = !$('search-dialog').open; r.flash = !!$('messages').querySelector('.flash'); return r`);
     check('search finds the message; a result opens it highlighted', found.open && found.hits === 1 && found.first?.startsWith('hey @Bob') && found.closed && found.flash, JSON.stringify(found));
+
+    // Notifications: bob's window "in the background" (hasFocus false) on the call view; Notification is a recorder, so no
+    // real toast. A mention badges, flashes and notifies; the channel set to Nothing doesn't; Do Not Disturb keeps only the badge.
+    await B(`window.toasts = []; window.Notification = class { constructor(t) { toasts.push(t); } static permission = 'granted'; };
+      document.hasFocus = () => false; setView('call');`);
+    const alertStep = async (text, setup) => {
+      const before = await B(`${setup ?? ''}; return window.pingFloyd.alertTest()`);
+      await A(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+      await sleep(500);
+      return B(`const t = await window.pingFloyd.alertTest(); return { count: t.count, flashed: t.flashes - ${before.flashes}, toasts: toasts.splice(0).length, unread: !!document.querySelector('#channels .unread') }`);
+    };
+    const mention = await alertStep('@bob ping');
+    const nothing = await alertStep('@bob again', `levels.general = 'none'; paintUnread()`);
+    const dnd = await alertStep('@bob third', `levels.general = 'mentions'; $('dnd-btn').click()`);
+    const cleared = await B(`$('dnd-btn').click(); document.hasFocus = () => true; setView('chat'); document.querySelector('#channels .channel').click(); await new Promise((r) => setTimeout(r, 300));
+      return { count: (await window.pingFloyd.alertTest()).count, dnd: localStorage.dnd ?? null, bell: $('notify-btn').getAttribute('aria-label') }`);
+    check('notifications: a mention in the background badges (1), flashes and notifies; Nothing: no badge, flash or toast; Do Not Disturb: the badge (3) only; reading clears it',
+      mention.count === 1 && mention.flashed === 1 && mention.toasts === 1 && nothing.count === 0 && nothing.flashed === 0 && nothing.toasts === 0 && nothing.unread
+        && dnd.count === 3 && dnd.flashed === 0 && dnd.toasts === 0 && cleared.count === 0 && cleared.dnd === null && /#general: Only @mentions/.test(cleared.bell), JSON.stringify({ mention, nothing, dnd, cleared }));
 
     const dpr = await A(`return devicePixelRatio`);
     await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
@@ -1163,6 +1270,7 @@ if (require.main !== module) return;
       && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
 
     await voiceChecks(A); // ends back on a lone voice input
+    await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys (none) as they were
     await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
     for (const t2 = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t2 < 15000;) await sleep(100);
 
