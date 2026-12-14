@@ -1796,6 +1796,9 @@ private:
             if (a->device == nullptr) return "can't open " + name;
             BigInteger ins;
             ins.setRange (0, jmin (32, a->device->getInputChannelNames().size()), true);
+           #if JUCE_MAC // CoreAudio's open would set the device's rate for every app and leave it (a built-in mic often runs at 44.1 kHz)
+            if (const auto r = a->device->getCurrentSampleRate(); r != 48000.0) return name + " runs at " + String (r) + " Hz, not 48000: set it to 48,000 Hz in Audio MIDI Setup";
+           #endif
             if (auto err = a->device->open (ins, {}, 48000.0, mainBlock()); err.isNotEmpty()) return err;
             if (a->device->getCurrentSampleRate() != 48000.0) return name + " runs at " + String (a->device->getCurrentSampleRate()) + " Hz, not 48000";
             a->names = a->device->getInputChannelNames();
