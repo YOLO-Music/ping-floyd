@@ -235,6 +235,25 @@
         <div class="dialog-buttons"><button value="close">Got it</button></div>
       </form>
     </dialog>
+    <dialog id="add-dialog" class="card ll-help" aria-labelledby="add-title">
+      <form method="dialog">
+        <h2 id="add-title">What is this input for?</h2>
+        <div id="add-presets" class="presets"></div>
+        <p class="hint">You can change every setting on the strip afterwards.</p>
+        <div class="dialog-buttons"><button value="cancel" class="secondary">Cancel</button></div>
+      </form>
+    </dialog>
+    <dialog id="daw-help" class="card ll-help" aria-labelledby="daw-title">
+      <form method="dialog">
+        <h2 id="daw-title">Send your DAW to Ping Floyd</h2>
+        <p>A virtual cable carries sound from one app to another. Your DAW plays into one end; Ping Floyd takes the other end as an input.</p>
+        <p><b>Windows:</b> set your DAW's output to "CABLE Input" (VB-CABLE) or a Voicemeeter input. Here, pick "CABLE Output" (or "Voicemeeter Out B1").</p>
+        <p><b>Mac:</b> set your DAW's output to BlackHole (or a Loopback device). Here, pick the same BlackHole or Loopback device.</p>
+        <p>Keep Listen off on that input, or you hear your DAW twice.</p>
+        <p id="daw-get">No virtual cable found on this computer. Free ones: <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">VB-CABLE</a> (Windows) or <a href="https://github.com/ExistentialAudio/BlackHole" target="_blank" rel="noopener noreferrer">BlackHole</a> (Mac). Install one, then Add input again.</p>
+        <div class="dialog-buttons"><button value="close">Got it</button></div>
+      </form>
+    </dialog>
   </dialog>
 
   <dialog id="share-dialog" class="card">

@@ -497,6 +497,23 @@ const shot = async (t, name) => SHOTS && fs.writeFileSync(path.join(SHOTS, name)
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|') + ($('strips').querySelector('.lamp.low') ? '|low latency' : '')`);
     check('mixer has no Add app and no Low latency switch in the browser (no native engine)', !/Add app|Add guitar|low latency/.test(addApp), addApp);
     await shot(A, 'web-5-mixer.png');
+    // Add input asks what it's for, the guess focused: Enter adds it (a mic: Voice). No Instrument (no pf-host here); DAW / Music
+    // only once a virtual cable is listed (here a made-up BlackHole, picked as the guess)
+    const chooser = await A.run(`const d = $('add-dialog'), keys = () => [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join();
+      $('strips').querySelector('[aria-label="Add input to the mix"]').click();
+      return { open: d.open, keys: keys(), focused: document.activeElement?.dataset.preset, inputs: rtc.inputs.length }`);
+    await shot(A, 'web-5b-add-input.png');
+    await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    Object.assign(chooser, await A.run(`const d = $('add-dialog'), x = rtc.inputs.at(-1), r = { closed: !d.open, added: rtc.inputs.length, ns: x.ns, type: x.type };
+      await changeInputs(() => rtc.inputs.pop()); const devices = state.devices;
+      state.devices = [{ kind: 'audioinput', deviceId: 'bh', groupId: 'bh', label: 'BlackHole 2ch' }, ...devices]; renderMixer();
+      $('strips').querySelector('[aria-label="Add input to the mix"]').click(); r.withCable = [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join();
+      r.guess = d.querySelector('[autofocus]')?.dataset.preset; d.querySelector('button[value="cancel"]').click(); r.cancelled = !d.open && rtc.inputs.length === r.added - 1;
+      state.devices = devices; renderMixer(); return r`));
+    check('add input: a chooser with the guess focused, Enter adds a Voice input; no Instrument in the browser, DAW / Music once a virtual cable is listed',
+      chooser.open && chooser.keys === 'voice,vocal' && chooser.focused === 'voice' && chooser.closed && chooser.added === chooser.inputs + 1 && chooser.ns === 'standard' && !chooser.type
+        && chooser.withCable === 'voice,vocal,daw' && chooser.guess === 'daw' && chooser.cancelled, JSON.stringify(chooser));
     if (SHOTS) { // the mixer at a computer's size, then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1150, deviceScaleFactor: 1, mobile: false });
       await B.run(`$('mixer-btn').click()`); await sleep(800);

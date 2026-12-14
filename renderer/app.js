@@ -2138,7 +2138,10 @@ async function swapMic(change) {
     (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window
   }
 }
-$('stereo').onchange = (e) => swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
+$('stereo').onchange = (e) => {
+  if (!e.target.checked) { rtc.inputs.forEach((x) => delete x.music); saveInputs(); } // a DAW strip's music mode turned off by hand
+  swapMic(() => rtc.setStereo(e.target.checked)).then(renderMixer);
+};
 
 // ---------- mixer ----------
 // Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input
@@ -2147,7 +2150,7 @@ try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
     rtc.inputs = saved.map((i) => ({ id: String(i?.id ?? ''), label: typeof i?.label === 'string' ? i.label : undefined, app: i?.app ? String(i.app) : undefined, gain: Number.isFinite(+i?.gain) ? +i.gain : 1, muted: !!i?.muted, send: i?.send !== false, channel: [0, 1].includes(i?.channel) ? i.channel : null,
-      name: typeof i?.name === 'string' && i.name.trim() ? i.name.trim().slice(0, 24) : undefined, color: typeof i?.color === 'string' ? i.color : undefined, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
+      name: typeof i?.name === 'string' && i.name.trim() ? i.name.trim().slice(0, 24) : undefined, color: typeof i?.color === 'string' ? i.color : undefined, music: i?.music === true || undefined, ...noiseSaved(i), ...guitarSaved(i) })); // Listen/Solo aren't restored: Listen on speakers would feed back at launch
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
@@ -2461,6 +2464,59 @@ function lowLatencyHelp(from) {
   $('ll-help').showModal();
 }
 
+// Add input asks what the new input is for (#add-dialog), with a guess from the next unused device already focused (a
+// virtual cable: DAW / Music; an interface: Instrument; else Voice), so Enter or one click adds it. A preset only sets the
+// input's usual fields (Low latency, channel, noise, gate, name, color, music): all stay editable on the strip and its row.
+function choosePreset(mics, unusedMic) {
+  const labelOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.label ?? '';
+  const isInterface = (l) => INTERFACE.test(l) && !VIRTUAL.test(l);
+  const fits = rtc.nativeOk && rtc.inputs.filter((x) => x.type).length < GUITARS;
+  // Low latency at once when it's an interface, another input of the interface pf-host already has open, or nothing but
+  // that interface is left (id '', on the next free input of it)
+  const open = rtc.inputs.find((x) => x.type && x.native?.device)?.native.device;
+  const lowFirst = (id) => fits && ((open && (!id || brandWords(open).some((w) => brandWords(labelOf(id)).includes(w)))) || lowLatencyFirst(labelOf(id)));
+  const onInterface = () => unusedMic(isInterface) || (open ? '' : unusedMic()); // an instrument or a sung mic: the interface first
+  const off = { ns: 'off', nsMusic: 'off', gate: false }; // nothing that eats music
+  const presets = [
+    { key: 'voice', title: 'Voice', about: 'A mic you talk into: noise suppression and echo cancelling.', id: () => unusedMic((l) => !VIRTUAL.test(l)) || unusedMic(),
+      set: (input) => Object.assign(input, { ns: 'standard', nsMusic: 'standard', gate: false }) },
+    rtc.nativeOk && { key: 'instrument', title: 'Instrument / Low latency', about: 'Guitar, bass or keys on an audio interface: you hear yourself in a few ms, with plug-ins.', id: onInterface,
+      set: (input) => (fits ? asGuitar(input) : Object.assign(input, off)) },
+    { key: 'vocal', title: 'Vocal', about: `A mic you sing into: no noise suppression or gate, so notes aren't cut.${rtc.nativeOk ? ' Low latency on an interface.' : ''}`, id: rtc.nativeOk ? onInterface : () => unusedMic(),
+      set: (input) => (lowFirst(input.id) ? asGuitar(input) : Object.assign(input, off)) },
+    // a DAW's stereo out, no voice processing: music mode (input.music holds it on while the strip is there, rtc.getMic)
+    (desktop || mics.some((d) => VIRTUAL.test(d.label))) && { key: 'daw', title: 'DAW / Music', about: 'Your DAW or a music app through a virtual cable: stereo, no voice processing.', id: () => unusedMic((l) => VIRTUAL.test(l)),
+      set: (input) => {
+        Object.assign(input, off, { channel: null, name: 'DAW', color: 'purple', music: true });
+        if (fits && dawLowLatency(labelOf(input.id), nativeState.devices ?? [])) asGuitar(input).channel = null; // Voicemeeter's ASIO driver: In 1 + 2
+      } },
+  ].filter(Boolean);
+  const first = unusedMic();
+  const guess = VIRTUAL.test(labelOf(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
+  $('add-presets').replaceChildren(...presets.map((p) => {
+    const id = p.id(), none = p.key === 'daw' && !id; // no unused virtual cable: how to get one instead of a strip on a mic
+    const b = el('button', { type: 'button', className: 'preset', autofocus: p.key === guess },
+      el('b', { textContent: p.title }), el('span', { textContent: p.about }),
+      el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${shortLabel(labelOf(id) || 'the default mic')}` }));
+    b.dataset.preset = p.key;
+    b.onclick = () => {
+      if (none) return dawHelp(b);
+      $('add-dialog').close();
+      changeInputs(() => { const input = { id, gain: 1, muted: false }; p.set(input); rtc.inputs.push(input); });
+    };
+    if (p.key !== 'daw') return b;
+    const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: 'How to send your DAW here', title: 'How to send your DAW here' });
+    why.onclick = () => dawHelp(why);
+    return el('div', { className: 'preset-row' }, b, why);
+  }));
+  $('add-dialog').showModal();
+}
+function dawHelp(from) {
+  $('daw-get').hidden = state.devices.some((d) => d.kind === 'audioinput' && VIRTUAL.test(d.label));
+  $('daw-help').onclose = () => from.isConnected && from.focus();
+  $('daw-help').showModal();
+}
+
 function changeInputs(edit) {
   edit();
   if (!rtc.inputs.length) rtc.inputs.push({ id: '', gain: 1, muted: false }); // a lone app strip removed: the default mic
@@ -2618,22 +2674,15 @@ function renderMixer() {
   });
 
   // Windows lists one mic as "default", "communications" and its own name: skip hardware already in the mix
-  const unusedMic = () => {
+  // (want: only devices whose label it accepts)
+  const unusedMic = (want = () => true) => {
     const groupOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.groupId;
     const used = new Set(rtc.inputs.map((x) => groupOf(x.id)).filter(Boolean));
     return mics.find((d) => !['default', 'communications'].includes(d.deviceId)
-      && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId))?.deviceId ?? '';
+      && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId) && want(d.label))?.deviceId ?? '';
   };
   const add = el('button', { className: 'strip add', ariaLabel: 'Add input to the mix' }, el('span', { textContent: '+' }), 'Add input');
-  // a new input: the next unused mic; Low latency at once (on the next free input) when it's an interface, another input of
-  // the interface pf-host already has open, or nothing but that interface is left (and one more fits); else a voice mic
-  add.onclick = () => changeInputs(() => {
-    const id = unusedMic(), label = mics.find((d) => d.deviceId === (id || 'default'))?.label, input = { id, gain: 1, muted: false };
-    const open = rtc.inputs.find((x) => x.type && x.native?.device)?.native.device, words = brandWords(label);
-    const same = open && (!id || brandWords(open).some((w) => words.includes(w)));
-    if ((same || lowLatencyFirst(label)) && rtc.inputs.filter((x) => x.type).length < GUITARS) asGuitar(input);
-    rtc.inputs.push(input);
-  });
+  add.onclick = () => choosePreset(mics, unusedMic);
   const addApp = el('button', { className: 'strip add', ariaLabel: 'Add app to the mix' }, el('span', { textContent: '♪' }), 'Add app');
   addApp.onclick = async () => {
     try { state.apps = await window.pingFloyd.listApps(); } catch (e) { return (mixWin ?? window).alert(e.message); }
@@ -2649,7 +2698,7 @@ function renderMixer() {
   $('stereo').checked = rtc.stereo;
   const stereoLamp = $('stereo').parentElement;
   stereoLamp.dataset.title ??= stereoLamp.title;
-  stereoLamp.title = (rtc.guitarStereo ? 'On because a Low latency input is in the mix. ' : '') + stereoLamp.dataset.title;
+  stereoLamp.title = (rtc.guitarStereo ? 'On because a Low latency or DAW input is in the mix. ' : '') + stereoLamp.dataset.title;
   renderNoise();
   announce([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent).join(' '));
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
@@ -2792,8 +2841,8 @@ function renderNoise() {
     : `Standard is ${desktop ? 'the app\'s' : 'your browser\'s'} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
   // a guitar turns music mode on for every input: say what that does to a voice mic (it used to happen silently)
   const voiceToo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app)
-    && el('p', { className: 'hint', textContent: 'A Low latency input turns off echo cancellation on the other inputs: use headphones.',
-      title: 'A Low latency input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
+    && el('p', { className: 'hint', textContent: 'A Low latency or DAW input turns off echo cancellation on the other inputs: use headphones.',
+      title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
   $('noise').replaceChildren(...rows, ...(voiceToo ? [voiceToo] : []), el('p', { className: 'hint', textContent: note }));
 }
 

@@ -2,7 +2,7 @@
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
-const { WASAPI, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError } = require('./renderer/native-pick');
+const { WASAPI, VIRTUAL, dawLowLatency, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError } = require('./renderer/native-pick');
 
 const ASIO = ['ASIO Stadium', 'Focusrite USB ASIO', 'NeuralDSP Quad Cortex', 'Realtek ASIO'].map((name) => ({ type: 'ASIO', name }));
 const MICS = ['Analogue 1 + 2 (Focusrite USB Audio)', 'Microphone (Logitech BRIO)', 'Microphone (Realtek(R) Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Microphone (Yeti Stereo Microphone)']
@@ -151,4 +151,21 @@ test('open errors: how to set 48 kHz, and what to try when nothing opens a Windo
   assert.match(openError({ type: 'ASIO', device: 'Focusrite USB ASIO' }, new Error('the device runs at 44100 Hz, not 48000')).message, /\(its control panel\)/);
   assert.match(openError({ type: 'CoreAudio', device: 'Quad Cortex' }, new Error('the device runs at 44100 Hz, not 48000')).message, /Audio MIDI Setup → the device → Format/);
   assert.strictEqual(openError({ type: 'ASIO', device: 'X' }, new Error('No such device: X')).message, 'No such device: X');
+});
+
+test('virtual devices a DAW plays into are told apart from mics and interfaces (Windows and Mac labels)', () => {
+  const virtual = ['CABLE Output (VB-Audio Virtual Cable)', 'Default - CABLE Output (VB-Audio Virtual Cable)', 'CABLE-A Output (VB-Audio Cable A)', 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)',
+    'Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'VoiceMeeter Output (VB-Audio VoiceMeeter VAIO)', 'VoiceMeeter Aux Output (VB-Audio VoiceMeeter AUX VAIO)', 'Voicemeeter Out B3 (VB-Audio Voicemeeter VAIO3)',
+    'BlackHole 2ch', 'BlackHole 16ch (Virtual)', 'Loopback Audio', 'Soundflower (2ch)', 'Background Music'];
+  const real = ['Microphone (Realtek(R) Audio)', 'MacBook Pro Microphone', 'Analogue 1 + 2 (Focusrite USB Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Headset Microphone (Jabra Evolve 65)',
+    'Microphone (Logitech BRIO)', 'Line (Steinberg UR22C)', 'Cable Guy USB Mic', 'Fake Default Audio Input', ''];
+  assert.deepStrictEqual(virtual.filter((l) => !VIRTUAL.test(l)), []);
+  assert.deepStrictEqual(real.filter((l) => VIRTUAL.test(l)), []);
+  // Low latency only for Voicemeeter, and only when pf-host lists its ASIO driver; nativeFor then picks that driver
+  const asio = [{ type: 'ASIO', name: 'Focusrite USB ASIO' }, { type: 'ASIO', name: 'Voicemeeter Virtual ASIO' }, { type: 'ASIO', name: 'Voicemeeter AUX Virtual ASIO' }];
+  assert.strictEqual(dawLowLatency('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', asio), true);
+  assert.deepStrictEqual(nativeFor('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', asio), { type: 'ASIO', name: 'Voicemeeter Virtual ASIO' });
+  assert.strictEqual(dawLowLatency('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', asio.slice(0, 1)), false, 'no Voicemeeter ASIO listed');
+  assert.strictEqual(dawLowLatency('CABLE Output (VB-Audio Virtual Cable)', asio), false, 'VB-CABLE has no ASIO driver');
+  assert.strictEqual(dawLowLatency('BlackHole 2ch', [{ type: 'CoreAudio', name: 'BlackHole 2ch' }]), false);
 });
