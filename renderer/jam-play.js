@@ -206,8 +206,10 @@ function paintTransport() {
   const block = recBlock();
   recBtn.disabled = !jam.rec && (!armedStrips().length || !!block || !jam.song) || jam.rec?.state === 'stopping';
   const why = jam.rec || !desktop ? '' : !rtc.inputs.length ? 'Needs an input (Mixer: Add input)' : !armedStrips().length ? 'Its Low latency input isn\'t open yet'
-    : block ? `${block.name} is recording ${block.recTracks ? 'on the track you armed: disarm it to record onto a new track' : 'in this song'}` : '';
-  $('jam-rec-why').textContent = why;
+    : block ? `${block.name} is recording ${block.recTracks ? 'on a track you armed: disarm it to record onto a new track' : 'in this song'}` : '';
+  const late = why || jam.rec ? '' : armedStrips().map(lateWhy).filter(Boolean).join(' '); // never blocks: a warning
+  $('jam-rec-why').textContent = $('jam-rec-why').title = why || late;
+  $('jam-rec-why').classList.toggle('warn', !why && !!late);
   paintArms();
   recBtn.title = why ? `Record: ${why}` : !jam.rec ? 'Record a take from your inputs' // its word isn't shown (a round key): the title says it
     : { locking: 'Cancel: stop starting the take', stopping: 'Saving the take…' }[jam.rec.state] ?? 'Stop recording';
@@ -217,9 +219,28 @@ function paintTransport() {
 // Every strip records (desktop; owner: "inputs should be kinda whatever you want"): a Low latency one in pf-host, from
 // its rack on the driver's sample (only while its interface is open), any other from the browser (jam.js startWeb:
 // placed by Chromium's reported latencies, about ±10 ms). An R per strip once there are two: Record takes each armed one
-// to its own track, all from the same start; none picked: the first Low latency strip, else the first strip.
+// to its own track, all from the same start; none picked: the first Low latency strip, else the first strip. A track's R
+// routes a strip onto that track (jam.armed; a menu of strips once two are armed): its take lands there, else on a new track.
 const recStrips = () => (desktop ? rtc.inputs.filter((i) => i.type !== 'guitar' || rtc.part(i)?.native) : []);
-const armKey = (i) => i.key ?? i; // a browser strip has no key: the input itself (rtc.inputs keeps its objects)
+const armKey = (i) => i; // the input itself: rtc.inputs keeps its objects (Low latency on/off edits one in place; its key is new)
+const stripName = (i) => i.name || `Input ${rtc.inputs.indexOf(i) + 1}`;
+// the track a strip's take lands on (undefined: a new one)
+const routeOf = (i) => { const id = jam.armed.get(armKey(i)); return jam.song?.tracks.some((t) => t.id === id) ? id : undefined; };
+const routedHere = (t) => armedStrips().find((i) => routeOf(i) === t.id); // the strip that records onto track t
+// An armed strip without Low latency records from the browser (owner didn't know it could, nor that it's late): said by
+// the arms. Its device could be Low latency (an interface pf-host lists): turn that on; else (a mic, an app, no pf-host) the offset.
+function lateWhy(i) {
+  if (i.type) return '';
+  const label = state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === (i.id || 'default'))?.label ?? i.label;
+  return !i.app && (lowLatencyFirst(label) || dawLowLatency(label, nativeState.devices ?? [])) ? `${stripName(i)} isn't Low latency: you'll hear yourself late (~70 ms), and takes may land a few ms off. Turn on Low latency in the mixer for tight takes.`
+    : `Recording from ${stripName(i)} through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late.`;
+}
+// arming a strip turns the default's arm into picks first
+function armStrip(i, on = true) {
+  if (!jam.arms.size) armedStrips().forEach((x) => jam.arms.add(armKey(x)));
+  if (on) jam.arms.add(armKey(i));
+  else { jam.arms.delete(armKey(i)); jam.armed.delete(armKey(i)); } // disarmed: its route goes too
+}
 function armedStrips() {
   const all = recStrips(), on = all.filter((i) => jam.arms.has(armKey(i)));
   const g = rtc.inputs.find((i) => i.type === 'guitar'); // a voice mic never stands in for it (closed: nothing records)
@@ -227,23 +248,26 @@ function armedStrips() {
 }
 function paintArms() {
   const all = recStrips(), armed = armedStrips();
-  const key = JSON.stringify([all.map((i) => [i.key, i.type, rtc.inputs.indexOf(i)]), armed.map((i) => rtc.inputs.indexOf(i)), !!jam.rec]);
+  const where = (i) => jam.song?.tracks.find((t) => t.id === routeOf(i))?.name;
+  const key = JSON.stringify([all.map((i) => [i.key, i.type, rtc.inputs.indexOf(i), stripName(i), i.color]), armed.map((i) => [rtc.inputs.indexOf(i), where(i), lateWhy(i)]), !!jam.rec, jam.openId]);
   if (jam.armsKey === key) return; // painted each second (stats): keep the buttons, and the keyboard on them
   jam.armsKey = key;
   $('jam-arms').replaceChildren(...(all.length > 1 ? all : []).map((i) => {
-    const n = rtc.inputs.indexOf(i) + 1, how = i.type === 'guitar' ? 'Low latency: exact' : 'Browser: about ±10 ms, set the Recording offset';
-    return toggle('r', `R${n}`, `Record ${i.name || `Input ${n}`} in the next take, on its own track (${how})`, `Record input ${n}${i.name ? `: ${i.name}` : ''}`, armed.includes(i), () => {
-      if (!jam.arms.size) armed.forEach((x) => jam.arms.add(armKey(x))); // from the default
-      if (!jam.arms.delete(armKey(i))) jam.arms.add(armKey(i));
+    const n = rtc.inputs.indexOf(i) + 1, how = i.type === 'guitar' ? 'Low latency: exact' : 'Browser: about ±10 ms, set the Recording offset', onto = where(i);
+    const late = armed.includes(i) && lateWhy(i); // armed without Low latency: amber, its title the warning
+    return toggle(late ? 'r late' : 'r', `R${n}`, late || `Record ${stripName(i)} in the next take, onto ${onto ? `“${onto}”` : 'a new track'} (${how})`, `Record input ${n}${i.name ? `: ${i.name}` : ''}`, armed.includes(i), () => {
+      armStrip(i, !armed.includes(i));
       paintTransport();
     }, !!jam.rec);
   }));
+  if (jam.song) renderSong(); // the track headers say which strip records there
 }
 function paintHow() {
   if (!desktop || !jam.song) return;
-  const onto = jam.song.tracks.find((t) => t.id === jam.armed), armed = armedStrips(), n = armed.length, web = armed.filter((i) => i.type !== 'guitar');
+  const armed = armedStrips(), n = armed.length, web = armed.filter((i) => i.type !== 'guitar');
+  const onto = (i) => { const t = i && jam.song.tracks.find((x) => x.id === routeOf(i)); return t ? `“${t.name}”` : 'a new track'; };
   if (jview().document.activeElement !== $('jam-offset')) $('jam-offset').value = offsetMs(); // the first armed strip's
-  const what = n > 1 ? `your ${n} armed inputs onto a new track each${onto ? `, the first onto “${onto.name}”` : ''}` : `your ${web.length ? 'input' : 'Low latency input (after its plug-ins)'} onto ${onto ? `“${onto.name}”` : 'a new track'}`;
+  const what = n > 1 ? `your ${n} armed inputs: ${armed.map((i) => `${stripName(i)} onto ${onto(i)}`).join(', ')}` : `your ${web.length ? 'input' : 'Low latency input (after its plug-ins)'} onto ${onto(armed[0])}`;
   $('jam-how').textContent = !recStrips().length ? 'To record: add an input in the Mixer.'
     : `Record takes ${what}; in voice the room hears ${engineOn() ? 'the song and you' : 'you (the song plays only here: with a Low latency input it plays for them too)'} (unless the strip's Send is off).${web.length
       ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Listen hears ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
