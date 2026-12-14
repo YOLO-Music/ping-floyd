@@ -165,6 +165,7 @@ const roomId = (address) => { const a = address.trim(); return isRoom(a) ? a.toL
 function savedRooms() { try { return JSON.parse(localStorage.rooms ?? '[]'); } catch { return []; } }
 const savedRoom = (address) => savedRooms().find((r) => r.address === roomId(address));
 function saveRooms(rooms) { localStorage.rooms = JSON.stringify(rooms.slice(0, 10)); renderRooms(); }
+const forgetRoom = (address) => saveRooms(savedRooms().filter((r) => r.address !== address));
 function saveRoom(address, password) {
   if (address === '127.0.0.1') return; // hosting: friends use this computer's address, not this one
   saveRooms([{ address: roomId(address), password }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
@@ -178,7 +179,7 @@ function renderRooms() {
     const forget = el('button', { type: 'button', className: 'link', textContent: '×', title: 'Forget this room' });
     forget.setAttribute('aria-label', `Forget ${address}`);
     forget.onclick = () => {
-      saveRooms(savedRooms().filter((r) => r.address !== address));
+      forgetRoom(address);
       if (roomId($('address').value) === address) $('password').value = '';
     };
     return el('li', {}, go, forget);
@@ -186,7 +187,9 @@ function renderRooms() {
 }
 
 function showConnectError(msg) { $('connect-error').textContent = msg; }
-const stopRetry = () => { clearTimeout(state.retryTimer); delete sessionStorage.retry; };
+// .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
+const stopRetry = () => { clearTimeout(state.retryTimer); delete sessionStorage.retry; $('connect').classList.remove('joining'); };
+$('connect-cancel').onclick = () => { stopRetry(); sessionStorage.left = 1; state.ws?.close(); state.ws = null; showConnectError(''); };
 
 // A name is a room on the room server; a dot or colon means a friend hosting (Tailscale or LAN); ws:// is used as is.
 const isRoom = (address) => !/[.:]/.test(address);
@@ -229,7 +232,7 @@ function connect(address) {
     if (retry) {
       const wait = Math.min(60, 2 ** retry.n); // 1, 2, 4 … 60 s, so a server that's down isn't hammered
       sessionStorage.retry = JSON.stringify({ ...retry, n: retry.n + 1 });
-      showConnectError(`Lost the connection. Trying again in ${wait} s…`);
+      showConnectError(`Could not connect. Trying again in ${wait} s…`);
       state.retryTimer = setTimeout(() => connect(address), wait * 1000);
     } else if ($('connect-error').textContent === 'Connecting…') {
       showConnectError(isRoom(address) ? 'Could not reach the room server. Check your internet connection.'
@@ -238,9 +241,13 @@ function connect(address) {
   };
 }
 
-if (sessionStorage.removed) { showConnectError(sessionStorage.removed); delete sessionStorage.removed; }
-const resume = sessionStorage.retry && JSON.parse(sessionStorage.retry);
-if (resume) { $('password').value = resume.password; connect(resume.address); }
+if (sessionStorage.removed) { showConnectError(sessionStorage.removed); delete sessionStorage.removed; sessionStorage.left = 1; }
+// Launch straight into the last room (saved, so its password worked) through the retry path: a server that's down is
+// retried, a rejection shows the join screen. Not after you left (Leave, Cancel, removed) until this app/tab closes.
+const last = !sessionStorage.left && localStorage.name && savedRoom(localStorage.address ?? '');
+const resume = sessionStorage.retry ? JSON.parse(sessionStorage.retry) : last && { address: last.address, password: last.password, n: 0 };
+$('connect').classList.toggle('joining', !!resume);
+if (resume) { sessionStorage.retry = JSON.stringify(resume); $('password').value = resume.password; connect(resume.address); }
 
 function handle(msg) {
   switch (msg.t) {
@@ -272,6 +279,7 @@ function handle(msg) {
     case 'welcome':
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address, $('password').value);
+      delete sessionStorage.left;
       state.joined = true;
       state.drive = null;
       if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
@@ -396,10 +404,17 @@ function renderRail() {
   $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
     const av = el('span', { className: 'avatar' }, railLabel(address));
     av.style.setProperty('--color', colorOf(address));
-    const b = el('button', { type: 'button', className: 'rail-room', title: address }, av);
+    const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, av);
     b.setAttribute('aria-label', address);
     b.setAttribute('aria-current', address === here);
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
+    b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
+      e.preventDefault();
+      ask(`Forget ${address}? This device drops it and its saved password${address === here ? ', and you leave it' : ''}.`, 'Forget', () => {
+        forgetRoom(address);
+        if (address === here) leaveRoom(); else renderRail();
+      });
+    };
     return el('li', {}, b);
   }));
 }
@@ -416,6 +431,9 @@ function switchRoom(address, password) {
   if (state.inVoice) askLeaveCall(roomId(state.address), go); else go();
 }
 const askLeaveCall = (room, then) => ask(`You'll leave the call in ${room}.`, 'Leave call', then);
+// Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
+function leaveRoom() { sessionStorage.left = 1; state.ws = null; location.reload(); }
+$('leave-room').onclick = () => ask(`Leave ${$('room-name').textContent}?${state.inVoice ? " You'll leave the call too." : ''}`, 'Leave', leaveRoom);
 $('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
 $('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
 $('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
