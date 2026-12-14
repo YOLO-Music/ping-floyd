@@ -32,8 +32,8 @@
 //   {strips: {<id>: {peak, rms}}, bus: {call: {peak}, voice: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0
 //   is over full scale: the monitor clamps it, the call buses go on unclamped), once a strips command came.
 // A second input device (aux {type, device}; aux {off: true}; close closes it too), e.g. the built-in mic beside the
-//   interface: input-only, 48 kHz, its channels numbered after the main device's (an input >= mainInputs is aux channel
-//   input - mainInputs), drift-corrected into the main clock. open, aux and deviceInfo answer inputNames (main, then
+//   interface: input-only, 48 kHz, its channels numbered from 64 (AUX_BASE: an input >= 64 is aux channel input - 64;
+//   mainInputs says how many the interface has), drift-corrected into the main clock. open, aux and deviceInfo answer inputNames (main, then
 //   "<aux>: <channel>"), mainInputs, aux (its name or null) and auxLatencySamples (its input latency + the resampler's
 //   FIFO); stats has aux {underruns, overruns, fill, ratio}. A take of an aux strip is placed by that path (+ main output
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
@@ -186,8 +186,10 @@ struct Aux final : AudioIODeviceCallback
     std::atomic<bool> running { true };
 
     ~Aux() override { if (device) device->stop(); running = false; if (clock.joinable()) clock.join(); }
-    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin
-    int target (int n) const { return 2 * block + n + 64; }
+    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin that doubles at each
+    // underrun (to 8192): a device whose blocks come unevenly settles at a fill it can keep, an even one stays at 64
+    std::atomic<int> margin { 64 };
+    int target (int n) const { return 2 * block + n + margin; }
 
     // ----- the aux device's thread: overrun (the engine isn't reading): drop and count
     void write (const float* const* in, int numIn, int n)
@@ -226,13 +228,13 @@ struct Aux final : AudioIODeviceCallback
             primed = true; avg = tgt; integ = 0; pos = 0;
             return;
         }
-        if (ready > tgt + RING / 4) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while: catch up
+        if (ready > tgt + 2 * block + n + 480 + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
         avg += (ready - avg) * jmin (1.0, n / 4800.0); // ~100 ms: the blocks' jitter averaged out
         const double e = avg - tgt;
         integ = jlimit (-MAX_DEV, MAX_DEV, integ + 1e-10 * e * n); // PI: settles at the target, not beside it
         ratio = 1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e);
         const int need = (int) (pos + (n - 1) * ratio) + 2;
-        if (ready < need) { out.clear (0, n); ++underruns; primed = false; return; }
+        if (ready < need) { out.clear (0, n); ++underruns; primed = false; margin = jmin (2 * margin, 8192); return; }
         int s1, n1, s2, n2;
         fifo.prepareToRead (need, s1, n1, s2, n2);
         for (int c = 0; c < channels; ++c)
@@ -721,14 +723,14 @@ public:
     }
     // The output pair that plays the monitor (the strips with monitor on, the backing track and the metronome).
     void setOutput (int o0) { out0 = o0; }
-    // The aux device (or none), read each block into auxBuf; its channels follow the main device's mainIns inputs.
+    // The aux device (or none), read each block into auxBuf; its channels are AUX_BASE on (fixed: reopening the interface never moves them).
     void setAux (Aux* a)
     {
         const ScopedLock sl (lock); // sized here: the callback skips a block rather than wait
         aux = a;
         if (a != nullptr) auxBuf.setSize (a->channels, jmax (block, 64));
     }
-    std::atomic<int> mainIns { 0 };
+    static constexpr int AUX_BASE = 64; // after the interface's 64 (all it opens)
 
     // Monitoring, the master switch: off (exact silence on every output) or on. Unity: no gain stage between the rack
     // and your ears but each strip's fader.
@@ -802,7 +804,7 @@ public:
         voiceBus.clear (0, n);
         monBus.clear (0, n);
         if (aux != nullptr) aux->read (auxBuf, n);
-        const int mi = mainIns;
+        constexpr int mi = AUX_BASE;
         const auto input = [&] (int i) -> const float* // a main input, or an aux channel after them
         {
             if (i < 0) return nullptr;
@@ -1687,7 +1689,6 @@ private:
         if (type == "null")
         {
             engine->setDeviceLatency (2 * buffer);
-            engine->mainIns = Engine::NULL_CH;
             engine->startClock (rate, buffer);
             nullOpen = true; nullBuffer = buffer;
         }
@@ -1714,7 +1715,6 @@ private:
             if (auto err = own->open (all, all, 48000.0, size); err.isNotEmpty()) { own = nullptr; return err; }
             if (own->getCurrentSampleRate() != 48000.0) { const auto r = own->getCurrentSampleRate(); own = nullptr; return "the device runs at " + String (r) + " Hz, not 48000"; }
             engine->setDeviceLatency (own->getInputLatencyInSamples() + own->getOutputLatencyInSamples());
-            engine->mainIns = own->getInputChannelNames().size();
             own->start (engine.get());
         }
         else
@@ -1736,7 +1736,6 @@ private:
             if (d == nullptr) return "no device open";
             if (d->getCurrentSampleRate() != 48000.0) { const auto r = d->getCurrentSampleRate(); devices.closeAudioDevice(); return "the device runs at " + String (r) + " Hz, not 48000"; }
             engine->setDeviceLatency (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples());
-            engine->mainIns = d->getInputChannelNames().size();
             devices.addAudioCallback (engine.get());
         }
         startTimer (50);
@@ -1844,7 +1843,7 @@ private:
     // What a strip's input lags the playhead by: the driver's in + out, or (on the aux device) main out + the aux path.
     int pathLatency (const Strip& s)
     {
-        if (! aux || s.in0 < engine->mainIns) return engine->getDeviceLatency();
+        if (! aux || s.in0 < Engine::AUX_BASE) return engine->getDeviceLatency();
         auto* d = device();
         return (nullOpen ? nullBuffer : d ? d->getOutputLatencyInSamples() : 0) + auxLatency();
     }

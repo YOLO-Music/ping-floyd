@@ -762,10 +762,16 @@ Object.assign(rtc, {
   // what's running, and a strips list incrementally: a strip added or removed leaves the others alone). `was` (rtc.nat), the
   // PCM on air, is kept while the device is the same. A strip on another interface (or none) is refused: it gets its own
   // error. -> { pcm: { node, vnode, stop }, node, vnode, open, strips: { key: { rack, missing, error } }, errors: Map }
+  // The interface among the strips' devices: an ASIO driver's, else a guitar's (not a vocal's), else the first. Strip
+  // order never decides it: a Vocal on the laptop mic added first stays the other input.
+  mainNative(inputs) {
+    const has = inputs.filter((i) => i.native?.device);
+    return (has.find((i) => i.native.type === 'ASIO') ?? has.find((i) => !i.vocal) ?? has[0])?.native;
+  },
   async openNatives(inputs, was) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
     const native = window.pingFloyd.native;
-    const first = inputs.find((i) => i.native?.device)?.native, { type = 'ASIO', device, buffer = 64, output } = first ?? {};
+    const first = this.mainNative(inputs), { type = 'ASIO', device, buffer = 64, output } = first ?? {};
     if (!device) throw new Error('Pick your interface');
     // another device (not an ASIO driver: one at a time) is the aux device: the first one met, one at a time
     const aux = inputs.find((i) => i.native?.device && i.native.device !== device && i.native.type !== 'ASIO')?.native.device;
@@ -804,9 +810,10 @@ Object.assign(rtc, {
         await this.pcmInto(pcm.node, key, () => native.pcm(key, 0));
       }
       if (!pcm.vnode && live.some((i) => i.vocal)) { // the voice bus, once a vocal strip needs it (silent while it's on the guitar track)
-        pcm.vnode = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
+        const v = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
         const key = `native${++this.appKeys}`;
-        await this.pcmInto(pcm.vnode, key, () => native.pcm(key, 1));
+        await this.pcmInto(v, key, () => native.pcm(key, 1));
+        pcm.vnode = v; // only once it's fed: a failure tries again next time
       }
       return { pcm, node: pcm.node, vnode: pcm.vnode, open, strips, errors };
     } catch (e) {

@@ -118,7 +118,7 @@ const mixCmd = (st) => st.mix && nativeCmd('mix', { strip: st.id, ...st.mix, mon
 const TRACK_DIALOG = { title: 'Backing track', properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['wav', 'aiff', 'aif', 'flac', 'ogg', 'mp3'] }] };
 
 // The saved channels if the strip's device has them, else its first input and outputs 1 + 2. pf-host numbers the aux
-// device's inputs after the interface's (pfRoute); the page and the saved rack count each device's from 0.
+// device's inputs from 64 (pfRoute); the page and the saved rack count each device's from 0.
 const chans = (a, n, sizes) => Array.isArray(a) && sizes.includes(a.length) && a.every((c, k) => Number.isInteger(c) && c >= 0 && c < n && c === a[0] + k);
 const mainNames = () => { const { inputNames = [], mainInputs } = native.opened?.reply ?? {}; return inputNames.slice(0, mainInputs ?? inputNames.length); };
 const namesOf = (st) => (st.aux ? native.aux?.names ?? [] : mainNames());
@@ -126,7 +126,7 @@ function routeOf(st) {
   const { outputNames = [] } = native.opened?.reply ?? {}, r = st.rack;
   return { inputs: chans(r.inputs, namesOf(st).length, [1, 2]) ? r.inputs : [0], outputs: chans(r.outputs, outputNames.length, [2]) ? r.outputs : [0, 1] };
 }
-const pfRoute = (st) => { const r = routeOf(st), at = st.aux ? mainNames().length : 0; return { ...r, inputs: r.inputs.map((c) => c + at) }; };
+const pfRoute = (st) => { const r = routeOf(st), at = st.aux ? 64 : 0; /* pf-host AUX_BASE */ return { ...r, inputs: r.inputs.map((c) => c + at) }; };
 const busOf = (st) => (st.vocal && st.rack.ampOn === false ? 1 : 0); // a vocal (amp None) goes on the voice track
 // What the page draws: pf-host's rack (names, latency, bypass) and the channels. Brings our order in line with pf-host's.
 async function rackView(st) {
@@ -332,7 +332,7 @@ async function nativeRun(cmd, args = {}) {
     // a close (or another open) during the exclusive check stops it: nothing reopens what the page closed
     const reply = await openNative(open, guarded(nativeCmd, () => native.open === open));
     native.opened = { key, reply };
-    for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...pfRoute(st) }); // another interface may have fewer channels (and moves the aux device's)
+    for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...pfRoute(st) }); // another interface may have fewer channels (the aux device's stay at 64)
     return reply;
   }
   if (cmd === 'close') {

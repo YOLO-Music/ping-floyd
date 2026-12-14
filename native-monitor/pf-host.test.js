@@ -1011,7 +1011,7 @@ test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and 
   assert.ok((await h.send('jam.stop')).ok);
 });
 
-test('aux device: the null aux (its clock 0.1% fast) beside the null device: inputs after the main ones, drift-corrected with no underruns, takes placed in time with the guitar, off and close', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device: the null aux (its clock 0.1% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1030,8 +1030,8 @@ test('aux device: the null aux (its clock 0.1% fast) beside the null device: inp
   assert.ok(aux.auxLatencySamples > 64, JSON.stringify(aux));
   t.diagnostic(`auxLatencySamples ${aux.auxLatencySamples}`);
 
-  // a strip on aux channel 1 (input 4): the 330 Hz tone at the engine's clock, continuously
-  assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [0] }, { id: 'vocal', inputs: [4], bus: 1 }] })).ok);
+  // a strip on aux channel 1 (input 64: the aux device's are 64 on): the 330 Hz tone at the engine's clock, continuously
+  assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [0] }, { id: 'vocal', inputs: [64], bus: 1 }] })).ok);
   for (const strip of ['guitar', 'vocal']) assert.ok((await h.send('mix', { strip, send: true })).ok); // new strips start unsent
   await sleep(3000); // settling
   const before = (await h.fresh('stats')).aux;
@@ -1048,9 +1048,9 @@ test('aux device: the null aux (its clock 0.1% fast) beside the null device: inp
   assert.deepStrictEqual([after.underruns - before.underruns, after.overruns - before.overruns], [0, 0], 'no underruns or overruns after settling');
   assert.ok(Math.abs(after.ratio - 1.001) < 3e-4, `the ratio follows the aux clock (0.1% fast): ${after.ratio}`);
 
-  // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 6: it
+  // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 65: it
   // hears out 1 too, on its own clock): the timeline's clicks land in the same place in both
-  assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [2] }, { id: 'vocal', inputs: [5], bus: 1 }] })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [2] }, { id: 'vocal', inputs: [65], bus: 1 }] })).ok);
   assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
   assert.ok((await h.send('monitor', { on: true })).ok, 'the track on out 1, no strip monitored');
   await sleep(500);

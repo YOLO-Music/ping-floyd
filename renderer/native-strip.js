@@ -117,7 +117,7 @@ function mutedLine(input, i, n) {
 // any other device but an ASIO driver is that strip's "Other input" (pf-host's aux device: rtc.openNatives)
 function nativeOptions(input) {
   const { device } = input.native ?? {}, devices = nativeState.devices ?? [];
-  const first = rtc.inputs.find((x) => x.type === 'guitar' && x.native?.device), main = first !== input && first?.native.device; // the interface
+  const first = rtc.mainNative(rtc.inputs.filter((x) => x.type === 'guitar')), main = first && first !== input.native && first.device; // the interface
   const as = (d) => (!main || d.name === main ? d.name : d.type === 'ASIO' ? d.name : `Other input: ${d.name}`);
   const option = (d) => new Option(as(d), d.name, false, d.name === device);
   const types = [...new Set(devices.map((d) => d.type))]; // Windows: ASIO drivers, then every device through Windows audio
