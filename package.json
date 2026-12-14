@@ -49,6 +49,7 @@
         }
       ],
       "identity": "-",
+      "sign": "scripts/mac-sign.js",
       "hardenedRuntime": false,
       "extraResources": [
         {

@@ -1,6 +1,6 @@
-// macOS in-app updates (main.js checkForUpdates). The app is ad-hoc signed, which Squirrel.Mac (electron-updater)
-// refuses, and a dmg a browser downloads is quarantined, so Gatekeeper blocked every new version. Instead main downloads
-// the dmg itself (no quarantine), checks its size and sha512 from latest-mac.yml, copies the app out of it into
+// macOS in-app updates (main.js checkForUpdates). The app isn't signed by Apple's Developer ID (ad-hoc, or the release's
+// self-signed certificate: scripts/mac-sign.js), which Squirrel.Mac (electron-updater) refuses, and a dmg a browser
+// downloads is quarantined, so Gatekeeper blocked every new version. Instead main downloads the dmg itself (no quarantine), checks its size and sha512 from latest-mac.yml, copies the app out of it into
 // <folder>/.pf-update/ beside the running app (same volume: the swap is two renames) and checks the copy. On quit a
 // detached shell waits for us to exit, swaps the bundles (rolling back on any failure) and relaunches. Every path and URL
 // is main's own; commands get argument arrays, never a string with a path in it.
@@ -76,6 +76,11 @@ async function download(fetchFn, url, file, { size, sha512 }, progress = () => {
   if (hash.digest('base64') !== sha512) throw new Error('the download doesn\'t match its checksum');
 }
 
+// app's designated requirement if it names a certificate (scripts/mac-sign.js), else null: an ad-hoc build's is its own
+// cdhash, which no other build meets (so an ad-hoc app still updates to the first certificate-signed one)
+const signer = async (app) => (await run('codesign', ['-d', '-r-', app]).catch(() => ''))
+  .match(/^designated => (.*\bcertificate leaf = H"[0-9a-f]{40}".*)$/m)?.[1] ?? null;
+
 // The dmg's app copied (ditto) to .pf-update/<name>.app, then checked: signature, version, pf-host
 async function stage(dmg, work, app, version) {
   const { dir, next } = paths(app), mnt = path.join(work, 'mnt');
@@ -88,7 +93,8 @@ async function stage(dmg, work, app, version) {
     await run('ditto', [path.join(mnt, name), next]);
   } finally { await run('hdiutil', ['detach', mnt, '-force']).catch(() => {}); }
   await run('xattr', ['-dr', 'com.apple.quarantine', next]).catch(() => {}); // a Node download isn't quarantined: be sure
-  await run('codesign', ['--verify', '--deep', '--strict', next]);
+  const dr = await signer(app); // a certificate-signed app takes only an update signed by the same certificate
+  await run('codesign', ['--verify', '--deep', '--strict', ...(dr ? [`-R=${dr}`] : []), next]);
   const v = (await run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', path.join(next, 'Contents', 'Info.plist')])).trim();
   if (v !== version) throw new Error(`the new app is ${v}, not ${version}`);
   fs.accessSync(path.join(next, 'Contents', 'Resources', 'pf-host'), fs.constants.X_OK);
@@ -147,4 +153,4 @@ function install(app, args, log, version, failed) {
   fs.closeSync(out);
 }
 
-module.exports = { parseFeed, newer, whyNot, download, prepare, install, clean, paths, SWAP };
+module.exports = { parseFeed, newer, whyNot, download, prepare, install, clean, paths, signer, SWAP };
