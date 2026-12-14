@@ -704,4 +704,15 @@ LIMITS.time = { n: 20, ms: 10000, error: 'too many' }; // per member, dropped wi
 LIMITS.together = { n: 10, ms: 10000, error: 'Slow down: too many changes to playing together.' }; // per address
 // Clip that (renderer/clip.js): what the voice channel is told when someone turns the clip buffer on (the badge aside)
 const clipNotice = (name) => `${name} turned on the clip buffer: the last few minutes of this call can be saved.`;
-Object.assign(module.exports, { togetherOf, clipNotice });
+// A rejoin's running click ({ t: 'voice', click: { bpm, beats, at, id } }): it becomes the channel's only when nobody else is
+// in that channel yet (a restarted room lost its click with its members' sockets). The click to keep and answer, or null.
+// Its at is only the grid's phase: kept when it is a number no more than 10 s ahead (a slow bar's nearest line may be well
+// behind), else now.
+const clickBack = (c, now, id) => {
+  const out = c && typeof c === 'object' && togetherOf({ ...c, t: 'click', at: now }, now);
+  return out?.bpm ? { ...out, at: within(c.at, 0, now + 10000) ? c.at : now, id: Number.isInteger(c.id) ? c.id : id } : null;
+};
+// Seamless reconnect: { t: 'join', resume: { id, secret } } asks for the same member id back. The secret came in that id's
+// welcome (welcome.resume); the servers keep only its SHA-256. Well-formed or null.
+const resumeOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.id) && r.id > 0 && typeof r.secret === 'string' && r.secret.length >= 16 && r.secret.length <= 64 ? r : null);
+Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf });
