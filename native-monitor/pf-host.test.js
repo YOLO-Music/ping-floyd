@@ -1135,7 +1135,9 @@ test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone ne
       assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
       await sleep(3000); // settling
       const v = side(await h.feed(2000), 2);
-      return { rms: Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length) / 32768, at: amp(v, tone) };
+      // the level: the median 0.1 s window (a null-clock gap under load would drag a whole-window DFT down)
+      const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), tone)).sort((x, y) => x - y);
+      return { rms: Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length) / 32768, at: wins[wins.length >> 1] };
     };
     const hi = await level(30000), lo = await level(1000);
     const db = (x) => 20 * Math.log10(x);

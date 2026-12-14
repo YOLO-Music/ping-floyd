@@ -248,7 +248,7 @@ struct Aux final : AudioIODeviceCallback
             out.clear (0, n);
             if (ready < tgt) return;
             fifo.finishedRead (ready - tgt); // start exactly at the target: a ratio held at its limit couldn't bring an excess down
-            primed = true; avg = tgt; integ = 0; pos = 0;
+            primed = true; avg = tgt; pos = 0; // integ kept: the clocks' learned offset outlives an underrun (re-learning it would drift)
             return;
         }
         if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
