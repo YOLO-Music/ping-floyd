@@ -204,6 +204,7 @@ struct Aux final : AudioIODeviceCallback
     std::atomic<int64> blocks { 0 }; // its callbacks: App's timer sees them stop (unplugged)
     std::atomic<float> fillNow { 0 }, ratioNow { 1 }, steerNow { 1 }; // steerNow: the PI's slow part alone (the clocks' learned ratio)
     std::atomic<int64> framesIn { 0 }, framesOut { 0 }; // aux frames read, engine frames made of them: the long-term ratio
+    std::atomic<int> nudge { 0 }; // pf-host.test.js only (auxNudge): a fill step, > 0 the engine pauses reading that many frames, < 0 drops them
     std::thread clock;
     std::atomic<bool> running { true };
 
@@ -258,11 +259,20 @@ struct Aux final : AudioIODeviceCallback
             primed = true; avg = tgt; pos = 0; // integ kept: the clocks' learned offset outlives an underrun (re-learning it would drift)
             return;
         }
+        if (const int k = nudge.exchange (0); k > 0) pause = k;
+        else if (k < 0) { fifo.finishedRead (jmin (-k, ready)); ready = fifo.getNumReady(); }
+        if (pause > 0) { pause -= n; out.clear (0, n); return; }
         if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
         avg += (ready - avg) * jmin (1.0, n / 4800.0); // ~100 ms: the blocks' jitter averaged out
         const double e = avg - tgt;
-        if (std::abs (e) <= 2 * block + n * base) // PI: settles at the target, not beside it; anti-windup: a starved or flooded
-            integ = jlimit (-MAX_DEV, MAX_DEV, integ + 1e-10 * e * n); // stretch (a stall) never winds the learned offset off
+        // PI: settles at the target, not beside it. Anti-windup (owner: no drifts): off target (a stall, a burst, a lost
+        // buffer) only the fast part steers the fill home, at most 0.1% a side; the slow part (the clocks' learned offset)
+        // waits from 64 frames off (about where the fast part saturates: (0.1% ± the offset) / 2e-5 is 25-75) until the fill
+        // crosses back over the target (or sits within 16 frames for 2 s), else it winds up
+        // on the slow way back and overshoots (macOS CI: pinned at its limit, the fill gliding). At most 0.02% a second.
+        if (std::abs (e) > 64) { held = e > 0 ? 1 : -1; nearFor = 0; }
+        else if (held != 0 && (held * e <= 0 || (std::abs (e) <= 16 && (nearFor += n) > 2 * 48000))) held = 0;
+        if (held == 0) integ = jlimit (-MAX_DEV, MAX_DEV, integ + jlimit (-2e-4 * n / 48000.0, 2e-4 * n / 48000.0, 1e-10 * e * n));
         ratio = base * (1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e)); // its rate's, steered: the steer locks the long-term rate
         const int need = (int) (pos + (n - 1) * ratio) + 3;
         if (ready < need)
@@ -302,7 +312,8 @@ private:
     bool primed = false;
     double pos = 0, avg = 0, integ = 0, ratio = 1; // the engine's audio thread only
     static constexpr int64 SETTLE = 10 * 48000; // the first 10 s after open; also the window for "struggling"
-    int64 age = 0, burstAt = 0; // samples the engine has asked for since open; the current window's start
+    int64 age = 0, burstAt = 0, nearFor = 0; // samples the engine has asked for since open; the current window's start; the fill near its target while held
+    int held = 0, pause = 0; // the steer's slow part held (the side the fill left on: 1 above, -1 below); auxNudge's pause left
     int burst = 0; // underruns in it
 };
 
@@ -1235,6 +1246,13 @@ public:
         if (cmd == "mix") { const auto err = mix (msg); return err.isEmpty() ? reply (mixInfo (*stripOf (msg))) : refuse (err); }
         if (cmd == "close") { closeAux(); closeDevice(); return reply (object ({})); }
         if (cmd == "aux") { const auto err = openAux (msg); return err.isEmpty() ? reply (deviceInfo()) : refuse (err); }
+        if (cmd == "auxNudge") // pf-host.test.js only: a step in the aux FIFO's fill (a stall, a lost buffer), for the steer's anti-windup
+        {
+            if (! getCommandLineParameterArray().contains ("--test")) return refuse ("auxNudge is for tests only");
+            if (! aux || ! msg["frames"].isInt()) return refuse ("auxNudge needs an open aux and whole frames");
+            aux->nudge = jlimit (-48000, 48000, (int) msg["frames"]);
+            return reply (object ({}));
+        }
         if (cmd == "monitor")
         {
             engine->setMonitor ((bool) msg["on"]);

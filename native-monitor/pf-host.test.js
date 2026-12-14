@@ -1257,6 +1257,52 @@ test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, 
   } finally { h.p.kill(); }
 });
 
+test('aux device: after a step in its fill (a lost buffer, a stalled engine) the steer\'s slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start('--test');
+  try {
+    await h.event('ready');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    assert.strictEqual((await h.send('auxNudge', { frames: -300 })).ok, false, 'no aux open: refused');
+    assert.ok((await h.send('aux', { type: 'null', device: 'Test mic' })).ok);
+    assert.strictEqual((await h.send('auxNudge', { frames: 1.5 })).ok, false, 'whole frames only');
+    assert.ok((await h.send('strips', { list: [{ id: 'vocal', inputs: [64], bus: 1 }] })).ok);
+    assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
+    const aux = async () => (await h.send('stats')).aux;
+    // settled first: 3 s with no underrun (the margin frozen), then the steer at the clock's 0.05% (at most 30 s in all)
+    for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
+      const u = (await aux()).underruns;
+      if (u !== last) { last = u; since = Date.now(); }
+    }
+    for (let t0 = Date.now(); Math.abs((await aux()).steer - 1.0005) > 1e-4 && Date.now() - t0 < 10000;) await sleep(250);
+    for (const frames of [-300, 300]) { // -300: a lost buffer (the fill drops); 300: the engine stalls 6 ms (the fill rises)
+      const base = [];
+      for (let k = 0; k < 8; k++, await sleep(250)) base.push((await aux()).fill);
+      const target = base.reduce((a, x) => a + x, 0) / base.length, u0 = (await aux()).underruns;
+      assert.ok((await h.send('auxNudge', { frames })).ok);
+      const seen = [];
+      let mid;
+      for (const t0 = Date.now(); Date.now() - t0 < 25000; await sleep(250)) {
+        const a = await aux();
+        seen.push({ t: Date.now() - t0, fill: a.fill - target, steer: a.steer });
+        if (!mid && Date.now() - t0 >= 15000) mid = a;
+      }
+      const end = await aux(), avg = (end.in - mid.in) / (end.out - mid.out);
+      const left = seen.findIndex((x) => Math.abs(x.fill) > 150), back = seen.slice(left).find((x) => Math.abs(x.fill) <= 48), after = seen.slice(seen.indexOf(back));
+      // an overshoot is a slow swing past the target: 1 s means, not a single reading (a loaded machine's jitter)
+      const over = back ? Math.max(0, ...after.slice(3).map((x, i) => -Math.sign(frames) * (after[i].fill + after[i + 1].fill + after[i + 2].fill + x.fill) / 4)) : NaN;
+      const dev = Math.max(...seen.map((x) => Math.abs(x.steer - 1.0005)));
+      t.diagnostic(`step ${frames}: fill ${Math.round(target)} back within 48 after ${back?.t} ms, overshoot ${over}; steer ${seen.map((x) => x.steer.toFixed(5)).filter((x, i) => i % 8 === 0).join(' ')} (max off ${dev.toExponential(2)}); fill ${seen.filter((x, i) => i % 4 === 0).map((x) => Math.round(x.fill)).join(" ")}; average ratio over the last 10 s ${avg}`);
+      assert.strictEqual(end.underruns, u0, 'the step made no underrun');
+      assert.ok(left >= 0, `step ${frames}: the fill moved: ${JSON.stringify(seen.slice(0, 4))}`);
+      assert.ok(back && back.t < 15000, `step ${frames}: the fill comes back within 48 frames of its target in 15 s: ${back?.t}`);
+      assert.ok(over <= 96, `step ${frames}: the fill doesn't overshoot past its target by more than 96 frames (2 ms): ${over}`);
+      assert.ok(dev <= 3e-4, `step ${frames}: the steer's slow part doesn't wind up (the old one swung 5e-4 to 14e-4 off): max ${dev}`);
+      assert.ok(seen.filter((x) => x.t >= 15000).every((x) => Math.abs(x.steer - 1.0005) <= 2e-4), `step ${frames}: the steer settled at the clock's 0.05% within 15 s`);
+      assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `step ${frames}: the ratio over the last 10 s averages the clock's 0.05%: ${avg}`);
+    }
+  } finally { h.p.kill(); }
+});
+
 test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone never folds back (below -40 dBFS) while 1 kHz passes', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   try {
