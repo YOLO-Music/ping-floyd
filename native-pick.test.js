@@ -2,7 +2,7 @@
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
-const { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError } = require('./renderer/native-pick');
+const { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError, noteOf } = require('./renderer/native-pick');
 
 const ASIO = ['ASIO Stadium', 'Focusrite USB ASIO', 'NeuralDSP Quad Cortex', 'Realtek ASIO'].map((name) => ({ type: 'ASIO', name }));
 const MICS = ['Analogue 1 + 2 (Focusrite USB Audio)', 'Microphone (Logitech BRIO)', 'Microphone (Realtek(R) Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Microphone (Yeti Stereo Microphone)']
@@ -251,4 +251,17 @@ test('crash blame: two strikes in a row for the plug-in in flight, nothing for a
   assert.deepStrictEqual(strike('fx', null), { id: null, guilty: false }, 'nothing loading: no blame (and the suspect goes)');
   assert.deepStrictEqual(strike('fx', other), { id: 'other', guilty: false }, 'another plug-in replaces the suspect');
   assert.deepStrictEqual(strike('amp:k', { amp: { key: 'k' } }), { id: 'amp:k', guilty: true }, 'the amp\'s settings by strip key');
+});
+
+test('the tuner\'s note: nearest note, octave and cents from A4 = 440 Hz; nothing for no pitch', () => {
+  const of = (hz) => { const n = noteOf(hz); return n && [n.name + n.octave, Math.round(n.cents)]; };
+  assert.deepStrictEqual(of(440), ['A4', 0]);
+  assert.deepStrictEqual(of(110), ['A2', 0]); // the null device's test tones
+  assert.deepStrictEqual(of(82.41), ['E2', 0]); // a guitar's low E
+  assert.deepStrictEqual(of(30.87), ['B0', 0]); // a 5-string bass's low B
+  assert.deepStrictEqual(of(261.63), ['C4', 0]); // middle C: a new octave starts at C
+  assert.deepStrictEqual(of(440 * 2 ** (10 / 1200)), ['A4', 10]); // sharp
+  assert.deepStrictEqual(of(440 * 2 ** (-49 / 1200)), ['A4', -49]); // flat, still the nearest
+  assert.deepStrictEqual(of(440 * 2 ** (51 / 1200)), ['A♯4', -49]); // past half way: the next note, flat
+  for (const none of [0, -1, NaN, undefined, null]) assert.strictEqual(noteOf(none), null);
 });

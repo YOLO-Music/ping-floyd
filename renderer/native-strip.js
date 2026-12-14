@@ -56,7 +56,7 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
-  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; return; } // 20x a second: drawMeters reads them
+  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; tuner.draw?.(); return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done') return;
   if (ev.event === 'track') {
@@ -71,6 +71,7 @@ function nativeEvent(ev) {
   } else if (ev.event !== 'editor') {
     nativeState.note = { restarting: 'The low latency engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
     if (ev.event === 'restarted' || ev.event === 'closed') nativeState.stats = null;
+    if (ev.event === 'restarted' && tuner.key) tunerSet(tuner.key); // a new pf-host has no tuner on
     if (ev.event === 'restarted') { // pf-host gave the effects new ids
       for (const part of rtc.mixParts.filter((x) => x.native)) window.pingFloyd.native.call('rack', { key: part.input.key }).then((r) => { part.native.rack = r; renderMixer(); }, () => {});
     }
@@ -153,7 +154,49 @@ function nativeSettings(input, i, n) {
   const say = error || (!rtc.nativeOk ? 'Low latency runs only in the desktop app.' : !nativeState.devices?.length ? 'No audio device is listed.'
     : input.muted ? 'Muted: friends can\'t hear this input.' : rack?.ampOn !== false && part?.native?.missing ? 'TONE3000 isn\'t installed.' : '');
   const alert = say && popOpener(pop, '', el('button', { type: 'button', className: 'strip-alert', textContent: say, title: say }));
-  return { pop, slots: [slot], alert };
+  return { pop, slots: [slot, ...tunerView(input, n)], alert };
+}
+
+// ---------- tuner
+// A Low latency strip's tuner: pf-host's own YIN on the strip's input (native-monitor/engine/pf-tuner.h), its pitch in
+// that strip's levels (20x a second) only while it is open. One strip at a time; it closes with the mixer. Mute while
+// tuning (off by default, kept in localStorage.tunerMute) takes the strip out of the call and your ears (pf-host's mute).
+// The web app's strips have none (no pf-host).
+const tuner = { key: null, draw: null, asked: 0 };
+const tuneCall = (key, tune) => { tuner.asked = performance.now(); window.pingFloyd.native.call('mix', { key, tune, mute: tune && localStorage.tunerMute === 'on' }).catch(() => {}); };
+function tunerSet(key) {
+  if (tuner.key && tuner.key !== key) tuneCall(tuner.key, false);
+  if (key) tuneCall(key, true); // again for a changed Mute while tuning
+  Object.assign(tuner, { key, draw: null });
+  renderMixer();
+}
+function tunerView(input, n) {
+  if (!rtc.part(input)?.native) return []; // not running in pf-host (yet)
+  const on = tuner.key === input.key;
+  const key = el('button', { type: 'button', className: 'set-slot tuner-key', ariaLabel: `Input ${n} tuner`, title: on ? 'Close the tuner' : 'Tune up: the note you play and how far off it is' },
+    el('i', { className: `led${on ? ' on' : ''}` }), el('span', { textContent: 'Tuner' }));
+  key.setAttribute('aria-pressed', on);
+  key.onclick = () => tunerSet(on ? null : input.key);
+  if (!on) return [key];
+  const note = el('b', { className: 'tuner-note' }), needle = el('i'), cents = el('span'), hz = el('span');
+  const mute = el('input', { type: 'checkbox', checked: localStorage.tunerMute === 'on', ariaLabel: `Input ${n} mute while tuning` });
+  mute.onchange = () => { localStorage.tunerMute = mute.checked ? 'on' : ''; tunerSet(input.key); };
+  const box = el('div', { className: 'tuner', role: 'group', ariaLabel: `Tuner for input ${n}` }, note, el('div', { className: 'tuner-bar', ariaHidden: 'true' }, needle),
+    el('div', { className: 'tuner-read' }, cents, hz), el('label', { className: 'tuner-mute', title: 'Friends and you hear nothing of this input while the tuner is open' }, mute, 'Mute while tuning'));
+  tuner.draw = () => {
+    const lv = nativeState.levels?.[input.key], v = lv?.hz, t = noteOf(v), c = t ? Math.round(t.cents) : 0;
+    // levels with no pitch: pf-host's tuner is off under an open one (the strip re-made, its device closed and reopened,
+    // the tune sent before the strip was applied): ask again, once a second
+    if (lv && !('hz' in lv) && performance.now() - tuner.asked > 1000) tuneCall(input.key, true);
+    note.textContent = t ? `${t.name}${t.octave}` : '–';
+    cents.textContent = t ? `${c > 0 ? '+' : ''}${c} cents` : 'Play one string';
+    hz.textContent = t ? `${v.toFixed(1)} Hz` : '';
+    needle.hidden = !t;
+    needle.style.left = `${50 + c}%`;
+    box.classList.toggle('in-tune', !!t && Math.abs(c) <= 3);
+  };
+  tuner.draw();
+  return [key, box];
 }
 
 // The popover's body: what doesn't fit on the strip (the buffer, the readouts and prompts)

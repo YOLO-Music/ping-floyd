@@ -170,4 +170,13 @@ function clickDelay(samples, from, clicks, max = 24000) {
   return got.length < 2 ? null : got.sort((a, b) => a - b)[got.length >> 1];
 }
 
-if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };
+// The tuner (native-strip.js): pf-host's pitch as the nearest note (A4 = 440 Hz, equal temperament), its octave and how
+// far off it is in cents (-50 to +50); null for no pitch (0)
+const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+function noteOf(hz) {
+  if (!(hz > 0)) return null;
+  const m = 69 + 12 * Math.log2(hz / 440), k = Math.round(m);
+  return { name: NOTE_NAMES[((k % 12) + 12) % 12], octave: Math.floor(k / 12) - 1, cents: (m - k) * 100 };
+}
+
+if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError, noteOf };
