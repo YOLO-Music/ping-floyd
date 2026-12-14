@@ -29,7 +29,7 @@ target_compile_definitions(pf-host PRIVATE
   JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_ASIO=1 JUCE_WASAPI=1 $<$<PLATFORM_ID:Linux>:JUCE_JACK=1>
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
   JUCE_APPLICATION_NAME_STRING="pf-host" JUCE_APPLICATION_VERSION_STRING="0.2.0")
-target_link_libraries(pf-host PRIVATE juce::juce_audio_utils juce::juce_audio_processors
+target_link_libraries(pf-host PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp # juce_dsp: the built-in effects (pf-fx.h)
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 # Link-time optimization as JUCE's juce_recommended_lto_flags, but incremental: its full LTO spent ~90% of a rebuild
 # re-optimizing all of JUCE in the link (CI: 145 s of 155 on Windows, 125 s of 140 for both mac arches). MSVC keeps

@@ -729,10 +729,10 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.strictEqual((await h.send('strips', { list: sixteen })).strips.length, 16, '16 strips');
   const s = await h.send('strips', { list: [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }] });
   assert.deepStrictEqual(s.strips, [{ id: 'a', inputs: [0], bus: 0 }, { id: 'b', inputs: [1], bus: 0 }]);
-  for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }])
+  for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }, { strip: 'a', trim: 24.5 }, { strip: 'a', trim: '3' }])
     assert.strictEqual((await h.send('mix', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
   const { id: _, ...defaults } = await h.send('mix', { strip: 'b' });
-  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false, tune: false }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
+  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false, trim: 0, tune: false }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
 
   // a new strip isn't in the call, not even for a block; sent, each at unity
   const call = async () => { await sleep(100); const b = await h.feed(600); return [side(b, 0), side(b, 1)]; };
@@ -761,6 +761,13 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.ok(near(outPeaks[0], 0.0998, 0.002) && near(outPeaks[1], 0.05, 0.002) && outPeaks[2] === 0 && outPeaks[3] === 0, `a on out 1, b on out 2: ${outPeaks}`);
   const lv = await h.fresh('levels');
   assert.ok(near(lv.strips.a.peak, -20, 0.3) && near(lv.strips.b.peak, -26, 0.3) && lv.strips.a.rms < lv.strips.a.peak, `post-fader levels in dBFS: ${JSON.stringify(lv)}`);
+  assert.ok(near(lv.strips.a.in, -26, 0.3) && near(lv.strips.b.in, -26, 0.3), `each input's peak before its trim: ${JSON.stringify(lv)}`);
+  // the trim: an input gain before the rack and the fader (a take records after it); the converter's peak stays as it came
+  const tr = await h.send('mix', { strip: 'a', trim: 6 });
+  assert.ok(tr.ok && tr.trim === 6, JSON.stringify(tr));
+  const lt = await h.fresh('levels');
+  assert.ok(near(lt.strips.a.peak, -14, 0.3) && near(lt.strips.a.in, -26, 0.3) && near(lt.strips.b.peak, -26, 0.3), `a trimmed +6 dB: ${JSON.stringify(lt)}`);
+  assert.strictEqual((await h.send('mix', { strip: 'a', trim: 0 })).trim, 0);
   // solo: the monitor plays only the soloed strip (b, though a has monitor on); the call is unchanged
   assert.ok((await h.send('mix', { strip: 'b', solo: true })).ok);
   ({ outPeaks } = await h.fresh('stats'));
@@ -1021,6 +1028,92 @@ test('console: a quit right after punch-out still finishes the FLAC (or leaves t
   assert.strictEqual(await Promise.race([exited, sleep(10000).then(() => 'timeout')]), 0);
   assert.ok((existsSync(f) && !existsSync(`${f}.wav`)) || readWav(`${f}.wav`)[0].length > 48000, 'the FLAC, or the whole WAV');
   assert.ok(!existsSync(path.join(dir, 'q.part.flac')), 'no half FLAC left');
+});
+
+// The built-in effects (pf-fx.h) in a strip's rack, no VST3 needed. The call carries only the strip (the track's Send
+// off): input 1's 110 Hz tone (amplitude 0.05) for the EQ and the compressor; for the delay and the reverb, Loopback 1
+// (input 3: output 1 back), where the monitor plays only a click track (the strip's own monitor is off: no feedback loop).
+test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 latency, JSON state, and each does its job', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-fx-'));
+  t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'fx', inputs: [0] }] })).ok);
+  assert.ok((await h.send('mix', { strip: 'fx', send: true })).ok && (await h.send('mix', { strip: 'track', send: false })).ok);
+  const state = async (slot) => JSON.parse(Buffer.from((await h.send('getState', { strip: 'fx', slot })).state, 'base64').toString());
+  const add = async (name, params) => {
+    const a = await h.send('add', { strip: 'fx', side: 'pre', index: 0, uid: `builtin:${name}` });
+    assert.ok(a.ok && a.slot > 0 && a.latencySamples === 0 && a.hasEditor && a.uid === `builtin:${name}`, JSON.stringify(a));
+    assert.ok((await h.send('setState', { strip: 'fx', slot: a.slot, state: Buffer.from(JSON.stringify(params)).toString('base64') })).ok);
+    return a;
+  };
+  const db = (a, b) => 20 * Math.log10(a / b);
+  const rms = (x, a, b) => Math.sqrt(x.slice(a, b).reduce((s, v) => s + v * v, 0) / (b - a));
+  const tone = async () => { await sleep(300); return amp(side(await h.feed(1000), 0), 110); };
+
+  assert.strictEqual((await h.send('add', { strip: 'fx', side: 'pre', uid: 'builtin:nope' })).ok, false, 'an unknown built-in is refused');
+  const names = { reverb: 'Reverb', delay: 'Delay', eq: 'EQ', compressor: 'Compressor' };
+  for (const [uid, name] of Object.entries(names)) {
+    const a = await add(uid, { mix: 5, nope: 1 });
+    assert.strictEqual(a.name, name);
+    const s = await state(a.slot);
+    if ('mix' in s) assert.strictEqual(s.mix, 1, `${name}: a value past its range is clamped`);
+    assert.ok(!('nope' in s) && Object.values(s).every(Number.isFinite), JSON.stringify(s));
+    assert.ok((await h.send('setState', { strip: 'fx', slot: a.slot, state: Buffer.from('not json {').toString('base64') })).ok);
+    assert.deepStrictEqual(await state(a.slot), s, `${name}: a state that isn't JSON changes nothing`);
+    if (process.env.PF_EDITOR_TEST) { // its window: JUCE's generic sliders (pops up on screen, as the other editor tests)
+      assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: true })).ok, `${name}'s window`);
+      assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: false })).ok);
+    }
+    assert.ok((await h.send('remove', { strip: 'fx', slot: a.slot })).ok);
+  }
+
+  await t.test('EQ: the mid band at 110 Hz +6 dB lifts the 110 Hz tone by 6 dB (±0.5)', async () => {
+    const dry = await tone();
+    assert.ok(near(dry, 0.05, 0.002), `${dry}`);
+    const a = await add('eq', { mid: 6, freq: 110 });
+    const lift = db(await tone(), dry);
+    assert.ok(Math.abs(lift - 6) <= 0.5, `${lift.toFixed(2)} dB`);
+    await h.send('remove', { strip: 'fx', slot: a.slot });
+  });
+
+  await t.test('Compressor: a tone 12 dB over the threshold at 4:1 comes out 9 dB down (±1)', async () => {
+    const dry = await tone();
+    const a = await add('compressor', { threshold: db(0.05, 1) - 12, ratio: 4, attack: 1, release: 1000, makeup: 0 });
+    const gr = db(await tone(), dry);
+    assert.ok(Math.abs(gr + 9) <= 1, `${gr.toFixed(2)} dB`);
+    await h.send('remove', { strip: 'fx', slot: a.slot });
+  });
+
+  assert.ok((await h.send('route', { strip: 'fx', inputs: [2], outputs: [0, 1] })).ok && (await h.send('monitor', { on: true })).ok);
+  await t.test('Delay: the echo of each click lands exactly 100 ms (4800 samples) later, at the mix level', async () => {
+    const a = await add('delay', { time: 100, feedback: 0, mix: 0.5 });
+    clickWav(path.join(dir, 'd.wav'), 48000, 1, 24000); // a click every 0.5 s
+    assert.ok((await h.send('track', { load: path.join(dir, 'd.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+    await sleep(500);
+    const x = side(await h.feed(1500), 0), at = clicks(x);
+    const gaps = at.slice(1).map((v, i) => v - at[i]);
+    assert.ok(gaps.filter((g) => g === 4800).length >= 2 && gaps.every((g) => g === 4800 || g === 19200), `clicks then echoes: ${gaps}`);
+    assert.ok(at.every((i) => Math.abs(x[i] - 29000 / 2) < 300), `dry and echo each at half: ${at.map((i) => Math.round(x[i]))}`);
+    await h.send('track', { unload: true });
+    await h.send('remove', { strip: 'fx', slot: a.slot });
+  });
+
+  await t.test('Reverb: a click leaves a tail, which decays more than 60 dB by 1.8 s', async () => {
+    const a = await add('reverb', { size: 0.3, damping: 0.5, width: 1, mix: 0.5 });
+    clickWav(path.join(dir, 'r.wav'), 48000, 4, 96000); // a click every 2 s
+    assert.ok((await h.send('track', { load: path.join(dir, 'r.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+    await sleep(300);
+    const x = side(await h.feed(4500), 0), heads = clicks(x, 3000).filter((p) => p + 91200 <= x.length);
+    assert.ok(heads.length >= 1, `a whole click and tail: ${clicks(x, 3000)}`);
+    for (const p of heads) {
+      const early = rms(x, p + 2400, p + 12000), late = rms(x, p + 86400, p + 91200); // 50-250 ms, 1.8-1.9 s
+      assert.ok(early > 20 && db(late, early) < -60, `tail ${early.toFixed(1)}, ${db(late, early).toFixed(1)} dB at 1.8 s`);
+    }
+    await h.send('track', { unload: true });
+    await h.send('remove', { strip: 'fx', slot: a.slot });
+  });
 });
 
 test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and the track only on 1 + 2', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {

@@ -1,4 +1,4 @@
-/* global state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, nativeState, ownerKey, applyMicState */
+/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, nativeState, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -87,6 +87,8 @@ function gotJams(list, key) {
   jam.list = list;
   if (key !== undefined) jam.key = key;
   renderJams();
+  if (jamVoiceSong(state.voice) === null) { $('leave-btn').click(); notice('The song was deleted, so you left its jam voice.'); } // the room has us out of voice too
+  window.followSong?.(); // its jam voice's click follows a tempo change (together.js, loaded later)
 }
 function renderJams() {
   const seen = seenAll(), recs = recorders();
@@ -100,8 +102,9 @@ function renderJams() {
     b.classList.toggle('unread', (seen[s.id] ?? 0) < s.changed);
     b.setAttribute('aria-current', s.id === jam.openId);
     b.onclick = () => openSong(s.id);
-    return el('li', {}, b);
+    return el('li', {}, b, ...jamVoiceItem(s));
   }));
+  paintJamVoice();
   if (!jam.list.length) { // a muted row; desktop: a ghost New song (the heading's + is easy to miss)
     const li = el('li', { className: 'jam-empty' }, 'No songs yet.');
     if (desktop) li.append(el('button', { type: 'button', className: 'btn-ghost jam-new', title: 'Start a new song', onclick: () => $('add-jam').click() }, iconOf('plus'), 'New song'));
@@ -109,11 +112,29 @@ function renderJams() {
   }
 }
 $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 120 });
+// A song's jam voice (voice.js jamVoiceSong) under it in the list while anyone is in it: who (ours: the call's own rows)
+function jamVoiceItem(s) {
+  const jv = `jam:${s.id}`, who = state.members.filter((m) => m.voice === jv);
+  if (!who.length && state.voice !== jv) return [];
+  const b = el('button', { type: 'button', className: 'channel voice-channel jam-voice-item', title: `${s.name}'s jam voice: open the song`, onclick: () => openSong(s.id) },
+    iconOf('volume-2'), 'Jam voice');
+  b.classList.toggle('mine', state.voice === jv);
+  return [b, state.voice === jv ? voiceMembers : el('ul', { className: 'voice-members' }, ...who.map((m) => el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)), m.name)))];
+}
+// The song header's Join / Leave jam voice, with how many are in it
+function paintJamVoice() {
+  if (!jam.openId) return;
+  const jv = `jam:${jam.openId}`, n = state.members.filter((m) => m.voice === jv).length, mine = state.voice === jv;
+  $('jam-voice').setAttribute('aria-pressed', mine);
+  $('jam-voice-text').textContent = mine ? 'Leave jam voice' : `Join jam voice${n ? ` · ${n} here` : ''}`;
+  $('jam-voice').title = mine ? 'Back to the voice channel you came from' : 'A voice channel inside this song: Play is everyone\'s, a latecomer joins the song where it is, and friends hear your takes live';
+}
+$('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVoice() : joinVoice(`jam:${jam.openId}`));
 
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -182,12 +203,15 @@ function jamActivity(song, from) {
 }
 function gotJamSong({ song, from, created }) {
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
+  // a duplicated song plays the same files: one another known song still plays stays cached
+  const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => x.blob === c.blob));
   if (song.deleted) {
-    if (desktop && jam.known.has(song.id)) jamFile('forget', { clips: jam.known.get(song.id) }).catch(() => {});
+    const gone = (jam.known.get(song.id) ?? []).filter(own);
+    if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.delete(song.id);
   } else { // files that left the song (a deleted take, a take moved to the Drive) leave the cache
     const now = song.tracks.flatMap((t) => t.clips.flatMap(filesOf)).map(({ blob, ext }) => ({ blob, ext }));
-    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob));
+    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob)).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.set(song.id, now);
   }
@@ -201,6 +225,7 @@ function gotJamSong({ song, from, created }) {
   markSeen(song);
   renderSong();
   if (!was) checkPending(); // just opened: a take of yours not uploaded yet?
+  if (jam.goBar) goToBar(); // opened from a chat link
   const tempo = was && (was.bpm !== song.bpm || was.beats !== song.beats); // the loop's bars and the click move with it
   if (tempo) paintLoop();
   if (jam.rec?.started) { // your take: the players wait for its end (takeEnded), so nobody's change moves the song or mutes your reference (a click track) under you
@@ -219,7 +244,7 @@ function gotJamNotice(text) {
   if (jam.rec?.asked && !myLock() && /record|track|take|piece|song|jam/i.test(text)) jam.rec.refused = text; // the room refused our lock
   if (!$('jam-dialog').open) return;
   const refused = jam.editWait && jam.song; // an edit of ours sent: this is its refusal (whatever its words, e.g. the edit ration)
-  if (refused || /jam|record|take|track|song|tempo|bar|room is full|pass|gain|fade|piece/i.test(text)) jamStatus(text);
+  if (refused || /jam|record|take|track|song|tempo|bar|room is full|pass|gain|fade|piece|marker/i.test(text)) jamStatus(text);
   if (!refused) return;
   editDone(true); // a refused edit: the rows back to the song as it is (only then: a track name being typed stays)
   jam.rows.clear();
@@ -235,14 +260,53 @@ const editSong = (change) => send({ t: 'jam', do: 'edit', song: jam.song.id, ...
 $('jam-name').onchange = () => canEdit() && jam.song && editSong({ name: $('jam-name').value });
 $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ bpm: Number($('jam-bpm').value) });
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
-$('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
+$('jam-notes').onchange = () => canEdit() && jam.song && editSong({ text: $('jam-notes').value });
+$('jam-dup').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'dupsong', song: jam.song.id }); // the copy opens (created)
+$('jam-delete').onclick = () => {
+  const s = jam.song;
+  if (!s) return;
+  const shared = (jam.known.get(s.id) ?? []).some((c) => [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
+  // shortcut: only songs this app has received in full (jam.known), so an unopened duplicate made before you joined isn't seen; ask the server if that bites
+  ask(`Delete “${s.name}” and all its takes, for everyone?${shared ? ' Another song still plays some of them: those stay, and still count against the room, until removed there.' : ''}`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: s.id }));
+};
 $('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
+// "Share this spot" (a marker's popover, ⚙): a chat link, jam:<song>@<bar> (chat.js shows it as jamLink), into the open
+// chat (a channel or DM); the link opens the song at that bar
+function shareSpot(n, name = '') {
+  if (!jam.song) return;
+  const text = `📍 ${name ? `${name} in ` : ''}“${jam.song.name}” jam:${jam.song.id}@${n}`;
+  send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text });
+  jamStatus(`Shared bar ${n} in chat.`);
+}
+$('jam-share').onclick = () => { $('jam-settings-pop').hidePopover(); shareSpot(barOf(nowPos())); };
+function jamLink(id, n) {
+  const b = el('button', { type: 'button', className: 'link jam-link', textContent: `♫ Open at bar ${n}`, title: 'Opens the song at this bar' });
+  b.onclick = () => openSongAt(id, n);
+  return b;
+}
+function openSongAt(id, n) {
+  if (!jam.list.some((s) => s.id === id)) return notice('That song is gone.');
+  openSong(id);
+  if (jam.openId !== id) return; // refused: you're recording in another song
+  jam.goBar = n;
+  if (jam.song) goToBar(); // else once it arrives (gotJamSong): the bar's length needs its tempo
+}
+function goToBar() {
+  const n = jam.goBar;
+  jam.goBar = 0;
+  if (jam.rec) return;
+  seek(Math.max(0, n - 1) * bar());
+  $('jam-tracks').scrollLeft = Math.max(0, px(jam.pos) - 24);
+}
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
-// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256, or older items by my name, or I'm
-// an admin; a take folder: every take recorded over it too
-const mine = (x) => desktop && (amAdmin() || ((x.byKey ? x.byKey === jam.byKey : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
-crypto.subtle.digest('SHA-256', new TextEncoder().encode(ownerKey())).then((h) => {
-  jam.byKey = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256 (or an older key's this install
+// had before an account's replaced it: ownerKeysOld, account.js), or older items by my name, or I'm an admin; a take
+// folder: every take recorded over it too
+const mine = (x) => desktop && (amAdmin() || ((x.byKey ? jam.byKeys.includes(x.byKey) : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
+jam.byKeys = [];
+const hex = async (k) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+Promise.all([ownerKey(), ...ownerKeysOld()].map(hex)).then((keys) => {
+  jam.byKeys = keys;
   if (jam.song) { jam.rows.clear(); $('jam-rows').replaceChildren(); renderSong(); }
 });
 

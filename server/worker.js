@@ -4,9 +4,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { JAM, ownerKeyOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
+import { accountHttp } from './accounts.js'; // optional accounts: sign-in and settings sync
+export { Accounts } from './accounts.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -63,6 +65,7 @@ export default {
     // shortcut: open to anyone and asks each known room; put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
     if (pathname === '/oauth/google') return oauthCallback(req, env); // drive: an admin linking Google Drive comes back here
+    if (pathname.startsWith('/account/')) return accountHttp(req, env); // optional accounts (accounts.js)
     // App updates (electron-updater's generic provider, "publish" in the app's package.json): /update/<file> goes to that
     // file of the public repo's latest release; GitHub redirects on to the asset, or 404s a file the release lacks.
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
@@ -144,17 +147,20 @@ export class Room extends DurableObject {
       if (error) return this.send(ws, { t: 'notice', text: error });
       this.postChat(chatEntry(msg, me));
     } else if (msg.t === 'voice') {
-      const voice = voiceOf(msg, await this.voiceChannels());
+      const voice = voiceOf(msg, await this.voiceChannels(), isJamVoice(msg.channel) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', msg.channel.slice(4)).length ? [msg.channel.slice(4)] : []);
       if (voice === undefined) return;
       const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
       // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere; a
-      // reconnecting app's own when nobody else is there yet (a restarted room forgot it)
+      // reconnecting app's own when nobody else is there yet (a restarted room forgot it). A jam voice's song playing for
+      // everyone too, so a latecomer joins it in step.
       const there = voice ? this.members(ws).filter((m) => m.voice === voice) : [];
       const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), me.id) : null);
-      const { click: _, clip, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
-      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(voice && clip && { clip }) });
+      const play = isJamVoice(voice) && (there.find((m) => m.play)?.play ?? (me.voice === voice && me.play)); // alone after a reconnect: its own
+      const { click: _, clip, play: _p, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
+      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }) });
       this.send(ws, click ?? { t: 'click' });
+      if (play) this.send(ws, play);
       this.pushRoster();
       if (voice && !me.voice && me.room) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
     } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
@@ -347,9 +353,11 @@ export class Room extends DurableObject {
     if (!out) return;
     const error = limited(this.togetherTimes ??= new Map(), me.ip, LIMITS.together);
     if (error) return this.send(ws, { t: 'notice', text: error });
+    if (out.song && isJamVoice(me.voice) && out.song !== me.voice.slice(4)) return; // a jam voice plays only its own song
     const relay = { ...out, id: me.id };
-    for (const { ws: w, click, ...m } of this.members().filter((x) => x.voice === me.voice)) {
-      if (out.t === 'click') w.serializeAttachment(out.bpm ? { ...m, click: relay } : m);
+    const keep = out.t === 'click' ? 'click' : isJamVoice(me.voice) && 'play'; // kept for latecomers (a plain channel's play isn't)
+    for (const { ws: w, ...m } of this.members().filter((x) => x.voice === me.voice)) {
+      if (keep) { delete m[keep]; w.serializeAttachment(out.bpm || out.song ? { ...m, [keep]: relay } : m); }
       this.send(w, relay);
     }
   }
@@ -400,8 +408,9 @@ export class Room extends DurableObject {
     const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
     const jamKey = crypto.randomUUID(); // lets this member download the room's jam audio while connected
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+    const olds = ownerKeysOf(msg.ownerKeysOld); // this install's keys from before an account's replaced it (account.js): still its own
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
-    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.voice && back.clip && { clip: true }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }) });
+    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.play && { play: back.play }), ...(back?.voice && back.clip && { clip: true }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }), ...(olds.length && { byKeys: await Promise.all(olds.map(sha)) }) });
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
     const history = fitHistory(Object.fromEntries(channels.map((c) => [c, this.sql(
@@ -435,7 +444,7 @@ export class Room extends DurableObject {
       m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
       try { m.ws.close(1000, 'resumed'); } catch {}
     }
-    return { id: r.id, voice: was.voice ?? false, click: was.click, clip: was.clip, jamLock: was.jamLock };
+    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, jamLock: was.jamLock };
   }
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
@@ -486,7 +495,7 @@ export class Room extends DurableObject {
       await this.ctx.storage.put(`jamUp:${ticket}`, { ...change.upload, by: me.name, ...(me.byKey && { byKey: me.byKey }), id: me.id, until });
       return this.send(ws, { t: 'jamTicket', req, ticket, ...(session && { drive: session.url }) });
     }
-    await this.jamDone(change, me, msg.do === 'new');
+    await this.jamDone(change, me, msg.do === 'new' || msg.do === 'dupsong'); // created: the maker's app opens it
   }
   // The member who held a ticket (it may have reconnected since: another id), for jamAdd and jamDone
   ticketOwner(up) { return { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; }
@@ -540,6 +549,12 @@ export class Room extends DurableObject {
     all.forEach((m) => this.send(m.ws, out));
     const list = { t: 'jams', jams: jamList(this.jamSongs()) };
     all.forEach((m) => this.send(m.ws, list));
+    // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
+    const gone = removed && all.filter((m) => m.voice === `jam:${removed}`);
+    if (gone?.length) {
+      for (const { ws: mws, click, play, clip, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
+      this.pushRoster();
+    }
     // Drive files go to its trash (30 days to restore) after this message (driveTrash)
     if (trash.length) await this.ctx.storage.put('driveTrash', [...((await this.ctx.storage.get('driveTrash')) ?? []), ...trash]);
   }

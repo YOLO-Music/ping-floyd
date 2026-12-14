@@ -21,15 +21,16 @@
 //   close; load {path?: only with --test (pf-host.test.js)} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
 //   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
+//   add's uid "builtin:reverb" | "builtin:delay" | "builtin:eq" | "builtin:compressor" is a built-in effect (pf-fx.h, no file).
 // The console: strips {list: [{id, inputs: [i] | [i, j], bus?: 0 | 1}]} (1-16; a surviving id keeps its rack and mix, a new
 //   one starts with send off: private until its mix sends it); mix {strip?,
-//   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?, tune?: the strip's tuner}; mix {strip: "track", send?} is the track bus's own
+//   gain?: dB up to 18, pan?: -1..1, mute?, solo?, send?, monitor?, trim?: -24..24 dB, the input gain before the rack (a take records after it), tune?: the strip's tuner}; mix {strip: "track", send?} is the track bus's own
 //   Send (only send; default on; "track" is no strip's id). The rack commands and route's inputs take strip? (an id;
 //   none: the first). Until the first strips command there is one strip, "main", and monitor {on, guitar?} also sets its
 //   monitor (as before strips); after it, monitor {on} is the master switch. The call = the send strips post-fader + the
 //   delayed track while its send is on (bus 1: its send strips alone); the monitor = the monitor strips (the soloed ones
 //   while any is) + track + click. "levels" (20x a second):
-//   {strips: {<id>: {peak, rms, hz?: its input's pitch while its tuner is on, 0 for none (pf-tuner.h)}}, bus: {call: {peak}, voice: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0
+//   {strips: {<id>: {peak, rms, in: the input's peak before the trim, hz?: its input's pitch while its tuner is on, 0 for none (pf-tuner.h)}}, bus: {call: {peak}, voice: {peak}, monitor: {peak}}}, post-fader dBFS (a bus peak above 0
 //   is over full scale: the monitor clamps it, the call buses go on unclamped), once a strips command came.
 // A second input device (aux {type, device}; aux {off: true}; close closes it too), e.g. the built-in mic beside the
 //   interface: input-only, at its own rate (CoreAudio: never switched; Windows audio shared: Windows converts to 48 kHz)
@@ -79,6 +80,7 @@
 #endif
 
 using namespace juce;
+#include "pf-fx.h" // the built-in effects
 
 static FILE* replies = stderr; // fd 3 once initialise opens it (repliesFile): one fprintf per line, under the FILE's lock
 static void emit (const var& v) { std::fprintf (replies, "%s\n", JSON::toString (v, true).toRawUTF8()); std::fflush (replies); }
@@ -142,7 +144,7 @@ struct Slot
 {
     int id = 0;
     String uid, name;
-    std::unique_ptr<AudioPluginInstance> plugin;
+    std::unique_ptr<AudioProcessor> plugin; // a hosted plug-in, or a built-in effect (pf-fx.h)
     std::atomic<bool> bypass { false };
 };
 
@@ -160,10 +162,11 @@ struct Strip
     std::vector<Slot*> chain;
     std::atomic<int> in0 { 0 }, in1 { -1 }, bus { 0 }; // bus: which call bus it's sent on (0 instrument, 1 voice)
     AudioBuffer<float> work { 2, 64 }, dry { 2, 64 }; // after the rack (pre-fader: what a take records); the raw input
-    std::atomic<float> gain { 1 }, pan { 0 };
+    std::atomic<float> gain { 1 }, pan { 0 }, trim { 1 }; // trim: the input gain, before the rack
+    float trimDb = 0, t = 1; // the trim as set (replies); its gain in the last block (ramped)
     std::atomic<bool> mute { false }, solo { false }, send { true }, monitor { false };
     float l = 1, r = 1, s = 1, m = 0; // the fader's sides, send and monitor in the last block: each ramps to its new value over a block
-    std::atomic<float> peak { 0 }, sumSq { 0 }, cpuMax { 0 }; // post-fader meter and the rack's time, since the last read
+    std::atomic<float> peak { 0 }, sumSq { 0 }, cpuMax { 0 }, inPeak { 0 }; // post-fader meter, the rack's time and the input's peak before the trim, since the last read
     std::atomic<int> count { 0 };
     std::atomic<bool> tune { false }; // the tuner open: its input goes to tuner (mix {tune})
     PfTuner tuner;
@@ -864,8 +867,13 @@ public:
             const auto* r = s->in1 >= 0 && input (s->in1) != nullptr ? input (s->in1) : l;
             if (l != nullptr) buf.copyFrom (0, 0, l, n);
             if (r != nullptr) buf.copyFrom (1, 0, r, n);
-            inPeak = jmax (inPeak.load(), buf.getMagnitude (0, n));
+            const float raw = buf.getMagnitude (0, n);
+            inPeak = jmax (inPeak.load(), raw);
+            s->inPeak = jmax (s->inPeak.load(), raw); // the converter's level: the page warns at full scale
             if (s->tune) s->tuner.push (buf.getReadPointer (0), buf.getReadPointer (1), n); // only a copy: the message thread analyses it
+            const float tt = s->trim; // the trim, ramped over the block; before the dry copy: a take records after it
+            buf.applyGainRamp (0, n, s->t, tt);
+            s->t = tt;
             for (int c = 0; c < 2; ++c) s->dry.copyFrom (c, 0, buf, c, 0, n); // for a dry take
 
             int lat = 0;
@@ -1327,9 +1335,21 @@ private:
     using Slots = std::vector<std::unique_ptr<Slot>>;
 
     // ---------- the rack
-    // A plug-in from a file (and, for effects, the scanned uid main.js checked), prepared for the running device.
+    // A plug-in from a file (and, for effects, the scanned uid main.js checked), or a built-in effect by its uid
+    // ("builtin:<name>", pf-fx.h; no file), prepared for the running device.
     std::unique_ptr<Slot> make (const String& file, const String& uid, String& err)
     {
+        if (uid.startsWith ("builtin:"))
+        {
+            auto p = pfFx (uid);
+            if (! p) { err = "no built-in effect " + uid; return nullptr; }
+            auto s = std::make_unique<Slot>();
+            s->uid = uid;
+            s->name = p->getName();
+            s->plugin = std::move (p);
+            engine->prepareSlot (*s);
+            return s;
+        }
         OwnedArray<PluginDescription> found;
         for (auto* fmt : formats.getFormats()) if (fmt->fileMightContainThisPluginType (file)) fmt->findAllTypesForFile (found, file);
         PluginDescription* d = nullptr;
@@ -1484,7 +1504,7 @@ private:
         }
         return object ({ { "strips", a } });
     }
-    // {strip?, gain?: dB (up to +18; -100 or less: silence), pan?: -1..1, mute?, solo?, send?, monitor?}: all checked first
+    // {strip?, gain?: dB (up to +18; -100 or less: silence), pan?: -1..1, mute?, solo?, send?, monitor?, trim?: -24..24 dB}: all checked first
     String mix (const var& msg)
     {
         auto* st = stripOf (msg);
@@ -1492,11 +1512,13 @@ private:
         const auto isNum = [] (const var& v) { return v.isInt() || v.isInt64() || v.isDouble(); };
         if (msg.hasProperty ("gain") && (! isNum (msg["gain"]) || ! std::isfinite ((double) msg["gain"]) || (double) msg["gain"] > 18)) return "gain must be a number of dB, at most 18";
         if (msg.hasProperty ("pan") && (! isNum (msg["pan"]) || ! (std::abs ((double) msg["pan"]) <= 1))) return "pan must be -1 to 1";
+        if (msg.hasProperty ("trim") && (! isNum (msg["trim"]) || ! (std::abs ((double) msg["trim"]) <= 24))) return "trim must be -24 to 24 dB";
         for (auto* k : { "mute", "solo", "send", "monitor", "tune" })
             if (msg.hasProperty (k) && ! msg[k].isBool()) return String (k) + " must be true or false";
         if (msg.hasProperty ("tune") && (bool) msg["tune"] != st->tune) { st->tuner.reset(); st->tune = (bool) msg["tune"]; } // opened: no old input
         if (msg.hasProperty ("gain")) { st->db = jmax (-100.0f, (float) msg["gain"]); st->gain = Decibels::decibelsToGain (st->db, -100.0f); }
         if (msg.hasProperty ("pan")) st->pan = (float) msg["pan"];
+        if (msg.hasProperty ("trim")) { st->trimDb = (float) msg["trim"]; st->trim = Decibels::decibelsToGain (st->trimDb); }
         if (msg.hasProperty ("mute")) st->mute = (bool) msg["mute"];
         if (msg.hasProperty ("solo")) st->solo = (bool) msg["solo"];
         if (msg.hasProperty ("send")) st->send = (bool) msg["send"];
@@ -1506,7 +1528,7 @@ private:
     var mixInfo (Strip& s)
     {
         return object ({ { "strip", s.id }, { "gain", s.db }, { "pan", s.pan.load() }, { "mute", s.mute.load() }, { "solo", s.solo.load() },
-                         { "send", s.send.load() }, { "monitor", s.monitor.load() }, { "tune", s.tune.load() } });
+                         { "send", s.send.load() }, { "monitor", s.monitor.load() }, { "trim", s.trimDb }, { "tune", s.tune.load() } });
     }
     // Each strip's post-fader peak and RMS since the last call, in dBFS (-100: silence)
     var levels()
@@ -1517,7 +1539,7 @@ private:
         {
             const float pk = s->peak.exchange (0), sq = s->sumSq.exchange (0);
             const int n = s->count.exchange (0);
-            auto v = object ({ { "peak", db (pk) }, { "rms", db (n > 0 ? std::sqrt (sq / (float) n) : 0.0f) } });
+            auto v = object ({ { "peak", db (pk) }, { "rms", db (n > 0 ? std::sqrt (sq / (float) n) : 0.0f) }, { "in", db (s->inPeak.exchange (0)) } });
             if (s->tune) v.getDynamicObject()->setProperty ("hz", std::round (s->tuner.pitch (48000.0) * 100.0) / 100.0); // pf-host runs at 48 kHz only; 0: no pitch
             o->setProperty (s->id, v);
         }
