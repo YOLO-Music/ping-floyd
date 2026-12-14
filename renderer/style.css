@@ -117,6 +117,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .room-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-info { margin: 8px; padding: 8px; background: var(--bg-3); border-radius: var(--r-2); font-size: 13px; color: var(--muted); }
 .host-info code { color: var(--text); display: block; font-size: 15px; user-select: all; }
+.host-info .link { padding: 0; } /* Copy lines up with the text above it */
 .channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
 /* unread, like Discord: a small white pill on the sidebar's edge (and the name bright, below) */
 .channel.unread::before { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 4px 4px 0; background: var(--text); }
@@ -194,8 +195,10 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-volume { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: var(--fs-md); font-weight: 600; }
 .person-volume input { grid-column: 1 / -1; height: 24px; }
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
-.person-guitar { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
-.person-guitar label { flex: 1; }
+.person-guitar { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 8px; margin-top: 12px; }
+.person-guitar label { display: contents; } /* its text, value and slider join the grid: the value ends where Volume's does, the slider beside Mute */
+.person-guitar input { grid-column: 1; }
+.person-guitar output { justify-self: end; }
 .person-guitar button { width: var(--btn-icon); height: var(--btn-icon); padding: 0; }
 .person-guitar button[aria-pressed="true"] { color: var(--danger-text); }
 .person-admin { margin-right: auto; }
@@ -444,7 +447,8 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 /* web app (app.js adds .web without the desktop app) and phones */
 .web .desktop-only, body:not(.web) .web-only { display: none; }
 .tabs, .menu-btn, .voice-hint, .scrim { display: none; }
-.drawer { display: contents; } /* computers: the sidebar as it is; phones: a side drawer */
+/* computers: the sidebar's lists scroll between the room header (sticky, below) and the me-panel; phones: a side drawer */
+.drawer { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 /* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
    The sidebar, main column and voice panel become "display: contents", so their parts line up in one column
    (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js and voice.js. */
@@ -517,6 +521,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   body[data-view="call"] :is(#channel-title, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
+  .server-name { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
 }
 
 /* a phone turned sideways: the people go in a column beside the screen share, and the voice channels make room */
@@ -1012,6 +1017,7 @@ button.me-name:hover { background: var(--bg-3); }
 .settings-head { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-top: 20px; }
 .settings-head .dialog-head { margin-bottom: 4px; }
 #settings-status, #keys-status { min-height: 1.4em; margin: 0 0 4px; color: var(--text); }
+#keys-status:empty { min-height: 0; margin: 0; } /* Room settings keeps its line: its notices answer clicks there, so nothing jumps under the pointer */
 /* a settings section: a card with its heading; rows of .set-list get a hover band. Styled without the dialog's class (the
    profile's and the keybinds' sections may move into another dialog) */
 .set-section { margin-top: 12px; padding: 12px 16px 14px; border-radius: var(--r-md); background: var(--surface); }
@@ -1027,6 +1033,7 @@ button.me-name:hover { background: var(--bg-3); }
 .set-list button { padding: 4px 10px; font-size: var(--fs-md); }
 .set-list .set-del { width: 28px; height: 28px; padding: 0; background: none; color: var(--muted); }
 .set-list .set-del:hover { color: var(--danger-text); background: var(--line); filter: none; }
+.set-list .set-del:disabled { visibility: hidden; }
 .set-del .icon { width: 18px; height: 18px; }
 .set-add, .set-password { display: flex; gap: 6px; margin-top: 8px; }
 .set-password { flex-wrap: wrap; }

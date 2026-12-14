@@ -20,9 +20,10 @@ window.pingFloyd?.native?.available().then((ok) => {
 // A saved guitar strip. Saved In-app ones (engine 'app' or none, no ASIO device) become native: listNative picks their
 // driver by the interface they were on.
 function guitarSaved(i) {
-  if (!desktop || i?.type !== 'guitar') return typeof i?.key === 'string' ? { key: i.key } : {}; // a guitar made Voice keeps its key
+  const vocal = i?.vocal === true && { vocal: true }; // the Vocal preset's: on the voice track while its amp is None (main.js)
+  if (!desktop || i?.type !== 'guitar') return { ...(typeof i?.key === 'string' && { key: i.key }), ...vocal }; // a guitar made Voice keeps its key
   const n = i.native ?? {};
-  return { type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(), ...(Number.isInteger(i.channel) && i.channel >= 0 && i.channel < 64 && { channel: i.channel }), // any input of the interface
+  return { ...vocal, type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(), ...(Number.isInteger(i.channel) && i.channel >= 0 && i.channel < 64 && { channel: i.channel }), // any input of the interface
     native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }), ...(n.shared === true && { shared: true }) } };
 }
 
@@ -113,10 +114,13 @@ function mutedLine(input, i, n) {
   return [el('p', { className: 'muted-line' }, 'Muted: friends can\'t hear this input. ', un)];
 }
 
-// The interfaces to pick (the strip's tape), the saved one first if it's gone
+// The interfaces to pick (the strip's tape), the saved one first if it's gone. Beside another strip's interface,
+// any other device but an ASIO driver is that strip's "Other input" (pf-host's aux device: rtc.openNatives)
 function nativeOptions(input) {
   const { device } = input.native ?? {}, devices = nativeState.devices ?? [];
-  const option = (d) => new Option(d.name, d.name, false, d.name === device);
+  const first = rtc.mainNative(rtc.inputs.filter((x) => x.type === 'guitar')), main = first && first !== input.native && first.device; // the interface
+  const as = (d) => (!main || d.name === main ? d.name : d.type === 'ASIO' ? d.name : `Other input: ${d.name}`);
+  const option = (d) => new Option(as(d), d.name, false, d.name === device);
   const types = [...new Set(devices.map((d) => d.type))]; // Windows: ASIO drivers, then every device through Windows audio
   const options = types.length > 1 ? types.map((t) => el('optgroup', { label: { ASIO: 'ASIO (best)', WASAPI: 'Windows audio' }[t] ?? t }, ...devices.filter((d) => d.type === t).map(option)))
     : devices.map(option);
@@ -234,12 +238,15 @@ function nativeRow(input, i, ms) {
     row.append(sync);
     if (!input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself too (the track plays either way).' }));
   }
-  row.append(...mutedLine(input, i, n));
+  row.append(...mutedLine(input, i, n), ...voiceLine(rack));
   const error = part?.error ?? nativeState.note;
   if (error) row.append(el('p', { className: 'strip-error', textContent: error }));
   trackLines.forEach((f) => f());
   return row;
 }
+
+// A vocal with no amp goes to friends on your voice track (main.js busOf), not the guitar track
+const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Instr. off) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
 
 // The backing track sits on the first guitar strip (pf-host has one, on its track bus)
 const firstGuitar = (input) => rtc.inputs.find((x) => x.type === 'guitar') === input;
@@ -317,8 +324,8 @@ function nativeTop(input, n, slots) {
   };
   const amp = el('select', { className: 'amp-pick', ariaLabel: `Input ${n} amp`, title: 'TONE3000\'s plug-in, or none when you play through a hardware amp or modeler' },
     new Option('TONE3000', 'on', false, rack.ampOn), new Option('None (hardware amp)', 'off', false, !rack.ampOn));
-  amp.onchange = () => { // None: a hardware amp you already hear, so this strip's Hear goes off (as before)
-    if (amp.value !== 'on') rtc.setListen(rtc.inputs.indexOf(input), false);
+  amp.onchange = () => { // None: a hardware amp you already hear, so this strip's Hear goes off (as before; not a vocal's: no amp there is the default, and you hear yourself sing)
+    if (amp.value !== 'on' && !input.vocal) rtc.setListen(rtc.inputs.indexOf(input), false);
     rackDo(input, 'amp', { on: amp.value === 'on' });
   };
   const ampName = !rack.ampOn ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
