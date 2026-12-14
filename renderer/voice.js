@@ -186,6 +186,7 @@ async function joinVoice(channel) {
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true, channel });
   jamVoiceTaken(channel);
+  window.recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
   if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
@@ -278,6 +279,7 @@ function switchVoice(channel) {
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });
   jamVoiceTaken(channel);
+  window.recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
   renderVoice();
   setView('call');
 }

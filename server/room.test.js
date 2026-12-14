@@ -1295,6 +1295,7 @@ test('jam voice: jam:<song> only for a song in the room (never stored), its play
   await voiceIs(c, [jv, 'lounge', false]);
   assert.deepEqual(await a.next('click'), { t: 'click' }); // the only answer: none of the junk was taken
   assert.equal(a.inbox.some((m) => m.t === 'click'), false);
+  a.send({ t: 'play', song: 'another-song', from: 0, at: Date.now() + 400 }); // dropped: a jam voice plays only its own song
   const at = Date.now() + 400;
   a.send({ t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 } });
   const want = { t: 'play', song: s, from: 96000, at, loop: { from: 1, to: 3 }, id: ids[0] };

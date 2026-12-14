@@ -935,6 +935,24 @@ async function jamChecks(A, B, hostDir) {
   check('jam punch: Punch 2–3 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 2',
     punched.landed && punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
       && !punched.rec && punched.status === '' && punched.lock === '', JSON.stringify(punched));
+  // the song's jam voice hears a take live (no take mute); switching to Lounge mid-take mutes it there (voice.js recMute)
+  const connected = async () => { for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100); await sleep(1000); };
+  await A('rtc.setGain(0, fromDb(18))');
+  const jvSong = await A(`${WAITJ} $('jam-voice').click(); await until(() => state.voice === 'jam:' + jam.song.id); return jam.song.id`);
+  await B(`${WAITJ} openSong('${jvSong}'); await until(() => jam.song?.id === '${jvSong}'); $('jam-voice').click(); await until(() => state.voice === 'jam:${jvSong}')`);
+  await connected();
+  const jvTracks = await A(`${WAITJ} const n = jam.song.tracks.length; $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); return n`);
+  const live = { heard: await gained(), muted: await A('return state.muted'), banner: await A(`return $('jam-lock').textContent`) };
+  for (const X of [B, A]) await X(`${WAITJ} joinVoice('lounge'); await until(() => state.voice === 'lounge')`);
+  await connected();
+  const moved = { heard: await gained(), muted: await A('return state.muted'), rec: await A('return jam.rec?.state') };
+  const ended = await A(`${WAITJ} $('jam-rec').click(); const r = { landed: await until(() => jam.song.tracks.length === ${jvTracks} + 1 && !jam.uploading.size, 80000) };
+    send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[${jvTracks}].id }); r.gone = await until(() => jam.song.tracks.length === ${jvTracks}); r.muted = state.muted; return r`);
+  await B(`$('leave-btn').click()`);
+  await A('rtc.setGain(0, 1)');
+  check('jam voice: a take there is heard live (bob hears alice, no take mute); switching to Lounge mid-take mutes her there (bob hears nothing), the take\'s end unmutes her',
+    live.heard > 0.005 && !live.muted && /the jam voice hears it live/.test(live.banner) && moved.rec === 'recording' && moved.muted && moved.heard < 0.001
+      && ended.landed && ended.gone && !ended.muted, JSON.stringify({ live, moved, ended }));
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
   const alone = await A(`${WAITJ} $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
     const r = { closed: rtc.nativeUsers }; rtc.inputs.push({ id: '', gain: 1, muted: false }); // a voice mic too: the song mustn't open it
