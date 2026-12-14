@@ -10,7 +10,7 @@
 // after them, all starting at 0: WAV 16 through the jam upload path and its caps) or Make it a riff (everyone summed, the
 // last ≤ 60 s, into the riff bar: play, Send or Discard). Nothing leaves this computer until you save it.
 // A classic script sharing app.js's globals, loaded after the jam scripts and riff.js (upload, roomAsk, makeRiff).
-/* global $, state, rtc, send, notice, nameOf, clock, setPressed, setView, jamFile, upload, lockedOut, lockOf, riff, makeRiff, RIFF_SECONDS, JAM_MEMBER_MAX, clipAlign, wav16 */
+/* global $, state, rtc, send, notice, nameOf, clock, setPressed, setView, jamFile, upload, riff, makeRiff, RIFF_SECONDS, JAM_MEMBER_MAX, clipAlign, wav16 */
 const CLIP_STREAMS = 6, CLIP_RATE = 48000, CLIP_MB = 5.76, CLIP_CONFIRM_MS = 5000; // MB a minute a stream
 // on: the user's switch; shown: the roster has shown our clip since (rings run only then); since: when it was turned on
 const clip = { on: false, shown: false, since: 0, rings: new Map(), grab: null, sink: null, timer: 0, made: null, busy: false, full: false };
@@ -155,7 +155,6 @@ function clipMade(song) {
 async function clipSong() {
   const g = clip.grab;
   if (!g || clip.busy) return;
-  if (lockedOut()) return clipSay(`${lockOf().name} is recording: wait for the take.`);
   // every track counts against your name in the room (rules.js JAM.MEMBER_MAX): refuse before making a song
   if (!state.drive?.linked && g.parts.reduce((n, p) => n + 44 + p.pcm.byteLength, 0) > JAM_MEMBER_MAX) return clipSay('Too big for the room: pick a shorter clip.');
   clip.busy = true;
