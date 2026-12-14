@@ -305,7 +305,7 @@ async function multiChecks(X, Y, xPid) {
     const [a, b] = rtc.inputs;
     await set('Input 1 input channels', '0', () => rtc.part(a).native.rack.inputs.join() === '0');
     await set('Input 2 input channels', '1', () => rtc.part(b).native.rack.inputs.join() === '1');
-    for (const k of [0, 1]) rtc.setGain(k, fromDb(18)); await wait(1200); renderMixer(); // after a stats event with both strips
+    for (const k of [0, 1]) rtc.setGain(k, fromDb(18)); await until(() => nativeState.stats?.strips?.length === 2); await wait(300); renderMixer(); // after a stats event with both strips (1/s)
     return { added, types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
       natives: rtc.mixParts.filter((p) => p.native).length, outs: [a, b].map((x) => rtc.part(x).native.rack.outputs?.join()), levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: meters.filter((m) => m.db).map((m) => m.db()),
       tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('noise').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
