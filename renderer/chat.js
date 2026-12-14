@@ -84,25 +84,28 @@ function appendMessage(m) {
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
   const fileId = m.text.match(FILE_TAG)?.[1];
-  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')), fileButton(m, fileId));
+  const card = fileId && fileCard(m, fileId); // a file: its card says the 📎 line (files.js)
+  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')));
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
   const linked = imagesIn(m.text);
   const images = [...sent, ...linked].slice(0, MAX_PICS);
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
   const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
-  if (!onlyLinks && !(m.riff && !m.edited)) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
-  const player = m.riff ? riffPlayer(m) : fileId && audioFile(m, fileId); // a riff, or an audio file: played inline
-  if (player) li.append(player);
+  if (!onlyLinks && !(m.riff && !m.edited) && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
+  if (card) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
+  if (m.riff) li.append(riffPlayer(m));
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
     for (const pic of images) {
       const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
       if (pic.w && pic.h) { img.width = pic.w; img.height = pic.h; } // reserves its space, so the chat doesn't jump
       img.onload = () => { if (stuck || m.from === state.me) box.scrollTop = box.scrollHeight; }; // size wasn't known; not if you scrolled away (or to the New line)
-      img.onerror = () => { // gone, blocked or not an image: fall back to the link
-        fig.remove();
-        if (!wrap.children.length) { wrap.remove(); if (!text.isConnected) li.append(text); }
+      img.onerror = () => { // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+        img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
+        [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
+        if (!text.isConnected) wrap.before(text);
+        if (stuck) box.scrollTop = box.scrollHeight; // it grew
       };
       img.onclick = () => viewImage(pic);
       const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
@@ -312,11 +315,10 @@ function formatText(text) {
 }
 // ```lang blocks: colored by Highlight (highlight.js), the language in the corner, a Copy button
 function codeBlock(code, lang = '') {
-  const copy = el('button', { type: 'button', className: 'code-copy', textContent: 'Copy' });
-  copy.setAttribute('aria-label', 'Copy code');
+  const copy = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon code-copy' }), 'copy', 'Copy code');
   copy.onclick = () => navigator.clipboard.writeText(code).then(() => {
-    copy.textContent = 'Copied';
-    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+    setIcon(copy, 'check', 'Copied');
+    setTimeout(() => setIcon(copy, 'copy', 'Copy code'), 1000);
   }, () => {});
   return el('div', { className: 'code-block' }, el('div', { className: 'code-head' }, el('span', { textContent: lang.toLowerCase() }), copy),
     el('pre', {}, el('code', {}, Highlight.highlight(code, lang))));
@@ -633,6 +635,16 @@ function messageTools(li, m) {
   tools.addEventListener('click', () => li.classList.remove('tools-open')); // a tool was picked: the bar goes
   li.append(more, tools);
 }
+
+// Touch screens: a long press on a message opens its tools, like Discord's app (its ⋯ shows only while they're open, or
+// focused from a keyboard). One listener for the list; the timer runs only while a finger is down.
+let pressTimer = 0;
+$('messages').addEventListener('pointerdown', (e) => {
+  clearTimeout(pressTimer);
+  const li = e.pointerType === 'touch' && !e.target.closest('button, a, canvas, textarea, .spoiler') && e.target.closest('li[data-id]');
+  if (li) pressTimer = setTimeout(() => li.classList.contains('tools-open') || li.querySelector(':scope > .tools-toggle')?.click(), 500);
+});
+for (const t of ['pointerup', 'pointercancel', 'pointerleave']) $('messages').addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
 
 const askDelete = (then) => ask('Delete this message?', 'Delete', then);
 
