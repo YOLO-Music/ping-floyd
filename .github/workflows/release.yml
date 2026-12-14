@@ -1,13 +1,21 @@
 # Builds the installers on Windows, macOS and Linux runners and publishes a GitHub Release when:
-# - a push to main sets a package.json version that has no v<version> tag yet (the release creates the tag): the usual
-#   way, a merged PR that ran `npm version patch --no-git-tag-version`, or
-# - a v* tag is pushed, or
-# - you click "Run workflow" (Actions -> Release) on main with patch/minor/major: it commits the new version to main
-#   ("Release x.y.z", by github-actions) and releases that commit. Main requires PRs (the "main protec" ruleset), so this
-#   fails with an error unless GitHub Actions is a bypass actor of that ruleset.
-# Other pushes to main skip the build. "Run workflow" with "none" only builds (download the installers from the
-# run's artifacts). Installed apps pick up a release by themselves (electron-updater via the room server's /update).
-# After a release, the deploy job puts the room server and the web app live on Cloudflare.
+# - you click "Run workflow" (Actions -> Release) on main with patch/minor/major, or run
+#   `gh workflow run release.yml -f bump=patch`: the usual way. It bumps package.json, writes the release notes
+#   (scripts/changelog.js: `## Unreleased` plus the changes/*.md fragments, which it deletes), commits "Release x.y.z"
+#   and pushes it to main with the RELEASE_DEPLOY_KEY deploy key (a bypass actor of the "main protec" ruleset), then
+#   builds and releases that commit. With no fragments and an empty Unreleased section it fails and pushes nothing.
+#   If build, deploy or release fails after the push, use "Re-run failed jobs" on that run. Never click the button
+#   again: it would bump to the next version on top of the pushed one.
+# - a push to main changes package.json's version (from the commit before it) to one with no v<version> tag yet (the
+#   release creates the tag): a merged PR that ran `npm version patch --no-git-tag-version` and
+#   `node scripts/changelog.js`, or
+# - a v* tag is pushed.
+# Other pushes to main skip the build, the button's own "Release x.y.z" push too (the run that pushed it releases it).
+# "Run workflow" with "none" only builds (download the installers from the run's artifacts). Installed apps pick up a
+# release by themselves (electron-updater via the room server's /update). Order: version -> build -> deploy (the room
+# server and the web app live on Cloudflare right away, deploy_now: no waiting for an empty voice channel) -> release
+# (the GitHub release and its tag, last: a published release is live everywhere, and GitHub's release email to repo
+# watchers is the "it's live" notification; a failed deploy publishes nothing, and Actions emails the failure).
 name: Release
 
 on:
@@ -31,8 +39,10 @@ concurrency:
 
 jobs:
   version:
-    permissions:
-      contents: write # the Run workflow button commits "Release x.y.z"
+    # The deploy key's secret lives only in the "release" environment (deployment branches: main only), so only a
+    # button release from main can read it. An empty name means no environment (checked: a run on another branch
+    # passed the main-only policy and saw no secret).
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.bump != 'none' && 'release' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -40,23 +50,29 @@ jobs:
       release: ${{ steps.v.outputs.release }}
       sha: ${{ steps.v.outputs.sha }}
     steps:
+      # The button pushes over SSH with the write deploy key: GitHub refuses the Actions app as a ruleset bypass actor
+      # on a personal repo. Unlike this run's token, a deploy key's push starts CI on the commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: ${{ github.event_name == 'workflow_dispatch' && inputs.bump != 'none' && secrets.RELEASE_DEPLOY_KEY || '' }}
       - id: v
         env:
           BUMP: ${{ inputs.bump }}
+          AUTHOR: ${{ github.event.head_commit.author.name }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+          BEFORE: ${{ github.event.before }}
         run: |
           sha="$GITHUB_SHA"
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BUMP" != none ]; then
             if [ "$GITHUB_REF" != refs/heads/main ]; then echo "::error::Release from main only."; exit 1; fi
-            npm version "$BUMP" --no-git-tag-version
+            npm version "$BUMP" --no-git-tag-version --ignore-scripts
             version="$(node -p "require('./package.json').version")"
+            node scripts/changelog.js "$version" # fails when there is nothing to release
             git config user.name 'github-actions[bot]'
             git config user.email '41898283+github-actions[bot]@users.noreply.github.com'
-            git commit -am "Release $version"
-            # a push by this workflow's token doesn't start another run, so this run builds and releases it.
-            # The "main protec" ruleset requires pull requests, so this push fails unless GitHub Actions is a bypass actor.
+            git commit -am "Release $version" # -a takes the deleted fragments too
             git push origin HEAD:main || {
-              echo "::error::The main branch only takes pull requests, so this button can't commit \"Release $version\". Release with a PR instead: on a branch run 'npm version $BUMP --no-git-tag-version', commit package.json and package-lock.json, open a PR and merge it; that push to main builds and releases it. Or add GitHub Actions as a bypass actor of the 'main protec' ruleset (Settings > Rules > Rulesets). Run workflow with 'none' still only builds."
+              echo "::error::Couldn't push \"Release $version\" to main. If main moved since this run started, run it again; otherwise check that the RELEASE_DEPLOY_KEY deploy key has write access and is a bypass actor of the 'main protec' ruleset."
               exit 1
             }
             tag="v$version"; release=true; sha="$(git rev-parse HEAD)"
@@ -64,7 +80,19 @@ jobs:
             tag="$GITHUB_REF_NAME"; release=true
           else
             tag="v$(node -p "require('./package.json').version")"
-            if [ "$GITHUB_EVENT_NAME" = push ] && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            # The button's push starts this workflow again. The release concurrency group queues that run until the
+            # button's run ends, so it usually finds the tag; but if the button's run failed (no tag yet), this run
+            # mustn't release the same version beside that run's re-run (rerun-unacquired.yml): skip it by name
+            # (trailing whitespace allowed, should the payload's message keep git's newline).
+            if [ "$GITHUB_EVENT_NAME" = push ] && [ "$AUTHOR" = 'github-actions[bot]' ] && [[ "$MESSAGE" =~ ^Release\ [0-9]+\.[0-9]+\.[0-9]+[[:space:]]*$ ]]; then
+              echo "The Run workflow button's own \"$MESSAGE\" push: the run that pushed it releases it."
+              release=false
+            # A push releases only when it changed the version itself (package.json before it differs), so a later
+            # PR's push never releases an untested commit after a failed button run. An unreadable "before" (a
+            # force push) falls back to the tag check alone.
+            elif [ "$GITHUB_EVENT_NAME" = push ] \
+              && [ "$(git fetch -q --depth=1 origin "$BEFORE" && git show "$BEFORE:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0)).version')" != "${tag#v}" ] \
+              && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
               release=true
             else
               release=false
@@ -134,10 +162,24 @@ jobs:
             dist/*.AppImage
             dist/latest*.yml
 
+  # The room server and the web app go live before the GitHub release exists, right away (owner: "I don't care if
+  # anyone is in voice"; seamless reconnect keeps calls up across the restart). Nothing in it needs the tag: the web
+  # app's version stamp comes from package.json at that commit.
+  deploy:
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+      deploy_now: true
+    secrets: inherit
+
+  # Last, so "published" means live: the owner watches the repo's releases (GitHub emails each one), installed apps
+  # update from the latest release (the room server's /update), and a failed deploy publishes nothing.
   release:
     permissions:
       contents: write # gh release create (and its tag)
-    needs: [version, build]
+    needs: [version, build, deploy]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -156,6 +198,7 @@ jobs:
           awk -v v="## ${TAG#v}" '$0 == v || index($0, v " ") == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md || true
           [ -s notes.md ] || echo "::warning::No '## ${TAG#v}' section in CHANGELOG.md; the release notes are just the install line."
           printf '\nInstallers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README.\n' >> notes.md
+          printf '\nLive on ping.shittydev.com and the desktop update feed since %s.\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" >> notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."
             exit 0
@@ -167,11 +210,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           SHA: ${{ needs.version.outputs.sha }}
-
-  # The room server and the web app go live with each release (deploy.yml: waits for an empty voice unless deploy_now).
-  deploy:
-    needs: [version, release]
-    uses: ./.github/workflows/deploy.yml
-    with:
-      ref: ${{ needs.version.outputs.sha }}
-    secrets: inherit
