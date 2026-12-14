@@ -260,7 +260,7 @@ test('mungeOpus adds stereo + 10 ms params to every opus fmtp line, idempotently
   assert.equal(mungeOpus('v=0\r\n'), 'v=0\r\n');
 });
 
-test('app-audio worklet waits for 20 ms, plays in order, refills after running dry, and drops backlog', () => {
+test('app-audio worklet waits for 20 ms, plays in order, refills after running dry, and drops backlog; float32 unclipped', () => {
   // run the worklet file with stand-ins for the AudioWorklet globals
   let Proc;
   const vm = require('vm');
@@ -289,6 +289,14 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   send(5000); // a stall's backlog (> 100 ms): drop to the newest 20 ms instead of staying late
   assert.equal(p.queued, 960);
   assert.equal(Math.round(quantum()[0][0] * 32768), (next - 960) % 30000);
+
+  // pf-host's call bus: float32, played as is, past full scale (the mix's soft clip shapes it later)
+  const f = new Proc({ processorOptions: { float: true } });
+  const hot = new Float32Array(960 * 2).map((_, i) => (i % 2 ? -1.5 : 1.5));
+  f.port.onmessage({ data: new Uint8Array(hot.buffer) });
+  const out = [new Float32Array(128), new Float32Array(128)];
+  f.process([], [out]);
+  assert.deepEqual([out[0][5], out[1][5]], [1.5, -1.5]);
 });
 
 test('message ids, reactions, replies, edits, deletes and pins; kept across a restart', async () => {

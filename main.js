@@ -234,7 +234,7 @@ app.on('will-quit', () => {
 // stereo pair) of that one interface with its own rack of VST3 plug-ins in the driver's callback: PRE effects, the amp
 // (the TONE3000 plug-in, or none for a hardware amp), POST effects, then its fader. Commands go to its stdin as JSON
 // lines, replies and events come back on stderr, and its stdout is the call's stereo (the strips with Send on, plus the
-// track) as 16-bit 48 kHz PCM, sent to the page like Add app's chunks (app-audio.js). Started on demand. After a crash
+// track) as float32 48 kHz PCM (unclamped), sent to the page like Add app's chunks (app-audio.js). Started on demand. After a crash
 // it is restarted with the last device, strips, racks, mixes and monitoring (the call goes on: the page's worklet plays
 // silence meanwhile). The page names strips by its input.key; pf-host knows them by short ids ("main" first) that never
 // reach the page. Each rack is saved per key in userData/racks/<key>.json and restored when the strip opens. The page never names a file: effects are
@@ -425,7 +425,7 @@ function nativeStart() {
   let rest = Buffer.alloc(0), text = '';
   proc.stdout.on('data', (d) => {
     const all = rest.length ? Buffer.concat([rest, d]) : d;
-    const n = all.length - (all.length % 4); // whole stereo frames only
+    const n = all.length - (all.length % 8); // whole stereo float32 frames only
     rest = all.subarray(n);
     if (n && native.owner && !native.owner.isDestroyed()) native.owner.send('native-pcm', all.subarray(0, n));
   });
