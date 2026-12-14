@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, NAME_COLORS, NAME_FONTS, REACTIONS } = require('./rules');
+const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS } = require('./rules');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -21,6 +21,12 @@ test("jam.js's limits match rules.js JAM", () => {
   assert.equal(value(jam, /\bJAM_FILE_MAX = ([^;]+);/), JAM.FILE_MAX);
   assert.deepStrictEqual(value(jam, /\bJAM_EXTS = (\[[^\]]*\])/), JAM.EXTS);
   assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11
+});
+
+test("riff.js's length and peak count are rules.js's RIFF", () => {
+  const riff = src('riff.js');
+  assert.equal(value(riff, /\bRIFF_SECONDS = (\d+)/), RIFF.SECONDS);
+  assert.equal(value(riff, /\bRIFF_PEAKS = (\d+)/), RIFF.PEAKS);
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {

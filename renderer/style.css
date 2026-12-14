@@ -175,7 +175,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .chat-form { padding: 0 16px 20px; display: flex; flex-direction: column; position: relative; }
 .composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-3); }
 .composer:has(> #chat-input:focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
-.reply-bar:not([hidden]) + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
+.reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
 .composer-btn { flex: none; min-width: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-2); font-weight: 700; }
 .composer-btn:hover { color: var(--text); background: var(--line-2); filter: none; }
 .composer-btn .icon { width: 20px; height: 20px; }
@@ -214,6 +214,18 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 h2.with-action .link { font-size: 18px; line-height: 1; }
 .file-get { margin-left: 8px; padding: 3px 10px; font-size: 13px; }
 .file-note { margin-left: 8px; font-size: 12px; color: var(--muted); }
+/* a riff or an audio file in chat (riff.js): play, waveform (played part in --played), time */
+.riff { --played: var(--accent); --unplayed: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-top: 4px; padding: 6px 12px 6px 6px; background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r-4); }
+.riff-play { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; }
+.riff-play .icon { width: 16px; height: 16px; }
+.riff-wave { width: 200px; max-width: 50vw; height: 32px; cursor: pointer; border-radius: var(--r-1); }
+.riff-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.riff .file-note:empty { display: none; }
+.riff-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; font-size: 13px; color: var(--muted); background: var(--bg-2); border-radius: var(--r-3) var(--r-3) 0 0; }
+.riff-bar meter { width: 120px; }
+.riff-bar button { padding: 4px 10px; font-size: 13px; }
+.riff-bar .riff { margin: 0; }
+#riff-btn[aria-pressed="true"] { color: var(--red); }
 .pics { margin-top: 4px; }
 .pics.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 160px)); gap: 4px; }
 .pic { margin: 0; }

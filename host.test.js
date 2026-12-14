@@ -1305,6 +1305,102 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
   }
 });
 
+test('riff rules: the length and peaks kept (clamped, capped), the text old apps show, the caps count riffs both ways, a delete frees', () => {
+  const { RIFF, JAM, riffOf, riffText, riffsIn, riffChange, riffAdd, jamChange, messageChange } = require('./rules');
+  const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
+  assert.deepEqual(riffOf({ length: 42.04, peaks: [0.123, -1, 2, 'x', null, 0.5] }), { length: 42, peaks: [0.12, 0, 1, 0, 0, 0.5] });
+  assert.equal(riffOf({ length: 99, peaks: Array(500).fill(0.5) }).peaks.length, RIFF.PEAKS);
+  assert.equal(riffOf({ length: 99, peaks: [] }).length, RIFF.SECONDS, 'a longer length is cut to 60 s');
+  for (const bad of [{ length: 0, peaks: [] }, { length: -1, peaks: [] }, { length: 'x', peaks: [] }, { length: 3 }, { length: 3, peaks: 'no' }, null]) assert.equal(riffOf(bad), undefined);
+  assert.deepEqual([riffText(42.4), riffText(59.6), riffText(0.2), riffText(60)], ['🎸 Riff (0:42)', '🎸 Riff (1:00)', '🎸 Riff (0:00)', '🎸 Riff (1:00)']);
+
+  const ask = { do: 'riff', channel: 'general', size: 1000, length: 2.04, peaks: [0.5, 1] };
+  assert.deepEqual(riffChange([], ask, alice, ['general']), { upload: { riff: true, channel: 'general', ext: 'mp3', size: 1000, length: 2, peaks: [0.5, 1] } });
+  assert.match(riffChange([], { ...ask, channel: 'gone' }, alice, ['general']).error, /channel is gone/);
+  assert.match(riffChange([], { ...ask, length: 0 }, alice, ['general']).error, /60 seconds/);
+  assert.match(riffChange([], { ...ask, size: RIFF.FILE_MAX + 1 }, alice, ['general']).error, /up to 2 MB/);
+  assert.match(riffChange([], { ...ask, size: 1.5 }, alice, ['general']).error, /up to 2 MB/);
+  const { upload } = riffChange([], ask, alice, ['general']);
+  const { entry } = riffAdd([], upload, 'blob-1', alice, ['general'], { now: 5 });
+  assert.deepEqual(entry, { channel: 'general', from: 1, name: 'alice', text: '🎸 Riff (0:02)', ts: 5, riff: { blob: 'blob-1', ext: 'mp3', size: 1000, length: 2, peaks: [0.5, 1] } });
+  assert.match(riffAdd([], upload, 'b', alice, ['random']).error, /channel is gone/, 'its channel went meanwhile');
+
+  // riffs count in the room's and their sender's budgets, for riffs and takes alike
+  const riffs = riffsIn([{ text: 'hi' }, { ...entry, id: 1 }]);
+  assert.deepEqual(riffs, [{ blob: 'blob-1', size: 1000, by: 'alice' }]);
+  const caps = { roomMax: 2500, memberMax: 1500, riffs };
+  assert.match(riffChange([], ask, bob, ['general'], { ...caps, roomMax: 1999 }).error, /room is full/);
+  assert.match(riffChange([], ask, alice, ['general'], caps).error, /You have 0 MB/, 'per name');
+  assert.ok(riffChange([], ask, bob, ['general'], caps).upload, 'another name has room');
+  assert.match(riffAdd([], upload, 'b2', alice, ['general'], caps).error, /You have/, 'checked again when the bytes land');
+  const song = jamChange([], { do: 'new' }, alice).song;
+  const take = { do: 'upload', song: song.id, ext: 'flac', size: 1000, start: 0, length: 10 };
+  assert.match(jamChange([song], take, alice, caps).error, /You have/, 'a take counts the riffs');
+  assert.ok(jamChange([song], take, bob, caps).upload);
+  assert.match(jamChange([song], take, bob, { ...caps, roomMax: 1999 }).error, /room is full/);
+  assert.equal(JAM.FILE_MAX > RIFF.FILE_MAX, true);
+
+  // deleting a riff's message frees its audio; an edit keeps the riff
+  assert.deepEqual(messageChange({ ...entry, id: 1 }, { t: 'delete', channel: 'general', id: 1 }, alice), { entry: { id: 1, channel: 'general', deleted: true }, freed: ['blob-1'] });
+  assert.deepEqual(messageChange({ id: 2, channel: 'general', from: 1, text: 'x' }, { t: 'delete', channel: 'general', id: 2 }, alice).freed, []);
+  assert.deepEqual(messageChange({ ...entry, id: 1 }, { t: 'edit', channel: 'general', id: 1, text: 'take 2' }, alice).entry.riff, entry.riff);
+});
+
+test('riffs on the host: a ticket, the bytes over HTTP post the chat message, download with the key; a delete, the trim and a deleted channel free the file', async () => {
+  const { KEEP } = require('./rules');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(dir, 'chat.json') });
+  await host.ready;
+  const base = `http://127.0.0.1:${PORT}`;
+  const file = (blob) => path.join(dir, 'jam', blob);
+  const gone = async (blob) => { for (let i = 0; i < 20 && fs.existsSync(file(blob)); i++) await new Promise((r) => setTimeout(r, 50)); return !fs.existsSync(file(blob)); };
+  try {
+    const a = client();
+    await a.join('alice', 'pw');
+    const wa = await a.next('welcome');
+    const riff = async (channel = 'general', req = 1) => {
+      const bytes = Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 3) & 255));
+      a.send({ t: 'jam', do: 'riff', req, channel, size: bytes.length, length: 2.5, peaks: [0.25, 0.75] });
+      const { ticket, error } = await a.next('jamTicket');
+      assert.ok(ticket, error);
+      const up = await fetch(`${base}/jam/${ticket}`, { method: 'POST', body: bytes });
+      assert.equal(up.status, 200);
+      const { blob } = await up.json();
+      const { msg } = await a.next('chat');
+      assert.deepEqual([msg.text, msg.name, msg.channel, msg.riff], ['🎸 Riff (0:03)', 'alice', channel, { blob, ext: 'mp3', size: 2000, length: 2.5, peaks: [0.25, 0.75] }]);
+      assert.deepEqual(fs.readFileSync(file(blob)), bytes);
+      return msg;
+    };
+    a.send({ t: 'jam', do: 'riff', req: 7, channel: 'nope', size: 10, length: 1, peaks: [] });
+    assert.deepEqual(await a.next('jamTicket'), { t: 'jamTicket', req: 7, error: 'That channel is gone.' });
+    const m1 = await riff();
+    const down = await fetch(`${base}/jam/blob/${m1.riff.blob}?key=${wa.jamKey}`);
+    assert.equal(down.status, 200);
+    assert.equal((await down.arrayBuffer()).byteLength, 2000);
+    a.send({ t: 'delete', channel: 'general', id: m1.id });
+    await a.next('update');
+    assert.ok(await gone(m1.riff.blob), 'a deleted message frees its riff');
+
+    const m2 = await riff('random', 2);
+    a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
+    assert.ok(await gone(m2.riff.blob), 'a deleted channel frees its riffs');
+
+    const m3 = await riff('general', 3);
+    a.send({ t: 'chat', channel: 'general', text: 'fake', riff: m3.riff }); // a member can't post a riff itself
+    assert.equal((await a.next('chat')).msg.riff, undefined);
+    const m4 = await riff('general', 4);
+    a.send({ t: 'pin', channel: 'general', id: m4.id, pinned: true });
+    assert.equal((await a.next('update')).msg.pinned, true);
+    for (let i = 0; i < KEEP; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
+    for (let i = 0; i < KEEP; i++) await a.next('chat');
+    assert.ok(await gone(m3.riff.blob), 'the history trim frees a trimmed riff');
+    assert.ok(fs.existsSync(file(m4.riff.blob)), 'a pinned riff outlives the trim, and so does its file');
+    a.ws.close();
+  } finally {
+    await host.close();
+  }
+});
+
 test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Range, resuming from what Google says it has', async () => {
   const { driveUpload, PIECE } = require('./drive-upload');
   const bytes = new Uint8Array(PIECE * 2 + 1000).map((_, i) => i & 255);

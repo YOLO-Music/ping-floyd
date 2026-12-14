@@ -6,7 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { driveUpload } = require('./drive-upload');
 const exportFile = require('./export-file');
-const { JAM } = require('./rules');
+const { JAM, RIFF } = require('./rules');
 const { execFile, spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost } = require('./host');
@@ -908,6 +908,11 @@ async function jamFiles(cmd, a, e) {
     return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a));
   }
   if (cmd === 'export') return jamExport(a, e);
+  if (cmd === 'riff') { // a chat riff (renderer/riff.js): 1-2 channels, ≤ 60 s, as MP3 192 (a worker), its bytes back
+    exportFile.checkAudio('mp3-192', a.channels);
+    if (a.channels[0].length > JAM.RATE * RIFF.SECONDS + JAM.RATE) throw new Error('A riff is up to 60 seconds.'); // a second's slack: the recorder stops itself at 60
+    return exportFile.encode('mp3-192', a.channels);
+  }
   if (cmd === 'exportDir') { // stems: a folder picked once, named by a token for 10 min
     const dir = EXPORT_TEST ?? (await pickDir());
     if (!dir) return { canceled: true };
