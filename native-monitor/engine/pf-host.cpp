@@ -12,7 +12,7 @@
 //   stdin   commands  {"id": 1, "cmd": "open", ...}; closing stdin quits cleanly
 //   fd 3    replies   {"id": 1, "ok": true, ...} / {"id": 1, "ok": false, "error": "..."} (stderr when fd 3 isn't open;
 //           stderr is left to the plug-ins' own logging, so it can't land inside a reply)
-//           events    {"event": "ready" | "stats" | "levels" | "editor" | "closed" | "error" | "track", ...}
+//           events    {"event": "ready" | "stats" | "levels" | "editor" | "closed" | "error" | "track" | "aux" (lost: the aux device stopped, closed), ...}
 //   stdout  PCM only: two stereo call buses, float32 48 kHz interleaved as b0L b0R b1L b1R (always 4 channels), unclamped,
 //           10 ms chunks. Bus 0 (the instrument bus) = its send strips + the delayed track; bus 1 (the voice bus) = its send
 //           strips only. Each pair is renderer/app-audio.js's format once split.
@@ -37,7 +37,7 @@
 //   "<aux>: <channel>"), mainInputs, aux (its name or null) and auxLatencySamples (its input latency + the resampler's
 //   FIFO); stats has aux {underruns, overruns, fill, ratio}. A take of an aux strip is placed by that path (+ main output
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
-//   1 plays (a mic in the room), on its own clock 0.1% fast.
+//   1 plays (a mic in the room), on its own clock 0.05% fast.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
 //   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac, dry?: file}] (or file, dry? for the
@@ -181,19 +181,23 @@ struct Aux final : AudioIODeviceCallback
     AbstractFifo fifo { RING };
     AudioBuffer<float> ring;
     std::atomic<int> underruns { 0 }, overruns { 0 };
+    std::atomic<int64> blocks { 0 }; // its callbacks: App's timer sees them stop (unplugged)
     std::atomic<float> fillNow { 0 }, ratioNow { 1 };
     std::thread clock;
     std::atomic<bool> running { true };
 
     ~Aux() override { if (device) device->stop(); running = false; if (clock.joinable()) clock.join(); }
-    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin that doubles at each
-    // underrun (to 8192): a device whose blocks come unevenly settles at a fill it can keep, an even one stays at 64
+    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin that doubles at each underrun
+    // (to marginMax: 20 ms; the null aux 8192, as CI VMs wake its clock late) and halves after `wait` clean (60 s, doubled
+    // to 600 s each time a halving underruns), so one glitch never keeps you late; held while a take records
     std::atomic<int> margin { 64 };
+    int marginMax = 960;
     int target (int n) const { return 2 * block + n + margin; }
 
     // ----- the aux device's thread: overrun (the engine isn't reading): drop and count
     void write (const float* const* in, int numIn, int n)
     {
+        ++blocks;
         if (fifo.getFreeSpace() < n) { ++overruns; return; }
         int s1, n1, s2, n2;
         fifo.prepareToWrite (n, s1, n1, s2, n2);
@@ -216,7 +220,7 @@ struct Aux final : AudioIODeviceCallback
 
     // ----- the engine's audio thread: n frames at the engine's clock into out (its channels: ours). Starts once the FIFO
     // holds its target; an underrun is silence and a new start (counted).
-    void read (AudioBuffer<float>& out, int n)
+    void read (AudioBuffer<float>& out, int n, bool hold)
     {
         const int tgt = target (n);
         int ready = fifo.getNumReady();
@@ -233,8 +237,13 @@ struct Aux final : AudioIODeviceCallback
         const double e = avg - tgt;
         integ = jlimit (-MAX_DEV, MAX_DEV, integ + 1e-10 * e * n); // PI: settles at the target, not beside it
         ratio = 1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e);
-        const int need = (int) (pos + (n - 1) * ratio) + 2;
-        if (ready < need) { out.clear (0, n); ++underruns; primed = false; margin = jmin (2 * margin, 8192); return; }
+        const int need = (int) (pos + (n - 1) * ratio) + 3;
+        if (ready < need)
+        {
+            out.clear (0, n); ++underruns; primed = false;
+            if (! hold) { if (shrunk) wait = jmin (wait * 2, (int64) 600 * 48000); shrunk = false; clean = 0; margin = jmin (2 * margin.load(), marginMax); }
+            return;
+        }
         int s1, n1, s2, n2;
         fifo.prepareToRead (need, s1, n1, s2, n2);
         for (int c = 0; c < channels; ++c)
@@ -246,7 +255,10 @@ struct Aux final : AudioIODeviceCallback
                 const double x = pos + i * ratio;
                 const int k = (int) x;
                 const float f = (float) (x - k);
-                o[i] = a[(s1 + k) & (RING - 1)] * (1.0f - f) + a[(s1 + k + 1) & (RING - 1)] * f;
+                const auto at = [&] (int j) { return a[(s1 + j) & (RING - 1)]; }; // k - 1: the last sample read, still in the ring
+                const float y0 = at (k - 1), y1 = at (k), y2 = at (k + 1), y3 = at (k + 2); // 4-point Hermite
+                const float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                o[i] = ((c3 * f + c2) * f + c1) * f + y1;
             }
         }
         const double end = pos + n * ratio;
@@ -254,11 +266,14 @@ struct Aux final : AudioIODeviceCallback
         pos = end - used;
         fifo.finishedRead (used);
         fillNow = (float) avg; ratioNow = (float) ratio;
+        if (! hold && (clean += n) >= wait && margin > 64) { margin = margin / 2; clean = 0; shrunk = true; primed = false; } // re-primes at the lower fill
     }
 
 private:
     bool primed = false;
     double pos = 0, avg = 0, integ = 0, ratio = 1; // the engine's audio thread only
+    int64 clean = 0, wait = 60 * 48000;
+    bool shrunk = false;
 };
 
 // ---------- the jam room: a multitrack player and a take recorder
@@ -803,7 +818,7 @@ public:
         callBus.clear (0, n);
         voiceBus.clear (0, n);
         monBus.clear (0, n);
-        if (aux != nullptr) aux->read (auxBuf, n);
+        if (aux != nullptr) aux->read (auxBuf, n, jam.isRecording()); // a take's placement holds: no margin change mid-take
         constexpr int mi = AUX_BASE;
         const auto input = [&] (int i) -> const float* // a main input, or an aux channel after them
         {
@@ -1136,7 +1151,7 @@ public:
         trackFormats.registerBasicFormats();
         devices.addChangeListener (this);
         const auto plugin = findPlugin();
-        emit (object ({ { "event", "ready" }, { "version", getApplicationVersion() },
+        emit (object ({ { "event", "ready" }, { "version", getApplicationVersion() }, { "pcm", 4 }, // stdout: 4 float32 channels (native-host checks)
                         { "plugin", plugin.exists() ? var (plugin.getFullPathName()) : var() } }));
 
         std::thread ([]
@@ -1767,6 +1782,7 @@ private:
         if (type == "null")
         {
             a->block = a->inLatency = 256; // like a built-in mic's buffer
+            a->marginMax = 8192; // a test device on a thread clock: CI VMs wake it late, in bursts
             a->names = { "330 Hz", "440 Hz + Out 1" };
         }
         else
@@ -1795,10 +1811,11 @@ private:
         else
             a->clock = std::thread ([a = a.get(), e = engine.get()]
             {
-                // the null aux device: its own clock 0.1% fast (the drift correction at work), input latency one block
+                // the null aux device: its own clock 0.05% fast (the drift correction at work, inside its 0.1% reach so an
+                // excess fill drains), input latency one block
                 const int b = a->block;
                 AudioBuffer<float> ins (2, b);
-                const double r = 48000.0 * 1.001, start = Time::getMillisecondCounterHiRes();
+                const double r = 48000.0 * 1.0005, start = Time::getMillisecondCounterHiRes();
                 int64 done = 0;
                 while (a->running)
                 {
@@ -1818,6 +1835,7 @@ private:
                 }
             });
         aux = std::move (a);
+        auxBlocks = -1;
         return {};
     }
     void closeAux()
@@ -1970,7 +1988,14 @@ private:
         // a WASAPI device that stopped (unplugged) or that Windows moved off 48 kHz (its mixer rate changed): gone
         if (own != nullptr && (! own->isOpen() || own->getCurrentSampleRate() != 48000.0)) { own = nullptr; return lost(); }
         if (stripsSent) emit (levels()); // 20x a second, once the app speaks strips (today's page re-renders on any unknown event)
-        if (++ticks % 5) return;
+        if (++ticks % 20 == 0 && aux) // the aux device: no callbacks for a second (unplugged) or off 48 kHz: closed, and said
+        {
+            const auto b = aux->blocks.load();
+            const bool dead = b == auxBlocks || (aux->device && (! aux->device->isOpen() || aux->device->getCurrentSampleRate() != 48000.0));
+            auxBlocks = b;
+            if (dead) { const auto name = aux->name; closeAux(); emit (object ({ { "event", "aux" }, { "lost", name } })); }
+        }
+        if (ticks % 5) return;
         if (trackSource) { auto v = trackInfo(); v.getDynamicObject()->setProperty ("event", "track"); emit (v); } // 4x a second
         if (engine->jam.loaded()) { auto v = engine->jam.info(); v.getDynamicObject()->setProperty ("event", "jam"); emit (v); }
         if (ticks % 20) return;
@@ -2004,6 +2029,7 @@ private:
     std::vector<std::unique_ptr<Strip>> strips; // the console, in order (at least one)
     bool stripsSent = false; // false: the one-strip protocol (one strip, "main", routed by route)
     int lastId = 0, ticks = 0;
+    int64 auxBlocks = -1; // the aux device's callbacks at the last check
     std::map<Slot*, std::unique_ptr<EditorWindow>> editors;
     std::unique_ptr<AudioFormatReaderSource> trackSource;
     std::unique_ptr<BufferingAudioSource> trackBuffer;

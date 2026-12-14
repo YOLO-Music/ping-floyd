@@ -196,12 +196,16 @@ async function rackApply(st) {
 // One strip list at a time (the page's, a crash restart's): two interleaved would mix up ids and racks
 const stripsQueued = (list) => (native.stripsQ = (native.stripsQ ?? Promise.resolve()).catch(() => {}).then(() => stripsSet(list)));
 async function stripsSet(list) {
-  const next = list.map(({ key, channel, aux, vocal }) => Object.assign(stripOf(key) ?? { key, rack: null, channel }, { aux: !!aux, vocal: !!vocal }));
+  const next = list.map(({ key, channel, aux, vocal }) => {
+    const st = stripOf(key) ?? { key, rack: null, channel };
+    if (st.rack && st.aux !== !!aux) st.rack.inputs = [0]; // moved to or from the aux device: that device's first input
+    return Object.assign(st, { aux: !!aux, vocal: !!vocal });
+  });
   for (const st of next.filter((s) => !s.id)) {
     st.id = native.ids++ ? `s${native.ids}` : 'main'; // main, then s2, s3…, never reused: a removed strip's rack may still be in pf-host
     let rack = null;
     try { rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8')); } catch {} // none yet
-    const r = rack && typeof rack === 'object' ? rack : { inputs: [Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false, hear: 'both' }) }; // a vocal: no amp, heard
+    const r = rack && typeof rack === 'object' ? rack : { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false, hear: 'both' }) }; // a vocal: no amp, heard
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
     Object.assign(st, { rack: r, restored: !!rack, applied: false });
   }
@@ -227,7 +231,8 @@ function nativeStart() {
   if (native.proc) return native.ready;
   const proc = native.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'pipe', 'inherit', 'pipe'], windowsHide: true }); // fd 3: replies
   native.ready = new Promise((resolve, reject) => {
-    native.onReady = resolve;
+    native.onReady = (m) => (m.pcm === 4 ? resolve(m) // 4 float32 channels on stdout: an older build's PCM would read as noise
+      : (console.error(`pf-host: an old build (pcm ${m.pcm}): rebuild it (npm run native:build)`), reject(new Error('The guitar engine is out of date: reinstall Ping Floyd.'))));
     proc.once('error', reject);
     proc.once('exit', () => reject(new Error('The guitar engine didn\'t start.'))); // e.g. a missing DLL: no caller waits forever
   });
@@ -284,6 +289,7 @@ function nativeLine(line) {
   if (m.event === 'ready') return native.onReady(m);
   if (m.id) { native.waiting.get(m.id)?.(m); return native.waiting.delete(m.id); }
   if (m.event === 'closed') native.opened = null; // the interface went away
+  if (m.event === 'aux') { native.aux = null; m = { event: 'error', message: `${m.lost} stopped (unplugged?). Plug it back in, then pick it again.` }; } // pf-host closed it
   if (m.event === 'track' && native.track) native.track.seek = m.pos; // where it comes back after a crash
   if (m.event === 'take.done') m = takeDone(m);
   // pf-host's strip ids never reach the page: its keys instead

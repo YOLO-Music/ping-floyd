@@ -766,7 +766,7 @@ Object.assign(rtc, {
   // order never decides it: a Vocal on the laptop mic added first stays the other input.
   mainNative(inputs) {
     const has = inputs.filter((i) => i.native?.device);
-    return (has.find((i) => i.native.type === 'ASIO') ?? has.find((i) => !i.vocal) ?? has[0])?.native;
+    return (has.find((i) => i.native.type === 'ASIO') ?? has.find((i) => !i.vocal) ?? has.find((i) => INTERFACE.test(i.native.device)) ?? has[0])?.native; // INTERFACE: mixer.js
   },
   async openNatives(inputs, was) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');

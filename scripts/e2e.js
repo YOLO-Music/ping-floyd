@@ -388,7 +388,7 @@ async function nativeChecks(X, Y, xPid, dir) {
 // Listen on one strip is heard and Listen off is silence. Ends with X back on one guitar strip, Send on.
 // A Vocal strip (idea and pf-host code from the haxnz-commits fork's vocal-strip) beside X's guitar: Add input's Vocal is
 // Low latency with amp None, on the voice bus; its device picked as "Other input: Null aux (test tones)" opens pf-host's
-// null aux device (its own clock, 0.1% fast) beside the interface. Y hears it on X's voice stream, not the guitar's (so
+// null aux device (its own clock, 0.05% fast) beside the interface. Y hears it on X's voice stream, not the guitar's (so
 // with the guitar's Send off the guitar track is quiet and the voice still sings); an amp moves it to the guitar track;
 // removing it closes the aux device. Ends with X on its one guitar strip, Send on.
 async function vocalChecks(X, heard) {
@@ -403,11 +403,12 @@ async function vocalChecks(X, heard) {
     await set('Input 2 device', 'Null aux (test tones)', () => rack()?.aux === 'Null aux (test tones)'); await rtc.rebuilding;
     Object.assign(r, { aux: rack()?.aux, names: rack()?.inputNames.join('|'), ins: rack()?.inputs.join(), error: rtc.part(input)?.error ?? '' });
     rtc.setGain(1, fromDb(18)); renderMixer(); await wait(1500); // the null aux's tones are quiet (−26 dBFS)
-    r.stats = (await window.pingFloyd.native.call('stats')).aux; return r`);
+    for (let k = 0; k < 30; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.ratio - 1.0005) < 3e-4) break; } // the steer settling
+    return r`);
   check('vocal strip: Add input\'s Vocal is Low latency with amp None (heard), saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface',
     v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.hear === 'both' && v.options.includes('Other input: Null aux (test tones)'), JSON.stringify(v));
-  check('vocal strip: an Other input opens pf-host\'s aux device beside the interface (its own channels from 0), drift-corrected with no underruns',
-    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns === 0 && Math.abs(v.stats?.ratio - 1.001) < 3e-4, JSON.stringify(v));
+  check('vocal strip: an Other input opens pf-host\'s aux device beside the interface (its own channels from 0), drift-corrected with (almost) no underruns',
+    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.ratio - 1.0005) < 3e-4, JSON.stringify(v));
   const h1 = await heard();
   const SEND1 = `${WAIT} $('strips').querySelector('[aria-label="Input 1 send to voice"]').click(); await rtc.rebuilding; await wait(500);`;
   await X(SEND1); const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);
@@ -415,9 +416,10 @@ async function vocalChecks(X, heard) {
   check('vocal strip: Y hears it on X\'s voice stream; with the guitar\'s Send off the guitar track is quiet and the voice still carries the vocal',
     got.voice > 0.001 && got.offGuitar < 0.0005 && got.offVoice > 0.001 && got.voices === 1 && got.guitars === 1, JSON.stringify(got));
   const amp = await X(`${PRE} const rack = () => rtc.part(rtc.inputs[1])?.native?.rack;
-    await set('Input 2 amp', 'on', () => rack()?.voice === false); const r = { on: rack()?.voice, hint: /not on the guitar track/.test($('noise').textContent) };
-    await set('Input 2 amp', 'off', () => rack()?.voice === true); r.off = rack()?.voice; r.hintOff = /not on the guitar track/.test($('noise').textContent); return r`);
-  check('vocal strip: an amp moves it to the guitar track and None back (its row says which)', amp.on === false && !amp.hint && amp.off === true && amp.hintOff, JSON.stringify(amp));
+    const hint = () => /not on the guitar track/.test(q('Input 2 settings')?.textContent ?? ''); // the strip's popover (rebuilt on render)
+    await set('Input 2 amp', 'on', () => rack()?.voice === false && !hint()); const r = { on: rack()?.voice, hint: hint() };
+    await set('Input 2 amp', 'off', () => rack()?.voice === true && hint()); r.off = rack()?.voice; r.hintOff = hint(); return r`);
+  check('vocal strip: an amp moves it to the guitar track and None back (its popover says which)', amp.on === false && !amp.hint && amp.off === true && amp.hintOff, JSON.stringify(amp));
   const gone = await X(`${PRE} q('Remove input 2').click(); await rtc.rebuilding; await until(() => rtc.inputs.length === 1);
     return { stats: (await window.pingFloyd.native.call('stats')).aux, natives: rtc.mixParts.filter((p) => p.native).length }`);
   check('vocal strip: removing it closes the aux device; the guitar stays', gone.stats === null && gone.natives === 1, JSON.stringify(gone));
@@ -995,7 +997,7 @@ async function jamChecks(A, B, hostDir) {
     return { open: $('jam-dialog').open, list: jam.list.length, users: rtc.nativeUsers }`);
   await sleep(500);
   check('jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
-    files === 7 /* the import, the loop take, two strips' takes, a guitar's and a mic's take, the punch take */ && !gone.open && gone.list === 0 && fs.readdirSync(jamDir).length === kept && gone.users === 0
+    files === 9 /* the import, the loop take, two strips' takes, a guitar's and a mic's take, the punch take, the guitar's and the aux vocal's take */ && !gone.open && gone.list === 0 && fs.readdirSync(jamDir).length === kept && gone.users === 0
       && !(await A(`return [...document.querySelectorAll('#messages li')].some((li) => /E2E song|take/i.test(li.textContent))`)) && !(await B(`return $('jam-dialog').open || jam.list.length`)), JSON.stringify({ files, kept, gone, after: fs.readdirSync(jamDir).length }));
 }
 

@@ -1011,7 +1011,7 @@ test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and 
   assert.ok((await h.send('jam.stop')).ok);
 });
 
-test('aux device: the null aux (its clock 0.1% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1051,7 +1051,8 @@ test('aux device: the null aux (its clock 0.1% fast) beside the null device: inp
   assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
   assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
   assert.deepStrictEqual([after.underruns - before.underruns, after.overruns - before.overruns], [0, 0], 'no underruns or overruns after settling');
-  assert.ok(Math.abs(after.ratio - 1.001) < 3e-4, `the ratio follows the aux clock (0.1% fast): ${after.ratio}`);
+  assert.ok(Math.abs(after.ratio - 1.0005) < 3e-4, `the ratio follows the aux clock (0.05% fast): ${after.ratio}`);
+  assert.ok(after.fill < 9000, `the fill stays within the null aux's margin cap: ${after.fill}`);
 
   // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 65: it
   // hears out 1 too, on its own clock): the timeline's clicks land in the same place in both
@@ -1074,7 +1075,7 @@ test('aux device: the null aux (its clock 0.1% fast) beside the null device: inp
   t.diagnostic(`vocal placement error (samples): ${err}`);
   // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
   // (~2 ms there, 1-6 samples on Windows); a real device's callbacks report their own latency
-  const tol = process.platform === 'darwin' ? 192 : 96;
+  const tol = process.env.CI && process.platform === 'darwin' ? 192 : 96;
   assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
 
   // aux off and close while the vocal uses it: it goes silent, nothing breaks
