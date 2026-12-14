@@ -552,7 +552,7 @@ async function dropChecks(A, hostDir) {
     r.lane = drop(lane, q.left + px(2.3 * b), q.top + 40, new File([w.buffer], 'Dropped.wav'));
     await until(() => jam.song.tracks[0].clips.length === 2); const c = jam.song.tracks[0].clips[1]; r.onTrack = c && [c.start / b, c.length];
     const box = $('jam-tracks'), bq = box.getBoundingClientRect(), last = [...document.querySelectorAll('#jam-rows .jam-row')].at(-1).getBoundingClientRect();
-    r.below = drop(box, q.left + px(4 * b), Math.min(bq.bottom - 4, last.bottom + 20), new File([w.buffer], 'Below.wav'));
+    r.below = drop($('jam-fill').querySelector('.jam-lane'), q.left + px(4 * b), Math.min(bq.bottom - 4, last.bottom + 20), new File([w.buffer], 'Below.wav'));
     await until(() => jam.song.tracks.length === 2); const t1 = jam.song.tracks[1]; r.newTrack = t1 && [t1.name, t1.clips[0]?.start / b];
     drop(laneNow(), q.left + 10, q.top + 40, new File(['hello'], 'notes.txt', { type: 'text/plain' })); r.text = $('jam-status').textContent;
     drop(laneNow(), q.left + 10, q.top + 40, new File([new Uint8Array(8)], 'pic.png', { type: 'image/png' })); r.pic = $('jam-status').textContent; jamStatus('');

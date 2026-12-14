@@ -725,9 +725,9 @@ function zoomTo(pps, ax) {
   paintLoop();
   paintHead();
 }
-// The empty row under the tracks (to the window's bottom): + New track, and a click there deselects and seeks like an empty lane
+// The empty row under the tracks (to the window's bottom): + New track, and a click there deselects and seeks like an empty lane (on click: a phone's swipe there only scrolls)
 $('jam-new-track').onclick = () => $('jam-add-track').click();
-$('jam-fill').querySelector('.jam-lane').onpointerdown = (e) => { jam.sel.clear(); paintSel(); seekAt(e, e.currentTarget); };
+$('jam-fill').querySelector('.jam-lane').onclick = (e) => { jam.sel.clear(); paintSel(); seekAt(e, e.currentTarget); };
 $('jam-zoom-in').onclick = () => zoomTo(jam.pps * 1.5);
 $('jam-zoom-out').onclick = () => zoomTo(jam.pps / 1.5);
 // Ctrl/⌘ + wheel (a trackpad pinch comes as Ctrl + wheel) zooms around the pointer; Shift + wheel scrolls sideways

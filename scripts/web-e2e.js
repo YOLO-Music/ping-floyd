@@ -54,8 +54,9 @@ async function tab(port) {
           // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
           if (m.method === 'Fetch.requestPaused') {
             const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/') || m.params.request.url.includes('/jam/blob/riff-fake'); // a made-up riff's audio
-            ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: 200,
-              responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: mp3 ? SILENT_MP3 : TINY_GIF } }));
+            const gone = m.params.request.url.startsWith('https://example.com/gone'); // a picture that's gone: 404
+            ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: gone ? 404 : 200,
+              responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: gone ? '' : mp3 ? SILENT_MP3 : TINY_GIF } }));
           }
           if (m.method === 'Runtime.executionContextsCleared') cleared = Date.now();
           if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
@@ -261,6 +262,19 @@ const shot = async (t, name) => {
       $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`).catch(asFail);
     check('phone: a tap on Reply works the first time (a touch doesn\'t rebuild the tools) and closes them; typing hides the tabs and voice bar',
       touch.same && touch.closed && touch.replying && touch.typing && touch.back, JSON.stringify(touch));
+    // phones: the ⋯ shows only while the tools are open; a long press opens them, a tap doesn't
+    const longPress = await A.run(`${LAST} const t = li.querySelector('.tools-toggle'), p = li.querySelector('p'), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const down = (type) => p.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', bubbles: true }));
+      const r = { touch: matchMedia('(hover: none)').matches, before: getComputedStyle(t).opacity };
+      down('pointerdown'); await wait(100); down('pointerup'); await wait(600); r.tap = li.classList.contains('tools-open');
+      down('pointerdown'); await wait(650); down('pointerup'); r.open = li.classList.contains('tools-open'); r.shown = getComputedStyle(t).opacity;
+      t.click(); r.closed = !li.classList.contains('tools-open');
+      const first = document.querySelector('#messages li.divider + li[data-id]'); first.querySelector(':scope > .tools-toggle').click(); // a day's first message
+      const bar = first.querySelector('.msg-tools').getBoundingClientRect(), row = first.getBoundingClientRect();
+      r.first = { above: bar.bottom <= row.top + 1, tall: bar.height >= 40 }; first.querySelector(':scope > .tools-toggle').click(); return r`).catch(asFail);
+    check('phone: a long press on a message opens its tools (a tap doesn\'t); its ⋯ shows only while they\'re open and closes them; a day\'s first message has them above it',
+      longPress.touch && longPress.before === '0' && !longPress.tap && longPress.open && longPress.shown === '1' && longPress.closed
+      && longPress.first?.above && longPress.first.tall, JSON.stringify(longPress));
     // Android: the keyboard shrinks the page (interactive-widget); Back hides it but keeps the focus
     await A.run(`$('chat-input').focus()`);
     await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
@@ -308,6 +322,9 @@ const shot = async (t, name) => {
     check('phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
       setA.closed && setA.drawer && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
     check('a member who is not admin sees no gear', await B.run(`return $('settings-btn').hidden`));
+    // Room settings on the phone (sections as cards), and its × closes it
+    await A.run(`$('settings-btn').click()`); await shot(A, 'web-11-room-settings-phone.png');
+    check('Room settings: its × closes it', await A.run(`$('settings-close').click(); return !$('settings-dialog').open`));
 
     // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
     const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
@@ -317,13 +334,17 @@ const shot = async (t, name) => {
     await sleep(700);
     const offer = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop();
       window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { href: this.href, name: this.download }; };
-      li.querySelector('.file-get')?.click(); return li.querySelector('p').textContent`);
+      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card');
+      return { name: card?.querySelector('.file-name').textContent, size: card?.querySelector('.file-size').textContent, label: li.querySelector('.file-get')?.getAttribute('aria-label'), text: !!li.querySelector('p') }`);
     let saved = null;
     for (let i = 0; i < 30 && !saved; i++) { await sleep(300); saved = await A.run('return window.saved'); }
     const same = saved && await A.run(`const b = new Uint8Array(await window.blob.arrayBuffer()); // (the CSP blocks fetching blob: links)
       return b.length === ${FILE_BYTES} && b.every((v, i) => v === ((i * 31 + 7) & 255))`);
-    check('a file shared in chat downloads straight from the sender, byte for byte', offer.startsWith('📎 demo take.wav (308 KB)') && saved?.name === 'demo take.wav' && same,
-      JSON.stringify({ offer, saved: saved?.name, same }));
+    const ownCard = await B.run(`const card = [...document.querySelectorAll('#messages .file-card')].pop(); return { get: !!card?.querySelector('.file-get'), status: card?.querySelector('.file-status').textContent }`);
+    const status = await A.run(`return [...document.querySelectorAll('#messages .file-card')].pop()?.querySelector('.file-status').textContent`);
+    check('a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
+      offer.name === 'demo take.wav' && offer.size === '308 KB' && offer.label === 'Download demo take.wav' && !offer.text && !ownCard.get && /^Stays available/.test(ownCard.status)
+      && status === 'Downloaded' && saved?.name === 'demo take.wav' && same, JSON.stringify({ offer, ownCard, status, saved: saved?.name, same }));
     // pasting a picture into the message box sends it like the paperclip; pasting text stays text
     const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -331,8 +352,8 @@ const shot = async (t, name) => {
       const t = new DataTransfer(); t.setData('text/plain', 'hi'); t.items.add(new File([png], 'cells.png', { type: 'image/png' })); const plain = $('chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, cancelable: true }));
       return { cancelled: ev.defaultPrevented, plain }`);
     await sleep(1000);
-    const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('p')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
-    check('pasting a picture sends it with a preview; pasted text stays text', pasteIn.cancelled && pasteIn.plain && pastedSeen.text.startsWith('📎 image.png') && pastedSeen.pic, JSON.stringify({ pasteIn, pastedSeen }));
+    const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('.file-name')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
+    check('pasting a picture sends it with a preview; pasted text stays text', pasteIn.cancelled && pasteIn.plain && pastedSeen.text === 'image.png' && pastedSeen.pic, JSON.stringify({ pasteIn, pastedSeen }));
     // a picture dragged in from another app: the outline while it is over the window, then dropped it sends like the paperclip
     const dropIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'dragged.png', { type: 'image/png' }));
@@ -340,8 +361,8 @@ const shot = async (t, name) => {
       const ev = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }); $('messages').dispatchEvent(ev);
       return { outline, cancelled: ev.defaultPrevented, after: document.body.classList.contains('dropping') }`);
     await sleep(1000);
-    const droppedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('p')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
-    check('a picture dragged onto the window shows the drop outline and sends with a preview', dropIn.outline && dropIn.cancelled && !dropIn.after && droppedSeen.text.startsWith('📎 dragged.png') && droppedSeen.pic,
+    const droppedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('.file-name')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
+    check('a picture dragged onto the window shows the drop outline and sends with a preview', dropIn.outline && dropIn.cancelled && !dropIn.after && droppedSeen.text === 'dragged.png' && droppedSeen.pic,
       JSON.stringify({ dropIn, droppedSeen }));
 
     // riffs (riff.js): made-up riff messages show the player, not their text; play loads the audio from the room (a
@@ -421,6 +442,10 @@ const shot = async (t, name) => {
     const plain = await say('http://example.com/x.png');
     const svg = await say('https://example.com/x.svg');
     check('not images: a page link, http, SVG', [page, plain, svg].every((r) => !r.imgs.length && r.text), JSON.stringify([page, plain, svg].map((r) => r.text)));
+    await say('https://example.com/gone.png');
+    const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');
+      return { off: off?.textContent, icon: !!off?.querySelector('use[href="#i-image-off"]'), img: !!li.querySelector('.pic img'), caption: !!li.querySelector('.pic figcaption'), text: li.querySelector('p')?.textContent }`);
+    check('a picture that fails to load: an image-off placeholder with its site, and its link text back', gone.off === 'example.com' && gone.icon && !gone.img && !gone.caption && gone.text === 'https://example.com/gone.png', JSON.stringify(gone));
     const viewer = await A.run(`[...document.querySelectorAll('.pic img')].find((i) => i.src.includes('photo.jpg')).click();
       const r = { open: $('viewer').open, src: $('viewer-img').src, link: $('viewer-link').textContent }; $('viewer').click(); r.closed = !$('viewer').open; return r`);
     check('tapping a picture opens it full size with its link, tapping again closes', viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed, JSON.stringify(viewer));
@@ -695,10 +720,15 @@ const shot = async (t, name) => {
           filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height) }`);
       await shot(B, name);
     }
+    // at 720 px with two R arms (a guitar and a mic): the modes may wrap under, but every control stays on screen and in the bar
+    const arms = await B.run(`$('jam-arms').append(...['R1', 'R2'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t })));
+      const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
+      const r = { n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), height: Math.round(bar.height) };
+      $('jam-arms').replaceChildren(); return r`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(300);
-    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall',
-      Object.values(fits).every((f) => f.oneRow && f.filled), JSON.stringify(fits));
+    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with two R arms every control (⚙ too) stays on screen',
+      Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.n >= 12, JSON.stringify({ fits, arms }));
     await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
@@ -731,8 +761,18 @@ const shot = async (t, name) => {
       r.sel = [...jam.sel].join() + '|' + document.querySelectorAll('#jam-rows .jam-clip.sel').length;
       const lane = clipEl(8).closest('.jam-lane'), lr = lane.getBoundingClientRect();
       ev('pointerdown', lane, lr.left + 2, lr.top + 40); r.cleared = jam.sel.size === 0 && !document.querySelector('#jam-rows .jam-clip.sel');
+      select(shotSong.tracks[0].clips[0], false); const fill = $('jam-fill').querySelector('.jam-lane'), fq = fill.getBoundingClientRect(), pos0 = jam.pos;
+      fill.dispatchEvent(new MouseEvent('click', { clientX: fq.left + 300, clientY: fq.top + 20, bubbles: true })); // a click (a phone's swipe there only scrolls)
+      r.fill = jam.sel.size === 0 && jam.pos !== pos0 && Math.abs(jam.pos - (300 / jam.pps) * 48000) < 480;
       openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
     await sleep(300); await shot(B, 'web-10d-jam-empty-computer.png');
+    const emptyDrop = await B.run(`// the desktop's drop path, called directly (the web app shows no ghost: it can't import)
+      const card = document.querySelector('.jam-empty-card'), box = $('jam-tracks'), x = box.getBoundingClientRect().left + HEAD_W - box.scrollLeft + px(2 * bar() + 0.3 * beat()), y = card.getBoundingClientRect().top + 60;
+      const over = () => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(8)], 'take.wav')); const e = new DragEvent('dragover', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }); card.dispatchEvent(e); dropGhost(e); return e; };
+      over(); const e = over(), g = document.querySelector('.jam-drop-ghost'), row = document.querySelector('.jam-drop-new');
+      const r = { start: dropPlace(e).start / bar(), under: !!row && row.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1, ghost: Number(g?.style.getPropertyValue('--x')) * 48000 / bar() };
+      dropGhost(); return r`);
+    check('jam: a file dragged over an empty song at bar 3 shows its ghost row under the drop zone and lands at bar 3', emptyDrop.start === 2 && emptyDrop.ghost === 2 && emptyDrop.under, JSON.stringify(emptyDrop));
     // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
     const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 300));
       const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;
@@ -771,9 +811,9 @@ const shot = async (t, name) => {
       overFolder.n === 4 && overFolder.top === 'Take 4 of 4 by cat, playing' && overFolder.drawn && overFolder.noDel && overFolder.pressed === 'true', JSON.stringify(overFolder));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-    check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it; an empty song says what to do',
+    check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',
       tl.ruler && tl.lazy && tl.zoom.more && tl.zoom.kept && tl.zoom.prevented && tl.slice && tl.resized === '5,11,10,true' && tl.drawn === '1,4,1,true' && tl.toggled === false
-        && tl.follow && tl.tap && tl.sel === '1,2|2' && tl.cleared && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
+        && tl.follow && tl.tap && tl.sel === '1,2|2' && tl.cleared && tl.fill && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
@@ -804,7 +844,13 @@ const shot = async (t, name) => {
       $('person-mute').click(); $('person-volume').value = 100; $('person-volume').dispatchEvent(new Event('input'));
       r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob; return r`);
     await shot(A, 'web-3b-person-dialog.png');
-    await A.run(`$('person-dialog').close()`);
+    // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
+    const menu = await A.run(`const r = { shown: !$('person-admin').hidden }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
+      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); return r`);
+    await shot(A, 'web-12f-person-admin-menu-phone.png');
+    await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
+    menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
+    check('the person card: an admin\'s ⋯ menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their volume, only for you',
       grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob'
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1, JSON.stringify(grid));
@@ -959,8 +1005,25 @@ const shot = async (t, name) => {
       await B.run(`$('mixer').close(); document.body.classList.remove('mixer-window'); for (const c of document.body.children) if ('was' in c.dataset) { c.style.display = c.dataset.was; delete c.dataset.was; }
         dockAt[0].insertBefore($('mixer'), dockAt[1]);`);
       await B.run(`unfake(); $('mixer').close()`);
+      // the dialogs at a computer's size: a person's card, the soundboard, your profile, keyboard shortcuts, the quick switcher
+      for (const [open, name, close] of [
+        [`openPerson(state.members.find((m) => m.name === 'ann').id)`, 'web-12a-person-card-computer.png', 'person-dialog'],
+        [`$('sound-btn').click()`, 'web-12b-soundboard-computer.png', 'sound-dialog'],
+        [`$('me-pic').click()`, 'web-12c-profile-computer.png', 'profile-dialog'],
+        [`openKeys()`, 'web-12d-keyboard-shortcuts-computer.png', 'keys-dialog'],
+        [`openSwitcher(); $('switcher-input').value = 'r'; renderSwitcher()`, 'web-12e-switcher-computer.png', 'switcher']]) {
+        await B.run(open); await sleep(300); await shot(B, name); await B.run(`$('${close}').close()`);
+      }
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }
+    // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
+    // closes it and focus goes back to the button; the × closes it too
+    const keyB = async (key, code, vk) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) }); };
+    await B.run(`$('me-pic').focus()`); await keyB('Enter', 'Enter', 13); await sleep(300);
+    const dk = await B.run(`return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x') }`);
+    await keyB('Escape', 'Escape', 27); await sleep(200);
+    Object.assign(dk, await B.run(`const r = { closed: !$('profile-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('profile-dialog').querySelector('.dialog-x').click(); r.x = !$('profile-dialog').open; return r`));
+    check('dialogs: Enter opens with focus on the ×, Escape closes and focus goes back to the opener, the × closes', dk.open && dk.first && dk.closed && dk.back === 'me-pic' && dk.x, JSON.stringify(dk));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;
@@ -1111,14 +1174,14 @@ const shot = async (t, name) => {
       await t.run('window.stale = true'); await t.cdp('Page.reload'); let r = null, flashed = false;
       for (const end = Date.now() + 15000; Date.now() < end; await sleep(50)) {
         r = await t.run(`if (window.stale) return null; return { form: $('name').getClientRects().length > 0, joined: !$('app').hidden, error: $('connect-error').textContent,
-          room: state.address ?? '', address: $('address').value, password: $('password').value, retry: !!sessionStorage.retry }`).catch(() => null);
+          room: state.address ?? '', address: $('address').value, password: $('password').value, retry: !!sessionStorage.retry, rooms: $('recent-list').children.length }`).catch(() => null);
         if (!r) continue; flashed ||= r.form; if (r.joined || (r.form && r.error !== 'Connecting…')) break;
       }
       return { ...r, flashed };
     };
     const bad = await relaunch(B); // bobby's last room is webtest2, saved with the wrong password above
     check('launch: a wrong saved password shows the join screen with the error, fields filled, no retrying',
-      !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry, JSON.stringify(bad));
+      !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry && bad.rooms > 0, JSON.stringify(bad));
     await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
     await waitFor(B, `return !$('app').hidden`);
     const again = await relaunch(B);
@@ -1130,7 +1193,7 @@ const shot = async (t, name) => {
     await B.run(`setTimeout(() => { $('leave-room').click(); $('confirm-yes').click(); })`);
     await waitFor(B, `return $('app').hidden && $('name').getClientRects().length > 0`);
     const stay = await relaunch(B);
-    check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest', JSON.stringify(stay));
+    check('Leave this room: the join screen, and no auto-join for the rest of the session', !stay.joined && stay.form && !stay.retry && stay.address === 'webtest' && stay.rooms > 0, JSON.stringify(stay));
     // Cancel during a launch's auto-join: the form, nothing retrying, and no auto-join on the next reload
     await B.run('delete sessionStorage.left'); await B.cdp('Page.enable'); // for the new-document script
     const { result: { identifier } } = await B.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const W = WebSocket; window.WebSocket = function (url) { window.WebSocket = W; queueMicrotask(() => { // right after boot.js starts the join
@@ -1141,6 +1204,30 @@ const shot = async (t, name) => {
     const later = await relaunch(B);
     check('Cancel while the last room opens: the join screen (focus on the room field), no retrying, and no auto-join on the next reload',
       cancelled.at?.joining && !cancelled.at.retry && cancelled.at.focus === 'address' && !cancelled.joined && cancelled.form && !later.joined && later.form && !later.retry, JSON.stringify({ cancelled, later }));
+    // the join screen's Your rooms: a row each with the rail's letter icon and an x to forget it; Room before its password
+    const recent = await B.run(`saveRooms([...savedRooms(), { address: 'movie-night-3', password: '' }, { address: 'band2', password: 'x' }]);
+      const rows = [...$('recent-list').children];
+      return { shown: !$('recent').hidden, rows: rows.map((li) => li.querySelector('.avatar').textContent + ':' + li.querySelector('.recent-name').textContent).join(),
+        forget: rows.map((li) => li.querySelector('button[aria-label^="Forget"] use')?.getAttribute('href') + ' ' + li.querySelector('button[aria-label^="Forget"]').getAttribute('aria-label')).join(),
+        fields: [...$('connect-form').querySelectorAll('input:not([type="file"])')].map((i) => i.id).join() }`);
+    await shot(B, 'web-1b-rooms-computer.png');
+    if (SHOTS) { // what only the desktop app shows: Host, an update ready; then the joining state (status and Cancel)
+      await B.run(`document.body.classList.remove('web'); renderUpdate({ current: '0.3.0', state: 'ready', next: '0.3.1' })`);
+      await shot(B, 'web-1d-join-desktop-computer.png');
+      await B.run(`$('connect').classList.add('joining'); showConnectError('Connecting…')`);
+      await shot(B, 'web-1e-joining-computer.png');
+      await B.run(`$('connect').classList.remove('joining'); showConnectError(''); document.body.classList.add('web'); renderUpdate({ current: document.querySelector('meta[name="version"]')?.content ?? 'dev' })`);
+    }
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await sleep(300);
+    recent.phone = await B.run(`return { overflow: document.documentElement.scrollWidth, row: Math.round($('recent-list').querySelector('.recent-go').getBoundingClientRect().height) }`);
+    await shot(B, 'web-1c-rooms-phone.png');
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    recent.forgot = await B.run(`$('address').value = 'band2'; $('password').value = 'x'; $('recent-list').querySelector('[aria-label="Forget band2"]').click();
+      return { rooms: savedRooms().map((r) => r.address).join(), password: $('password').value, rows: $('recent-list').children.length }`);
+    check('join screen: Your rooms as rows with the rail\'s icon and an x (forgets it and its password); Room before Room password; fits a phone with 44 px rows',
+      recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
+      && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
+      && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {

@@ -69,6 +69,7 @@
     <symbol id="i-circle-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m12 15 4 4"/><path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z"/><path d="m5 8 4 4"/></symbol>
+    <symbol id="i-brackets" viewBox="0 0 24 24"><path d="M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3"/><path d="M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></symbol>
     <symbol id="i-metronome" viewBox="0 0 24 24"><path d="M12 11.4V9.1"/><path d="m12 17 6.59-6.59"/><path d="m15.05 5.7-.218-.691a3 3 0 0 0-5.663 0L4.418 19.695A1 1 0 0 0 5.37 21h13.253a1 1 0 0 0 .951-1.31L18.45 16.2"/><circle cx="20" cy="9" r="2"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/></symbol>
     <symbol id="i-file-audio" viewBox="0 0 24 24"><path d="M4 6.835V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-.343"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M2 19a2 2 0 0 1 4 0v1a2 2 0 0 1-4 0v-4a6 6 0 0 1 12 0v4a2 2 0 0 1-4 0v-1a2 2 0 0 1 4 0"/></symbol>
@@ -83,22 +84,20 @@
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>
       <p class="tagline">Is there anybody out there?</p>
-      <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
-      <div class="pic-row">
+      <div class="pic-row"><!-- your picture left of your name, like the me-panel -->
         <button id="pic-btn" type="button" class="avatar pic-btn" title="Profile picture" aria-label="Choose a profile picture"></button>
-        <span>Profile picture</span>
-        <button id="pic-remove" type="button" class="link" hidden>Remove</button>
+        <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
+        <button id="pic-remove" type="button" class="link" hidden>Remove picture</button>
         <input id="pic-file" type="file" accept="image/*" hidden>
       </div>
       <section id="recent" class="recent" aria-labelledby="recent-title" hidden>
         <h2 id="recent-title">Your rooms</h2>
         <ul id="recent-list"></ul>
       </section>
-      <label>Room password <input id="password" type="password"></label>
       <label>Room <input id="address" placeholder="your room name, or a host's IP address"></label>
-      <button type="submit">Join</button>
-      <div class="or desktop-only">or</div>
-      <button id="host-btn" type="button" class="secondary desktop-only">Host a server on this computer</button>
+      <label>Room password <input id="password" type="password"></label>
+      <button type="submit" class="join-btn">Join</button>
+      <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
       <p id="connect-error" class="error" role="alert"></p>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
@@ -218,7 +217,7 @@
           <button id="riff-discard" type="button" class="secondary">Discard</button>
         </div>
         <div id="reply-bar" class="reply-bar" hidden>Replying to <strong id="reply-name"></strong>
-          <button id="reply-cancel" type="button" class="link" title="Cancel reply" aria-label="Cancel reply">×</button></div>
+          <button id="reply-cancel" type="button" class="dialog-x" title="Cancel reply" aria-label="Cancel reply"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
         <div class="composer"><!-- the message box and its buttons, one field -->
           <textarea id="chat-input" rows="1" enterkeyhint="send" autocomplete="off" maxlength="4000" aria-label="Message" aria-autocomplete="list" aria-controls="suggest"></textarea>
           <button id="cmd-btn" type="button" class="composer-btn" title="Commands" aria-label="Commands" hidden>/</button>
@@ -245,10 +244,10 @@
 
   <div id="audio-sink" hidden></div>
 
-  <dialog id="room-dialog" class="card room-dialog" aria-labelledby="room-title">
+  <dialog id="room-dialog" class="card dlg room-dialog" aria-labelledby="room-title">
     <form id="room-form" method="dialog">
-      <h2 id="room-title">Join another room</h2>
-      <label>Room <input id="room-address" autocomplete="off" autocapitalize="none" placeholder="a room name"></label>
+      <header class="dialog-head"><h2 id="room-title">Join another room</h2><button type="button" class="dialog-x" aria-label="Close join another room" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+      <label>Room <input id="room-address" autofocus autocomplete="off" autocapitalize="none" placeholder="a room name"></label>
       <label>Room password <input id="room-password" type="password"></label>
       <p id="room-error" class="error" role="alert"></p>
       <div class="dialog-buttons">
@@ -328,14 +327,13 @@
     </dialog>
   </dialog>
 
-  <dialog id="share-dialog" class="card">
+  <dialog id="share-dialog" class="card dlg" aria-labelledby="share-title">
     <form method="dialog">
-      <h2>Share your screen</h2>
+      <header class="dialog-head"><h2 id="share-title">Share your screen</h2><button type="button" class="dialog-x" aria-label="Close share your screen" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
       <div id="sources" class="sources desktop-only" role="listbox" aria-label="Screens and windows"></div>
-      <p class="hint web-only">Go live opens your browser's own picker: a whole screen, a window or a tab. To send sound, tick <em>Share audio</em> there (Chrome and Edge offer it for a tab, and on Windows for a whole screen).</p>
       <div class="share-options">
         <label>Resolution
-          <select id="res">
+          <select id="res" autofocus>
             <option value="720">720p</option>
             <option value="1080" selected>1080p</option>
             <option value="1440">1440p</option>
@@ -357,6 +355,7 @@
         </label>
       </div>
       <label class="share-sound"><input id="share-sound" type="checkbox" checked> Include computer sound</label>
+      <p class="hint web-only">Go live opens your browser's own picker: a whole screen, a window or a tab. To send sound, tick <em>Share audio</em> there (Chrome and Edge offer it for a tab, and on Windows for a whole screen).</p>
       <p class="hint desktop-only">Sends what your computer plays. On Windows, Ping Floyd's own sound (your friends' voices) is left out. On Mac it isn't, so friends may hear themselves.</p>
       <p id="share-error" class="error" role="alert"></p>
       <div class="dialog-buttons">
@@ -366,12 +365,12 @@
     </form>
   </dialog>
 
-  <dialog id="camera-dialog" class="card">
+  <dialog id="camera-dialog" class="card dlg" aria-labelledby="camera-title">
     <form method="dialog">
-      <h2>Turn on your camera</h2>
+      <header class="dialog-head"><h2 id="camera-title">Turn on your camera</h2><button type="button" class="dialog-x" aria-label="Close camera" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
       <video id="camera-preview" class="camera-preview" autoplay playsinline muted></video>
       <div class="share-options">
-        <label>Camera <select id="camera-device"></select></label>
+        <label>Camera <select id="camera-device" autofocus></select></label>
         <label>Quality
           <select id="camera-res">
             <option value="480">480p</option>
@@ -389,28 +388,29 @@
     </form>
   </dialog>
 
-  <dialog id="gif-dialog" class="card">
+  <dialog id="gif-dialog" class="card dlg" aria-labelledby="gif-title">
     <form method="dialog">
-      <input id="gif-search" type="search" maxlength="50" placeholder="Search GIFs" aria-label="Search GIFs" autocomplete="off" enterkeyhint="search">
+      <header class="dialog-head"><h2 id="gif-title">Send a GIF</h2><button type="button" class="dialog-x" aria-label="Close GIFs" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+      <div class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="gif-search" type="search" maxlength="50" placeholder="Search GIFs" aria-label="Search GIFs" autocomplete="off" enterkeyhint="search"></div>
       <p id="gif-error" class="error" role="alert"></p>
       <div id="gif-results" class="gif-results"></div>
-      <div class="dialog-buttons">
-        <span class="powered">Powered by KLIPY</span>
-        <button value="cancel" class="secondary">Close</button>
-      </div>
+      <p class="powered">Powered by KLIPY</p>
     </form>
   </dialog>
 
-  <dialog id="person-dialog" class="card person-dialog">
+  <!-- a profile card: a band in their color, the picture over it, name and delay; then what you hear of them; actions in one row -->
+  <dialog id="person-dialog" class="card dlg person-dialog" aria-labelledby="person-name">
     <form method="dialog">
-      <div class="person-head">
+      <header class="person-head person-card">
         <div id="person-avatar" class="avatar"></div>
-        <div><h3 id="person-name"></h3><span id="person-latency" class="hint"></span></div>
-      </div>
+        <div class="person-id"><h3 id="person-name"></h3><span id="person-latency" class="hint"></span></div>
+        <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </header>
       <p id="person-about" class="person-about" hidden></p>
       <div id="person-voice">
         <label class="person-volume">Volume <output id="person-volume-out"></output>
-          <input id="person-volume" type="range" min="0" max="100" step="5">
+          <input id="person-volume" class="slider" type="range" min="0" max="100" step="5">
         </label>
         <p class="hint">Only changes what you hear.</p>
         <figure id="person-graph" class="person-graph" hidden>
@@ -424,32 +424,39 @@
         </figure>
         <div id="person-guitar" class="person-guitar" hidden>
           <label class="person-volume">Guitar <output id="person-guitar-out"></output>
-            <input id="person-guitar-volume" type="range" min="0" max="100" step="5" aria-label="Guitar volume">
+            <input id="person-guitar-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Guitar volume">
           </label>
           <button id="person-guitar-mute" type="button" class="secondary" aria-pressed="false"></button>
         </div>
         <p id="person-tip" class="hint" hidden>Jamming? About 40 ms is the floor, even on one network; the rest is the internet path. To cut it: wired instead of Wi-Fi on both ends, pause other uploads (cloud sync, streams), and play with friends in your region.</p>
       </div>
-      <div id="person-admin" class="dialog-buttons" hidden>
-        <button id="person-op" type="button" class="secondary">Make admin</button>
-        <button id="person-kick" type="button" class="secondary">Kick</button>
-        <button id="person-ban" type="button" class="danger">Ban</button>
-      </div>
       <div class="dialog-buttons">
+        <div id="person-admin" class="person-admin" hidden>
+          <button id="person-more" type="button" class="btn-secondary btn-icon" popovertarget="person-menu" aria-label="Admin: make admin, kick, ban" title="Admin"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button>
+          <div id="person-menu" class="person-menu" popover>
+            <button id="person-op" type="button">Make admin</button>
+            <button id="person-kick" type="button">Kick</button>
+            <button id="person-ban" type="button" class="menu-danger">Ban</button>
+          </div>
+        </div>
         <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
-        <button id="person-dm" type="button" class="secondary">Message</button>
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
-        <button value="close">Done</button>
+        <button id="person-dm" type="button">Message</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="profile-dialog" class="card profile-dialog" aria-labelledby="profile-title">
+  <!-- the sections are .set-section cards, styled on their own (no dialog selector), so they can move into another settings dialog -->
+  <dialog id="profile-dialog" class="card dlg settings-dialog profile-dialog" aria-labelledby="profile-title">
     <form method="dialog">
-      <h2 id="profile-title">Your profile</h2>
+      <header class="settings-head">
+        <div class="dialog-head"><h2 id="profile-title">Your profile</h2><button type="button" class="dialog-x" aria-label="Close your profile" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      </header>
+      <section class="set-section" aria-labelledby="profile-everyone-title">
+      <h3 id="profile-everyone-title">Everyone sees</h3>
       <div class="person-head">
         <button id="profile-pic" type="button" class="avatar" title="Change your picture" aria-label="Change your profile picture"></button>
-        <div><h3 id="profile-preview"></h3><button id="profile-pic-remove" type="button" class="link" hidden>Remove picture</button></div>
+        <div><h3 id="profile-preview" class="profile-preview"></h3><button id="profile-pic-remove" type="button" class="link" hidden>Remove picture</button></div>
       </div>
       <fieldset>
         <legend>Name color</legend>
@@ -467,9 +474,12 @@
       </label>
       <label>About me <textarea id="profile-about" maxlength="190" rows="3"></textarea></label>
       <p class="hint">Everyone in the room sees these.</p>
-      <label class="share-sound"><input id="msg-sound" type="checkbox"> Message sound (only for you)</label>
+      </section>
+      <section class="set-section" aria-labelledby="profile-you-title">
+      <h3 id="profile-you-title">Only for you</h3>
+      <label class="share-sound"><input id="msg-sound" type="checkbox"> Message sound</label>
       <label class="share-sound desktop-only"><input id="jam-alerts" type="checkbox"> Notify me when someone adds a take or track</label>
-      <label>Chat font (only for you)
+      <label>Chat font
         <select id="chat-font">
           <option value="">Default</option>
           <option value="serif">Serif</option>
@@ -477,41 +487,41 @@
           <option value="readable">Easy to read</option>
         </select>
       </label>
-      <div class="dialog-buttons"><button value="close">Done</button></div>
+      </section>
     </form>
   </dialog>
 
-  <dialog id="search-dialog" class="card search-dialog" aria-labelledby="search-title">
+  <dialog id="search-dialog" class="card dlg search-dialog" aria-labelledby="search-title">
     <form method="dialog">
-      <h2 id="search-title">Search messages</h2>
-      <input id="search-input" type="search" placeholder="Search all channels" aria-label="Search messages" autocomplete="off" maxlength="100">
+      <header class="dialog-head"><h2 id="search-title">Search messages</h2><button type="button" class="dialog-x" aria-label="Close search" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+      <div class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="search-input" type="search" placeholder="Search all channels" aria-label="Search messages" autocomplete="off" maxlength="100"></div>
       <p id="search-error" class="error" role="alert"></p>
       <ol id="search-results" class="search-results"></ol>
-      <div class="dialog-buttons"><button value="close" class="secondary">Close</button></div>
     </form>
   </dialog>
 
-  <dialog id="pins-dialog" class="card pins-dialog" aria-labelledby="pins-title">
+  <dialog id="pins-dialog" class="card dlg pins-dialog" aria-labelledby="pins-title">
     <form method="dialog">
-      <h2 id="pins-title">Pinned</h2>
+      <header class="dialog-head"><h2 id="pins-title">Pinned</h2><button type="button" class="dialog-x" aria-label="Close pinned messages" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
       <ol id="pins-list" class="pins-list"></ol>
-      <div class="dialog-buttons"><button value="close">Close</button></div>
     </form>
   </dialog>
 
   <dialog id="viewer" class="viewer" aria-label="Picture">
+    <button type="button" class="dialog-x viewer-x" aria-label="Close picture" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     <img id="viewer-img" alt="" referrerpolicy="no-referrer">
     <p id="viewer-link" class="viewer-link"></p>
   </dialog>
 
-  <dialog id="sound-dialog" class="card sound-dialog" aria-labelledby="sound-title">
+  <dialog id="sound-dialog" class="card dlg sound-dialog" aria-labelledby="sound-title">
     <form method="dialog">
-      <header class="sb-head">
+      <header class="dialog-head">
         <div>
           <h2 id="sound-title">Soundboard</h2>
-          <p class="sb-sub">Everyone in your voice channel hears what you tap.</p>
+          <p class="dialog-sub">Everyone in your voice channel hears what you tap.</p>
         </div>
-        <button value="cancel" class="sb-close" title="Close" aria-label="Close soundboard">×</button>
+        <button type="button" class="dialog-x" title="Close" aria-label="Close soundboard"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </header>
       <div class="sb-tabs" role="tablist" aria-label="Soundboard">
         <button id="sound-tab-board" type="button" role="tab" aria-selected="true" aria-controls="sound-board-view">Board</button>
@@ -521,13 +531,13 @@
         <div id="sound-board" class="sound-grid"></div>
         <footer class="sb-foot">
           <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg>
-            <input id="sound-volume" type="range" min="0" max="100" step="5" aria-label="Soundboard volume"></label>
-          <button id="sound-stop" type="button" class="sb-pill stop" hidden>Stop</button>
-          <button id="sound-edit" type="button" class="sb-pill" aria-pressed="false">Edit</button>
+            <input id="sound-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Soundboard volume"></label>
+          <button id="sound-stop" type="button" class="btn-danger" hidden>Stop</button>
+          <button id="sound-edit" type="button" class="btn-secondary" aria-pressed="false">Edit</button>
         </footer>
       </section>
       <section id="sound-add-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-add" hidden>
-        <div class="sb-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <div class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
           <input id="sound-search" type="search" maxlength="50" placeholder="Search MyInstants" aria-label="Search MyInstants" autocomplete="off" enterkeyhint="search"></div>
         <ul id="sound-results" class="sound-results" aria-label="Sounds found"></ul>
         <p class="powered">Sounds from MyInstants · ▶ previews play only for you</p>
@@ -536,15 +546,15 @@
     </form>
   </dialog>
 
-  <dialog id="settings-dialog" class="card settings-dialog" aria-labelledby="settings-title">
+  <dialog id="settings-dialog" class="card dlg settings-dialog" aria-labelledby="settings-title">
     <header class="settings-head">
-      <div class="settings-top">
+      <div class="dialog-head">
         <h2 id="settings-title">Room settings</h2>
-        <button id="settings-close" type="button" class="link" aria-label="Close room settings">×</button>
+        <button id="settings-close" type="button" class="dialog-x" aria-label="Close room settings" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <p id="settings-status" class="hint" role="status"></p>
     </header>
-    <section aria-labelledby="set-text-title">
+    <section class="set-section" aria-labelledby="set-text-title">
       <h3 id="set-text-title">Text channels</h3>
       <ul id="set-channels" class="set-list"></ul>
       <form id="set-channel-form" class="set-add">
@@ -553,7 +563,7 @@
       </form>
       <p class="hint">Letters, numbers, - or _, up to 24.</p>
     </section>
-    <section id="set-voice-section" aria-labelledby="set-voice-title" hidden>
+    <section class="set-section" id="set-voice-section" aria-labelledby="set-voice-title" hidden>
       <h3 id="set-voice-title">Voice channels</h3>
       <ul id="set-voice" class="set-list"></ul>
       <form id="set-voice-form" class="set-add">
@@ -562,11 +572,11 @@
       </form>
       <p class="hint">Letters, numbers, - or _, up to 24.</p>
     </section>
-    <section aria-labelledby="set-members-title">
+    <section class="set-section" aria-labelledby="set-members-title">
       <h3 id="set-members-title">Members</h3>
       <ul id="set-members" class="set-list"></ul>
     </section>
-    <section id="set-password-section" aria-labelledby="set-password-title">
+    <section class="set-section" id="set-password-section" aria-labelledby="set-password-title">
       <h3 id="set-password-title">Password</h3>
       <form id="set-password-form" class="set-password">
         <input id="set-password" type="password" required placeholder="New password" aria-label="New password" autocomplete="new-password">
@@ -575,43 +585,43 @@
       </form>
       <p class="hint">People here stay; new joins need the new one.</p>
     </section>
-    <section id="set-drive-section" aria-labelledby="set-drive-title" hidden>
+    <section class="set-section" id="set-drive-section" aria-labelledby="set-drive-title" hidden>
       <h3 id="set-drive-title">Jam storage</h3>
       <p id="set-drive-status" class="hint"></p>
       <button id="set-drive-link" type="button" class="secondary">Link Google Drive</button>
       <a id="set-drive-go" target="_blank" rel="noopener" hidden>Continue to Google's sign-in</a>
       <p class="hint">Your own Google Drive keeps the room's recordings (it sees only files Ping Floyd made). Sign in happens in your browser.</p>
     </section>
-    <section aria-labelledby="set-bans-title">
+    <section class="set-section" aria-labelledby="set-bans-title">
       <h3 id="set-bans-title">Bans</h3>
       <button id="set-unban" type="button" class="secondary">Let everyone banned join again</button>
     </section>
   </dialog>
 
   <!-- keybinds (shortcuts.js): the shortcuts and their settings (Ctrl/⌘ + /), and the quick switcher (Ctrl/⌘ + K) -->
-  <dialog id="keys-dialog" class="card settings-dialog" aria-labelledby="keys-title">
+  <dialog id="keys-dialog" class="card dlg settings-dialog" aria-labelledby="keys-title">
     <header class="settings-head">
-      <div class="settings-top">
+      <div class="dialog-head">
         <h2 id="keys-title">Keyboard shortcuts</h2>
-        <button id="keys-close" type="button" class="link" aria-label="Close keyboard shortcuts">×</button>
+        <button id="keys-close" type="button" class="dialog-x" aria-label="Close keyboard shortcuts" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <p id="keys-status" class="hint" role="status"></p>
     </header>
-    <section aria-labelledby="keys-app-title">
+    <section class="set-section" aria-labelledby="keys-app-title">
       <h3 id="keys-app-title">In the app</h3>
       <dl id="keys-list" class="keys-list"></dl>
     </section>
-    <section class="desktop-only" aria-labelledby="keys-global-title">
+    <section class="set-section desktop-only" aria-labelledby="keys-global-title">
       <h3 id="keys-global-title">Hotkeys (work in any app)</h3>
       <ul id="keys-global" class="set-list"></ul>
       <p class="hint">Off until you set them: click one, then press the keys (Esc cancels). Try Ctrl+Shift+M and Ctrl+Shift+D (⌘⇧M and ⌘⇧D on a Mac). They work while another app has focus, and that app won't get them.</p>
     </section>
-    <section aria-labelledby="keys-ptt-title">
+    <section class="set-section" aria-labelledby="keys-ptt-title">
       <h3 id="keys-ptt-title">Push-to-talk</h3>
       <ul id="keys-ptt" class="set-list"></ul>
       <p class="hint">Push-to-talk works while Ping Floyd is focused (also the mixer's and the song's windows): mute yourself, then hold the key to talk.</p>
     </section>
-    <section class="desktop-only" aria-labelledby="keys-midi-title">
+    <section class="set-section desktop-only" aria-labelledby="keys-midi-title">
       <h3 id="keys-midi-title">MIDI pedal</h3>
       <label>Device <select id="midi-device"><option value="">None</option></select></label>
       <ul id="keys-midi" class="set-list"></ul>
@@ -625,7 +635,7 @@
   </dialog>
 
   <!-- the page's own "are you sure?": test tools can't click native confirm() -->
-  <dialog id="confirm-dialog" class="card confirm-dialog">
+  <dialog id="confirm-dialog" class="card dlg confirm-dialog" aria-describedby="confirm-text">
     <form method="dialog">
       <p id="confirm-text"></p>
       <div class="dialog-buttons">
@@ -637,8 +647,6 @@
 
   <!-- the jam room (jam.js, jam-timeline.js, jam-play.js): a song's timeline (tracks of regions), filling the window. The web app views and listens only. -->
   <dialog id="jam-dialog" class="jam" aria-labelledby="jam-name">
-    <!-- Punch's icon (Lucide brackets, ISC): inside the song, not the shared sprite, so it moves with it into its own window -->
-    <svg class="icons" aria-hidden="true"><symbol id="i-brackets" viewBox="0 0 24 24"><path d="M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3"/><path d="M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></symbol></svg>
     <!-- the header: the song's name, then what acts on the whole song (Export, Delete, its own window, Close) -->
     <header class="jam-head">
       <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
