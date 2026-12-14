@@ -542,6 +542,17 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('room server restart mid-call: no reload, the same peer connection stays connected, B hears A through it, "Reconnecting…" shown then gone, same ids, chat works after',
       ['A', 'B'].every((k) => back[k].mark === 1 && back[k].samePc && back[k].state === 'connected' && back[k].peers === 1 && back[k].sameId && back[k].saw && !back[k].banner && back[k].inVoice)
         && eGap > e0 && eAfter > eGap && chatBack, JSON.stringify({ back, e0, eGap, eAfter, chatBack }));
+    // a blip of B's alone (A stays), then B's deliberate Leave: A hangs up at once (ghosts are only for a socket that drops)
+    await B.run(`state.ws.close()`);
+    await waitFor(B, `return state.reconnecting > 0`, 5000);
+    await waitFor(A, backBoth, 30000); await waitFor(B, backBoth, 30000);
+    await B.run(`$('leave-btn').click()`);
+    await sleep(800);
+    const hungUp = await A.run(`return { peers: rtc.peers.size, ghosts: state.ghosts?.size, bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers.find((m) => m.name === 'bob')?.voice }`);
+    check('after a reconnect, a deliberate Leave hangs up at once for the others', hungUp.peers === 0, JSON.stringify(hungUp));
+    await B.run(`$('voice-channel').click()`);
+    const rejoined = await waitFor(A, `return [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected')`, 15000);
+    check('and joining voice again connects', !!rejoined);
     // playing together (together.js): each tab's room clock agrees with the room (on localhost the room's Date.now() is
     // ours) and with the other's; a click A starts reaches B, which schedules each beat at the same room time as A
     await waitFor(A, 'return together.synced'); await waitFor(B, 'return together.synced');

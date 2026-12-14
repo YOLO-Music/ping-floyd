@@ -100,12 +100,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // quit and came back knows none, so its friends' apps start clean (reload) as before. The newest 500 kept.
   const resumes = new Map();
   // { id, voice, click }, or null: a new id. A blip the host hasn't noticed yet: that socket leaves quietly (one id, one
-  // member), handing over its voice channel and click, so friends never see it out of voice (their apps would hang up)
+  // member), handing over its voice channel, click, clip flag and record lock, so friends never see it out of voice (their apps would hang up)
   const resumed = (r) => {
     if (!(r = resumeOf(r)) || !resumes.has(r.id) || !crypto.timingSafeEqual(hash(r.secret), resumes.get(r.id))) return null;
     const old = members.get(r.id);
     if (old) { members.delete(r.id); old.ws.close(); }
-    return { id: r.id, voice: old?.voice ?? false, click: old?.click };
+    return { id: r.id, voice: old?.voice ?? false, click: old?.click, clip: old?.voice && old.clip, jamLock: old?.jamLock };
   };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
@@ -220,7 +220,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       target.ws.close();
       members.delete(msg.id);
       resumes.delete(msg.id); // no way back under that id
-      pushRoster();
+      broadcast({ t: 'members', gone: msg.id, members: roster() }); // gone: removed, so apps hang up at once (never kept as reconnecting)
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${target.name}.` });
     }
     if (msg.do === 'unban') { bans.clear(); return notice(me.ws, 'Everyone banned can join again.'); }
@@ -298,10 +298,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (resumes.size > 500) resumes.delete(resumes.keys().next().value);
         const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
         const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
-        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, admin: LOOPBACK.includes(ip), ip, jamKey,
+        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, clip: back?.clip, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
           ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }) });
         send(ws, {
-          t: 'welcome', id, resume, channels: Object.keys(history), voiceChannels,
+          t: 'welcome', id, resume, ...(back && { resumed: true }), channels: Object.keys(history), voiceChannels,
           history: fitHistory(Object.fromEntries(Object.entries(history).map(([c, h]) => [c, h.filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board,
           jams: jamList(jams), jamKey,
         });

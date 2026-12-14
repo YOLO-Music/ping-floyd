@@ -706,9 +706,11 @@ LIMITS.together = { n: 10, ms: 10000, error: 'Slow down: too many changes to pla
 const clipNotice = (name) => `${name} turned on the clip buffer: the last few minutes of this call can be saved.`;
 // A rejoin's running click ({ t: 'voice', click: { bpm, beats, at, id } }): it becomes the channel's only when nobody else is
 // in that channel yet (a restarted room lost its click with its members' sockets). The click to keep and answer, or null.
+// Its at is only the grid's phase: kept when it is a number no more than 10 s ahead (a slow bar's nearest line may be well
+// behind), else now.
 const clickBack = (c, now, id) => {
-  const out = c && typeof c === 'object' && togetherOf({ ...c, t: 'click' }, now);
-  return out?.bpm ? { ...out, id: Number.isInteger(c.id) ? c.id : id } : null;
+  const out = c && typeof c === 'object' && togetherOf({ ...c, t: 'click', at: now }, now);
+  return out?.bpm ? { ...out, at: within(c.at, 0, now + 10000) ? c.at : now, id: Number.isInteger(c.id) ? c.id : id } : null;
 };
 // Seamless reconnect: { t: 'join', resume: { id, secret } } asks for the same member id back. The secret came in that id's
 // welcome (welcome.resume); the servers keep only its SHA-256. Well-formed or null.

@@ -1555,6 +1555,26 @@ if (require.main !== module) return;
       check('stop camera: back to her initial; the grid stays while in voice, like Discord', await B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`));
     }
 
+    // The fallback (an older room server, whose welcome has no resume, or a refused resume): a dropped connection reloads
+    // and rejoins under a new id. Mute, Deafen and Listen stay as they were (friends must not suddenly hear you) and the
+    // mixer opens again in its own window (the old one closed).
+    const deaf0 = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
+      await new Promise((r) => setTimeout(r, 500)); window.idOld = state.me; return rtc.monitor.gain.value`);
+    await B(`state.resume = null; state.ws.close()`);
+    await sleep(2000);
+    B = await page(9402);
+    let old = null;
+    for (let i = 0; i < 80 && !old; i++, await sleep(250)) {
+      old = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && [...rtc.peers.values()][0]?.pc.connectionState === 'connected' && {
+        reloaded: window.idOld === undefined, mixer: $('mixer').open, popped: $('mixer').ownerDocument !== document, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened,
+        sending: rtc.mic.getAudioTracks()[0].enabled, listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
+    }
+    if (old) old.pages = (await (await fetch('http://127.0.0.1:9402/json')).json()).filter((t) => t.type === 'page').length; // the old page's mixer window closed
+    if (old) old.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
+    check('the reconnect fallback (no resume: reload and rejoin) keeps Mute, Deafen, Listen and the open mixer (in its own window, the old one closed); Deafen silences Listen',
+      deaf0 === 0 && old?.reloaded && old.mixer && old.popped && old.pages === 2 && old.audio === 'running' && old.muted && old.deafened && old.sending === false && old.listen
+      && old.monitor === 0 && old.muteBtn === 'true' && old.undeafened.join() === '1,true', JSON.stringify({ deaf0, old }));
+
     // A dropped connection comes back in the same page (seamless reconnect): no reload, the same id, the call's same peer
     // connection still connected, Mute, Deafen and Listen as they were (friends must not suddenly hear you) and the mixer's
     // own window simply staying open. Deafen silences Listen too.
@@ -1574,9 +1594,12 @@ if (require.main !== module) return;
       deaf === 0 && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
       && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ deaf, back }));
 
+    // right after that reconnect, a deliberate Leave hangs up at once for the others (never kept as reconnecting)
     await B(`$('leave-btn').click()`);
     await sleep(800);
-    check('leave closes the call', (await A(`return rtc.peers.size`)) === 0);
+    const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
+      bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice }`);
+    check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
 
     // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
     const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;

@@ -292,10 +292,11 @@ function handle(msg) {
       renderMessages();
       return;
     case 'welcome': {
-      // a reconnect in this page (ws.onclose) must get our id back: calls, DMs and the roster are keyed by it. Refused (an
-      // older server, or the room didn't know our secret): start clean, as before seamless reconnects
+      // a reconnect in this page (ws.onclose) must get our id back, for its secret: calls, DMs and the roster are keyed by
+      // it. Anything else (an older server, a secret the room didn't know, a restarted host handing out the same id anew):
+      // start clean, as before seamless reconnects
       const back = !!state.reconnecting;
-      if (back && msg.id !== state.me) { saveRetry(state.address); state.ws = null; return location.reload(); }
+      if (back && !(msg.resumed && msg.id === state.me)) { saveRetry(state.address); state.ws = null; return location.reload(); }
       state.reconnecting = 0;
       state.room = state.ws; // our joined socket (pagehide; state.ws is nulled before some reloads)
       $('reconnecting').hidden = true;
@@ -351,7 +352,7 @@ function handle(msg) {
     case 'members': {
       for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
       state.rawMembers = msg.members;
-      msg = { ...msg, members: ghosted(msg.members) }; // who is reconnecting, as they were
+      msg = { ...msg, members: ghosted(msg.members, msg.gone) }; // who is reconnecting, as they were
       rosterChanged(msg.members);
       // cues and calls: only people in our own voice channel
       const was = new Set(state.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
@@ -393,8 +394,9 @@ function handle(msg) {
     case 'signal':
       if (msg.data?.file) return fileSignal(msg.from, msg.data.file);
       // calls only with people in our voice channel: anyone else must not get our mic by sending an offer. The room must
-      // have us there too: until it does, an offer is a late one from before our switch
-      return [msg.from, state.me].every((id) => sameVoice(state.members.find((m) => m.id === id))) && rtc.handleSignal(msg.from, msg.data);
+      // have us there too: until it does, an offer is a late one from before our switch. The sender as the room has it,
+      // never a ghost (someone not back yet can't be sending)
+      return sameVoice(state.rawMembers?.find((m) => m.id === msg.from)) && sameVoice(state.members.find((m) => m.id === state.me)) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
     case 'dm':
@@ -466,13 +468,14 @@ function clickNow() {
 // after our own reconnect; and a friend in our call who drops out of the room while the call itself is still connected
 // (their app is reconnecting: an app that leaves says so first, pagehide). A ghost whose call drops, or who never comes
 // back, goes: then we hang up on them (an older app comes back under a new id and is called anew).
-function ghosted(list) {
+function ghosted(list, gone) {
   const g = state.ghosts ??= new Map(), now = Date.now(), raw = new Map(list.map((m) => [m.id, m]));
   const up = (id) => rtc.peers.get(id)?.pc.connectionState === 'connected', had = g.size;
-  for (const m of state.members) if (m.id !== state.me && sameVoice(m) && !raw.has(m.id) && up(m.id) && !g.has(m.id)) g.set(m.id, { m, until: now + GHOST_MS });
+  g.delete(gone); // kicked or banned: hang up at once
+  for (const m of state.members) if (m.id !== state.me && m.id !== gone && sameVoice(m) && !raw.has(m.id) && up(m.id) && !g.has(m.id)) g.set(m.id, { m, until: now + GHOST_MS });
   for (const [id, { m, until }] of g) {
     const r = raw.get(id);
-    if ((r && (r.voice || !m.voice)) || now > until || (id !== state.me && rtc.peers.has(id) && !up(id))) g.delete(id);
+    if ((r && (r.voice || !m.voice)) || now > until || (id === state.me ? m.voice !== state.voice : rtc.peers.has(id) && !up(id))) g.delete(id); // ours: we left or switched meanwhile
   }
   clearTimeout(state.ghostTimer);
   // looked at again each second while any is left: a call that dropped (they quit, or were kicked) ends the ghost

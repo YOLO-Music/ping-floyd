@@ -1972,6 +1972,7 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
   const wa2 = await a2.next('welcome');
   assert.equal(wa2.id, wa.id);
   assert.notEqual(wa2.resume, wa.resume);
+  assert.ok(wa2.resumed && !wa.resumed && !wb.resumed);
   const rosterWhen = async (ok) => { let r; do r = (await b.next('members')).members; while (!ok(r)); return r; };
   await rosterWhen((r) => r.length === 1); // alice gone
   assert.deepEqual((await rosterWhen((r) => r.length === 2)).map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
@@ -1980,7 +1981,7 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
     const x = client();
     await x.join('mallory', 'pw', { resume });
     const w = await x.next('welcome');
-    assert.ok(![wa.id, wb.id].includes(w.id), JSON.stringify(resume));
+    assert.ok(![wa.id, wb.id].includes(w.id) && !w.resumed, JSON.stringify(resume));
     x.ws.close();
   }
   // a blip the host hasn't noticed: the newer socket gets the id, the older one is closed and speaks for nobody
@@ -1993,7 +1994,8 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
   // ids go on past every one given out
   const d = client();
   await d.join('dave', 'pw');
-  assert.ok((await d.next('welcome')).id > wb.id + 5);
+  const { id: dId, resume: dResume } = await d.next('welcome');
+  assert.ok(dId > wb.id + 5);
   // a rejoin's running click (re-timed to now): the channel's when nobody else is there; else the channel's own (none)
   const at = Date.now() - 2000;
   a3.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 120, beats: 4, at, id: wb.id } });
@@ -2002,7 +2004,24 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
   assert.deepEqual(await b.next('click'), { t: 'click', bpm: 120, beats: 4, at, id: wb.id }); // alice's, not bob's
   d.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 1000, beats: 3, at } }); // junk: the channel's
   assert.equal((await d.next('click')).bpm, 120);
-  [a3, b, d].forEach((x) => x.ws.close());
+  // a deliberate leave after a resume: everyone's next roster has her out of voice at once (their apps hang up)
+  b.inbox.length = 0;
+  a3.send({ t: 'voice', joined: false });
+  assert.equal((await rosterWhen((r) => r.find((m) => m.id === wa.id)?.voice === false)).find((m) => m.id === wb.id).voice, 'lounge');
+  // kicked: the roster names who went (apps hang up at once), and the secret no longer gives that id back
+  a3.send({ t: 'admin', do: 'unadmin', id: dId }); // everyone here is an admin (this machine)
+  await d.next('notice');
+  await new Promise((r) => setTimeout(r, 100));
+  b.inbox.length = 0;
+  a3.send({ t: 'admin', do: 'kick', id: dId });
+  const kicked = await b.next('members');
+  assert.ok(kicked.gone === dId && !kicked.members.some((m) => m.id === dId), JSON.stringify(kicked));
+  await closed(d);
+  const d2 = client();
+  await d2.join('dave', 'pw', { resume: { id: dId, secret: dResume } });
+  const wd2 = await d2.next('welcome');
+  assert.ok(wd2.id !== dId && !wd2.resumed);
+  [a3, b, d2].forEach((x) => x.ws.close());
   await host.close();
 });
 
