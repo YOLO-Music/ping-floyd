@@ -230,6 +230,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .update { color: var(--muted); font-size: var(--fs-sm); margin-bottom: 8px; }
 .update button { width: 100%; background: var(--green); font-weight: 600; }
 .web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: var(--green); font-weight: 600; box-shadow: var(--e-2); }
+.reconnecting { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; padding: 6px 14px; border-radius: var(--r-pill); background: var(--raised); color: var(--text); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); pointer-events: none; }
 .voice-bar { display: grid; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--bg-3); margin-bottom: 6px; }
 .voice-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .voice-head > .icon { flex: none; width: 18px; height: 18px; margin: 0 4px 0 2px; color: var(--green); }
