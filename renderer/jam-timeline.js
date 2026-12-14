@@ -144,7 +144,7 @@ function openMarker(b, m) {
   const ro = !canEdit(), name = el('input', { value: m.name, maxLength: 24, readOnly: ro, autocomplete: 'off' });
   name.setAttribute('aria-label', 'Marker name');
   name.onchange = () => name.value.trim() && name.value !== m.name && markerEdit({ marker: m.id, name: name.value });
-  name.onkeydown = (e) => { if (e.key === 'Enter') { name.onchange(); name.onchange = null; markPop.hidePopover(); b.focus(); } };
+  name.onkeydown = (e) => { if (e.key === 'Escape') name.onchange = null; if (e.key === 'Enter') { name.onchange(); name.onchange = null; markPop.hidePopover(); b.focus(); } };
   const item = (text, act) => el('button', { type: 'button', textContent: text, onclick: () => { markPop.hidePopover(); b.focus(); act(); } });
   markPop.replaceChildren(el('label', {}, el('span', { textContent: `Bar ${barOfBeat(m.at)}` }), name),
     item('Share in chat', () => shareSpot(barOfBeat(m.at), m.name)),

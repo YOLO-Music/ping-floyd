@@ -566,7 +566,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (m === undefined || (msg.del === true && !m)) return { error: 'That marker is gone.' };
       if (msg.del === true) return changed(song.tracks, { markers: marks.filter((x) => x !== m) });
       if (!m && marks.length >= JAM.MARKERS) return { error: `A song holds ${JAM.MARKERS} markers. Delete one first.` };
-      const at = msg.at === undefined && m ? m.at : jamInt(msg.at, 0, 5 * 3600); // an hour at 300 BPM
+      const at = msg.at === undefined && m ? m.at : jamInt(msg.at, 0, Math.floor(song.bpm * 60)); // an hour of the song
       if (at === undefined) return { error: 'A marker sits on a whole beat of the song.' };
       const mark = { id: m ? m.id : song.next, at, name: plain(msg.name, 24) || (m ? m.name : 'Marker') };
       const markers = [...marks.filter((x) => x !== m), mark].sort((a, b) => a.at - b.at || a.id - b.id);

@@ -1237,7 +1237,8 @@ test('jam markers: anyone adds, moves, renames and deletes them; whole beats, na
   ok({ marker: 2, name: 'Verse' }); // a rename keeps the place
   ok({ marker: 2, name: '  ' }); // a blank name keeps the old one
   assert.deepEqual(song.markers, [{ id: 1, at: 0, name: 'Chorus is where the band' }, { id: 2, at: 4, name: 'Verse' }]);
-  for (const at of [-1, 2.5, '8', null, 5 * 3600 + 1, NaN]) assert.match(ch({ at }).error, /whole beat/, String(at));
+  for (const at of [-1, 2.5, '8', null, song.bpm * 60 + 1, NaN]) assert.match(ch({ at }).error, /whole beat/, String(at)); // past an hour of the song
+  assert.ok(!ch({ at: song.bpm * 60 }).error, 'an hour in is fine');
   for (const marker of [99, '1', null, {}]) assert.match(ch({ marker, at: 1 }).error, /gone/, JSON.stringify(marker));
   assert.match(ch({ del: true }).error, /gone/);
   assert.match(jamChange([song], { do: 'marker', song: 'nope', at: 1 }, bob).error, /song is gone/);
