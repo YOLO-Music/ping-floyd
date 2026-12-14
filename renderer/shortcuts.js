@@ -11,7 +11,8 @@ let recording = null; // (acc) => void while a key button waits for the new keys
 function keepFocus(render) {
   const k = document.activeElement?.dataset.k;
   render();
-  if (k) document.querySelector(`#keys-dialog [data-k="${k}"]`)?.focus();
+  const at = (key) => document.querySelector(`#keys-dialog [data-k="${key}"]`);
+  if (k) (at(k)?.disabled ? at(k.replace(/-x$/, '')) : at(k))?.focus(); // a cleared key's × is gone: its key button
 }
 function keyRow(k, label, text, onSet, onClear) {
   const b = el('button', { type: 'button', textContent: recording?.k === k ? 'Press keys… (Esc cancels)' : text });
@@ -22,6 +23,7 @@ function keyRow(k, label, text, onSet, onClear) {
   x.dataset.k = `${k}-x`;
   x.setAttribute('aria-label', `No key for ${label}`);
   x.onclick = onClear;
+  x.disabled = !onClear; // nothing set: nothing to clear (hidden, its place kept)
   return el('li', {}, el('span', { className: 'set-name', textContent: label }), b, x);
 }
 
@@ -43,10 +45,10 @@ function renderKeys() {
   if (desktop) {
     $('keys-global').replaceChildren(...Object.entries(HOT).map(([a, label]) => keyRow(a, label, comboText(hot.keys[a], MAC),
       (acc) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or F13–F24): it works in every app.'), keepFocus(renderKeys))),
-      () => setHot({ ...hot.keys, [a]: null }))));
+      hot.keys[a] && (() => setHot({ ...hot.keys, [a]: null })))));
   }
   $('keys-ptt').replaceChildren(keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Off',
-    (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); }, () => { delete localStorage.pttKey; keepFocus(renderKeys); }));
+    (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); }, localStorage.pttKey && (() => { delete localStorage.pttKey; keepFocus(renderKeys); })));
   renderMidi();
 }
 function openKeys() {
@@ -219,6 +221,7 @@ function renderMidi() {
     x.dataset.k = `midi-${a}-x`;
     x.setAttribute('aria-label', `No pedal for ${label}`);
     x.onclick = () => { delete binds[a]; savePedal(); keepFocus(renderMidi); };
+    x.disabled = !binds[a];
     return el('li', {}, el('span', { className: 'set-name', textContent: label }), b, x);
   }));
 }

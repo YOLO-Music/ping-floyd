@@ -253,7 +253,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
       lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
     // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
-    await B.run(`$('messages').style.maxHeight = '120px'; $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
+    // (a frame between: a box that shrinks while at the bottom stays at the bottom)
+    await B.run(`$('messages').style.maxHeight = '120px'; await new Promise((r) => setTimeout(r, 100)); $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
     await A.run(`$('chat-input').value = 'jump check'; $('chat-form').requestSubmit();`);
     await waitFor(B, `return state.history.general.some((m) => m.text === 'jump check')`);
     const jump = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const b = $('jump-btn'), box = $('messages');
@@ -484,15 +485,15 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
     const recd = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
       window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; return new Uint8Array(5000).fill(0xff); } };
-      startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
+      const box = $('messages'); box.scrollTop = box.scrollHeight; await wait(100); startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
       await until(() => riff.take?.bytes); const t = riff.take;
-      return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff') }`);
+      return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff'), pinned: box.scrollHeight - box.scrollTop - box.clientHeight < 2 }`);
     await shot(B, 'web-0d-riff-preview.png');
     recd.sent = await B.run(`const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await new Promise((r) => setTimeout(r, 50)); return f(); };
       sendRiff(); const sent = await until(() => !riff.take); delete window.pingFloyd; return sent`);
     const posted = await waitFor(A, `const m = Object.values(state.history).flat().findLast((x) => x.riff && x.riff.size === 5000); return m && { text: m.text, length: m.riff.length, peaks: m.riff.peaks.length }`);
-    check('the riff recorder: 2 s of the mix (mono from a mono mic) into the preview, the hold released; Send posts it through the room',
-      recd.started && recd.got?.[0] === 'riff' && recd.got[1] === 1 && Math.abs(recd.got[2] / 48000 - recd.length) < 0.01 && recd.length > 1.8 && recd.length < 2.6 && recd.peaks === 100 && !recd.held && recd.preview && recd.sent
+    check('the riff recorder: 2 s of the mix (mono from a mono mic) into the preview (the chat kept at the bottom above its bar), the hold released; Send posts it through the room',
+      recd.started && recd.got?.[0] === 'riff' && recd.got[1] === 1 && Math.abs(recd.got[2] / 48000 - recd.length) < 0.01 && recd.length > 1.8 && recd.length < 2.6 && recd.peaks === 100 && !recd.held && recd.preview && recd.pinned && recd.sent
       && posted?.text === '🎸 Riff (0:02)' && Math.abs(posted.length - recd.length) < 0.06 && posted.peaks === 100, JSON.stringify({ recd, posted }));
 
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
