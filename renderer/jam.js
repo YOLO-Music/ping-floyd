@@ -240,7 +240,13 @@ $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
 $('jam-notes').onchange = () => canEdit() && jam.song && editSong({ text: $('jam-notes').value });
 $('jam-dup').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'dupsong', song: jam.song.id }); // the copy opens (created)
-$('jam-delete').onclick = () => jam.song && ask(`Delete “${jam.song.name}” and all its takes, for everyone?`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: jam.song.id }));
+$('jam-delete').onclick = () => {
+  const s = jam.song;
+  if (!s) return;
+  const shared = (jam.known.get(s.id) ?? []).some((c) => [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
+  // shortcut: only songs this app has received in full (jam.known), so an unopened duplicate made before you joined isn't seen; ask the server if that bites
+  ask(`Delete “${s.name}” and all its takes, for everyone?${shared ? ' Another song still plays some of them: those stay, and still count against the room, until removed there.' : ''}`, 'Delete song', () => send({ t: 'jam', do: 'delsong', song: s.id }));
+};
 $('jam-add-track').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'addtrack', song: jam.song.id });
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
 // a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256, or older items by my name, or I'm

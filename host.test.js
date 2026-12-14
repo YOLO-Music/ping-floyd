@@ -981,7 +981,7 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
 });
 
 test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 characters) and Duplicate song (its blobs shared, freed with the last song)', () => {
-  const { JAM, jamChange, jamAdd } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
   const alice = { id: 1, name: 'alice', byKey: 'k-alice' }, bob = { id: 2, name: 'bob' };
   let songs = [];
   const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
@@ -1006,6 +1006,9 @@ test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 charact
   const copy = apply(jamChange(songs, { do: 'dupsong', song: s.id }, bob, { now: 5 })).song, orig = songs.find((x) => x.id === s.id);
   assert.deepEqual([copy.name, copy.by, copy.byKey, copy.ts, copy.changed, copy.text, copy.id !== s.id], ['Riff 2 copy', 'bob', undefined, 5, 5, 'Intro x4', true]);
   assert.deepEqual(copy.tracks, orig.tracks);
+  const moved = jamMove(songs, { song: s.id, track: t.id, clip: orig.tracks[0].clips[0].id, blob: 'blob-1' }, 'drive-1');
+  assert.deepEqual([moved.freed, moved.song.tracks[0].clips[0].blob], [[], 'drive-1'], 'moving the original to the Drive keeps the blob the copy plays');
+  assert.equal(jamChange([{ ...orig, name: 'n'.repeat(40) }], { do: 'dupsong', song: s.id }, bob).song.name, `${'n'.repeat(35)} copy`, 'a long name keeps " copy"');
   assert.ok(jamChange(songs, { ...take, song: copy.id, track: undefined, name: 'x' }, bob, { roomMax: 2000 }).upload, 'the shared blob counts once against the room');
   assert.match(jamChange(songs, { do: 'delsong', song: copy.id }, alice).error, /made the song/, 'the copy is bob\'s');
   assert.deepEqual(apply(jamChange(songs, { do: 'delsong', song: s.id }, alice)).freed, [], 'the copy still plays it');

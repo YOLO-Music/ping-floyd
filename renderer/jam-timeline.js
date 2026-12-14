@@ -186,7 +186,7 @@ function trackRow(t, i, ro, rec) {
     sub.append(chip);
   }
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, sub);
-  if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}: what the next take records here` }), { input: here }));
+  if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
   for (const c of t.clips) lane.append(clipBox(t, c, color, held, lane));

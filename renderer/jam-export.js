@@ -35,9 +35,9 @@ function peakOf(channels) {
   for (const c of channels) for (let i = 0; i < c.length; i++) { const v = Math.abs(c[i]); if (v > m) m = v; }
   return m;
 }
-// Export's Normalize: the channels scaled in place so their peak is at db dBFS (silence stays silence); the peak before
+// Export's Normalize: the channels scaled in place so their peak is at db dBFS (silence and near-silence, under −100 dBFS, stay as they are: no hiss boosted to full scale); the peak before
 function normalize(channels, db = -1) {
-  const peak = peakOf(channels), k = peak && 10 ** (db / 20) / peak;
+  const peak = peakOf(channels), k = peak > 1e-5 && 10 ** (db / 20) / peak;
   if (k) for (const c of channels) for (let i = 0; i < c.length; i++) c[i] *= k;
   return peak;
 }
