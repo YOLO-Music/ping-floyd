@@ -65,6 +65,8 @@ function rackSave(st) {
   try { writeJson(rackFile(st.key), st.rack); } catch (e) { nativeSend({ event: 'error', message: `Your guitar settings weren't saved: ${e.message}` }); }
 }
 const effects = (st) => SIDES.flatMap((s) => st.rack[s] ?? []);
+// pf-host's own effects (pf-fx.h): no file, always there, first in the + list
+const BUILTINS = ['Reverb', 'Delay', 'EQ', 'Compressor'].map((name) => ({ name, vendor: 'Ping Floyd', category: 'Built-in', uid: `builtin:${name.toLowerCase()}` }));
 function pluginsLoad() {
   try { native.plugins ??= JSON.parse(fs.readFileSync(pluginsFile(), 'utf8')); } catch {} // not scanned yet
   return native.plugins;
@@ -138,9 +140,9 @@ async function rackView(st) {
 }
 // An effect into pf-host, with its saved state and bypass (a restore)
 async function rackAdd(st, side, index, e) {
-  const p = pluginsLoad()?.plugins.find((x) => x.uid === e.uid);
+  const p = BUILTINS.find((x) => x.uid === e.uid) ?? pluginsLoad()?.plugins.find((x) => x.uid === e.uid);
   if (!p) throw new Error('it isn\'t installed (any more?)');
-  native.adding = p; // if pf-host dies now, this plug-in did it
+  native.adding = p.file ? p : null; // if pf-host dies now, this plug-in did it (never blamed on a built-in: it has no bundle to ban)
   try {
     e.slot = (await nativeCmd('add', { strip: st.id, side, index, file: p.file, uid: p.uid })).slot;
     if (typeof e.state === 'string') await nativeCmd('setState', { strip: st.id, slot: e.slot, state: e.state });
@@ -396,9 +398,10 @@ async function nativeRun(cmd, args = {}) {
     rackSave(st);
     return reply;
   }
-  if (cmd === 'plugins') { // the effects to pick from (never their files)
-    if (args.rescan || !pluginsLoad()) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; }));
-    return native.plugins.plugins.map(({ name, vendor, category, uid }) => ({ name, vendor, category, uid }));
+  if (cmd === 'plugins') { // the effects to pick from (never their files): the built-ins even when the scan fails
+    let error = '';
+    if (args.rescan || !pluginsLoad()) await (native.scanning ??= scanPlugins().finally(() => { native.scanning = null; })).catch((e) => { error = e.message; });
+    return { error, plugins: [...BUILTINS, ...(native.plugins?.plugins ?? []).map(({ name, vendor, category, uid }) => ({ name, vendor, category, uid }))] };
   }
   if (cmd === 'monitor') { native.master = { on: !!args.on }; return nativeCmd('monitor', native.master); } // the master switch
   // The track bus's Send (the backing track and the jam song in the call): {track: true, send}
