@@ -126,3 +126,7 @@ The room server is in `server/` (a Cloudflare Worker with one Durable Object per
 - **Group size:** everyone sends their own copy of their audio and video to each other person, so upload use grows with each viewer. Fine for 2–4 people.
 - **Rooms need the room server** at ping.shittydev.com (Cloudflare's free plan). If it's down, host on your own computer.
 - **Not code-signed:** installers show security warnings until they are signed.
+
+## License
+
+MIT (see `LICENSE`); the pf-host audio engine in `native-monitor/` is AGPL-3.0.
