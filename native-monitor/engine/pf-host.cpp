@@ -2254,9 +2254,10 @@ private:
     void timerCallback() override
     {
         // the device moved off 48 kHz (Windows' mixer rate, an ASIO driver's or CoreAudio's rate set by another app: the call
-        // would drift), or a WASAPI device that stopped (unplugged): closed and said, so the app shows it and can reopen it.
-        // Here on the message thread: the driver's rate is a cached value, nothing for the audio thread to do
-        if (auto* d = device(); d != nullptr && ((own != nullptr && ! own->isOpen()) || d->getCurrentSampleRate() != 48000.0)) { closeDevice(); return lost(); }
+        // would drift), or stopped (a WASAPI device unplugged, an ASIO driver whose reset failed to reopen it): closed and said,
+        // so the app shows it and can reopen it. Here on the message thread, like JUCE's ASIO reset (close + open in one call)
+        // and our open/closeDevice (this timer runs only while a device is open; the null device has none: device() is null)
+        if (auto* d = device(); d != nullptr && (! d->isOpen() || d->getCurrentSampleRate() != 48000.0)) { closeDevice(); return lost(); }
         if (stripsSent) emit (levels()); // 20x a second, once the app speaks strips (today's page re-renders on any unknown event)
         if (++ticks % 20 == 0 && aux) // the aux device: no callbacks for a second (unplugged), or another app moved its rate
         {                                 // (the resampler's ratio would be wrong): closed, and said (main reopens it once)

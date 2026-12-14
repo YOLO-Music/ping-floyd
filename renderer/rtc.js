@@ -417,6 +417,7 @@ const rtc = {
   change(i, patch) {
     Object.assign(this.inputs[i], patch);
     this.part(this.inputs[i])?.set(patch);
+    if ('send' in patch || 'muted' in patch) this.applyGuitar(); // a Low latency strip's: the guitar track may go on or off
   },
 
   // One rebuild at a time: an older rebuild finishing last would put a stale mix on air. One waiting is enough: it reads
@@ -462,10 +463,22 @@ const rtc = {
   setMicOn(on) { this.micOn = on; this.applyMicOn(); },
   applyMicOn() {
     this.mic?.getAudioTracks().forEach((t) => { t.enabled = this.sending(this.micDirect); });
-    // Mute (and a jam take's) silences it too, and so does no Low latency strip (rtc.nat: pf-host's PCM feeds it; a direct
-    // mix or the last strip removed keeps it, silent, and tune makes its sender inactive, no renegotiation); its Sends are pf-host's
-    this.guitar?.getAudioTracks().forEach((t) => { t.enabled = this.micOn && !!this.nat; });
+    this.guitar?.getAudioTracks().forEach((t) => { t.enabled = this.guitarOn(); });
     this.peers.forEach((p) => this.tune(p)); // a disabled track stops sending (tune: cbr would pad its silence to the full rate)
+  },
+  // The guitar track carries something only while pf-host's PCM feeds it (rtc.nat) and a strip on its bus is sent (Send on,
+  // not muted; a vocal with amp None is on pf-host's voice bus: rack.voice, main's busOf) or the Song plays into the call.
+  // Off (Mute, a jam take's, a vocal-only mix, every Send off, a direct mix, the last strip removed) it stays, silent, and
+  // tune makes its sender inactive: no renegotiation, nothing sent (cbr would pad the silence to 510 kbps)
+  guitarOn() {
+    return this.micOn && !!this.nat && (this.trackSend || this.mixParts.some((p) => p.native && this.sends(p.input) && !p.native.rack?.voice));
+  },
+  // A Send, Mute, amp or Plays for change: re-tunes only when the guitar track goes on or off
+  applyGuitar() {
+    const t = this.guitar?.getAudioTracks()[0];
+    if (!t || t.enabled === this.guitarOn()) return;
+    t.enabled = !t.enabled;
+    this.peers.forEach((p) => this.tune(p));
   },
   // a direct mix is the mic itself: its Send off must disable the track (a mix's Send is its own gain)
   sending(direct) { return this.micOn && !(direct && this.inputs[0]?.send === false); },
@@ -924,7 +937,7 @@ Object.assign(rtc, {
   // 'me' on leaving or switching voice channel, so a private song never goes out by itself.
   playsFor: 'me',
   trackSend: false,
-  setPlaysFor(v) { this.playsFor = v; this.trackSend = v === 'call'; this.sendTrack(); },
+  setPlaysFor(v) { this.playsFor = v; this.trackSend = v === 'call'; this.sendTrack(); this.applyGuitar(); },
   sendTrack(parts = this.mixParts) {
     if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
   },
