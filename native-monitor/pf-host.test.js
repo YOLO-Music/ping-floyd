@@ -1033,7 +1033,12 @@ test('aux device: the null aux (its clock 0.1% fast) beside the null device: inp
   // a strip on aux channel 1 (input 64: the aux device's are 64 on): the 330 Hz tone at the engine's clock, continuously
   assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [0] }, { id: 'vocal', inputs: [64], bus: 1 }] })).ok);
   for (const strip of ['guitar', 'vocal']) assert.ok((await h.send('mix', { strip, send: true })).ok); // new strips start unsent
-  await sleep(3000); // settling
+  // settling: on a jittery host (macOS CI's VM) the FIFO margin doubles at each underrun until it holds: wait until
+  // 3 s pass with none (at most 20 s), so the drift steer has settled at the final fill too
+  for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
+    const u = (await h.fresh('stats')).aux.underruns;
+    if (u !== last) { last = u; since = Date.now(); }
+  }
   const before = (await h.fresh('stats')).aux;
   const b = await h.feed(10500);
   const after = (await h.fresh('stats')).aux;
