@@ -1052,6 +1052,55 @@ test('jam: split takes share their audio (counted once, kept until the last part
   a.ws.close();
 });
 
+test('jam MIDI: a worst-case song of notes stays under 256 KB; an instrument track can\'t be armed; a bounce replaces its file and frees the old', { timeout: 30000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jammidi${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('jammidi', { ip: '198.51.100.50' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client('jammidi', { ip: '198.51.100.51' });
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Grooves' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Grooves')).song.id;
+  const sound = { kind: 'plugin', name: '𝄞'.repeat(64), vendor: '𝄞'.repeat(64), cid: 'f'.repeat(64), rt: true };
+  a.send({ t: 'jam', do: 'addtrack', song: s, name: '𝄞'.repeat(40), sound });
+  const track = (await until(a, 'jamSong', (m) => m.song.tracks?.length === 1)).song.tracks[0].id;
+  // the song's 8192 notes at their widest (two full regions, each message ~100 KB): the row stays under the 256 KB message
+  const notes = Array.from({ length: 4096 }, () => [8640000, 8640000, 127, 127]).flat();
+  for (let k = 0; k < 2; k++) a.send({ t: 'jam', do: 'midi', song: s, track, start: 3600 * 48000 - 2, length: 1, notes });
+  const full = await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length === 2);
+  const row = JSON.stringify(full.song).length;
+  assert.ok(row < 200 * 1024, `${row} characters`);
+  a.send({ t: 'jam', do: 'midi', song: s, track, start: 0, length: 1, notes: [0, 1, 60, 1] });
+  assert.match(await noticeLike(a, /notes/), /A song holds 8192 notes/);
+  const [r] = full.song.tracks[0].clips;
+  a.send({ t: 'jam', do: 'delclip', song: s, track, clip: full.song.tracks[0].clips[1].id });
+  await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length === 1);
+
+  // an older app arming it would record a take refused at upload (a region held while its track records: host.test.js)
+  b.send({ t: 'jam', do: 'lock', song: s, tracks: [track], takes: 1 });
+  assert.match(await noticeLike(b, /instrument/), /An instrument track takes MIDI/);
+
+  // a bounce: its file replaces the region's; the next one frees it (its rows go)
+  const post = async (req, v, n) => {
+    const bytes = new Uint8Array(n).fill(req);
+    a.send({ t: 'jam', do: 'upload', song: s, track, bounce: r.id, ext: 'flac', size: n, pre: 24000, tail: 4800, end: 30000, v, req });
+    const { ticket, error } = await until(a, 'jamTicket', (m) => m.req === req);
+    assert.ok(ticket, error);
+    return (await (await http(`/jam/${ticket}`, { method: 'POST', body: bytes })).json()).blob;
+  };
+  const first = await post(2, r.v, 100);
+  let clip = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips[0]?.blob === first)).song.tracks[0].clips[0];
+  assert.deepEqual([clip.in, clip.tail, clip.end, clip.stale, clip.ext], [24000, 4800, 30000, undefined, 'flac']);
+  const second = await post(3, r.v - 1, 200); // rendered from older notes: played, still out of date
+  clip = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips[0]?.blob === second)).song.tracks[0].clips[0];
+  assert.equal(clip.stale, true);
+  assert.equal((await http(`/jam/blob/${first}?key=${wa.jamKey}`)).status, 404, 'the old bounce was freed');
+  assert.equal((await http(`/jam/blob/${second}?key=${wa.jamKey}`)).status, 200);
+  a.ws.close(); b.ws.close();
+});
+
 test('jam: a take recorded over a clip goes into its folder (its own file), survives a join\'s cleanup, and a deleted lane frees its rows', { timeout: 30000 }, async () => {
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jaminto${p}`, init);
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
