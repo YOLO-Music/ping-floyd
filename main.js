@@ -166,8 +166,8 @@ app.whenReady().then(() => {
     if (host) {
       host.setPassword(password); // hosting again with a new password: use it instead of silently keeping the old one
     } else {
-      // test copies (always --mute-audio) host on loopback only: Windows Firewall asks nothing for 127.0.0.1, and each worktree's dev electron.exe used to prompt
-      const next = startHost({ port: PORT, password, dataFile: path.join(app.getPath('userData'), 'chat.json'), host: app.commandLine.hasSwitch('mute-audio') ? '127.0.0.1' : undefined });
+      // test copies (always --mute-audio) host on loopback only (--host-lan: the Linux Docker call test joins by LAN IP): Windows Firewall asks nothing for 127.0.0.1, and each worktree's dev electron.exe used to prompt
+      const next = startHost({ port: PORT, password, dataFile: path.join(app.getPath('userData'), 'chat.json'), host: app.commandLine.hasSwitch('mute-audio') && !app.commandLine.hasSwitch('host-lan') ? '127.0.0.1' : undefined });
       try { await next.ready; } catch (e) { throw new Error(`Could not host on port ${PORT}: ${e.message}`); }
       host = next;
     }
