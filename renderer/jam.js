@@ -149,7 +149,18 @@ $('jam-dialog').addEventListener('keydown', (e) => {
   e.preventDefault();
   togglePlay();
 });
+// "Sam added a take to Riff 3": a desktop notification while the app is in the background (the profile dialog's checkbox,
+// on by default; not in Do Not Disturb). jam.list still has the song as it was: the room's 'jams' comes after its jamSong.
+function jamActivity(song, from) {
+  if (localStorage.jamAlerts === 'off' || localStorage.dnd === '1' || !away()) return;
+  const was = jam.list.find((s) => s.id === song.id);
+  if (!was || song.changed <= was.changed) return; // an open's reply, or a move to the Drive (keeps the time)
+  const take = song.tracks.flatMap((t) => t.clips).find((c) => c.ts === song.changed); // an upload's clip carries its time
+  const what = take ? 'a take' : song.tracks.length > was.trackCount ? 'a track' : '';
+  if (what) toast(`${take?.by ?? nameOf(from)} added ${what} to ${song.name}`, '', `jam-${song.id}`, () => openSong(song.id));
+}
 function gotJamSong({ song, from, created }) {
+  if (from && from !== state.me && !song.deleted) jamActivity(song, from);
   if (song.deleted) {
     if (desktop && jam.known.has(song.id)) jamFile('forget', { clips: jam.known.get(song.id) }).catch(() => {});
     jam.known.delete(song.id);

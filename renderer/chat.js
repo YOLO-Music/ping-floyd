@@ -15,6 +15,7 @@ function renderChannels() {
   }));
   $('channel-title').textContent = `# ${state.channel}`;
   $('chat-input').placeholder = `Message #${state.channel}`;
+  paintNotify();
   renderDms();
 }
 
@@ -330,14 +331,19 @@ const unread = new Map(); // channel -> { n, mentions }
 let seen = {}; // channel -> ts of the newest message seen
 const seenKey = () => `seen:${urlFor(state.address)}`;
 const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
-const chatInView = () => !state.dm && document.visibilityState === 'visible' && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+const chatInView = () => !state.dm && document.visibilityState === 'visible' && document.hasFocus() && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
 function loadUnread() { // on welcome
   try { seen = JSON.parse(localStorage[seenKey()]); } catch { seen = null; }
   seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
   unread.clear();
-  for (const c of state.channels) for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
+  loadLevels();
+  state.channels.forEach(recount);
   paintUnread(); // welcome's renderMessages marks the open channel seen (after drawing its New line)
   askToNotify();
+}
+function recount(c) { // a channel's unread from its history (on welcome; after an unread message is edited or deleted)
+  unread.delete(c);
+  for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
 }
 function countUnread(c, m) {
   const u = unread.get(c) ?? { n: 0, mentions: 0 };
@@ -361,38 +367,91 @@ function paintUnread() {
   const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
   document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
+  // desktop: the taskbar overlay / Dock badge and the tray icon (main.js); a number for mentions and DMs, else a dot
+  const b = badgeOf([...unread].filter(([c]) => state.channels.includes(c)), levelOf, [...dms.values()].reduce((s, c) => s + (c.unread || 0), 0));
+  if (!window.pingFloyd || `${b.count}/${b.dot}` === badgeSent) return;
+  badgeSent = `${b.count}/${b.dot}`;
+  window.pingFloyd.badge({ ...b, image: b.count || b.dot ? badgeImage(b.count) : '' });
+}
+let badgeSent = '0/false'; // main starts with none
+function badgeImage(count) { // Windows' taskbar overlay: a red circle with the number (9+), or a smaller dot
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = c.height = 32;
+  g.fillStyle = '#f23f43';
+  g.beginPath(); g.arc(16, 16, count ? 16 : 10, 0, 2 * Math.PI); g.fill();
+  if (count) {
+    Object.assign(g, { fillStyle: '#fff', font: 'bold 20px sans-serif', textAlign: 'center', textBaseline: 'middle' });
+    g.fillText(count > 9 ? '9+' : String(count), 16, 17);
+  }
+  return c.toDataURL('image/png');
 }
 function noteChat(m) { // every chat message that arrives
   typing.delete(m.from);
+  const here = m.channel === state.channel && chatInView();
   if (m.channel === state.channel && chatInView()) chatShown();
   else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
-  notify(m);
+  raise(m, { level: levelOf(m.channel), here, title: `${m.name} in #${m.channel}`, tag: `chat-${m.channel}`, open: () => openChannel(m.channel, m.ts) });
 }
 document.addEventListener('visibilitychange', chatShown);
+addEventListener('focus', chatShown); // read only once you look: chatInView needs the window focused
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', chatShown));
 
-// Desktop notifications while the window is hidden or in the background: mentions, or every message (the bell).
+// ---------- notifications (alerts.js decides): per channel All / Mentions / Nothing (the bell, saved per room), the
+// message sound (profile dialog), Do Not Disturb (the moon by your name), the badge and taskbar flash (main.js).
 // The web app asks for permission once, on the first click after joining (browsers want a click for it).
-function notify(m) {
-  if (!('Notification' in window) || Notification.permission !== 'granted' || m.from === state.me) return;
-  if (!document.hidden && document.hasFocus()) return;
-  if (localStorage.notify !== 'all' && !mentionsMe(m)) return;
+const away = () => document.hidden || !document.hasFocus();
+const levelsKey = () => `notify:${urlFor(state.address)}`;
+let levels = {}; // channel -> level, this room's (loadLevels on welcome)
+function loadLevels() { try { levels = JSON.parse(localStorage[levelsKey()] ?? '{}'); } catch { levels = {}; } }
+const levelOf = (c) => levels[c] ?? (localStorage.notify === 'all' ? 'all' : 'mentions'); // the old single bell is the default
+let pingAt = 0;
+function raise(m, { dm = false, level, here, title, tag, open }) {
+  if (m.from === state.me) return;
+  const a = alertOf({ level, dm, mention: mentionsMe(m), away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off' });
+  if (a.sound && Date.now() - pingAt > 1000) { // one ping a second at most
+    pingAt = Date.now();
+    playCue('message');
+  }
+  if (a.attention) window.pingFloyd?.attention();
+  if (a.notify) toast(title, m.text, tag, open, a.sound);
+}
+const toastAt = new Map(); // tag -> when it last showed
+function toast(title, body, tag, open, silent = false) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (Date.now() - (toastAt.get(tag) ?? 0) < 3000) return; // a burst in one channel (or song) is one notification
+  toastAt.set(tag, Date.now());
   let n;
-  try { n = new Notification(`${m.name} in #${m.channel}`, { body: m.text.replace(FILE_TAG, '').slice(0, 200), tag: `chat-${m.channel}` }); }
+  try { n = new Notification(title, { body: body.replace(FILE_TAG, '').slice(0, 200), tag, silent }); }
   catch { return; } // Android Chrome throws: it shows notifications only from a service worker
-  n.onclick = () => { window.focus(); window.pingFloyd?.showWindow(); openChannel(m.channel, m.ts); n.close(); };
+  n.onclick = () => { window.focus(); window.pingFloyd?.showWindow(); open(); n.close(); };
 }
 function askToNotify() {
   if (desktop || !('Notification' in window) || Notification.permission !== 'default' || localStorage.notifyAsked) return;
   addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
 }
-const paintNotify = () => { setIcon($('notify-btn'), localStorage.notify === 'all' ? 'bell-ring' : 'bell', 'Notify me of every message'); setPressed($('notify-btn'), localStorage.notify === 'all'); };
+const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @mentions'], none: ['bell-off', 'Nothing'] };
+function paintNotify() {
+  const [icon, what] = BELLS[levelOf(state.channel)];
+  setIcon($('notify-btn'), icon, `Notifications for #${state.channel}: ${what}`);
+  setPressed($('notify-btn'), levelOf(state.channel) === 'all');
+}
 paintNotify();
 $('notify-btn').onclick = () => {
-  localStorage.notify = localStorage.notify === 'all' ? 'mentions' : 'all';
+  const next = LEVELS[(LEVELS.indexOf(levelOf(state.channel)) + 1) % LEVELS.length];
+  levels[state.channel] = next;
+  localStorage[levelsKey()] = JSON.stringify(levels);
   paintNotify();
-  notice(localStorage.notify === 'all' ? 'Notifications for every message while Ping Floyd is in the background.' : 'Notifications only when someone mentions you.');
+  paintUnread();
+  notice(`#${state.channel}: ${{ all: 'notifications for every message while Ping Floyd is in the background.', mentions: 'notifications only when someone mentions you.', none: 'no notifications, sounds or badge.' }[next]}`);
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
+};
+function paintDnd() {
+  setToggle($('dnd-btn'), localStorage.dnd === '1', ['moon', 'Do Not Disturb is on: no sounds or notifications. Turn it off'], ['moon', 'Do Not Disturb']);
+}
+paintDnd();
+$('dnd-btn').onclick = () => {
+  if (localStorage.dnd === '1') delete localStorage.dnd; else localStorage.dnd = '1';
+  paintDnd();
 };
 // Opens a channel (from a notification or a search result) and shows that message if it is loaded.
 function openChannel(c, ts) {
@@ -555,8 +614,10 @@ function messageUpdate(m) {
   const h = state.history[m.channel] ?? [];
   const i = h.findIndex((x) => x.id === m.id);
   if (i < 0) return; // not loaded here
+  const was = h[i];
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1); else h[i] = m;
+  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) { recount(m.channel); renderChannels(); paintUnread(); } // a mention deleted or edited out
   if (m.channel !== state.channel) return;
   redraw(m);
   h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now

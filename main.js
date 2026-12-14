@@ -56,6 +56,8 @@ function trayMenu() {
     ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
     { type: 'separator' },
     { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
+    ...(app.isPackaged && process.platform !== 'linux' ? [{ label: 'Start with the computer', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin,
+      click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked }) }] : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
     { type: 'separator' },
     { label: 'Quit Ping Floyd', click: () => app.quit() },
   ]));
@@ -77,14 +79,54 @@ function setHotkeys(keys) {
     hotkeys[action] = ok ? '' : 'Another app (or the other hotkey) has this key. Pick another.';
   }
 }
-function createTray() {
+function trayIcon(draw = (i) => i) {
   const big = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon-512.png'));
-  const icon = big.resize({ width: 16, height: 16, quality: 'best' });
-  icon.addRepresentation({ scaleFactor: 2, buffer: big.resize({ width: 32, height: 32, quality: 'best' }).toPNG() }); // HiDPI
-  tray = new Tray(icon);
+  const icon = draw(big.resize({ width: 16, height: 16, quality: 'best' }));
+  icon.addRepresentation({ scaleFactor: 2, buffer: draw(big.resize({ width: 32, height: 32, quality: 'best' })).toPNG() }); // HiDPI
+  return icon;
+}
+function dotted(img) { // the unread tray icon: a red dot drawn into the corner of the bitmap (no icon file)
+  const { width: w, height: h } = img.getSize(), px = img.toBitmap(), r = w * 0.28;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if ((x + 0.5 - (w - r)) ** 2 + (y + 0.5 - (h - r)) ** 2 <= r * r) px.set([0x43, 0x3f, 0xf2, 0xff], (y * w + x) * 4); // BGRA #f23f43
+  }
+  return nativeImage.createFromBitmap(px, { width: w, height: h });
+}
+let trayIcons = null;
+function createTray() {
+  trayIcons = { plain: trayIcon(), dot: trayIcon(dotted) };
+  tray = new Tray(trayIcons.plain);
   tray.setToolTip('Ping Floyd');
   tray.on('click', showWindow); // Windows (mac opens the menu)
   trayMenu();
+}
+// ---------- unread badge and attention (the page's alerts.js decides what counts): Windows' taskbar overlay (the page
+// draws it), the Dock's badge, the tray icon and tooltip; a flash of the taskbar button or a Dock bounce. Test copies
+// (--mute-audio) can read the last of both (alert-test).
+// Windows: the Run key's value is named `name` (build/installer.nsh deletes it on uninstall), and Electron compares the
+// args when asked whether it starts at login.
+const LOGIN = { args: ['--hidden'], name: 'Ping Floyd' };
+// shortcut: mac's wasOpenedAtLogin may stay false for macOS 13+'s SMAppService login items, so a mac may open visible at
+// login; upgrade when Electron reports it there.
+const startHidden = () => process.platform !== 'linux' && (process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin));
+const alerts = { count: 0, dot: false, flashes: 0 };
+function setBadge(b) {
+  const count = Math.min(999, Math.max(0, Math.floor(Number(b?.count)) || 0)), dot = !count && !!b?.dot;
+  Object.assign(alerts, { count, dot });
+  const what = count ? `${count} unread (mentions and direct messages)` : dot ? 'unread messages' : '';
+  if (process.platform === 'darwin') app.dock?.setBadge(count ? String(count) : dot ? '•' : '');
+  else if (process.platform === 'win32') {
+    const ok = (count || dot) && typeof b.image === 'string' && b.image.length < 20000 && b.image.startsWith('data:image/png;base64,');
+    win?.setOverlayIcon(ok ? nativeImage.createFromDataURL(b.image) : null, what);
+  } else app.setBadgeCount(count); // Linux: Unity-style launchers only
+  if (!tray) return;
+  tray.setImage(count || dot ? trayIcons.dot : trayIcons.plain);
+  tray.setToolTip(what ? `Ping Floyd: ${what}` : 'Ping Floyd');
+}
+function attention() {
+  alerts.flashes++;
+  if (process.platform === 'darwin') app.dock?.bounce('informational');
+  else win?.flashFrame(true); // stopped when the window gets focus (createWindow)
 }
 app.on('before-quit', () => { quitting = true; }); // tray Quit, Cmd+Q, quitAndInstall, mac's Restart to update
 app.on('activate', showWindow); // mac: the Dock icon
@@ -101,6 +143,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 800, minWidth: 900, minHeight: 600,
     backgroundColor: '#1e1f22',
+    show: !startHidden(), // started with the computer: in the tray
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   win.setMenuBarVisibility(false);
@@ -118,6 +161,7 @@ function createWindow() {
       savePrefs({ hinted: true });
     }
   });
+  win.on('focus', () => win.flashFrame(false));
   win.on('closed', closePops); // a real quit: not child windows (they would minimize with this one), so they don't close by themselves
   win.webContents.ipc.on('focus-pop', (_e, name) => { // the page's w.focus() doesn't raise a window in Electron
     const w = Object.hasOwn(POPS, name) && pops[name];
@@ -130,6 +174,7 @@ function createWindow() {
     closePops(); // its mixer and song windows belonged to the old page
     trayMic = {}; // the new page starts unmuted until it says otherwise
     trayMenu();
+    setBadge({}); // and with nothing unread until it says otherwise
     loads++;
     [...captures.keys()].forEach(stopCapture);
     native.pcm.forEach((p) => p.close()); // the old page's worklets are gone
@@ -293,6 +338,9 @@ app.whenReady().then(() => {
     if (TEST_COPY && hotkeys[fire] === '') pressed(fire);
     return { keys: keysNow(), status: hotkeys };
   });
+  ipcMain.on('badge', (_e, b) => setBadge(b));
+  ipcMain.on('attention', attention);
+  if (app.commandLine.hasSwitch('mute-audio')) ipcMain.handle('alert-test', () => alerts); // tests only
 
   createWindow();
   createTray();

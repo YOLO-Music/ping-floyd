@@ -26,6 +26,11 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // { keys, status: {action: '' | why not} }. They arrive as onTray's 'mute'/'deafen'. fire: test copies only.
   keys: (keys, fire) => call('keys', keys, fire),
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
+  // Unread: badge({count, dot, image}) for the taskbar overlay (image: a PNG data: URL), Dock and tray; attention() flashes
+  // the taskbar button / bounces the Dock. alertTest() answers only in test copies (--mute-audio): the last of both.
+  badge: (b) => ipcRenderer.send('badge', b),
+  attention: () => ipcRenderer.send('attention'),
+  alertTest: () => ipcRenderer.invoke('alert-test'),
   focusPop: (name) => ipcRenderer.send('focus-pop', name), // the mixer's or the song's own window ('pf-mixer', 'pf-jam') to the front (app.js popOut)
   // The native guitar engine (main.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; pcm(key) has main post a MessagePort for the call bus (float32 stereo 48 kHz) as { pcmPort: key }.
