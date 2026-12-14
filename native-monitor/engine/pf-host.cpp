@@ -959,6 +959,7 @@ public:
 
     void initialise (const String&) override
     {
+        replies = repliesFile(); // first: privateStdout's dup would take a free fd 3
         auto* out = privateStdout();
 #if JUCE_MAC
         Process::setDockIconVisible (false); // an accessory: no Dock icon or menu bar, but its editor windows can take the keyboard
@@ -969,7 +970,6 @@ public:
             scan (out, args);
             return quit();
         }
-        replies = repliesFile();
         engine = std::make_unique<Engine> (out);
         strips.push_back (std::make_unique<Strip>()); // until a strips command: one strip, as before strips existed
         strips[0]->id = "main";
