@@ -1026,6 +1026,23 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red with the strip\'s line; 0 dB is direct again',
       trim.label === 'Input 1 trim: 0 dB' && trim.direct && trim.focus === 'Input 1 trim' && trim.meter && trim.agc && trim.saved === 6 && trim.mixed && Math.abs(trim.gain - 1.995) < 0.01 && trim.says === 'Trim+6 dB'
         && (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) && trim.clipLine && trim.red && trim.back && trim.unset === undefined, JSON.stringify(trim));
+    // Protect from clipping: an offline render of the worklet in the browser's own Web Audio (+12 dBFS held at the
+    // ceiling, no lag: the quiet part bit-exact, sample for sample); a mixed call bus has it, posting its gain reduction;
+    // its lamp is on by default, saved when turned off and on
+    const prot = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), ctx = new OfflineAudioContext(2, 48000, 48000);
+      await ctx.audioWorklet.addModule(workletUrl('protect.js'));
+      const buf = ctx.createBuffer(2, 48000, 48000), x = buf.getChannelData(0), y = buf.getChannelData(1);
+      for (let k = 0; k < 48000; k++) { x[k] = (k < 24000 ? 0.45 : 4) * Math.sin(2 * Math.PI * 440 * k / 48000); y[k] = -x[k]; }
+      const src = new AudioBufferSourceNode(ctx, { buffer: buf }); src.connect(new AudioWorkletNode(ctx, 'protect', { processorOptions: { ceiling: 0.5 } })).connect(ctx.destination); src.start(0);
+      const out = await ctx.startRendering(), L = out.getChannelData(0), R = out.getChannelData(1);
+      const r = { exact: L.subarray(0, 24000).every((v, k) => v === x[k]) && R.subarray(0, 24000).every((v, k) => v === y[k]), peak: Math.max(...L.subarray(24000).map(Math.abs)) };
+      rtc.inputs[0].trim = 1; await rtc.restartMic(); await wait(300); // mixed: the call bus
+      Object.assign(r, { limit: rtc.bus?.limit instanceof AudioWorkletNode, gr: rtc.bus?.gr, pressed: $('protect').getAttribute('aria-pressed') });
+      $('protect').click(); Object.assign(r, { off: !rtc.protect && localStorage.protect === 'off' && $('protect').getAttribute('aria-pressed') === 'false' });
+      $('protect').click(); r.on = rtc.protect && localStorage.protect === 'on';
+      delete rtc.inputs[0].trim; await rtc.restartMic(); r.direct = rtc.micDirect; return r`);
+    check('Protect from clipping: an offline render holds +12 dBFS at the ceiling with no lag (the quiet part bit-exact); a mixed call bus has it, on by default, its lamp saved',
+      prot.exact && prot.peak <= 0.5 + 1e-7 && prot.limit && prot.gr <= 0 && prot.pressed === 'true' && prot.off && prot.on && prot.direct, JSON.stringify(prot));
     // a strip's settings: its Noise slot opens a popover on screen (390 px) with focus on the suppression pick; a render (a
     // gate turned on: the mix rebuilt) keeps it open with focus on the gate; a real Escape closes it back on the slot
     const sets = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), pop = () => $('strips').querySelector('.strip-pop');

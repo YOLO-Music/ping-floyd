@@ -415,11 +415,12 @@ async function multiChecks(X, Y, xPid) {
     for (const k of [0, 1]) rtc.setGain(k, fromDb(18)); await until(() => nativeState.stats?.strips?.length === 2); await wait(300); renderMixer(); // after a stats event with both strips (1/s)
     return { added, types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
       natives: rtc.mixParts.filter((p) => p.native).length, outs: [a, b].map((x) => rtc.part(x).native.rack.outputs?.join()), levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: [a, b].map((x) => meters.find((m) => m.level === rtc.part(x).level)?.level().peak).filter((p) => p !== undefined),
-      tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('strips').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
+      glimit: rtc.gbus?.limit instanceof AudioWorkletNode, tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('strips').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
   check('guitar strips: with no unused mic but the interface, Add input is Low latency on In 2, on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
     two.added.type === 'guitar' && two.added.channel === 1 && two.types === 'guitar,guitar' && two.same && two.pcm === 1 && two.natives === 2 && two.tracks === 1 && /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts), JSON.stringify(two));
   check('guitar strips: each strip\'s meter is pf-host\'s levels (post-fader peak)', two.levels.every((p) => p > -60) && two.meters.length === 2 && two.meters.every((p) => p > -60), JSON.stringify(two));
   check('guitar strips: a new strip takes the running monitor outputs (adding one never moves Hear on)', two.outs[0] === two.outs[1], JSON.stringify(two.outs));
+  check('Protect from clipping is on the guitar bus too', two.glimit, JSON.stringify(two));
   // the trim on a Low latency strip: pf-host's input gain before the rack (its post-fader peak up 6 dB, its raw input peak
   // as it was); its slot in the strip's rack
   const trimmed = await X(`${PRE} const [a] = rtc.inputs, peak = async () => { await wait(400); return { ...nativeState.levels?.[a.key] }; }; const before = await peak();

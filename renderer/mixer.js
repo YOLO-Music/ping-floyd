@@ -15,6 +15,10 @@ const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
 // the track bus's Send (rtc.trackSend): kept across launches and reconnects, so a private track never goes out after a blip
 const loadTrackSend = () => { rtc.trackSend = { true: true, false: false }[localStorage.trackSend]; };
 loadTrackSend();
+// Protect from clipping (rtc.protect, the master strip's lamp): saved, on unless turned off
+rtc.protect = localStorage.protect !== 'off';
+setPressed($('protect'), rtc.protect);
+$('protect').onclick = () => { rtc.setProtect(!rtc.protect); localStorage.protect = rtc.protect ? 'on' : 'off'; setPressed($('protect'), rtc.protect); };
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -321,6 +325,7 @@ function renderMixer() {
   if (rtc.mic) {
     const voice = tap(rtc.mic), g = rtc.gbus?.meter;
     meters.push({ el: $('master-meter'), level: () => { const a = voice(), b = g && rtc.micOn && rtc.levelOf(g); return b?.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
+    meters.push(grBar); // Protect's gain reduction beside it
   }
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
@@ -591,3 +596,9 @@ function trimSettings(input, i, n, set) {
     paintMeter(painted, 'drawn', Math.min(1, Math.max(0, (l.peak + 60) / 60)), (v) => { cover.style.transform = `scaleX(${1 - v})`; });
   } });
 }
+
+// Protect's gain reduction beside the master meter: the most of either bus's in the last 50 ms, 0 to 12 dB down
+const grBar = { draw: () => {
+  const gr = Math.min(0, ...[rtc.bus, rtc.gbus].map((b) => b?.gr ?? 0));
+  paintMeter(grBar, 'drawn', Math.min(1, -gr / 12), (v) => { $('master-gr').querySelector('i').style.transform = `scaleY(${v})`; });
+} };

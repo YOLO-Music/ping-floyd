@@ -2153,3 +2153,37 @@ test('clip buffer: the roster shows clip only while in voice, and the voice chan
   b.ws.close();
   await host.close();
 });
+
+test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)', () => {
+  let Proc;
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/protect.js'), 'utf8'), {
+    sampleRate: 48000, AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (m) => this.posts.push(m) }; this.posts = []; } }, registerProcessor: (_, c) => { Proc = c; } });
+  // renders a stereo signal through it, 128 frames at a time, as the audio thread would
+  const render = (p, sig) => {
+    const out = [new Float32Array(sig.length), new Float32Array(sig.length)];
+    for (let i = 0; i < sig.length; i += 128) {
+      const inp = [sig.subarray(i, i + 128), sig.subarray(i, i + 128).map((v) => -v)], o = [new Float32Array(128), new Float32Array(128)];
+      p.process([inp], [o]);
+      out[0].set(o[0], i); out[1].set(o[1], i);
+    }
+    return out;
+  };
+  const sine = (amp, s) => Float32Array.from({ length: Math.round(s * 375) * 128 }, (_, k) => amp * Math.sin(2 * Math.PI * 440 * k / 48000));
+  const quiet = sine(0.49, 0.5), p = new Proc({ processorOptions: { ceiling: 0.5 } });
+  const [qL, qR] = render(p, quiet);
+  assert.ok(qL.every((v, k) => v === quiet[k]) && qR.every((v, k) => v === -quiet[k]), 'bit-exact below the ceiling (−6.2 dBFS)');
+  const loud = sine(4, 0.5); // +12 dBFS
+  const [L, R] = render(p, loud);
+  assert.ok(Math.max(...L.map(Math.abs), ...R.map(Math.abs)) <= 0.5 + 1e-7, 'the ceiling held from the first sample');
+  assert.ok(L.every((v, k) => v === -R[k]), 'stereo linked: one gain for both sides');
+  const xcorr = (lag) => loud.reduce((s, v, k) => s + v * (L[k + lag] ?? 0), 0);
+  const lags = [-3, -2, -1, 0, 1, 2, 3].map(xcorr);
+  assert.strictEqual(lags.indexOf(Math.max(...lags)), 3, `no lag: the cross-correlation peaks at 0 (${lags.map((x) => x.toFixed(0))})`);
+  assert.ok(Math.min(...p.posts.map((m) => m.gr)) < -18 && Math.min(...p.posts.map((m) => m.gr)) > -18.2, `gain reduction posted: ${JSON.stringify(p.posts.slice(0, 3))}`);
+  const rest = sine(0.49, 1.5), [back] = render(p, rest); // recovers (~80 ms, exact within a second) and is bit-exact again
+  assert.ok(back.subarray(48000).every((v, k) => v === rest[48000 + k]), 'at rest again: bit-exact');
+  p.port.onmessage({ data: { on: false } }); // off: the samples as they are, however loud
+  assert.ok(render(p, loud)[0].every((v, k) => v === loud[k]));
+  p.port.onmessage({ data: 'close' }); // its bus dropped: the worklet ends
+  assert.strictEqual(p.process([[]], [[new Float32Array(128)]]), false);
+});
