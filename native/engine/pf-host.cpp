@@ -47,10 +47,10 @@
 //   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
-//   none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
+//   each also records <name>.dry.<ext> beside it: the strip's input after the trim, before the rack; none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
 //   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the take's samples; bytes: its biggest FLAC so far, of `encoded` samples); events
 //   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}],
-//   takes: [{strip, file, latencySamples, passes}]} (the first take's fields at the top): each
+//   takes: [{strip, file, latencySamples, passes, dry: {file, latencySamples, passes}}]} (the first take's fields at the top, but dry): each
 //   take as clips (one, or one per loop pass), placed by the round trip and its strip's plug-ins. The metronome's click is on the monitor outputs only.
 // Render (a MIDI region's bounce; no device needed, one at a time, refused while a take records): render {render: id,
 //   file: a new .flac | .wav, notes: [on, length, key, velocity, …] (samples from the region's start), length, pre?: 0-2 s
@@ -399,13 +399,17 @@ public:
     void seek (int64 pos) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); resetAt (pos); }
     void setLoop (int64 start, int64 end) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); loopStart = start; loopEnd = end; resetAt (countLeft > 0 ? countTo : playhead.load()); }
     void play() { if (playing) return; cue(); playing = true; }
-    // A take per strip: its processed stereo (after the rack, before the fader) to file.
-    struct Arm { Strip* strip; File file; };
+    // A take per strip: its processed stereo (after the rack, before the fader) to file, and beside it (dryPath) its dry
+    // stereo: the input after the trim, before the rack (mix mode re-amps it, #474), from the same sample.
+    struct Arm { Strip* strip; File file; bool dry = false; };
+    static File dryPath (const File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".dry" + f.getFileExtension()); }
     // adjust: signed samples added to the latency compensation (converters the driver doesn't count)
-    String arm (const std::vector<Arm>& list, int adjust)
+    String arm (std::vector<Arm> list, int adjust)
     {
         if (recording) return "recording";
         disarm();
+        const size_t wet = list.size();
+        for (size_t i = 0; i < wet; ++i) list.push_back ({ list[i].strip, dryPath (list[i].file), true }); // after every wet one
         Array<File> paths;
         for (auto& a : list)
         {
@@ -422,6 +426,7 @@ public:
             auto& t = takes.emplace_back();
             t.strip = a.strip;
             t.file = a.file;
+            t.dry = a.dry;
             if (a.file.hasFileExtension ("flac")) t.count = std::make_unique<FlacCount> (partPath (a.file));
             if (t.count == nullptr || t.count->w != nullptr) t.w = writer (a.file, 2);
             if (t.w == nullptr) { disarm(); return "can't write " + a.file.getFullPathName() + " (.wav: 32-bit float, .flac: 24-bit)"; }
@@ -451,7 +456,7 @@ public:
         if (takes.empty()) return "arm a take first";
         if (recording) return {};
         if (! playing) cue();
-        for (auto& t : takes) t.latency = device (*t.strip) + t.strip->latency() + armAdjust;
+        for (auto& t : takes) t.latency = device (*t.strip) + (t.dry ? 0 : t.strip->latency()) + armAdjust; // dry: before the plug-ins
         const ScopedLock a (audioLock);
         // the first recorded sample is the one played at the record point: after the count-in, else the next block
         recStart = countLeft > 0 ? countTo : playhead.load(); recorded = 0; dropped = 0; underrunsAtStart = underruns;
@@ -491,8 +496,9 @@ public:
         for (auto& t : takes)
         {
             auto c = clip (t.file, t.latency);
-            c.getDynamicObject()->setProperty ("strip", t.strip->id);
             files.push_back ({ c, t.file, std::move (t.count) });
+            if (t.dry) { for (auto& w : list) if (w["strip"] == var (t.strip->id)) w.getDynamicObject()->setProperty ("dry", c); continue; } // the wet ones come first
+            c.getDynamicObject()->setProperty ("strip", t.strip->id);
             list.add (c);
         }
         takes.clear();
@@ -500,6 +506,7 @@ public:
         auto v = var (list[0].getDynamicObject()->clone().release());
         auto* o = v.getDynamicObject();
         o->removeProperty ("strip");
+        o->removeProperty ("dry"); // a copy the finishing thread wouldn't update: only in takes
         o->setProperty ("event", "take.done");
         o->setProperty ("dropped", dropped.load()); // > 0: the disk fell behind and the takes have gaps (not in time after them)
         o->setProperty ("underruns", underruns - underrunsAtStart); // the timeline had gaps while recording (the takes are still in place)
@@ -532,7 +539,7 @@ public:
     var info()
     {
         int64 bytes = 0, encoded = recorded; // the biggest FLAC take so far, and the samples every one has encoded
-        for (auto& t : takes) if (t.count != nullptr) { bytes = jmax (bytes, t.count->bytes.load()); encoded = jmin (encoded, t.count->samples.load()); }
+        for (auto& t : takes) if (t.count != nullptr && ! t.dry) { bytes = jmax (bytes, t.count->bytes.load()); encoded = jmin (encoded, t.count->samples.load()); }
         return object ({ { "pos", playhead.load() }, { "playing", playing.load() }, { "recording", recording.load() }, { "recorded", recorded.load() },
                          { "bytes", bytes }, { "encoded", encoded }, { "armed", isArmed() },
                          { "tracks", numTracks() }, { "underruns", underruns.load() }, { "counting", countLeft > 0 },
@@ -620,15 +627,25 @@ public:
         if (! recording) return;
         const int skip = (int) jmin<int64> (n, countLeft); // still counting in: from the record point on
         if (skip == n) return;
-        for (auto& t : takes)
-        {
-            const float* p[] = { t.strip->work.getReadPointer (0, skip), t.strip->work.getReadPointer (1, skip) };
-            if (! t.w->write (p, n - skip)) dropped += n - skip;
-        }
+        for (auto& t : takes) if (! t.dry) put (t, t.strip->work, skip, n);
         recorded += n - skip;
+    }
+    // A strip's dry takes (its input before the rack, in): called in the strip's turn of the same block as capture.
+    void captureDry (const Strip& s, const AudioBuffer<float>& in, int n)
+    {
+        if (! recording) return;
+        const int skip = (int) jmin<int64> (n, countLeft);
+        if (skip == n) return;
+        for (auto& t : takes) if (t.dry && t.strip == &s) put (t, in, skip, n);
     }
 
 private:
+    struct Take;
+    void put (Take& t, const AudioBuffer<float>& b, int skip, int n)
+    {
+        const float* p[] = { b.getReadPointer (0, skip), b.getReadPointer (1, skip) };
+        if (! t.w->write (p, n - skip)) dropped += n - skip;
+    }
     void resetAt (int64 pos) { fifo.reset(); fill = playhead = pos; owed = 0; countLeft = 0; } // under both locks
 
     // From a stop: the count-in's bars before the playhead (the timeline is silent before 0), with the read-ahead filled
@@ -818,6 +835,7 @@ private:
         std::unique_ptr<AudioFormatWriter::ThreadedWriter> w;
         File file;
         int64 latency = 0;
+        bool dry = false; // the strip's input before its rack (Arm)
     };
     std::vector<Take> takes; // changed on the message thread only while not recording; the audio thread reads it only while recording
     std::vector<std::future<void>> finishing; // punch-outs converting and reporting; the finished ones are let go at the next punch-out
@@ -1134,6 +1152,7 @@ public:
             const float tt = s->trim; // the trim, ramped over the block: a take records after it
             buf.applyGainRamp (0, n, s->t, tt);
             s->t = tt;
+            jam.captureDry (*s, buf, n); // the dry take: what goes into the rack
 
             int lat = 0;
             for (auto* slot : s->chain) // PRE -> amp -> POST
