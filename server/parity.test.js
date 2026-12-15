@@ -321,7 +321,7 @@ const cases = {
     const t0 = Date.now();
     a.send({ t: 'time', c: 12.5 });
     const t = await a.next('time');
-    assert.ok(t.c === 12.5 && t.s >= t0 && t.s <= Date.now() && Object.keys(t).length === 3);
+    assert.ok(t.c === 12.5 && t.s >= t0 - 5 && t.s <= Date.now() + 5 && Object.keys(t).length === 3, JSON.stringify({ ...t, t0 })); // ±5 ms: workerd's clock, like room.test.js
     a.send({ t: 'voice', joined: true, channel: 'lounge' });
     b.send({ t: 'voice', joined: true, channel: 'lounge' });
     await a.next('click');
