@@ -74,8 +74,8 @@ function trayMenu() {
       { type: 'separator' },
       ...(process.platform === 'darwin'
         ? [
-            { label: 'Show in menu bar', type: /** @type {const} */ ('checkbox'), checked: true, click: () => placeApp({ noMenuBar: true }) }, // back on: User settings > App
-            { label: 'Hide Dock icon', type: /** @type {const} */ ('checkbox'), checked: !!prefs.noDock, click: (i) => placeApp({ noDock: i.checked }) }
+            { label: 'Show in menu bar', type: /** @type {const} */ ('checkbox'), checked: true, click: () => setImmediate(placeApp, { noMenuBar: true }) }, // back on: User settings > App. Next tick: not while its own menu runs
+            { label: 'Hide Dock icon', type: /** @type {const} */ ('checkbox'), checked: !!prefs.noDock, click: (i) => setImmediate(placeApp, { noDock: i.checked }) }
           ]
         : []),
       { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
