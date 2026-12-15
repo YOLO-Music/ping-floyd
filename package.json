@@ -7,7 +7,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit native-monitor/pf-host.protocol.test.js native-monitor/pf-host.aux.test.js native-monitor/pf-host.console.test.js host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js scripts/changelog.test.js scripts/check-e2e.test.js scripts/e2e-unrun.test.js status.test.js",
+    "test": "node --test --test-force-exit native-monitor/pf-host.protocol.test.js native-monitor/pf-host.aux.test.js native-monitor/pf-host.console.test.js host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js host-save.test.js jam-files.test.js export-write.test.js mac-update-stage.test.js scripts/changelog.test.js scripts/check-e2e.test.js scripts/e2e-unrun.test.js status.test.js",
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
@@ -88,6 +88,9 @@
           ]
         }
       ],
+      "files": [
+        "!node_modules/loopback-capture/prebuilds/linux-x64{,/**/*}"
+      ],
       "extraResources": [
         {
           "from": "native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe",
@@ -100,17 +103,6 @@
       "include": "build/installer.nsh",
       "differentialPackage": false
     },
-    "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "category": "Network"
-    },
     "artifactName": "PingFloyd-${version}-${os}-${arch}.${ext}"
   },
   "dependencies": {
@@ -118,7 +110,8 @@
     "ws": "^8.23.2"
   },
   "devDependencies": {
-    "@sapphi-red/web-noise-suppressor": "^0.4.2",
+    "@electron/osx-sign": "1.3.3",
+    "@sapphi-red/web-noise-suppressor": "0.4.2",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
   },
