@@ -467,6 +467,22 @@ if (mine('chat')) { quiet = false;
     await A.run(`$('chat-input').focus()`); // the keyboard is up: the drawer must put it away (typing-open hides the tabs)
     const swiped = { middle: await swipe(150, 300), edge: await swipe(5, 160), typing: await A.run(`return document.body.classList.contains('typing-open')`), left: await swipe(300, 120) };
     check('phone: a swipe right from the left edge opens the drawer (not from the middle) and puts the keyboard away, a swipe left closes it', !swiped.middle && swiped.edge && !swiped.typing && !swiped.left, JSON.stringify(swiped));
+    // chat keys (#276), real keys: Alt + Shift + ↓/↑ skip channels with nothing unread; ↑ in an empty box edits your last message
+    await A.run(`document.activeElement?.blur(); $('channels').querySelector('.channel').click(); unread.set('random', { n: 1, mentions: 0 }); renderChannels()`); await sleep(200);
+    await press('ArrowDown', 'ArrowDown', 40, 9); await sleep(300);
+    const qk = { down: await A.run(`return $('channel-title').textContent`) };
+    await A.run(`unread.set('general', { n: 1, mentions: 0 }); renderChannels(); document.activeElement?.blur()`);
+    await press('ArrowUp', 'ArrowUp', 38, 9); await sleep(300);
+    qk.up = await A.run(`return $('channel-title').textContent`);
+    await A.run(`$('chat-input').value = 'qol edit me'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 600)); $('chat-input').focus()`);
+    await press('ArrowUp', 'ArrowUp', 38); await sleep(300);
+    qk.edit = await A.run(`const b = document.querySelector('#messages .edit-box'); return b?.value`);
+    await press('Escape', 'Escape', 27); await sleep(200);
+    qk.typed = await A.run(`$('chat-input').focus(); $('chat-input').value = 'x'; return null`); // a non-empty box keeps its ↑
+    await press('ArrowUp', 'ArrowUp', 38); await sleep(200);
+    qk.kept = await A.run(`const r = !document.querySelector('#messages .edit-box'); $('chat-input').value = ''; return r`);
+    check('keys: Alt + Shift + ↓ goes to the next unread channel and Alt + Shift + ↑ back; ↑ in an empty box edits your last message (not in a typed one)',
+      qk.down === '# random' && qk.up === '# general' && qk.edit === 'qol edit me' && qk.kept, JSON.stringify(qk));
     // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
     const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
     const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
