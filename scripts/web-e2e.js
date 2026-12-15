@@ -3960,8 +3960,10 @@ const siteUp = async () => {
       Object.assign(r, { back: JSON.stringify(sceneInputs(rtc.inputs)) === want, now: JSON.stringify(sceneInputs(rtc.inputs)), want, protect: rtc.protect, builds, status: $('scenes-status').textContent, parts: rtc.mixParts.length });
       $('scenes-dialog').close(); renderMixer();
       q('Input 1 preset name').value = 'Vox chain'; q('Input 1 save as preset').click(); await until(() => savedPresets().length);
-      r.preset = savedPresets().map((x) => x.name).join(); r.offered = [...q('Input 2 load preset').options].map((o) => o.textContent).join('|');
-      const sel = q('Input 2 load preset'); sel.value = savedPresets()[0].id; sel.dispatchEvent(new Event('change'));
+      r.preset = savedPresets().map((x) => x.name).join(); // presets are in the ⋯ menu of the strip's settings (#639)
+      $('strips').querySelector('section[aria-label="Input 2"] .set-slot').click(); await wait(100); q('Input 2 more').click(); await wait(100);
+      r.offered = [...document.querySelectorAll('.ui-menu:popover-open [role="menuitem"]')].map((b) => b.textContent).join('|');
+      q('Input 2 load preset Vox chain').click();
       await until(() => rtc.inputs[1].gate); await rtc.rebuilding; const x = rtc.inputs[1];
       r.onto = [x.id, x.name, x.gain, x.muted, x.ns, x.gate, x.threshold, x.trim, x.agc, rtc.inputs[0].name].join();
       localStorage.scenes = JSON.stringify([...savedScenes(), { id: crypto.randomUUID(), name: 'Away', inputs: [{ id: 'gone-device', label: 'Nowhere Mic', gain: 1 },
@@ -3991,7 +3993,7 @@ const siteUp = async () => {
       );
       check(
         "strip presets: input 1's settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)",
-        scn.preset === 'Vox chain' && scn.offered === 'Load preset…|Vox chain' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox',
+        scn.preset === 'Vox chain' && scn.offered === 'Vox chain|Save as preset…|Manage presets…|Reset strip' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox',
         JSON.stringify(scn)
       );
       check(

@@ -581,7 +581,8 @@ function renderMixer() {
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
       strip.append(el('div', { className: 'low-row' }, ll, why, ...dryChip(input, n)));
-    } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
+    } else if (rtc.nativeOk)
+      strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
     else if (desktop && !input.app) strip.append(el('div', { className: 'low-row' }, ...dryChip(input, n))); // desktop without pf-host: DRY alone
     // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip), then
     // what needs doing, in red; the room left goes above the dB readout, so it, the fader and lamps line up across the console
@@ -1031,14 +1032,15 @@ const GATE_MIN = -80; // dB at the threshold slider's left end
 // popover with the controls and the note
 function micSettings(input, i, n) {
   const key = rtc.stereo ? 'nsMusic' : 'ns';
-  const pick = el(
-    'select',
+  const pick = uiPicker(
     { ariaLabel: `Input ${n} noise suppression`, title: 'Noise suppression' },
-    new Option('Off', 'off'),
-    new Option('Standard', 'standard'),
-    new Option('Strong (RNNoise)', 'strong')
+    [
+      { value: 'off', label: 'Off', desc: 'Your mic as it comes', icon: 'mic' },
+      { value: 'standard', label: 'Standard', desc: 'Built in', icon: 'ear' },
+      { value: 'strong', label: 'Strong', desc: 'RNNoise: removes more, ~20 ms later', icon: 'audio-lines' }
+    ],
+    input[key] ?? (rtc.stereo ? 'off' : 'standard')
   );
-  pick.value = input[key] ?? (rtc.stereo ? 'off' : 'standard');
   pick.onchange = () =>
     changeInputs(() => {
       input[key] = pick.value;
@@ -1046,7 +1048,7 @@ function micSettings(input, i, n) {
   const note = rtc.noiseError
     ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
     : `Standard is ${desktop ? "the app's" : "your browser's"} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
-  const ns = pick.selectedOptions[0].textContent.replace(' (RNNoise)', ''),
+  const ns = pick.options.find((o) => o.value === pick.value).label,
     gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' }),
     eq = el('small', { textContent: eqOn(input.eq) ? 'On' : 'Off' }),
     dry = dryToggle(input, n);
@@ -1056,9 +1058,9 @@ function micSettings(input, i, n) {
     el(
       'div',
       { className: 'pop-body', oninput: dry.paint, ondblclick: dry.paint }, // an EQ band moved or reset live: the dry copy's line again
-      el('label', {}, 'Noise suppression', pick),
+      uiRow('Noise suppression', '', pick, rtc.noiseError ? '' : note),
       ...gateControls(input, i, n, gate),
-      el('p', { className: 'hint', textContent: note }),
+      ...(rtc.noiseError ? [el('p', { className: 'hint', textContent: note })] : []), // why Strong isn't there: on the panel
       ...eqControls(
         `Input ${n} EQ`,
         () => input.eq,
@@ -1098,12 +1100,12 @@ function micSettings(input, i, n) {
 
 // The gate's checkbox, and while on, its threshold slider over the live level (rtc.denoise); shown: the strip's Gate value
 function gateControls(input, i, n, shown) {
-  const gate = el('input', { type: 'checkbox', checked: !!input.gate, ariaLabel: `Input ${n} noise gate` });
+  const gate = uiToggle({ checked: !!input.gate, ariaLabel: `Input ${n} noise gate` });
   gate.onchange = () =>
     changeInputs(() => {
       input.gate = gate.checked;
     });
-  const parts = [el('label', { className: 'gate-toggle' }, gate, ' Noise gate')];
+  const parts = [uiRow('Noise gate', 'Silence below a level you set', gate)];
   if (input.gate) {
     const db = input.threshold ?? -50;
     const out = el('output', { value: `${db} dB`, ariaHidden: 'true' });
@@ -1194,14 +1196,21 @@ function eqControls(aria, get, set, done) {
     return row;
   };
   const near = EQ_HZ.reduce((a, hz, k) => (Math.abs(Math.log(hz / now().freq)) < Math.abs(Math.log(EQ_HZ[a] / now().freq)) ? k : a), 0);
-  const hp = el('select', { ariaLabel: `${aria} high-pass`, title: 'Cuts rumble and handling noise below it' }, new Option('Off', '0'), new Option('80 Hz', '80'), new Option('120 Hz', '120'));
-  hp.value = String(now().hp);
+  const hp = uiPicker(
+    { ariaLabel: `${aria} high-pass`, title: 'Cuts rumble and handling noise below it' },
+    [
+      { value: '0', label: 'Off', desc: 'Everything passes', icon: 'audio-lines' },
+      { value: '80', label: '80 Hz', desc: 'Rumble and handling noise', icon: 'signal' },
+      { value: '120', label: '120 Hz', desc: 'More of the low end', icon: 'signal' }
+    ],
+    now().hp
+  );
   hp.onchange = () => {
     edit({ hp: +hp.value });
     done();
   };
   return [
-    el('label', {}, 'EQ high-pass', hp),
+    uiRow('EQ high-pass', '', hp),
     band('low', 'Low'),
     band('mid', 'Mid'),
     slider(

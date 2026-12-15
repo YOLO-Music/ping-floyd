@@ -205,55 +205,22 @@ function nativeSettings(input, i, n) {
   return { pop, slots: [slot], alert };
 }
 
-// The popover's body: what doesn't fit on the strip (the buffer, the readouts and prompts)
+// The popover's body under the chain: one status line ("7.9 ms · 64 samples · ASIO · 1 plug-in", the buffer a picker in
+// it, the latency's colour its band), then only what needs doing, a line each; the longer help is in ⓘs (#639)
 function nativeRow(input, i, ms) {
   const n = i + 1,
     part = rtc.part(input);
   const row = el('div', { className: 'pop-body guitar-row' });
   if (!rtc.nativeOk) return (row.append(el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' })), row);
   const native = (input.native ??= {}),
-    rack = part?.native?.rack;
-  const buffer = el(
-    'select',
-    { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
-    ...BUFFERS.map((b) => new Option(`${b} samples`, String(b), false, b === (native.buffer ?? 64)))
-  );
-  buffer.onchange = () =>
-    changeInputs(() => {
-      native.buffer = +buffer.value;
-    });
-  if (firstGuitar(input)) {
-    // the buffer is the interface's: every strip's
-    row.append(
-      part?.native?.path === 'WASAPI shared'
-        ? el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })
-        : el('label', {}, 'Buffer', buffer)
-    );
-  }
-  if (native.output && firstGuitar(input)) {
-    // an input-only device (a Mac's or a Windows audio mic): you hear yourself and the song on another
-    const out = el(
-      'select',
-      { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
-      ...(nativeState.outputs ?? []).map((o) => new Option(o, o, false, o === native.output))
-    );
-    out.onchange = () =>
-      changeInputs(() => {
-        native.output = out.value;
-      });
-    row.append(el('label', {}, 'Hear on device', out), el('p', { className: 'hint', textContent: 'Wear headphones while you record: from speakers the song bleeds into the mic.' }));
-  }
+    rack = part?.native?.rack,
+    first = firstGuitar(input); // the interface's settings (buffer, output) are its first strip's
   if (!nativeState.devices?.length) {
-    row.append(
-      el('p', { className: 'strip-error', textContent: 'Low latency needs an audio device: none is listed.' }),
-      el('p', {
-        className: 'hint',
-        textContent:
-          DRIVER === 'ASIO'
-            ? "Plug in your mic or interface (its maker's ASIO driver is best, if it has one), then open the mixer again."
-            : 'Plug it in (most need no driver on a Mac), set it to 48 kHz in Audio MIDI Setup, then open the mixer again.'
-      })
-    );
+    const how =
+      DRIVER === 'ASIO'
+        ? "Plug in your mic or interface (its maker's ASIO driver is best, if it has one), then open the mixer again."
+        : 'Plug it in (most need no driver on a Mac), set it to 48 kHz in Audio MIDI Setup, then open the mixer again.';
+    row.append(el('p', { className: 'strip-error' }, 'Low latency needs an audio device: none is listed. ', uiInfo(how, 'connecting a device')));
     return row;
   }
   if (rack?.ampOn !== false && part?.native?.missing) {
@@ -266,14 +233,35 @@ function nativeRow(input, i, ms) {
   }
   if (!part?.native) row.append(el('p', { className: 'hint', textContent: 'Your effects and backing track show on the strip once your interface opens.' }));
 
-  // the driver's own figures (in + out + this strip's plug-ins), not a cable measurement
-  const late = el('p', { className: 'hint late' }),
-    count = el('p', { className: 'hint plugin-count' });
+  // the status line: the driver's own figures (in + out + this strip's plug-ins), not a cable measurement
+  const path = part?.native?.path, // what main.js opened (native-pick.js)
+    shared = path === 'WASAPI shared';
+  const late = el('span', { className: 'st late' }),
+    count = el('span', { className: 'st plugin-count' });
+  let buffer = null;
+  if (first && shared) buffer = el('span', { className: 'st', title: 'Windows sets it in shared mode', textContent: `${part.native.buffer} samples` });
+  else if (first) {
+    buffer = uiPicker(
+      { className: 'inline', ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
+      BUFFERS.map((b) => ({ value: String(b), label: `${b} samples` })),
+      native.buffer ?? 64
+    );
+    buffer.onchange = () =>
+      changeInputs(() => {
+        native.buffer = +buffer.value;
+      });
+  }
+  const why = {
+    'WASAPI exclusive': `Ping Floyd has ${native.device} to itself while the mixer runs (other apps can't use it).`,
+    'WASAPI shared': `Windows mixes it with other apps, which adds delay. ${native.shared ? 'You chose shared mode.' : part?.native?.refused ? `Exclusive mode didn't work (${part.native.refused}).` : "Exclusive mode would take the device from your other inputs or from friends' sound."} An ASIO driver is quickest, if the device has one.`
+  }[path];
+  const driver = path && el('span', { className: 'st path', title: `Running on ${path}` }, path, ...(why ? [uiInfo(why, path)] : []));
+  row.append(el('p', { className: 'strip-status' }, late, ...(buffer ? [el('span', { className: 'st' }, buffer)] : []), ...(driver ? [driver] : []), count));
   const drops = el('p', { className: 'cpu-warn', hidden: true, textContent: 'Dropouts (clicks): pick a bigger buffer.' });
   // exclusive mode that clicks: shared instead, kept for this device (wasapiShared; after a take, wasapiCheck)
   const useShared =
-    part?.native?.path === 'WASAPI exclusive' &&
-    firstGuitar(input) &&
+    path === 'WASAPI exclusive' &&
+    first &&
     el('button', {
       type: 'button',
       className: 'file-btn',
@@ -294,10 +282,13 @@ function nativeRow(input, i, ms) {
       mine = nativeState.stats?.strips?.find((x) => x.key === input.key);
     // roundTripMs counts the first strip's plug-ins: this strip's instead
     const ms2 = s?.roundTripMs && s.roundTripMs + ((mine?.latencySamples ?? rack?.latencySamples ?? 0) - (s.pluginLatencySamples ?? 0)) / 48;
-    late.textContent = ms2 ? `You hear yourself ${ms2.toFixed(1)} ms late: ${ms2 < 10 ? 'feels instant' : ms2 < 15 ? 'playable' : ms2 < 25 ? 'OK' : 'laggy'}` : '';
-    late.title = ms2 ? `The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
+    const band = !ms2 ? '' : ms2 < 10 ? 'feels instant' : ms2 < 15 ? 'playable' : ms2 < 25 ? 'OK' : 'laggy';
+    late.textContent = ms2 ? `${ms2.toFixed(1)} ms` : '';
+    late.dataset.band = { 'feels instant': 'green', playable: 'green', OK: 'amber', laggy: 'red' }[band] ?? '';
+    late.title = ms2 ? `How late you hear yourself: ${band}. The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
+    late.ariaLabel = ms2 ? `You hear yourself ${ms2.toFixed(1)} ms late: ${band}` : '';
     ms.textContent = ms2 ? `${ms2.toFixed(1)} ms` : ''; // the strip's slot
-    count.textContent = mine ? `${mine.plugins} plug-in${mine.plugins === 1 ? '' : 's'} on this strip` : '';
+    count.textContent = mine ? `${mine.plugins} plug-in${mine.plugins === 1 ? '' : 's'}` : '';
     const hide = performance.now() - nativeState.dropAt > 10000;
     if (drops.hidden && !hide) announce(drops.textContent);
     drops.hidden = hide;
@@ -306,47 +297,42 @@ function nativeRow(input, i, ms) {
   };
   show();
   lateLines.push(show);
-  row.append(late, count, drops, ...(useShared ? [useShared] : []));
-  const path = part?.native?.path; // what main.js opened (native-pick.js)
-  if (path && firstGuitar(input)) {
-    // the device is every strip's
-    row.append(
-      el('p', {
-        className: 'hint path',
-        textContent: `Running on ${path}${
-          {
-            'WASAPI exclusive': `: Ping Floyd has ${native.device} to itself while the mixer runs (other apps can't use it).`,
-            'WASAPI shared': `: Windows mixes it with other apps, which adds delay. ${native.shared ? 'You chose shared mode.' : part.native.refused ? `Exclusive mode didn't work (${part.native.refused}).` : "Exclusive mode would take the device from your other inputs or from friends' sound."} An ASIO driver is quickest, if the device has one.`
-          }[path] ?? '.'
-        }`
-      })
+  row.append(drops, ...(useShared ? [useShared] : []));
+  if (native.shared && shared && first) {
+    // the choice back (Use shared mode)
+    const ex = el('button', { type: 'button', className: 'file-btn', textContent: 'Try exclusive mode', ariaLabel: `Input ${n} try exclusive mode` });
+    ex.onclick = () => {
+      delete native.shared;
+      saveInputs();
+      renderMixer();
+      wasapiCheck();
+    };
+    row.append(ex);
+  }
+  if (native.output && first) {
+    // an input-only device (a Mac's or a Windows audio mic): you hear yourself and the song on another
+    const out = uiPicker(
+      { ariaLabel: `Input ${n} hear on device`, title: 'Where you hear yourself and the song' },
+      (nativeState.outputs ?? []).map((o) => ({ value: o, label: o, icon: 'headphones' })),
+      native.output
     );
-    if (native.shared && path === 'WASAPI shared') {
-      // the choice back (Use shared mode)
-      const ex = el('button', { type: 'button', className: 'file-btn', textContent: 'Try exclusive mode', ariaLabel: `Input ${n} try exclusive mode` });
-      ex.onclick = () => {
-        delete native.shared;
-        saveInputs();
-        renderMixer();
-        wasapiCheck();
-      };
-      row.append(ex);
-    }
+    out.onchange = () =>
+      changeInputs(() => {
+        native.output = out.value;
+      });
+    row.append(uiRow('Hear on', '', out, 'Where you hear yourself and the song. Wear headphones while you record: from speakers the song bleeds into the mic.'));
   }
-  if (rack) {
-    if (!rack.pre.length && !rack.post.length)
-      row.append(el('div', { className: 'hint fx-empty' }, "Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you've installed. ", freeEffects()));
-    const slow = [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0);
-    if (slow.length) {
-      row.append(
-        el('p', {
-          className: 'cpu-warn',
-          textContent: `Adds delay to what you hear: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')}. Bypassing keeps it; remove it for the least delay.`
-        })
-      );
-    }
-  }
-  if (nativeState.track?.loaded && firstGuitar(input) && !input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself too (the track plays either way).' }));
+  const slow = rack ? [...rack.pre, ...rack.post].filter((s) => s.latencySamples > 0) : [];
+  if (slow.length)
+    row.append(
+      el(
+        'p',
+        { className: 'cpu-warn' },
+        `Adds delay: ${slow.map((s) => `${s.name} +${(s.latencySamples / 48).toFixed(1)} ms`).join(', ')} `,
+        uiInfo('These plug-ins add delay to what you hear. Bypassing keeps it; remove one for the least delay.', 'plug-in delay')
+      )
+    );
+  if (nativeState.track?.loaded && first && !input.listen) row.append(el('p', { className: 'hint', textContent: 'Turn on Hear to hear yourself too (the track plays either way).' }));
   row.append(...mutedLine(input, i, n), ...voiceLine(rack));
   const error = part?.error ?? nativeState.note;
   if (error) row.append(el('p', { className: 'strip-error', textContent: error }));
@@ -358,10 +344,12 @@ function nativeRow(input, i, ms) {
 const voiceLine = (rack) =>
   rack?.voice
     ? [
-        el('p', {
-          className: 'hint',
-          textContent: "Friends hear this vocal with your voice, not on the guitar track, so Mute friends' instruments (Mute instr.) doesn't mute it. An amp puts it on the guitar track."
-        })
+        el(
+          'p',
+          { className: 'hint' },
+          'On your voice track, not the guitar track ',
+          uiInfo("Friends hear this vocal with your voice, so Mute friends' instruments (Mute instr.) doesn't mute it. An amp puts it on the guitar track.", 'the voice track')
+        )
       ]
     : [];
 
@@ -371,17 +359,15 @@ const firstGuitar = (input) => !!input.native && input.native === rtc.mainNative
 
 // The guitar's input (one, or a stereo pair kept stereo) or the output pair you hear it on, by the driver's names
 function routePick(input, n, rack, which) {
-  const pairs = (names) => names.slice(0, -1).flatMap((x, c) => (c % 2 ? [] : [new Option(`${x} + ${names[c + 1]}`, `${c},${c + 1}`)]));
+  const pairs = (names, more) => names.slice(0, -1).flatMap((x, c) => (c % 2 ? [] : [{ value: `${c},${c + 1}`, label: `${x} + ${names[c + 1]}`, ...more }]));
   const pick =
     which === 'inputs'
-      ? el(
-          'select',
+      ? uiPicker(
           { ariaLabel: `Input ${n} input channels`, title: 'Where your guitar is plugged in: one input, or a stereo pair (kept stereo)' },
-          el('optgroup', { label: 'One input' }, ...rack.inputNames.map((x, c) => new Option(x, `${c}`))),
-          el('optgroup', { label: 'Stereo pair' }, ...pairs(rack.inputNames))
+          [...rack.inputNames.map((x, c) => ({ value: `${c}`, label: x, icon: 'mic', group: 'One input' })), ...pairs(rack.inputNames, { icon: 'audio-lines', group: 'Stereo pair (kept stereo)' })],
+          rack.inputs.join(',')
         )
-      : el('select', { ariaLabel: `Input ${n} monitor outputs`, title: 'The outputs you hear yourself and the backing track on' }, ...pairs(rack.outputNames));
-  pick.value = rack[which].join(',');
+      : uiPicker({ ariaLabel: `Input ${n} monitor outputs`, title: 'The outputs you hear yourself and the backing track on' }, pairs(rack.outputNames, { icon: 'headphones' }), rack.outputs.join(','));
   pick.onchange = () => rackDo(input, 'route', { inputs: rack.inputs, outputs: rack.outputs, [which]: pick.value.split(',').map(Number) });
   return pick;
 }
@@ -497,8 +483,10 @@ function nativeTop(input, n, set) {
       pop
     );
   };
-  const inserts = (side) => {
-    const add = button(
+  // an empty place is a quiet + Add (the effect picker); PRE and POST are where the inserts sit, before and after the amp
+  const inserts = (side) => [
+    ...rack[side].map((s, k) => slot(s, side, k)),
+    button(
       {
         className: 'slot-add',
         ariaLabel: `Add an effect ${side === 'pre' ? 'before' : 'after'} the amp`,
@@ -507,72 +495,77 @@ function nativeTop(input, n, set) {
         onclick: () => openFx(input, side),
         ...dropAt(side, rack[side].length)
       },
-      '+'
-    );
-    return [el('b', { className: 'ins-label', textContent: side.toUpperCase() }), ...rack[side].map((s, k) => slot(s, side, k)), add];
-  };
-  const amp = el(
-    'select',
-    { className: 'amp-pick', ariaLabel: `Input ${n} amp`, title: "TONE3000's plug-in, or none when you play through a hardware amp or modeler" },
-    new Option('TONE3000', 'on', false, rack.ampOn),
-    new Option('None (hardware amp)', 'off', false, !rack.ampOn)
+      '+ Add'
+    )
+  ];
+  // AMP: TONE3000 (its window opens from the button beside it) or none, for a hardware amp or modeler
+  const amp = uiPicker(
+    { ariaLabel: `Input ${n} amp`, title: "TONE3000's plug-in, or none when you play through a hardware amp or modeler" },
+    [
+      { value: 'on', label: 'TONE3000', desc: part.native.missing ? 'Not installed' : 'Powered by TONE3000', icon: 'audio-lines' },
+      { value: 'off', label: 'None', desc: 'A hardware amp or modeler', icon: 'volume-2' }
+    ],
+    rack.ampOn ? 'on' : 'off'
   );
   amp.onchange = () => {
     // None: a hardware amp you already hear, so this strip's Hear goes off (as before; not a vocal's: no amp there is the default, and you hear yourself sing)
     if (amp.value !== 'on' && !input.vocal) rtc.setListen(rtc.inputs.indexOf(input), false);
     rackDo(input, 'amp', { on: amp.value === 'on' });
   };
-  const ampName = !rack.ampOn
-    ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
-    : part.native.missing
-      ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
-      : button(
-          {
-            className: 'slot-name',
-            ariaLabel: `Input ${n} open TONE3000`,
-            title: "The TONE3000 plug-in's window: pick a tone, set the amp",
-            onclick: () => call('editor', { key: input.key, show: true }).catch(oops)
-          },
-          'TONE3000'
-        );
-  // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
-  // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
-  const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
-  // Record a dry copy: each take's input before the rack beside it, to re-amp later (main saves it, read when a take starts)
-  const dry = el('input', { type: 'checkbox', checked: !!rack.dry, ariaLabel: `Input ${n} record a dry copy` });
-  dry.onchange = () => rackDo(input, 'dry', { on: dry.checked });
-  const dryParts = [el('label', { className: 'gate-toggle', title: 'Each take also records your input before the rack, to re-amp later' }, dry, ' Record a dry copy (to re-amp later)')];
-  if (rack.dry && !rack.ampOn)
-    dryParts.push(
-      el('p', {
-        className: 'hint warn dry-same', // the amber line of the browser strips' switch (#597)
-        textContent:
-          "No amp in this rack: if your sound comes in already processed (a modeler or hardware amp), a dry copy can't change it later. Use it when TONE3000 or another amp plug-in shapes the sound here."
-      })
+  const open =
+    rack.ampOn &&
+    !part.native.missing &&
+    button(
+      {
+        className: 'amp-open',
+        ariaLabel: `Input ${n} open TONE3000`,
+        title: "The TONE3000 plug-in's window: pick a tone, set the amp",
+        onclick: () => call('editor', { key: input.key, show: true }).catch(oops)
+      },
+      iconOf('sliders-vertical')
     );
-  // the chain lives in the strip's settings popover, after the trim; on the strip one Rack slot says what's in it (owner:
-  // the mixer was crowded, and a long chain made the strip scroll)
+  // OUT: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
+  // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
+  const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'OUT' }), routePick(input, n, rack, 'outputs'))] : [];
+  // Record a dry copy, beside IN where it's taken: each take's input before the rack, to re-amp later (main saves it,
+  // read when a take starts). The strip face has its DRY chip (mixer.js dryChip)
+  const dry = uiToggle({ checked: !!rack.dry, ariaLabel: `Input ${n} record a dry copy`, title: 'Each take also records your input before the rack, to re-amp later' });
+  dry.onchange = () => rackDo(input, 'dry', { on: dry.checked });
+  dry.id = `dry-${input.key}`;
+  const dryParts =
+    rack.dry && !rack.ampOn
+      ? [
+          el(
+            'p',
+            { className: 'hint warn dry-same' }, // the amber line of the browser strips' switch (#597)
+            "No amp in this rack: if a modeler or hardware amp shapes your sound, a dry copy can't change it later. ",
+            uiInfo('Use it when TONE3000 or another amp plug-in shapes the sound here.', 'the dry copy')
+          )
+        ]
+      : [];
+  // the chain lives in the strip's settings popover, after the trim, as one flow: IN → PRE → AMP → POST → OUT; on the
+  // strip one Rack slot says what's in it (owner: the mixer was crowded, and a long chain made the strip scroll)
   set.pop.insertBefore(
     el(
       'div',
       { className: 'pop-body rack' },
-      el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
+      el(
+        'div',
+        { className: 'strip-in' },
+        el('b', { className: 'ins-label', textContent: 'IN' }),
+        routePick(input, n, rack, 'inputs'),
+        el('label', { className: 'chain-dry', htmlFor: dry.id, title: dry.title }, 'Dry'),
+        dry
+      ),
+      ...dryParts,
       el(
         'div',
         { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
         ...inserts('pre'),
-        el(
-          'div',
-          { className: `amp-slot${rack.ampOn ? '' : ' none'}` },
-          el('b', { className: 'ins-label', textContent: 'AMP' }),
-          ampName,
-          el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)
-        ),
-        ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []),
+        el('div', { className: 'amp-slot' }, el('b', { className: 'ins-label', textContent: 'AMP' }), amp, ...(open ? [open] : [])),
         ...inserts('post')
       ),
-      ...where,
-      ...dryParts
+      ...where
     ),
     set.pop.children[2]
   ); // its title, the trim, then this
@@ -845,8 +838,9 @@ function drawFx() {
       )
     )
   );
-  if (fx.list?.every((p) => p.category === 'Built-in') && !q) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }), freeEffects());
+  if (fx.list?.every((p) => p.category === 'Built-in') && !q) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }));
   else if (fx.list && !hits.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No effect matches.' }));
+  if (fx.list) $('fx-list').append(freeEffects()); // Get free effects: at the bottom of the picker (#639)
 }
 $('fx-search').oninput = drawFx;
 $('fx-search').onkeydown = (e) => {

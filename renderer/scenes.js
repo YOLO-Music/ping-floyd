@@ -121,6 +121,7 @@ function presetSettings(input, i, n, set) {
   const more = uiMenu({ ariaLabel: `Input ${n} more`, title: 'Presets, reset' }, [
     [ok.length ? 'Load preset' : 'No presets for this input yet'],
     ...ok.map((p) => [p.name, () => loadPreset(input, n, p).catch((e) => sceneSay(e.message)), { ariaLabel: `Input ${n} load preset ${p.name}` }]),
+    [],
     [
       'Save as preset…',
       () => {

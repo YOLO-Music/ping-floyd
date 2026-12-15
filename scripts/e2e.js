@@ -321,7 +321,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     rtc.setInputMuted(0, true); renderMixer(); r.mutedLine = $('strips').querySelector('.muted-line')?.textContent; rtc.setInputMuted(0, false);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input'));
     ${METER} renderMixer(); const part = rtc.part(rtc.inputs[0]);
-    Object.assign(r, { rms, device: q('device')?.value, buffer: q('buffer')?.value, latency: $('strips').querySelector('.guitar-row .late')?.textContent, path: $('strips').querySelector('.guitar-row .path')?.textContent,
+    Object.assign(r, { rms, device: q('device')?.value, buffer: q('buffer')?.value, latency: $('strips').querySelector('.guitar-row .late')?.getAttribute('aria-label'), path: $('strips').querySelector('.guitar-row .path')?.textContent,
       open: !!q('open TONE3000'), get: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), error: part?.error, native: part?.native,
       inApp: ['Load amp (.nam)', 'Load cab (.wav)', 'Browse TONE3000', 'amp drive', 'amp level', 'noise gate', 'switch to Native', 'interface'].filter((l) => q(l))
         .concat(['.tone-card', '.meter.in'].filter((c) => $('mixer').querySelector(c)), /≈|Too late/.test($('strips').textContent) ? ['in-app latency'] : []),
@@ -329,7 +329,7 @@ async function nativeChecks(X, Y, xPid, dir) {
       asio: [asioFor('Analogue 1 + 2 (Focusrite USB Audio)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }]), asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }], ['Analogue 1 + 2 (Focusrite USB Audio)']),
         asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }]),
         ...['Quad Cortex (1+2) (Quad Cortex)', 'Analogue 1 + 2 (Focusrite USB Audio)'].map((l) => asioFor(l, ['ASIO Stadium', 'Focusrite Thunderbolt ASIO', 'Focusrite USB ASIO', 'Voicemeeter Virtual ASIO', 'NeuralDSP Quad Cortex'].map((name) => ({ name }))))].map((d) => d.name).join('|') });
-    const devices = nativeState.devices; nativeState.devices = []; renderMixer(); r.noAsio = $('strips').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
+    const devices = nativeState.devices; nativeState.devices = []; renderMixer(); $('strips').querySelector('.guitar-row .ui-info')?.click(); r.noAsio = $('strips').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
     return r`);
   check(
     'native guitar: Low latency on runs the strip native at once (no engine choice), unmuted; no separate Add guitar; a muted one says so',
@@ -343,7 +343,7 @@ async function nativeChecks(X, Y, xPid, dir) {
       on.rms > -40 &&
       !on.error &&
       /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency) &&
-      on.path === 'Running on Null (test).' &&
+      on.path === 'Null (test)' && // the status line's driver
       (on.open || on.get) &&
       /on your interface's outputs/.test(on.hear) &&
       !on.inApp.length,
@@ -477,8 +477,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   check("native guitar: the strip's Listen toggles Hear yourself (monitoring on the interface)", hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
   const rack = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done, 10000); };
-    const r = { strip: [...$('strips').querySelectorAll('.inserts .ins-label')].map((b) => b.textContent).join(), empty: $('strips').querySelector('.fx-empty')?.textContent,
-      free: [...$('strips').querySelectorAll('.free-fx a')].map((a) => new URL(a.href).host).join(),
+    const r = { strip: [...$('strips').querySelectorAll('.rack .ins-label')].map((b) => b.textContent).join(), empty: $('fx-dialog').querySelector('.fx-intro')?.textContent,
       ins: [...q('Input 1 input channels').options].map((o) => o.value).join('|'), outs: [...q('Input 1 monitor outputs').options].map((o) => o.value).join('|') };
     await set('Input 1 input channels', '2,3', () => part.native.rack.inputs.join() === '2,3');
     await set('Input 1 monitor outputs', '2,3', () => part.native.rack.outputs.join() === '2,3');
@@ -486,7 +485,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     await set('Input 1 input channels', '0', () => part.native.rack.inputs.join() === '0');
     await set('Input 1 monitor outputs', '0,1', () => part.native.rack.outputs.join() === '0,1');
     await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
-    r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.powered') };
+    r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.amp-slot')?.textContent.includes('Powered by') };
     // Record a dry copy: off at first; on with amp None warns that a dry copy can't undo a modeler; an amp clears it (left on)
     const warn = () => [...$('strips').querySelectorAll('.rack .dry-same')].map((p) => p.textContent).join();
     r.dry = { off: [q('Input 1 record a dry copy')?.checked, part.native.rack.dry, warn()].join() };
@@ -496,6 +495,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent, 10000); await until(() => fx.list || $('fx-error').textContent, 10000);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
+    r.free = [...$('fx-list').querySelectorAll('.free-fx a')].map((a) => new URL(a.href).host).join(); // Get free effects: at the bottom of the effect picker
     r.builtins = fx.list?.filter((p) => p.category === 'Built-in').map((p) => p.name + '/' + p.vendor).join();
     if (!fx.list?.length) { $('fx-dialog').close(); return r; }
     const name = r.name = fx.list[0].name;
@@ -503,7 +503,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     $('fx-search').value = name.toLowerCase(); $('fx-search').dispatchEvent(new Event('input'));
     $('fx-list').querySelector(\`[aria-label="Add \${name}"]\`).click(); r.closed = !$('fx-dialog').open;
     await until(() => part.native.rack.post.length, 10000);
-    r.post = part.native.rack.post.map((x) => x.name).join(); r.empty2 = !!$('strips').querySelector('.fx-empty');
+    r.post = part.native.rack.post.map((x) => x.name).join(); 
     r.chip = [...$('strips').querySelectorAll('.slot button')].map((b) => b.getAttribute('aria-label') + (b.disabled ? ' (off)' : '')).join('|');
     r.slot = $('strips').querySelector('[aria-label^="Input 1 rack"]').getAttribute('aria-label'); $('strips').querySelector('[aria-label^="Input 1 rack"]').click(); await wait(100); // the chain is in the strip's settings
     q(\`\${name} on\`).click(); await until(() => part.native.rack.post[0]?.bypass, 10000);
@@ -520,9 +520,9 @@ async function nativeChecks(X, Y, xPid, dir) {
     await until(() => $('strips').querySelector('.strip-pop.open')); popOpen = null; $('strips').querySelector('.strip-pop.open')?.hidePopover();
     return r`);
   check(
-    "native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver's names",
-    rack.strip === 'PRE,AMP,POST' &&
-      /^Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you've installed\. Get free effectsInstall free effects /.test(rack.empty) &&
+    "native rack: IN → AMP → OUT, the effect picker's intro and its free effects list, input channels (one or a stereo pair) and the monitor pair by the driver's names",
+    rack.strip === 'IN,AMP,OUT' &&
+      rack.empty === "The built-in reverb, delay, EQ and compressor, or any VST3 you've installed." &&
       rack.free === 'github.com,github.com,www.airwindows.com,surge-synth-team.org,tal-software.com,valhalladsp.com,kilohearts.com' &&
       rack.ins === '0|1|2|3|0,1|2,3' &&
       rack.outs === '0,1|2,3' &&
@@ -546,7 +546,6 @@ async function nativeChecks(X, Y, xPid, dir) {
       /No effect matches/.test(rack.nothing) &&
         rack.closed &&
         rack.post === rack.name &&
-        !rack.empty2 &&
         rack.slot === 'Input 1 rack: TONE3000, 1 effect' &&
         rack.chip ===
           `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} down (off)|Move ${rack.name} to PRE|Remove ${rack.name}` &&
@@ -814,7 +813,7 @@ async function multiChecks(X, Y, xPid) {
       two.pcm === 1 &&
       two.natives === 2 &&
       two.tracks === 1 &&
-      /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts),
+      /^\d+ plug-ins?\|\d+ plug-ins?$/.test(two.counts),
     JSON.stringify(two)
   );
   check(

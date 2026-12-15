@@ -487,6 +487,8 @@ function trackRow(t, i, ro, rec) {
     const chip = el('span', { className: 'jam-route', textContent: `← ${stripName(here)}`, title: `${stripName(here)} records onto this track` });
     if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
     sub.append(chip);
+    // a tiny DRY tag while its strip also records a dry copy (#639; the strip's DRY chip)
+    if (here.type ? rtc.part(here)?.native?.rack?.dry : here.recordDry) sub.append(uiChip('DRY', 'green', { className: 'ui-chip green jam-dry', title: `${stripName(here)} also records a dry copy` }));
   }
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
