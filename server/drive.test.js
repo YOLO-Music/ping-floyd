@@ -61,6 +61,8 @@ function fakeGoogle() {
     if (req.method === 'PATCH') { Object.assign(f, JSON.parse(body)); return json(200, { id, trashed: f.trashed }); }
     if (u.searchParams.get('alt') === 'media') {
       // in two parts, the second only after g.release(): a reader that gets the first part proves nothing was buffered
+      const head = req.headers.range?.match(/^bytes=0-(\d+)$/); // a header read (worker.js jamUploaded): at once
+      if (head) { res.writeHead(206, { 'Content-Type': 'audio/flac' }); return res.end(f.data.subarray(0, Number(head[1]) + 1)); }
       g.range = req.headers.range;
       res.writeHead(200, { 'Content-Type': 'audio/flac', 'Content-Length': String(f.data.length), 'Accept-Ranges': 'bytes' });
       res.write(f.data.subarray(0, 4));
@@ -319,6 +321,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     a.send({ t: 'jam', do: 'new', name: 'Drive song' });
     const song = (await a.next('jamSong')).song.id;
     const bytes = new Uint8Array(3000).map((_, i) => i & 255);
+    bytes.set(Buffer.from('fLaC')); // its header (rules.js audioOk)
     a.send({ t: 'jam', do: 'upload', song, name: 'Take', ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 1 });
     const t = await a.next('jamTicket');
     assert.match(t.drive, /^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/);
@@ -386,6 +389,11 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     assert.match((await report(d, dt, 'alice-file-01', 2)).error, /not the file announced/);
     assert.ok(!g.files.get('alice-file-01').trashed, "another member's upload is not trashed");
     assert.equal((await report(a, at, 'alice-file-01', 16)).blob, 'alice-file-01');
+    // a file that isn't what its extension says (not FLAC) is refused and trashed, as the room's own uploads refuse it
+    const xt = (await askTicket(a, 17)).ticket;
+    g.files.set('alice-file-02', { data: new Uint8Array(bytes.length), parents: [folder], appProperties: { ...g.started.meta.appProperties, ticket: xt } });
+    assert.equal((await report(a, xt, 'alice-file-02', 18)).error, "That file isn't flac audio.");
+    assert.equal(g.files.get('alice-file-02').trashed, true);
 
     // a song with many Drive takes: 40 files trashed with its delete (one call each, no metadata read), the rest
     // by the next jam message
