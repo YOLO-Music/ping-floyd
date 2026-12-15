@@ -21,7 +21,7 @@ const DAY = 864e5;
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
 const SERVER_FULL = 'The server is full of recordings (all rooms together): delete a song, some takes or riffs first.';
 
-const REPO = 'awgibson/ping-floyd';
+const REPO = 'YOLO-Music/ping-floyd';
 
 // GIF search (KLIPY, its Tenor-style v2 API). The key is a server secret (KLIPY_API_KEY), so it never ships in the app,
 // and only room members can search: it goes over the room's socket. A test key allows ~100 searches an hour in all,
