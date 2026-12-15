@@ -254,6 +254,18 @@ function micOptions(input, mics) {
   return mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === id));
 }
 
+// A strip's pan dial (jam-timeline.js's knob, in hundredths) and its value beside it, right above the dB pill: the same
+// zone on every strip. Live as it turns (rtc.setPan glides); a lone mic moving off or back to centre leaves or rejoins the
+// direct path once let go, like the trim; saved once per gesture
+const panShort = (v) => (v ? `${v < 0 ? 'L' : 'R'}${Math.abs(v)}` : 'C');
+function panDial(input, i, n) {
+  const v = Math.round(panOf(input.pan) * 100), value = el('output', { className: 'pan-value', value: panShort(v), ariaHidden: 'true' }); // the dial says it (aria-valuetext)
+  const dial = knob('strip-pan', -100, 100, v, `Input ${n} pan`, (x) => panText(x / 100), (x) => { rtc.setPan(i, x / 100); value.value = panShort(x); },
+    () => { saveInputs(); if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer); });
+  dial.title = 'Pan: where friends and you hear this input, left to right. Drag, wheel or arrows; double-click centres it.';
+  return el('div', { className: 'pan-zone' }, dial, value);
+}
+
 // One live region for the mixer (the error lines are re-made on every render, so they can't be their own)
 const announce = (text) => { if ($('mixer-status').textContent !== text) $('mixer-status').textContent = text; };
 
@@ -265,7 +277,7 @@ function renderMixer() {
     p.title = `Protect from clipping couldn't load here (${rtc.protectError}). The soft clip still keeps friends from hearing hard clipping.`;
   }
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
-  const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
+  const controls = () => [...$('mixer').querySelectorAll('button, select, input, [role="slider"]')]; // the pan dials are role=slider
   const focused = $('mixer').ownerDocument.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused); // its own window's focus when popped out
   streamTaps.forEach((s) => s.disconnect());
   streamTaps = [];
@@ -327,7 +339,7 @@ function renderMixer() {
     if (set) trimSettings(input, i, n, set); // its Trim slot first, the trim in its popover, the clip line (set.clip)
     if (!mixing && set) { // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
       const say = rtc.direct() ? 'Direct' : input.send === false ? 'To call off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
-        : input.send === false ? 'To call is off: only you hear it (Hear).' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : 'its channel pick'} (a little delay).`;
+        : input.send === false ? 'To call is off: only you hear it (Hear).' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : panOf(input.pan) ? 'its pan' : 'its channel pick'} (a little delay).`;
       set.pop.append(el('p', { className: 'hint', textContent: why }));
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
@@ -373,7 +385,7 @@ function renderMixer() {
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
       || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
     if (set) presetSettings(input, i, n, set); // Save/Load strip preset, last in its popover (scenes.js)
-    strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), ...(readout ? [readout] : []), body);
+    strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), panDial(input, i, n), ...(readout ? [readout] : []), body);
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear
     const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false,

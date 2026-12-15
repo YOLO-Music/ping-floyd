@@ -661,6 +661,14 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-body { display: flex; justify-content: center; gap: 12px; height: var(--fh); margin-top: auto; }
 .db { margin-top: auto; align-self: center; min-width: 60px; padding: 2px 8px; border-radius: 999px; background: var(--well); color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
 .db + .strip-body { margin-top: 0; }
+/* the pan dial (mixer.js panDial, jam-timeline.js's knob) on every strip right above the dB pill: one zone on each, so the
+   faders still line up; its value beside it, so the knob's own tip stays hidden */
+.pan-zone { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: auto; }
+.pan-zone + .db { margin-top: 0; }
+.strip-pan { flex: none; width: 26px; height: 26px; }
+.strip-pan .k-val { stroke: var(--strip-color, var(--accent)); }
+.pan-zone .knob-tip { display: none; }
+.pan-value { min-width: 30px; color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; }
 .strip-error { margin: 0; font-size: 11px; line-height: 1.35; color: #fa777c; }
 .db.direct { margin-bottom: 0; cursor: help; } /* a lone input's state (its title says it) where the fader's readout would be */
 

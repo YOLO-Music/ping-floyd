@@ -1405,6 +1405,38 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red with the strip\'s line; 0 dB is direct again',
       trim.label === 'Input 1 trim: 0 dB' && trim.direct && trim.focus === 'Input 1 trim' && trim.meter && trim.agc && trim.saved === 6 && trim.mixed && Math.abs(trim.gain - 1.995) < 0.01 && trim.says === 'Trim+6 dB'
         && (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) && trim.clipLine && trim.red && trim.back && trim.unset === undefined, JSON.stringify(trim));
+    // the pan dial (every strip, right above the dB pill): a lone mic (a mono tone, as voice mode captures it) turned hard
+    // left by its keys leaves the direct path once let go, saved and read back as at launch (noiseSaved); a double-click
+    // centres it, direct again. Mixed (a second, muted input): centre is both sides alike, hard left the call bus's right
+    // side silent and the left as loud, centre again alike; the dials line up across the strips at 390 px
+    const pan = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), r = {};
+      const realOpen = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 330 }), td = new MediaStreamAudioDestinationNode(rtc.actx, { channelCount: 1 }); o.connect(td); o.start();
+      rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
+      const reopen = async () => { rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); await rtc.restartMic(); renderMixer(); await wait(200); };
+      const key = async (k) => { q('Input 1 pan').dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
+      const dbl = async () => { q('Input 1 pan').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
+      const lr = async () => { await wait(300); const sp = new ChannelSplitterNode(rtc.actx, { numberOfOutputs: 2 }); rtc.bus.out.connect(sp);
+        const an = [0, 1].map((c) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); sp.connect(a, c); return a; }); await wait(150);
+        const v = an.map((a) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); let s = 0; for (const x of b) s += x * x; return +(10 * Math.log10(s / 2048 || 1e-12)).toFixed(1); });
+        rtc.bus.out.disconnect(sp); return v; };
+      await reopen(); const d = q('Input 1 pan');
+      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), above: d.closest('.pan-zone')?.nextElementSibling?.classList.contains('db') });
+      await key('Home');
+      Object.assign(r, { left: q('Input 1 pan').getAttribute('aria-valuetext'), shows: q('Input 1 pan').closest('.pan-zone').textContent, mixed: !rtc.micDirect, saved: JSON.parse(localStorage.inputs)[0].pan, launch: noiseSaved(JSON.parse(localStorage.inputs)[0]).pan, focus: document.activeElement?.getAttribute('aria-label') });
+      r.loneLR = await lr();
+      await dbl(); Object.assign(r, { centred: q('Input 1 pan').getAttribute('aria-valuetext'), back: rtc.micDirect, unset: JSON.parse(localStorage.inputs)[0].pan });
+      await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: true })); await reopen();
+      r.centre = await lr(); await key('Home'); r.hardLeft = await lr(); await dbl(); r.again = await lr();
+      const tops = (sel) => [...$('strips').querySelectorAll(\`:scope > .strip:not(.add) \${sel}\`)].map((e) => Math.round(e.getBoundingClientRect().top));
+      Object.assign(r, { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), inside: [...$('strips').querySelectorAll('.strip-pan')].every((k) => { const a = k.getBoundingClientRect(), b = k.closest('.strip').getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.height > 20; }) });
+      o.stop(); rtc.openInput = realOpen; await changeInputs(() => rtc.inputs.splice(1)); await reopen(); r.end = rtc.micDirect; return r`);
+    const alike = (x) => Math.abs(x[0] - x[1]) < 0.5 && x[0] > -40;
+    check('a strip\'s pan dial: above its dB pill, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again',
+      pan.direct && pan.role === 'slider' && pan.text === 'Centre' && pan.above && pan.left === '100% left' && /L100/.test(pan.shows) && pan.mixed && pan.saved === -1 && pan.launch === -1 && pan.focus === 'Input 1 pan'
+        && pan.loneLR[1] < -100 && pan.loneLR[0] > -40 && pan.centred === 'Centre' && pan.back && pan.unset === undefined && pan.end, JSON.stringify(pan));
+    check('a strip\'s pan on the call bus: a mono input at centre on both sides alike; hard left the right side silent, the left as loud (a balance); centre again alike; the dials, faders and lamps line up at 390 px',
+      alike(pan.centre) && pan.hardLeft[1] < -100 && Math.abs(pan.hardLeft[0] - pan.centre[0]) < 0.5 && alike(pan.again) && Math.abs(pan.again[0] - pan.centre[0]) < 0.5
+        && [pan.zones, pan.faders, pan.lamps].every((t) => t.length === 2 && t[0] === t[1]) && pan.inside, JSON.stringify(pan));
     // Protect from clipping: an offline render of the worklet in the browser's own Web Audio (+12 dBFS held at the
     // ceiling, no lag: the quiet part bit-exact, sample for sample); a mixed call bus has it, posting its gain reduction;
     // its lamp is on by default, saved when turned off and on
@@ -1432,8 +1464,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const yes = async () => { await wait(100); const open = $('confirm-dialog').open; if (open) $('confirm-yes').click(); return open; };
       localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
       const mic = state.devices.find((d) => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId)) ?? { deviceId: '', label: '' };
-      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: mic.deviceId, gain: 0.5, muted: false, send: false, name: 'Vox', color: 'teal', trim: 4, ns: 'off', gate: true, threshold: -42, agc: false },
-        { id: '', gain: 1.5, muted: true, name: 'Room' }));
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: mic.deviceId, gain: 0.5, muted: false, send: false, name: 'Vox', color: 'teal', trim: 4, pan: -0.6, ns: 'off', gate: true, threshold: -42, agc: false },
+        { id: '', gain: 1.5, muted: true, name: 'Room', pan: 0.25 }));
       const want = JSON.stringify(sceneInputs(rtc.inputs));
       $('scenes-open').click(); $('scene-name').value = 'Gig'; $('scene-save').click(); await until(() => /Saved/.test($('scenes-status').textContent));
       Object.assign(r, { open: $('scenes-dialog').open, saved: savedScenes().map((x) => x.name).join(), listed: $('scene-list').textContent.includes('Gig') });
@@ -1442,6 +1474,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       [...$('scene-list').querySelectorAll('button.preset')].find((b) => b.textContent.includes('Gig')).click();
       r.asked = await yes(); await until(() => /Loaded/.test($('scenes-status').textContent)); await rtc.rebuilding;
       rtc.restartMic = real;
+      r.dials = [q('Input 1 pan')?.getAttribute('aria-valuetext'), q('Input 2 pan')?.getAttribute('aria-valuetext')].join();
       Object.assign(r, { back: JSON.stringify(sceneInputs(rtc.inputs)) === want, now: JSON.stringify(sceneInputs(rtc.inputs)), want, protect: rtc.protect, builds, status: $('scenes-status').textContent, parts: rtc.mixParts.length });
       $('scenes-dialog').close(); renderMixer();
       q('Input 1 preset name').value = 'Vox chain'; q('Input 1 save as preset').click(); await until(() => savedPresets().length);
@@ -1460,8 +1493,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       Object.assign(r, { again, quiet: !$('confirm-dialog').open });
       $('scenes-dialog').close(); localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
       await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false })); return { ...r, micId: mic.deviceId }`);
-    check('scenes: saved from the master strip, everything changed, loaded back (asked once over an unsaved mix) in one rebuild, Protect too',
-      scn.open && scn.saved === 'Gig' && scn.listed && scn.asked && scn.back && scn.protect && scn.builds === 1 && scn.status === 'Loaded "Gig".' && scn.parts === 2, JSON.stringify(scn));
+    check('scenes: saved from the master strip, everything changed, loaded back (asked once over an unsaved mix) in one rebuild, Protect and the pans (on the dials) too',
+      scn.open && scn.saved === 'Gig' && scn.listed && scn.asked && scn.back && scn.protect && scn.builds === 1 && scn.status === 'Loaded "Gig".' && scn.parts === 2 && scn.dials === '60% left,25% right', JSON.stringify(scn));
     check('strip presets: input 1\'s settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)',
       scn.preset === 'Vox chain' && scn.offered === 'Load preset…|Vox chain' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox', JSON.stringify(scn));
     check('a scene with a missing device keeps it (the missing-device path), finds another by its name, leaves a Low latency strip out and says so; the mix builds; loaded twice at once: one load, not asked right after a load',
