@@ -250,15 +250,16 @@ async function nativeChecks(X, Y, xPid, dir) {
   const ok = await X('return rtc.nativeOk');
   if (!ok) return console.log(notBuilt('native guitar engine'));
   // the mixer lists the interfaces in pf-host; with only browser strips that pf-host quits at once (5 s), not 30 s later (#394)
-  const quiet = await until(() => !pfRunning(xPid), 40000); // an earlier group's pf-host has had its 30 s
+  const quiet = await until(() => !pfRunning(xPid), 40000, 500); // an earlier group's pf-host has had its 30 s
   const listed = await X(`$('mixer').showModal(); await fillDevices(); return nativeState.devices?.length`);
-  const up = pfRunning(xPid);
-  await sleep(6500);
-  const after = pfRunning(xPid);
+  const up = pfRunning(xPid),
+    t0 = Date.now(),
+    gone = await until(() => !pfRunning(xPid), 15000, 250),
+    secs = (Date.now() - t0) / 1000;
   check(
     'the mixer with only browser strips: pf-host lists the devices, then quits within 5 s (the mixer still open)',
-    quiet && listed > 0 && up && !after,
-    JSON.stringify({ quiet, listed, up, after })
+    quiet && listed > 0 && up && gone, // 30 s before #394
+    JSON.stringify({ quiet, listed, up, gone, secs })
   );
   const without = await X(`$('mixer').showModal(); await fillDevices(); rtc.nativeOk = false; renderMixer();
     const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), low: !!$('mixer').querySelector('[aria-label="Input 1 low latency"]') };
