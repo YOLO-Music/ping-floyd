@@ -167,7 +167,7 @@ async function startRiff() {
     if (!track?.enabled) throw new Error("You're muted, and a riff records what friends would hear. Unmute, then record.");
     const ctx = rtc.audio();
     await ctx.resume();
-    await (riff.worklet ??= ctx.audioWorklet.addModule(workletUrl('riff-rec.js')).catch((e) => { riff.worklet = null; throw e; }));
+    await rtc.module('riff-rec.js');
     if (riff.rec !== rec) return; // stopped while it started
     // a clone: a second MediaStreamSource on the sent track (the speaking light has one) starved both (see the mixer)
     rec.track = track.clone();

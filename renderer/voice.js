@@ -145,15 +145,25 @@ function watchLevel(stream, id, analyser = null) { // a friend's stream brings i
   const src = analyser ? null : actx.createMediaStreamSource(stream);
   analyser ??= new AnalyserNode(actx, { fftSize: 512 });
   src?.connect(analyser);
-  const buf = new Uint8Array(analyser.fftSize);
-  const timer = setInterval(() => {
+  const w = { stream, id, analyser, buf: new Uint8Array(analyser.fftSize) };
+  watched.add(w);
+  watchTimer ||= setInterval(speakingTick, 100);
+  return () => { watched.delete(w); if (!watched.size) { clearInterval(watchTimer); watchTimer = 0; } src?.disconnect(); state.speaking.delete(id); renderVoice(); };
+}
+// one timer for every speaking light; none read while the page is hidden (no ring to see: the tray)
+const watched = new Set();
+let watchTimer = 0;
+function speakingTick() {
+  if (document.hidden) return;
+  let changed = false;
+  for (const { stream, id, analyser, buf } of watched) {
     analyser.getByteTimeDomainData(buf);
     let peak = 0;
     for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
     const on = peak > 8 && stream.getAudioTracks()[0]?.enabled !== false; // about -24 dBFS; a muted mix's bus still has sound
-    if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); renderVoice(); }
-  }, 100);
-  return () => { clearInterval(timer); src?.disconnect(); state.speaking.delete(id); renderVoice(); };
+    if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); changed = true; }
+  }
+  if (changed) renderVoice();
 }
 
 async function joinVoice(channel) {
@@ -180,6 +190,7 @@ async function joinVoice(channel) {
     return notice('That voice channel was deleted.');
   }
   state.inVoice = true;
+  latencyTimer ||= setInterval(pollLatency, 2000);
   trayState();
   state.voice = channel;
   document.body.classList.add('in-voice');
@@ -203,6 +214,7 @@ async function keepAwake() {
 document.addEventListener('visibilitychange', keepAwake);
 
 $('leave-btn').onclick = () => {
+  stateCue('disconnect'); // while still in voice
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
@@ -445,7 +457,7 @@ $('speaker-btn').onclick = () => {
 };
 // Deafen pauses a riff and the soundboard here, not in applyMicState: Mute, push-to-talk or a take never pause one played while deafened
 // (the tray's, the hotkey's and My ears' Deafen click this button)
-$('deafen-btn').onclick = () => { state.deafened = !state.deafened; if (state.deafened) { riffNow?.pause(); stopSounds(); } applyMicState(); };
+$('deafen-btn').onclick = () => { state.deafened = !state.deafened; if (state.deafened) { riffNow?.pause(); stopSounds(); } applyMicState(); stateCue(state.deafened ? 'deafen' : 'undeafen'); };
 
 async function swapMic(change) {
   try {
@@ -520,19 +532,50 @@ rtc.onRemoteStream = (peerId, stream) => {
   if (guitar) renderEars(); // their Instrument fader
 };
 rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
-rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
+rtc.onPeerClosed = (peerId) => { state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); }); showWatchers(); };
 
 function addTile(key, stream, label, peerId, { local = false } = {}) {
   // muted: never play our own shared audio back to us; others: applyVolume
   const video = el('video', { autoplay: true, playsInline: true, srcObject: stream, muted: local, title: 'Click for full screen', onclick: () => fullScreen(video) });
   if (local) video.dataset.local = '1'; else routeOutput(video);
-  const tile = el('figure', { className: 'tile' }, video, el('figcaption', { textContent: label }), ...(local ? [] : [shareSound(peerId)]));
+  const cap = el('figcaption', { textContent: label });
+  const tile = el('figure', { className: 'tile' }, video, cap);
+  if (!local) tile.append(shareSound(peerId), watchCard(tile, peerId)); // the card puts Stop watching by the sound
+  else cap.append(el('span', { className: 'watchers' }));
   $('stage').append(tile);
   $('stage').hidden = false;
   showCall();
   state.media.set(key, { el: video, tile, peerId });
+  if (local) showWatchers();
   return tile;
 }
+
+// Watch, like Discord's Go Live: the call is a mesh, so the sharer uploads the screen once per friend; a friend's share
+// comes only while you watch it (rtc.js tune pauses their sender for you; its sound follows). Not watching: a card.
+function watchCard(tile, peerId) {
+  const watch = (on) => {
+    tile.classList.toggle('unwatched', !on);
+    rtc.sendSignal(peerId, { watch: on });
+    const video = tile.querySelector('video');
+    if (on) video.play().catch(() => {});
+    else video.pause(); // an older sharer ignores {watch}: its sound mustn't play under the card
+    if (tile.ownerDocument.activeElement === (on ? go : stop)) (on ? stop : go).focus(); // the focused one is hidden now
+  };
+  const go = el('button', { type: 'button', textContent: 'Watch', onclick: () => watch(true) });
+  go.setAttribute('aria-label', 'Watch stream');
+  const stop = el('button', { type: 'button', className: 'secondary', textContent: 'Stop watching', onclick: () => watch(false) });
+  tile.querySelector('.share-sound').prepend(stop);
+  watch(false);
+  return el('div', { className: 'watch-card' }, el('p', { textContent: `${nameOf(peerId)} is sharing their screen` }), go);
+}
+// on your own share: who watches it (their {watch} signals; an older app never says, so it isn't listed)
+function showWatchers() {
+  const w = state.media.get('local-share')?.tile.querySelector('.watchers');
+  if (!w) return;
+  const names = [...rtc.peers.values()].filter((p) => p.watching).map((p) => nameOf(p.id));
+  w.textContent = names.length ? ` · Watching: ${names.join(', ')}` : ' · Nobody watching';
+}
+rtc.onWatchers = showWatchers;
 
 // The volume and mute on a share's tile: only what you hear of that share, not their voice.
 function shareSound(peerId) {
@@ -756,8 +799,10 @@ rtc.onCameraEnded = () => {
   setToggle($('camera-btn'), false, [], ['video', 'Camera']);
 };
 
-setInterval(async () => {
-  if (!state.inVoice) { showUpload(); state.latencyLog.clear(); return state.latency.clear(); } // a stale hint clears
+// every 2 s from joinVoice until the first tick after Leave, which clears a stale hint and stops
+let latencyTimer = 0;
+async function pollLatency() {
+  if (!state.inVoice) { clearInterval(latencyTimer); latencyTimer = 0; showUpload(); state.latencyLog.clear(); return state.latency.clear(); } // a stale hint clears
   for (const [id, peer] of rtc.peers) {
     const ms = await rtc.latency(peer).catch(() => null);
     if (ms == null) continue;
@@ -770,4 +815,4 @@ setInterval(async () => {
   for (const map of [state.latency, state.latencyLog]) for (const id of map.keys()) if (!rtc.peers.has(id)) map.delete(id);
   showUpload();
   renderVoice();
-}, 2000);
+}
