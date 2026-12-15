@@ -1405,7 +1405,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-status:empty { display: none; }
 
 /* the tracks: one scroll box filling the rest of the window; heads stick to the left, the ruler to the top; lanes show bar
-   and beat lines (--bar, --beat), regions sit at --x × --pps (jam-timeline.js), the playhead at --ph (jam-play.js); the
+   and beat lines (--bar, --beat), regions sit at --x × --pps (jam-timeline.js), the playhead is .jam-ph (jam-play.js); the
    empty row under the tracks (.jam-fill) grows to the bottom, so a tall window has no dead space */
 .jam > .jam-tracks { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; background: var(--panel); }
 .jam-tracks > * { flex: none; }
@@ -1426,8 +1426,16 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-fill > .jam-head-cell { display: flex; align-items: flex-start; padding: 8px; }
 .jam-new-track { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; font-size: var(--fs-sm); font-weight: 600; }
 .jam-new-track .icon { width: 14px; height: 14px; margin: 0; }
-.jam-lane::after { content: ""; position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--ph, 0); width: 2px; margin-left: -1px; background: #fff; opacity: .85; pointer-events: none; }
-.jam.locked .jam-lane::after { background: var(--led-red); opacity: 1; }
+/* the playhead: one line over every lane, moved by a transform (jam-play.js paintHead), so a frame restyles nothing else
+   (a --ph inherited by every lane restyled the whole timeline each frame, ~21 ms on a long song). Sticky to the top, as tall
+   as the view (--tracks-h, layout()); under the sticky head column (same z-index, later) and the ruler row, which has its
+   own piece with the triangle (.jam-ph-top) */
+.jam-ph { position: sticky; top: 0; z-index: 2; height: 0; }
+.jam-ph > i, .jam-ph-top { position: absolute; left: var(--head); top: 0; width: 2px; height: var(--tracks-h, 0); margin-left: -1px; background: rgba(255, 255, 255, .85); will-change: transform; pointer-events: none; }
+.jam-ph-top { z-index: 3; left: 0; height: 100%; }
+.jam-ph-top::before { content: ""; position: absolute; top: 22px; left: -5px; border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; }
+.jam.locked :is(.jam-ph > i, .jam-ph-top) { background: var(--led-red); }
+.jam.locked .jam-ph-top::before { border-top-color: var(--led-red); }
 .jam-ruler { height: 56px; background: var(--well); cursor: pointer; }
 .jam-ruler canvas { position: sticky; display: block; height: 36px; pointer-events: none; }
 /* markers: a strip under the bar numbers, a flag per marker at its beat (jam-timeline.js paintMarkers) */
@@ -1438,8 +1446,6 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
 .jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
 .jam-mark-pop input { padding: 6px 8px; background: var(--well); } /* the menu is --bg-3 too: the name field didn't show as one */
-.jam-ruler::before { content: ""; position: absolute; z-index: 4; top: 22px; left: calc(var(--ph, 0px) - 6px); border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; pointer-events: none; }
-.jam.locked .jam-ruler::before { border-top-color: var(--led-red); }
 /* the cycle brace: an outline while Loop is off (never a scrollbar's look), yellow while on; its ends resize it */
 .jam-loop-band { position: absolute; z-index: 2; top: 3px; height: 12px; left: var(--loop-l); width: var(--loop-w); border-radius: var(--r-1); cursor: grab;
   background: none; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .35); }
@@ -1617,6 +1623,7 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
   .jam-sub, .jam-who, .jam-pan { display: none; }
   .jam-label { font-size: 13px; }
   .jam-ruler-row .jam-head-cell { display: none; }
+  .jam-ph > i { left: 0; } /* the lanes start at the left edge, under their heads */
   .jam-lane { --rh: 60px; }
   .jam-row.jam-fill { display: flex; }
   .jam-fill > .jam-head-cell { display: none; }
