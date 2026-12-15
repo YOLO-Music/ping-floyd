@@ -122,10 +122,12 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
 
   await t.test('routing: a mono input on both sides, a stereo pair kept stereo, monitoring on the chosen output pair', async () => {
     assert.ok((await h.send('route', { inputs: [1], outputs: [0] })).ok);
+    await h.feed(100); // what was already on its way under the old route (macOS CI's VM: ~25 ms of it, read 210 Hz)
     let b = await h.feed(500);
     assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [220, 220], 'input 2 alone');
     assert.ok((await h.send('route', { inputs: [0, 1], outputs: [2] })).ok);
     assert.ok((await h.send('monitor', { on: true })).ok);
+    await h.feed(100);
     b = await h.feed(500);
     assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [110, 220], 'inputs 1 + 2 as a stereo pair');
     const { outPeaks } = await h.fresh('stats');
