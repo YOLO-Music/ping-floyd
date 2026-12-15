@@ -26,13 +26,13 @@ class AppAudio extends AudioWorkletProcessor {
     this.level = 0; // queued just after a chunk arrives, smoothed (~0.5 s)
     this.playing = false;
     const feed = ({ data }) => {
-      const bytes = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-      const pcm = float ? new Float32Array(bytes) : new Int16Array(bytes), scale = float ? 1 : 1 / 32768;
-      for (let i = 0; i < pcm.length; i++) {
-        this.ring[this.write] = pcm[i] * scale;
+      // read in place (a DataView: the chunk may sit at any offset), no copy per chunk on the audio thread
+      const pcm = new DataView(data.buffer, data.byteOffset, data.byteLength), n = data.byteLength >> (float ? 2 : 1);
+      for (let i = 0; i < n; i++) {
+        this.ring[this.write] = float ? pcm.getFloat32(i * 4, true) : pcm.getInt16(i * 2, true) / 32768;
         this.write = (this.write + 1) % this.ring.length;
       }
-      this.queued += pcm.length / 2;
+      this.queued += n / 2;
       if (this.queued > MAX) {
         const drop = this.queued - TARGET;
         this.read = (this.read + drop * 2) % this.ring.length;

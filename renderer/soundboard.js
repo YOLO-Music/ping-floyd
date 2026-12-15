@@ -146,6 +146,7 @@ function paintPlaying() {
 }
 function gotSound(msg) {
   if (!state.inVoice || state.deafened || person(nameOf(msg.from)).muted) return; // Mute for me covers their sounds too
+  if (msg.from !== state.me && localStorage.soundBoard === 'off') return; // User settings: friends' sounds off (your own still play)
   playSound(msg.url, msg.name);
 }
 $('leave-btn').addEventListener('click', stopSounds);

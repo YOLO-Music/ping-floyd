@@ -28,7 +28,7 @@ function renderSong() {
   const rows = s.tracks.map((t, i) => {
     const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
-    if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
+    if (had && (had.key === key || had.row.contains(focused) && focused.matches('input, .knob'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro, rec);
     jam.rows.set(t.id, { key, row });
     return row;
@@ -201,7 +201,8 @@ function toggle(cls, text, title, label, pressed, onclick, disabled) {
   b.onclick = onclick;
   return b;
 }
-// A track's header: color chip, name (× on hover), M S R lamps and volume; who made it, or pan and mono on hover/focus.
+// A track's header: color chip, name (× on hover; who made it after it unless the name says so) the whole row, then M S R and the volume,
+// then pan and mono on hover/focus (or the input R routes here).
 // rec: who records on it ('You' or a name: REC on the header; its takes, R and × wait; its mix and name don't)
 function trackRow(t, i, ro, rec) {
   const held = ro || !!rec;
@@ -222,7 +223,7 @@ function trackRow(t, i, ro, rec) {
     return r;
   };
   const vol = range('jam-vol', 0, 200, Math.round(t.gain * 100), `Volume of ${name}`, (v) => pct(v / 100), (v) => { t.gain = v / 100; applyMix(); }, (v) => editTrack(t, { gain: v / 100 }));
-  const pan = range('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }));
+  const pan = knob('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }), ro);
   pan.title = 'Pan (for everyone)';
   const ctl = el('div', { className: 'jam-ctl' },
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
@@ -257,6 +258,11 @@ function trackRow(t, i, ro, rec) {
     grip.onpointerdown = (e) => dragOrder(e, grip, { items: () => [...$('jam-rows').children].filter((x) => x.dataset.id), isIt: (x) => x.dataset.id === String(t.id), scroller: $('jam-tracks'), drop: (to) => moveTrack(t, to) });
     title.prepend(grip);
   }
+  if (t.by) { // who made it (and its instrument sound): the name's tooltip, and after it unless a default name ("alice's track") already says
+    label.title = `Made by ${t.by}`;
+    const who = t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by;
+    if (t.sound || !name.includes(t.by)) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
+  }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
     const del = el('button', { type: 'button', className: 'jam-del', title: 'Delete this track', disabled: held }, iconOf('x'));
@@ -264,15 +270,15 @@ function trackRow(t, i, ro, rec) {
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
   }
-  const more = el('div', { className: 'jam-more' }, pan,
+  const more = el('div', { className: 'jam-more' },
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro));
-  const sub = el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by }), more);
-  if (here) { // under R, in its strip's color (hidden with who made it while pan shows)
+  const sub = el('div', { className: 'jam-sub' }, more);
+  if (here) { // under the volume, in its strip's color (hidden while pan shows)
     const chip = el('span', { className: 'jam-route', textContent: `← ${stripName(here)}`, title: `${stripName(here)} records onto this track` });
     if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
     sub.append(chip);
   }
-  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, sub);
+  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
@@ -703,10 +709,16 @@ const menu = el('div', { className: 'jam-menu', role: 'menu' });
 menu.popover = 'auto';
 $('jam-dialog').append(menu);
 function openMenu(anchor, items) { // [text, action, swatch?, checked?]: swatches are a grid of colors, named by their label
-  if (menu.parentNode !== anchor.closest('dialog')) anchor.closest('dialog')?.append(menu);
+  const home = anchor.closest('dialog') ?? document.body; // a modal dialog makes the rest of the page inert: the menu goes inside it
+  if (menu.parentNode !== home) home.append(menu);
   menu.classList.toggle('swatches', !!items[0]?.[2]);
+  menu.anchor = anchor; // Escape puts focus back here
+  let heading = '';
   menu.replaceChildren(...items.map(([text, act, swatch, on]) => {
-    const b = el('button', { type: 'button', role: swatch ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
+    if (!act) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = text) }); // a heading
+    const b = el('button', { type: 'button', role: swatch || on !== undefined ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
+    if (on !== undefined && !swatch) b.setAttribute('aria-checked', !!on);
+    if (heading && !swatch) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
     if (swatch) { Object.assign(b, { className: 'jam-swatch', title: text }); b.style.background = swatch; b.setAttribute('aria-label', text); b.setAttribute('aria-checked', !!on); }
     b.onclick = () => { menu.hidePopover(); anchor.focus(); act(); };
     return b;
@@ -717,7 +729,8 @@ function openMenu(anchor, items) { // [text, action, swatch?, checked?]: swatche
   menu.style.top = `${at.bottom + 4}px`;
   menu.querySelector('button')?.focus();
 }
-menu.onkeydown = (e) => { // up and down through the items
+menu.onkeydown = (e) => { // up and down through the items; Escape back to the opener
+  if (e.key === 'Escape') { e.preventDefault(); menu.hidePopover(); menu.anchor?.focus(); return; }
   const all = [...menu.querySelectorAll('button')], i = all.indexOf(menu.ownerDocument.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus(); }
 };
