@@ -19,7 +19,7 @@ export default {
     rolldownOptions: { input: 'virtual:renderer' }
   },
   // npm run dev: the room server (cd server && npx wrangler dev) behind it, so the page's own origin has rooms
-  server: { proxy: Object.fromEntries(['/room', '/account', '/update', '/oauth', '/busy'].map((p) => [p, { target: 'http://localhost:8787', ws: true }])) },
+  server: { proxy: { '^/(room|account|update|oauth)/|^/busy$': { target: 'http://localhost:8787', ws: true } } }, // regex: not /account.js
   plugins: [
     {
       name: 'copy-renderer',
