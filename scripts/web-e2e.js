@@ -4878,14 +4878,20 @@ const siteUp = async () => {
       const backB = await where(B);
       check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
       // mid-take (a stand-in jam.rec: the web app can't record), a switch or Leave asks to stop the take first and doesn't
-      // reload; an unsent riff is named in the question
+      // reload; an unsent riff and a take still uploading are named in the question
       const midTake = await B.run(`window.stay = 1; const q = () => { const t = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return t; };
       jam.rec = { state: 'recording' }; switchRoom('webtest2', 'pw2'); const r = { sw: q() }; $('leave-room').click(); r.leave = q(); jam.rec = null;
       riff.take = {}; switchRoom('webtest2', 'pw2'); r.riff = q(); riff.take = null;
+      jam.uploading.add('t'); switchRoom('webtest2', 'pw2'); r.up = q(); jam.uploading.delete('t');
       await wait(500); return { ...r, stay: window.stay === 1, room: state.address }`);
       check(
-        'switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff is named before a switch',
-        /^Stop recording\?/.test(midTake.sw) && /^Stop recording\?/.test(midTake.leave) && /Your unsent riff will be lost/.test(midTake.riff) && midTake.stay && midTake.room === 'webtest',
+        'switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff or a take still uploading is named before a switch',
+        /^Stop recording\?/.test(midTake.sw) &&
+          /^Stop recording\?/.test(midTake.leave) &&
+          /Your unsent riff will be lost/.test(midTake.riff) &&
+          /Your take is still uploading/.test(midTake.up) &&
+          midTake.stay &&
+          midTake.room === 'webtest',
         JSON.stringify(midTake)
       );
       // a half-typed message (and its channel) survives a reload (a new web version); a "Slow down" refusal keeps the text
