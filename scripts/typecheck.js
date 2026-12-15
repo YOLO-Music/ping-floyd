@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 
 const SKIP = new Set([
-  'host.js', 'jam-files.js', 'native-host.js', // they import names rules.js adds with Object.assign(module.exports, …)
+  'desktop/host.js', 'desktop/jam-files.js', 'desktop/native-host.js', // they import names rules.js adds with Object.assign(module.exports, …)
   'renderer/rtc.js', // its Object.assign mixins' `this`, and the callbacks other files set (`onX: () => {}`)
   'renderer/voice.js', 'renderer/protect.js',
 ]);

@@ -2,7 +2,7 @@
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
-const { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError } = require('./renderer/native-pick');
+const { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError } = require('../renderer/native-pick');
 
 const ASIO = ['ASIO Stadium', 'Focusrite USB ASIO', 'NeuralDSP Quad Cortex', 'Realtek ASIO'].map((name) => ({ type: 'ASIO', name }));
 const MICS = ['Analogue 1 + 2 (Focusrite USB Audio)', 'Microphone (Logitech BRIO)', 'Microphone (Realtek(R) Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Microphone (Yeti Stereo Microphone)']
@@ -244,7 +244,7 @@ test('Measure: the clicks\' round trip in frames, none when nothing came back or
 // native-host.js's crash blame (nativeExit): the item in flight, guilty only on its second crash in a row
 test('crash blame: two strikes in a row for the plug-in in flight, nothing for a crash with none', () => {
   require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
-  const { strike } = require('./native-host');
+  const { strike } = require('../desktop/native-host');
   const fx = { uid: 'fx', name: 'Fx' }, other = { uid: 'other' };
   assert.deepStrictEqual(strike(null, fx), { id: 'fx', guilty: false }, 'first strike: a warning');
   assert.deepStrictEqual(strike('fx', fx), { id: 'fx', guilty: true }, 'second in a row: out');

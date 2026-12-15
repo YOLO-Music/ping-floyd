@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { startHost } = require('../host');
+const { startHost } = require('../desktop/host');
 const { launch, stop, page, sleep, connected } = require('./e2e');
 const { connect, ports } = require('./e2e-lib');
 
