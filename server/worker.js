@@ -407,7 +407,7 @@ export class Room extends DurableObject {
     // always lands in another channel and grow its own for ever. Pins stay; a trimmed riff's audio goes. CHAT_KEEP: tests
     // make it small, and get every 50th n, so they can tell when it runs.
     if (this.env.CHAT_KEEP ? n % 50 === 0 : Math.random() < 1 / 50) this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
-      AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob`, channel, channel, Number(this.env.CHAT_KEEP) || KEEP));
+      AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive`, channel, channel, Number(this.env.CHAT_KEEP) || KEEP));
     this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry) }));
   }
   // Riffs in chat (rules.js): their stored audio, counted in the jam caps and kept by join's cleanup. Reads only riff
@@ -416,7 +416,13 @@ export class Room extends DurableObject {
     return this.sql(`SELECT json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.riff.size') AS size, json_extract(msg, '$.name') AS by
       FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL`);
   }
-  freeRiffs(rows) { for (const { blob } of rows) if (blob) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob); }
+  // ...and files kept in the room's Drive (keepFile) go to its trash, after this event.
+  // shortcut: at most TRASH_EACH per call (the free plan's 50 subrequests); queue the rest in driveTrash if one trim holds more.
+  freeRiffs(rows) {
+    for (const { blob } of rows) if (blob) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
+    const kept = rows.map((r) => r.drive).filter(Boolean).slice(0, TRASH_EACH);
+    if (kept.length) this.ctx.waitUntil(Promise.all(kept.map((id) => deleteFile(this, id, true))));
+  }
 
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
   // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
@@ -684,7 +690,7 @@ export class Room extends DurableObject {
   async jamDone({ song, removed, freed = [], trash = [] }, me, created) {
     if (removed) { // its chat goes with it: messages, pins and riffs' audio, as a deleted channel's
       this.sql('DELETE FROM jam_songs WHERE id = ?', removed);
-      this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob", `jam:${removed}`));
+      this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive", `jam:${removed}`));
     }
     else this.sql('INSERT OR REPLACE INTO jam_songs VALUES (?, ?)', song.id, JSON.stringify(song));
     for (const blob of freed) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
@@ -718,8 +724,9 @@ export class Room extends DurableObject {
   // A file shared in chat, kept in the room's Google Drive (files.js "Keep in the room's Drive"), so friends can download
   // it after its sender leaves: the sender POSTs it to /jam/file/<message id>?key=<jamKey> and the bytes go straight on
   // to a resumable upload (nothing stored or buffered here), then the message gains drive: the file's id, which the jam
-  // blob route streams back (keptFile). Deleting the message trashes the file (messageChange).
-  // shortcut: a kept file whose message is trimmed from history or whose channel is deleted stays in the Drive's folder.
+  // blob route streams back (keptFile). Deleting the message trashes the file (messageChange), and so do the history trim
+  // and deleting its channel or song (freeRiffs).
+  // shortcut: no room-wide cap on kept files (only the upload ration, as Drive takes have); add one if a Drive fills up.
   keptFile(id) { return this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.drive') IS NOT NULL AND json_extract(msg, '$.drive') = ?", id).length > 0; }
   async keepFile(req, n, no) {
     const key = new URL(req.url).searchParams.get('key');
@@ -867,7 +874,7 @@ export class Room extends DurableObject {
         await this.ctx.storage.put('channels', change.channels);
         const topics = await this.topics();
         if (msg.do === 'deletechannel' && topics[change.name]) { delete topics[change.name]; await this.ctx.storage.put('topics', topics); }
-        if (msg.do === 'deletechannel') this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob", change.name));
+        if (msg.do === 'deletechannel') this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive", change.name));
         all({ t: 'channels', channels: change.channels, topics });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
       }

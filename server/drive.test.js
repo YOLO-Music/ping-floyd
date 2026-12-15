@@ -447,6 +447,14 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     for (let i = 0; i < 50 && !f.trashed; i++) await sleep(20);
     assert.equal(f.trashed, true);
     assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/drv/jam/blob/${drive}?key=${b.w.jamKey}`)).status, 404, 'gone with its message');
+    // a kept file in a channel that is deleted goes to the trash too (as with the history trim: freeRiffs)
+    e.send({ t: 'chat', channel: 'random', text: '📎 tab.pdf (3 KB)\n[file:0123456789abcdef]' });
+    const inRandom = (await b.next('chat')).msg;
+    const k2 = await (await keep(e.w.jamKey, inRandom.id)).json();
+    a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
+    for (let i = 0; i < 50 && !g.files.get(k2.drive)?.trashed; i++) await sleep(20);
+    assert.equal(g.files.get(k2.drive)?.trashed, true, 'trashed with its channel');
+    assert.match((await b.next('notice')).text, /deleted #random/);
     g.session = undefined;
 
     b.send({ t: 'drive', do: 'unlink' });

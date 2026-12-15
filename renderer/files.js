@@ -159,7 +159,8 @@ function keepButton(card, m, id, name, status) {
 }
 
 // done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes.
-// From its sender while they're in the room, else from the room's Drive if it was kept there (m.drive).
+// From its sender while they're in the room, else (gone, their copy gone, no connection) from the room's Drive if it was
+// kept there (m.drive).
 async function downloadFile(m, id, b, name, done, status = b) {
   const from = m.from;
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
@@ -171,8 +172,7 @@ async function downloadFile(m, id, b, name, done, status = b) {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     say('Downloaded');
   };
-  if (!state.members.some((x) => x.id === from)) {
-    if (!m.drive) { say('They left: ask them to send it again'); return done?.(null); }
+  const fromDrive = async () => {
     b.disabled = true;
     say("Downloading from the room's Drive…");
     try { return deliver(new Blob([await fetchBlob({ blob: m.drive })])); } catch (e) {
@@ -180,6 +180,10 @@ async function downloadFile(m, id, b, name, done, status = b) {
       say(`${e.message.replace(/\.$/, '')}. Try again`);
       return done?.(null);
     }
+  };
+  if (!state.members.some((x) => x.id === from)) {
+    if (!m.drive) { say('They left: ask them to send it again'); return done?.(null); }
+    return fromDrive();
   }
   b.disabled = true;
   say('Connecting…');
@@ -192,6 +196,7 @@ async function downloadFile(m, id, b, name, done, status = b) {
   const fail = (why) => {
     if (!downloads.delete(xfer)) return;
     pc.close();
+    if (m.drive) return fromDrive(); // e.g. they reloaded (their copy is gone) or can't be reached
     b.disabled = false;
     say(`${why}. Try again`);
     done?.(null);
