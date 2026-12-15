@@ -4,6 +4,7 @@
 // releases' notes as plain text to renderer/whats-new.json, the app's "What's new" (tracked, so the release's `commit -a`
 // takes it; changelog.test.js checks it matches CHANGELOG.md).
 // Usage: node scripts/changelog.js [version] [date]  (default: package.json's version, today in UTC)
+//        node scripts/changelog.js --release-notes <tag>  prints the GitHub release notes for v<version> (release.yml)
 //        node scripts/changelog.js --notes  (only rewrites renderer/whats-new.json from CHANGELOG.md)
 const fs = require('fs');
 const path = require('path');
@@ -57,6 +58,31 @@ function build(changelog, fragments, version, date) {
   return [...lines.slice(0, start), ...out, ...lines.slice(end)].join('\n');
 }
 
+// The release's notes: CHANGELOG.md's `## <version>` section (a heading that is the version alone or followed by a
+// space; up to the next `## `), then the install line and when it went live. Was an awk line in release.yml.
+function releaseNotes(changelog, tag, now, warn) {
+  const head = `## ${tag.replace(/^v/, '')}`;
+  const lines = changelog.split('\n');
+  if (lines.at(-1) === '') lines.pop(); // awk sees no record after the last newline
+  let on = false,
+    section = '';
+  for (const l of lines) {
+    if (l === head || l.startsWith(head + ' ')) {
+      on = true;
+      continue;
+    }
+    if (on && l.startsWith('## ')) break;
+    if (on) section += l + '\n';
+  }
+  if (!section) warn(`::warning::No '${head}' section in CHANGELOG.md; the release notes are just the install line.`);
+  const when = now.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  return (
+    section +
+    '\nInstallers for Windows and Mac (Apple Silicon and Intel); on Linux or a phone, use the web app. Install steps are in the README.\n' +
+    `\nLive on ping.shittydev.com and the desktop update feed since ${when}.\n`
+  );
+}
+
 // The newest `count` release sections as [{version, date, groups: {'': [...], New: [...], Better: [...], Fixed: [...]}}]:
 // only the groups a section has ('' = before any heading), plain text (no **, `, links), wrapped lines joined; other
 // headings (For developers) left out, #### sub-headings ignored.
@@ -93,9 +119,12 @@ function notes(changelog, count = 5) {
 }
 const notesJson = (changelog) => `${JSON.stringify(notes(changelog), null, 1)}\n`;
 
-module.exports = { build, notes, notesJson };
+module.exports = { build, notes, notesJson, releaseNotes };
 
-if (require.main === module) {
+if (require.main === module && process.argv[2] === '--release-notes') {
+  const file = path.join(__dirname, '..', 'CHANGELOG.md');
+  process.stdout.write(releaseNotes(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', process.argv[3], new Date(), console.error));
+} else if (require.main === module) {
   const root = path.join(__dirname, '..');
   const json = path.join(root, 'renderer', 'whats-new.json');
   if (process.argv[2] === '--notes') {
