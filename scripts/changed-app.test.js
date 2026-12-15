@@ -7,7 +7,7 @@ test('docs-only and engine-only pull requests skip the e2e; anything else, or an
     ['README.md\n.claude/CLAUDE.md\nchanges/x.md\n', false],
     ['native/engine/pf-host.cpp\nnative/engine/CMakeLists.txt\n', false],
     ['.claude/notes/history.md\nnative/engine/build.sh\n', false],
-    ['README.md\nmain.js\n', true],
+    ['README.md\ndesktop/main.js\n', true],
     ['native/pf-host.test.js\n', true], // outside engine/
     ['renderer/app.js', true], // no trailing newline
     ['docs/screenshots/a.png\n', true],

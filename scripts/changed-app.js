@@ -2,7 +2,7 @@
 // sources (native/engine/: nothing on a PR builds pf-host) don't. Reads the changed paths, one per line, on stdin
 // (gh api's list, or "unknown" when the API failed: that runs the e2e) and prints true or false.
 // Usage: gh api … | node scripts/changed-app.js
-const NOT_APP = /\.md$|^\.claude\/|^native-monitor\/engine\//;
+const NOT_APP = /\.md$|^\.claude\/|^native\/engine\//;
 
 // as `grep -q -v -E` on a here-string: any line (an empty list is one empty line) that isn't docs or engine
 function touchesApp(files) {
