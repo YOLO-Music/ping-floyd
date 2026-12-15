@@ -100,7 +100,6 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   const h = start('--test');
   t.after(() => h.p.kill());
   const ready = await h.event('ready');
-  assert.match(ready.version, /^\d+\.\d+\.\d+$/);
 
   const list = await h.send('list');
   assert.ok(list.ok && list.types.some((x) => x.type === 'null'), 'null device listed');
@@ -223,6 +222,22 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     const st = during();
     assert.ok(st.length && st.every((x) => x.callbacks > 600), `the block rate (750 a second at 64) held: ${st.map((x) => x.callbacks)}`);
     assert.strictEqual((await h.send('stats')).trackUnderruns, u0, 'the read-ahead covered the stall');
+    assert.ok((await h.send('track', { unload: true })).ok);
+  });
+
+  await t.test('backing track: a stall past the read-ahead (4 s) is silence, counted, then the track comes back exactly in time (what it missed skipped)', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-stall4-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 's.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('track', { load: path.join(dir, 's.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+    const u0 = (await h.fresh('stats')).trackUnderruns;
+    assert.ok((await h.send('trackStall', { ms: 4000 })).ok);
+    const t0 = Date.now(), b = await h.feed(6500), ms = Date.now() - t0;
+    const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]), gap = Math.max(...gaps), k = gaps.indexOf(gap);
+    assert.ok(frames > ms * 48 * 0.9, `the callback ran on: ${frames} frames in ${ms} ms`);
+    assert.ok(gap >= 48000 && k >= 10 && gaps.length - k >= 10, `clicks, then silence once the ~2.7 s read-ahead ran out, then clicks again: ${gaps}`);
+    assert.ok(at.every((p) => (p - at[0]) % 4800 === 0), `every click after the gap on the same grid as before it (nothing slipped): ${at}`);
+    assert.ok((await h.send('stats')).trackUnderruns > u0, 'the underruns are counted');
     assert.ok((await h.send('track', { unload: true })).ok);
   });
 

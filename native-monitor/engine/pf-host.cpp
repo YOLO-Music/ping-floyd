@@ -772,6 +772,7 @@ public:
     // the audio lock (the callback only try-locks it: a busy lock = one silent block).
     void load (AudioFormatReader* r, bool loop) // takes the reader (null: unload); stopped, at the start
     {
+        if (playing) { playing = false; for (int i = 0; i < 50 && wasOn; ++i) Thread::sleep (2); } // the old one's last block fades out first (no click)
         std::unique_ptr<AudioFormatReaderSource> src (r != nullptr ? new AudioFormatReaderSource (r, true) : nullptr);
         std::unique_ptr<ResamplingAudioSource> rs;
         if (r != nullptr && r->sampleRate != 48000.0)
@@ -790,6 +791,7 @@ public:
         looping = r != nullptr && loop;
         playing = false; wasOn = false;
         resetAt (0);
+        notify(); // the reader sleeps while it has nothing to read
     }
     void start()
     {
@@ -800,7 +802,7 @@ public:
         playing = true;
     }
     void stop() { playing = false; } // the audio thread fades its last block out
-    void seek (double s) { const ScopedLock sl (streamLock); const ScopedLock a (audioLock); resetAt (std::llround (jlimit (0.0, dur, s) * 48000.0)); }
+    void seek (double s) { { const ScopedLock sl (streamLock); const ScopedLock a (audioLock); resetAt (std::llround (jlimit (0.0, dur, s) * 48000.0)); } notify(); }
     void setLooping (bool on)
     {
         const ScopedLock s (streamLock);
@@ -809,10 +811,11 @@ public:
         {
             source->setNextReadPosition (source->getNextReadPosition()); // its count of passes goes: the end is this pass's
             const ScopedLock a (audioLock);
-            if (head + fifo.getNumReady() > length) resetAt (head); // the read-ahead holds the next pass's start: read again from here
+            if (head + fifo.getNumReady() >= length) resetAt (head); // the read-ahead holds (or the reader is at) the next pass's start: read again from here
         }
         source->setLooping (on);
         looping = on; eof = false;
+        notify();
     }
     bool loaded() const { return source != nullptr; }
     bool isPlaying() const { return playing; }
@@ -836,11 +839,12 @@ public:
             fifo.finishedRead (skipped);
             owed -= skipped;
         }
+        const bool end = eof; // before the FIFO: the reader sets it only after its last chunk is in
         fifo.prepareToRead (n, s1, n1, s2, n2);
         const int got = n1 + n2;
         if (got < n && on)
         {
-            if (eof) { playing = false; finished = true; } // the end (no loop): stopped there
+            if (end) { playing = false; finished = true; } // the end (no loop): stopped there
             else { owed += n - got; if (! refilling) ++underruns; } // right after a seek: not the disk's fault
         }
         if (got > 0) refilling = false;
@@ -873,11 +877,13 @@ private:
         AudioBuffer<float> tmp (2, CHUNK);
         while (! threadShouldExit())
         {
+            bool idle;
             {
                 const ScopedLock s (streamLock);
                 if (source != nullptr && ! eof && fifo.getFreeSpace() >= CHUNK) { readChunk (tmp); continue; }
+                idle = source == nullptr || eof;
             }
-            wait (5);
+            wait (idle ? -1 : 5); // nothing to read: asleep until a load, seek or loop wakes it (a notify before the wait isn't lost)
         }
     }
     void readChunk (AudioBuffer<float>& tmp)
@@ -908,7 +914,8 @@ private:
     AudioBuffer<float> ring { 2, RING };
     std::atomic<int64> head { 0 }; // the next sample played (48 kHz)
     std::atomic<bool> playing { false }, looping { false }, eof { false }, finished { false };
-    bool wasOn = false, refilling = false; // the audio thread's: playing in the last block; the FIFO emptied by a seek, not read since
+    std::atomic<bool> wasOn { false }; // the audio thread's: playing in the last block (load waits for its fade)
+    bool refilling = false; // the audio thread's: the FIFO emptied by a seek, not read since
     float lastGain = 1;
 };
 
@@ -1445,7 +1452,7 @@ class App final : public JUCEApplication, private Timer, private ChangeListener
 {
 public:
     const String getApplicationName() override { return "pf-host"; }
-    const String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; } // CMake's project version
+    const String getApplicationVersion() override { return {}; } // required by JUCEApplication; nothing reads it
     bool moreThanOneInstanceAllowed() override { return true; }
 
     void initialise (const String&) override
@@ -1468,7 +1475,7 @@ public:
         trackFormats.registerBasicFormats();
         devices.addChangeListener (this);
         const auto plugin = findPlugin();
-        emit (object ({ { "event", "ready" }, { "version", getApplicationVersion() }, { "pcm", 4 }, // stdout: 4 float32 channels (native-host checks)
+        emit (object ({ { "event", "ready" }, { "pcm", 4 }, // stdout: 4 float32 channels (native-host checks)
                         { "plugin", plugin.exists() ? var (plugin.getFullPathName()) : var() } }));
 
         std::thread ([]
