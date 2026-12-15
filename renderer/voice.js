@@ -12,7 +12,7 @@ const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls 
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
   const muted = mutedBadge();
-  const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
+  const av = el('span', { className: 'avatar mini', ariaHidden: 'true' }); // painted by renderVoice; a green ring while they talk; its letter isn't part of the name
   const clip = clipBadge('●');
   const name = styleName(el('span', { textContent: m.name }), m.id, m.name);
   const li = el('li', {}, ...(m.id === state.me ? [av, name] : [el('button', { type: 'button', className: 'row-btn', onclick: () => openEars(m.id, li) }, av, name)]), clip, muted, latency);

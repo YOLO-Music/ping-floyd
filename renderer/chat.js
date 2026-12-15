@@ -571,8 +571,12 @@ function flashAt(box, [key, value], smooth = false) {
 // Typing: a note to the room at most every 3 s while typing; others show it for 5 s or until that person's message.
 const typing = new Map(); // member id -> { channel, until }
 let typingSent = 0;
+const typingSaid = new Map(); // member id -> when "is typing" was last said: once as they start, then not for 30 s (a busy channel)
 function gotTyping(msg) {
-  if (!(typing.get(msg.id)?.until > Date.now()) && msg.channel === state.channel && !state.dm) $('chat-said').textContent = `${nameOf(msg.id)} is typing…`; // said as it starts, not on every refresh
+  if (!(typing.get(msg.id)?.until > Date.now()) && msg.channel === state.channel && !state.dm && !(typingSaid.get(msg.id) > Date.now() - 30000)) {
+    typingSaid.set(msg.id, Date.now());
+    $('chat-said').textContent = `${nameOf(msg.id)} is typing…`;
+  }
   typing.set(msg.id, { channel: msg.channel, until: Date.now() + 5000 });
   setTimeout(paintTyping, 5100);
   paintTyping();

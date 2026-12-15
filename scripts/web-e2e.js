@@ -328,8 +328,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const said = await A.run(`const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1);
       return { said: $('chat-said').textContent, role: $('chat-said').getAttribute('role'), hid: sp.getAttribute('aria-label') + ',' + sp.firstChild.getAttribute('aria-hidden'),
         live: [...document.querySelectorAll('#messages, #jam-chat-list, #typing')].filter((x) => x.hasAttribute('aria-live')).map((x) => x.id).join() }`);
+    said.row = await A.run(`const b = [...document.querySelectorAll('#members .row-btn')].find((x) => x.textContent.includes('bob')); b.focus(); renderMembers(); const f = document.activeElement;
+      return [f !== b && f.matches('#members .row-btn') && f.textContent.includes('bob'), f.querySelector('.avatar')?.getAttribute('aria-hidden')].join()`);
     check('screen readers: B\'s new message is said once in A\'s announcer (its spoiler not given away); the message lists aren\'t live regions',
       said.said === 'bob: spoiler for @ann' && said.role === 'status' && said.hid === 'Spoiler,true' && said.live === '', JSON.stringify(said));
+    check('screen readers: a member row is named without its avatar\'s letter, and keeps the focus when the roster redraws', said.row === 'true,true', JSON.stringify(said));
     const dotted = await A.run(`const tab = document.querySelector('.tabs [data-tab="chat"]'); const r = { dot: tab.classList.contains('unread'), title: document.title };
       const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1); r.hidden = getComputedStyle(sp).color === 'rgba(0, 0, 0, 0)'; sp.click(); r.shown = sp.classList.contains('shown');
       const menuDot = () => getComputedStyle($('menu-btn'), '::after').content !== 'none'; renderDms(); r.menu = menuDot(); // renderDms (any roster change) used to clear it
@@ -350,12 +353,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const picked = await A.run(`${ON} $('scrim').click(); await wait(400); const r = { scrim: !isOpen() && !on($('drawer')) && !on($('rail')) };
       $('menu-btn').click(); await wait(400); [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click(); await wait(400);
       Object.assign(r, { closed: !isOpen() && !on($('drawer')), tab: document.body.dataset.tab, title: $('channel-title').textContent, box: on($('chat-form')) });
-      $('menu-btn').click(); await wait(400); $('channels').querySelector('.channel').click(); await wait(400); r.back = $('channel-title').textContent; return r`);
+      $('menu-btn').click(); await wait(400); const g = $('channels').querySelector('.channel'); g.focus(); g.click(); await wait(400); r.back = $('channel-title').textContent; r.focus = document.activeElement === $('menu-btn'); return r`);
     check('phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (with Jams) like a computer\'s, inside the screen, tap targets ≥ 40 px',
       drawer.closed && drawer.menu && drawer.open === 'all on screen' && drawer.heads === 'Text channels,Voice channels,Jams' && drawer.taps && drawer.rail === 72 && drawer.right <= 390 - 48
         && drawer.expanded === 'true' && drawer.room === 'webtest' && drawer.label === 'W', JSON.stringify(drawer));
-    check('phone: the scrim closes the drawer; picking a channel there closes it and shows that channel on the Chat tab',
-      picked.scrim && picked.closed && picked.tab === 'chat' && picked.title === '# random' && picked.box && picked.back === '# general', JSON.stringify(picked));
+    check('phone: the scrim closes the drawer; picking a channel there closes it and shows that channel on the Chat tab; a keyboard pick leaves the focus on ☰ (the list redrew under it)',
+      picked.scrim && picked.closed && picked.tab === 'chat' && picked.title === '# random' && picked.box && picked.back === '# general' && picked.focus, JSON.stringify(picked));
     const esc = await A.run(`${ON} $('menu-btn').focus(); $('menu-btn').click(); await wait(400);
       return { first: document.activeElement === $('rail').querySelector('button'), inert: document.querySelector('.main').inert && document.querySelector('.tabs').inert, scrim: $('scrim').getAttribute('aria-hidden') }`);
     for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -2075,13 +2078,14 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('chat-input').value = 'psst https://example.com/dm'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 700));
       return { title: $('channel-title').textContent, texts: [...$('messages').children].map((li) => li.textContent), gif: $('gif-btn').hidden }`);
     check('DM: Message on a person opens @ann, says DMs aren\'t saved, shows the sent copy', dmSent.title === '@ann' && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
-    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread')?.textContent };
+    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { said: $('chat-said').textContent, tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread')?.textContent };
       $('menu-btn').click(); await wait(400); const b = document.querySelector('#dms .dm').getBoundingClientRect(); r.inDrawer = on(document.querySelector('#dms .dm'));
       document.querySelector('#dms .dm').click(); await wait(400);
       return Object.assign(r, { closed: !isOpen(), tab: document.body.dataset.tab, title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,
         read: !chatTab.classList.contains('unread') && !document.querySelector('#dms .unread'), onScreen: b.right <= 390 && b.bottom <= innerHeight })`);
     await shot(A, 'web-9-dm-phone.png');
-    check('DM: the phone gets a dot on the Chat tab, ☰ and @bob (in the drawer); opening it closes the drawer, shows the message and clears them', dmGot.tabDot && dmGot.menuDot && dmGot.inDrawer && dmGot.closed && dmGot.tab === 'chat' && dmGot.pill === '@bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
+    check('DM: the phone gets a dot on the Chat tab, ☰ and @bob (in the drawer); opening it closes the drawer, shows the message and clears them; screen readers: A\'s announcer says "DM from bob: …"',
+      dmGot.said === 'DM from bob: psst https://example.com/dm' && dmGot.tabDot && dmGot.menuDot && dmGot.inDrawer && dmGot.closed && dmGot.tab === 'chat' && dmGot.pill === '@bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
     // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
     await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
     await sleep(700);

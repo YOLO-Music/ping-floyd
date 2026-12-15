@@ -53,7 +53,7 @@ function seek(pos) {
   jam.pos = pos;
   if (engHas()) eng(async () => engState(await ncall('jam.seek', { pos: Math.round(pos) }))).catch(engError);
   else if (jam.playing) browserPlay(pos);
-  paintHead();
+  paintHead(true);
 }
 $('jam-play').onclick = togglePlay;
 $('jam-start').onclick = () => !jam.rec && seek(jam.loop.on ? loopRange().start : 0);
@@ -178,13 +178,14 @@ function frame() {
   if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = jview().requestAnimationFrame(frame);
 }
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
-function paintHead() {
+function paintHead(seeked = false) {
   const pos = Math.max(0, nowPos());
   $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
   $('jam-time').textContent = jamClock(pos / RATE);
   $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
   const said = `bar ${Math.floor(pos / bar()) + 1}, beat ${Math.floor((pos % bar()) / beat()) + 1}`, ruler = $('jam-ruler-canvas'); // the playhead's slider (jam-timeline.js)
-  if (ruler.getAttribute('aria-valuetext') === said) return; // a frame while playing: only a new beat changes it
+  if (jamPlaying() && !seeked) return; // playing, the slider's value is left alone (it'd be said twice a second): a seek or the stop sets it
+  if (ruler.getAttribute('aria-valuetext') === said) return;
   const now = Math.floor(pos / beat());
   ruler.setAttribute('aria-valuenow', now);
   ruler.setAttribute('aria-valuemax', Math.max(now, Math.ceil(songEnd() / beat())));
@@ -295,6 +296,7 @@ function engState(r) {
   if (jam.rec?.clock && r.playing && Number.isFinite(r.pos)) jam.rec.clock.push({ t: performance.now(), pos: r.pos }); // a browser strip's take: pf-host's clock (pfOffset)
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
   paintTransport();
+  if (!jamPlaying()) paintHead(); // stopped: the playhead's slider catches up
 }
 function engError(e) { jamStatus(`Low latency engine: ${e.message}`); paintTransport(); }
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)

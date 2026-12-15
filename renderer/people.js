@@ -9,16 +9,19 @@ function tagIcon(name, label, className = '') {
   return tag;
 }
 function renderMembers() {
+  const focused = document.activeElement?.closest('#members li')?.dataset.id; // the roster redraws: the focus stays on that person
   $('members').replaceChildren(...state.members.map((m) => {
     const who = el('button', { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) }, // volume; kick for admins
-      paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+      paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)), // its letter isn't part of the name
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name)); // one line, cut with …: a wide name font wrapped it
     const li = el('li', {}, who, el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
         m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)));
     if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
     li.className = 'tappable';
+    li.dataset.id = m.id;
     return li;
   }));
+  if (focused) $('members').querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)?.focus();
   $('members-title').textContent = `Online — ${state.members.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
@@ -312,6 +315,7 @@ function gotDm(m) {
   if (m.from === peer) c.name = m.name;
   c.msgs.push(m);
   if (state.dm === peer) appendDm(m);
+  if (m.from === peer) sayChat({ ...m, name: `DM from ${m.name}` }); // #messages isn't a live region: said once, open or not
   if (!dmVisible(peer) && m.from === peer) c.unread = (c.unread || 0) + 1; // how many: the badge's number
   renderDms();
   if (m.from === peer) raise(m, { dm: true, here: dmVisible(peer) && !away(), title: `${m.name} (direct message)`, tag: `dm-${peer}`, open: () => openDm(peer) });

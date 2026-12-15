@@ -360,6 +360,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .chat-form { padding: 0 16px 20px; display: flex; flex-direction: column; position: relative; }
 .composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-3); }
 .composer:has(> :is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
+.by-pointer .composer:has(> :is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--line-2); } /* clicked into (it's nearly always focused): a quiet edge; Tab brings the ring back (app.js) */
 .reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
 .composer-btn { flex: none; min-width: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-2); font-weight: 700; }
 .composer-btn:hover { color: var(--text); background: var(--line-2); filter: none; }
@@ -488,7 +489,8 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .pin-item span { display: block; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
-.members li { padding: 4px 8px; color: var(--muted); }
+.members li { padding: 4px 8px; color: var(--text-2); } /* --muted read as offline */
+.members li:hover { color: var(--text); }
 /* a member's tags: "you", the admin's crown, the speaker while in voice (its channel in the row's title) */
 .member-tags { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-2); }
 .tag-icon { display: inline-flex; vertical-align: -2px; color: var(--muted); }
@@ -549,6 +551,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; transition: transform .2s ease-out; } /* visible at once: app.js focuses its first room */
   .rail { left: 0; width: 72px; padding-top: calc(12px + env(safe-area-inset-top)); }
   .drawer { left: 72px; width: min(300px, calc(100vw - 120px)); display: flex; flex-direction: column; overflow-y: auto; background: var(--bg-2); padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .drawer h2 { min-height: 40px; display: flex; align-items: center; } /* every section header (and its +) the same full-height target */
   .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .6); opacity: 0; pointer-events: none; transition: opacity .2s; }
   .drawer-open .scrim { opacity: 1; pointer-events: auto; }
   .server-name { min-height: calc(52px + env(safe-area-inset-top)); padding: calc(6px + env(safe-area-inset-top)) 8px 6px 16px; }

@@ -21,7 +21,7 @@ const showTab = (tab) => document.querySelector(`.tabs [data-tab="${tab}"]`).cli
 // ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
 // Open, what's behind it is inert and the focus goes into it; closed with the focus inside, the focus goes back to ☰.
 function openDrawer(open) {
-  const inside = document.activeElement?.closest('#rail, #drawer') && document.body.classList.contains('drawer-open');
+  const at = document.activeElement, inside = document.body.classList.contains('drawer-open') && (!at || at === document.body || at.closest('#rail, #drawer')); // body: a pick redrew its list (showChannel)
   if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
@@ -50,7 +50,7 @@ document.addEventListener('pointerdown', () => rtc.actx?.resume());
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
-document.addEventListener('keydown', () => document.documentElement.classList.remove('by-pointer'), true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Tab' || !e.target.closest?.('.composer')) document.documentElement.classList.remove('by-pointer'); }, true); // typing a message isn't moving by keyboard
 
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
