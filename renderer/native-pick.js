@@ -1,3 +1,4 @@
+// @ts-check
 // Which device a Low latency strip opens in pf-host, and how (desktop only). The page (native-strip.js) picks the device per strip:
 // its ASIO driver if it has one (CoreAudio on a Mac), else the same device through Windows audio (WASAPI). main.js opens
 // it: WASAPI tries exclusive mode (it takes the device over: the least delay) and falls back to shared mode. Loaded by
@@ -127,6 +128,7 @@ const dawSource = (label) => VIRTUAL.test(label ?? '') || isLoopback(label); // 
 const loopbackPair = (names) => { const c = (names ?? []).findIndex((n, k) => isLoopback(n) && isLoopback(names[k + 1])); return c < 0 ? null : c; };
 // DAWs by their process: Windows' ProcessName ("reaper", "FL64", "Ableton Live 12 Suite"), the Mac's executable path ("/Applications/
 // Logic Pro X.app/Contents/MacOS/Logic Pro X"). main.js answers only these names, never the process list.
+/** @type {[string, RegExp][]} */
 const DAWS = [['Reaper', /(^|\/)reaper(64)?$/i], ['Ableton Live', /ableton live/i], ['FL Studio', /fl studio|(^|\/)(fl(64)?|osxfl)$/i], ['Cubase', /cubase/i],
   ['Nuendo', /nuendo/i], ['Studio One', /studio one/i], ['Bitwig Studio', /bitwig/i], ['Logic Pro', /logic pro/i], ['GarageBand', /garageband/i],
   ['Pro Tools', /pro ?tools/i], ['Reason', /(^|\/)reason( \d+)?$/i], ['Ardour', /(^|\/)ardour[-\d.]*$/i]];

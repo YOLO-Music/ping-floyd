@@ -1,3 +1,4 @@
+// @ts-check
 // What a chat message or DM does to get your attention (pure; tested in host.test.js), like Discord.
 // level: the channel's bell, 'all' | 'mentions' | 'none' (a DM has no level: it always counts as for you).
 // away: the window isn't focused (or is hidden in the tray); here: the message's channel is on screen in a focused window.
@@ -24,6 +25,7 @@ function muteOn(v, now = Date.now()) {
 // The taskbar/Dock badge: a number for mentions and DMs, else a dot for other unread. Channels set to Nothing don't count;
 // a muted one gives only a dot, never a number. unread: [[channel, { n, mentions }]]; levelOf(channel); dmUnread: unread DMs;
 // muted(channel); show: the User settings' Unread badge switch (off: none).
+/** @param {(channel: string) => boolean} [muted] */
 function badgeOf(unread, levelOf, dmUnread = 0, muted = () => false, show = true) {
   if (!show) return { count: 0, dot: false };
   let count = dmUnread, dot = false;

@@ -1,3 +1,4 @@
+// @ts-check
 // macOS in-app updates (main.js checkForUpdates). The app isn't signed by Apple's Developer ID (ad-hoc, or the release's
 // self-signed certificate: scripts/mac-sign.js), which Squirrel.Mac (electron-updater) refuses, and a dmg a browser
 // downloads is quarantined, so Gatekeeper blocked every new version. Instead main downloads the dmg itself (no quarantine), checks its size and sha512 from latest-mac.yml, copies the app out of it into

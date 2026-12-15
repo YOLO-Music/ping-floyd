@@ -1,3 +1,4 @@
+// @ts-check
 // Clip that's ring buffer (clip.js): an AudioWorklet module that keeps the last N minutes of one stream, and the page's
 // (and the tests') pure helpers for it. Dual-format: in the worklet it registers 'clip-ring'; in the page (index.html)
 // and in Node (host.test.js) it only defines the helpers. 16-bit mono at 48 kHz: 96 KB a second, 5.8 MB a minute.

@@ -1,0 +1,19 @@
+{
+  // Type checking only (npm run typecheck), nothing emitted, nothing changes at runtime: the main process here, the
+  // page in tsconfig.renderer.json. Only files that start with `// @ts-check` are checked; the rest are in the program
+  // so their types reach the checked ones. server/ has its own config.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": false,
+    "target": "es2024",
+    "module": "nodenext",
+    "moduleDetection": "force",
+    "lib": ["es2024", "dom"],
+    "types": ["node"],
+    "skipLibCheck": true
+  },
+  "include": ["*.js", "types/node.d.ts"],
+  "exclude": ["*.test.js"]
+}

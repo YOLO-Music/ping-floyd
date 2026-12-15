@@ -1,3 +1,4 @@
+// @ts-check
 // One download to a file, for main's installers (mac-update.js, fx-install.js). fetch: Electron's net.fetch in the app
 // (it honours the system proxy; Node's fetch doesn't), Node's in tests. Refused past size bytes, then a size, sha512
 // (base64, electron-builder's) or sha256 (hex) mismatch; both are required. onProgress(percent). A download with no
@@ -7,6 +8,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 
+/** @param {string} url @param {string} file @param {{ size?: number, sha512?: string, sha256?: string, onProgress?: (pct: number) => void, fetch?: typeof fetch, idleMs?: number }} [opts] */
 async function download(url, file, { size, sha512, sha256, onProgress = () => {}, fetch: get = fetch, idleMs = 60000 } = {}) {
   if (!size || !(sha512 || sha256)) throw new Error('download: size and hash required'); // never fail open
   const ctl = new AbortController();

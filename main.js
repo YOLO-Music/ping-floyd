@@ -1,3 +1,4 @@
+// @ts-check
 const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -55,8 +56,8 @@ function trayMenu() {
     { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
     ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
     { type: 'separator' },
-    { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
-    ...(app.isPackaged ? [{ label: 'Start with the computer', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin,
+    { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
+    ...(app.isPackaged ? [{ label: 'Start with the computer', type: /** @type {const} */ ('checkbox'), checked: app.getLoginItemSettings(LOGIN).openAtLogin,
       click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked }) }] : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
     { type: 'separator' },
     { label: 'Quit Ping Floyd', click: () => app.quit() },
@@ -274,7 +275,7 @@ app.whenReady().then(() => {
     // Tailscale addresses are 100.64.0.0/10; list them first so the host knows what to give friends.
     const ips = Object.values(os.networkInterfaces()).flat()
       .filter((i) => i.family === 'IPv4' && !i.internal).map((i) => i.address)
-      .sort((a, b) => isTailscale(b) - isTailscale(a));
+      .sort((a, b) => Number(isTailscale(b)) - Number(isTailscale(a)));
     return { ips };
   });
 
@@ -338,6 +339,7 @@ app.whenReady().then(() => {
     dcProof = null; // a new sign-in: an older proof is for another flow
     return dcListen ??= new Promise((resolve, reject) => {
       const done = () => { clearTimeout(srv.timer); srv.close(); dcListen = null; }; // open only while a sign-in waits
+      /** @type {import('http').Server & { timer?: NodeJS.Timeout }} */
       const srv = require('http').createServer((req, res) => {
         let url = null;
         try { url = new URL(req.url, 'http://127.0.0.1'); } catch {} // a junk request line must never throw in main
@@ -348,7 +350,7 @@ app.whenReady().then(() => {
       });
       srv.on('error', (e) => { dcListen = null; reject(e); });
       srv.timer = setTimeout(done, 10 * 60e3).unref(); // a flow's whole life on the server
-      srv.listen(0, '127.0.0.1', () => resolve(srv.address().port));
+      srv.listen(0, '127.0.0.1', () => resolve(/** @type {import('net').AddressInfo} */ (srv.address()).port));
     });
   });
   ipcMain.handle('discord-proof', () => dcProof);

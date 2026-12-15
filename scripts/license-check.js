@@ -1,6 +1,9 @@
 // CI: every production dependency in the given package-lock.json files has a permissive license (the owner's rule: no
 // GPL/LGPL/AGPL/SSPL/BUSL/commercial code in the app). Reads the lockfile's `license` fields, installs nothing; a
 // missing or unknown license fails too. Usage: node scripts/license-check.js package-lock.json server/package-lock.json
+// Dev packages are build tools that never ship (MPL-2.0 such as Vite's lightningcss is fine there, owner #231), so they
+// aren't gated, except BUNDLED: dev packages whose code ships anyway (vendored into renderer/), checked with their
+// dependencies like production ones.
 const assert = require('assert');
 const fs = require('fs');
 
@@ -19,14 +22,39 @@ assert(permissive('MIT') && permissive('(MIT OR GPL-3.0)') && permissive('Apache
 assert(!permissive('GPL-3.0') && !permissive('MIT AND LGPL-2.1') && !permissive('') && !permissive('SEE LICENSE IN x'));
 assert(!permissive('(MIT') && !permissive('MIT OR'));
 
+const BUNDLED = ['@sapphi-red/web-noise-suppressor'];
+
+// the lockfile paths of BUNDLED and everything they depend on (Node's lookup: the nearest node_modules up the tree)
+function bundled(packages, names = BUNDLED) {
+  const out = new Set(), todo = names.map((name) => `node_modules/${name}`);
+  while (todo.length) {
+    const at = todo.pop();
+    if (out.has(at) || !packages[at]) continue;
+    out.add(at);
+    for (const dep of Object.keys({ ...packages[at].dependencies, ...packages[at].optionalDependencies })) {
+      for (let dir = at; ; dir = dir.slice(0, dir.lastIndexOf('/node_modules/'))) {
+        if (packages[`${dir}/node_modules/${dep}`]) { todo.push(`${dir}/node_modules/${dep}`); break; }
+        if (!dir.includes('/node_modules/')) { todo.push(`node_modules/${dep}`); break; }
+      }
+    }
+  }
+  return out;
+}
+{ // a's own b, then the top-level c (b's c resolves to the same one); d isn't reached
+  const pk = { 'node_modules/a': { dependencies: { b: '1', c: '1' } }, 'node_modules/a/node_modules/b': { dependencies: { c: '1' } },
+    'node_modules/b': {}, 'node_modules/c': {}, 'node_modules/d': {} };
+  assert.deepStrictEqual([...bundled(pk, ['a'])].sort(), ['node_modules/a', 'node_modules/a/node_modules/b', 'node_modules/c']);
+}
+
 let bad = 0;
 for (const file of process.argv.slice(2)) {
   const { packages } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const ships = bundled(packages);
   for (const [path, p] of Object.entries(packages)) {
-    if (!path || p.dev || p.link || permissive(p.license)) continue;
+    if (!path || (p.dev && !ships.has(path)) || p.link || permissive(p.license)) continue;
     console.log(`::error file=${file}::${path}: ${p.license || 'no license field'}`);
     bad++;
   }
 }
-console.log(bad ? `${bad} production dependencies without a permissive license` : 'production licenses: all permissive');
+console.log(bad ? `${bad} shipped dependencies without a permissive license` : 'shipped licenses (production and BUNDLED): all permissive');
 process.exit(bad ? 1 : 0);

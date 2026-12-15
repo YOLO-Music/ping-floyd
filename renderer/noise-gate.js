@@ -1,3 +1,4 @@
+// @ts-check
 // AudioWorklet: a noise gate for one mic input, like Discord's input sensitivity. Opens at once when a block's level
 // (RMS over all channels, dB) passes `threshold`, stays open while it's above threshold - 6 dB and for HOLD after it
 // drops, then fades out over RELEASE. No look-ahead, so no added delay. Own code, not the library's gate: that one cuts

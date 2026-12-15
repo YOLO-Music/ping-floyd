@@ -1,3 +1,4 @@
+// @ts-check
 // ---------- scenes and strip presets (owner: "recall the whole suite of everything, and a sub layer … of each fader")
 // A scene is the whole mix: every input in order (its source by id and name, Low latency, channel, trim, fader, pan, To call,
 // Mute, noise, gate, Auto level, name, color), each Low latency strip's rack, and Protect. A strip preset is one strip's

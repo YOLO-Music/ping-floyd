@@ -1,3 +1,4 @@
+// @ts-check
 // ---------- account (optional; server/accounts.js): sign in to keep your settings on every device. renderer/sync.js says
 // which localStorage keys follow the account; the rest stays on the device. Guests never need it: nothing here runs
 // for them but the join screen's link and User settings' row.
