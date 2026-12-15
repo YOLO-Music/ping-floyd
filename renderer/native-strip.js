@@ -475,7 +475,7 @@ function drawFx() {
   const q = $('fx-search').value.trim().toLowerCase();
   const kind = (p) => p.category.split('|').find((c) => !['Fx', 'Stereo', 'Mono', 'Surround'].includes(c)) ?? 'Other';
   const hits = (fx.list ?? []).filter((p) => `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q));
-  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => Number(b === 'Built-in') - Number(a === 'Built-in') || a.localeCompare(b));
+  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => (b === 'Built-in') - (a === 'Built-in') || a.localeCompare(b));
   $('fx-list').replaceChildren(...groups.map(([group, list]) => el('section', {}, el('h3', { textContent: group }),
     ...list.map((p) => el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) },
       el('b', { textContent: p.name }), el('small', { textContent: p.vendor }))))));

@@ -12,6 +12,8 @@ const SKIP = new Set([
   'renderer/rtc.js', // its Object.assign mixins' `this`, and the callbacks other files set (`onX: () => {}`)
   'renderer/voice.js', 'renderer/protect.js',
 ]);
+// arithmetic on a boolean or a Date (`(b === x) - (a === x)` in a sort, `date - ms`): JavaScript's coercion, used on purpose
+const IGNORE = /: error TS236[23]:/;
 const ROOT = path.join(__dirname, '..');
 const tsc = path.join(path.dirname(require.resolve('typescript/package.json')), 'bin', 'tsc');
 
@@ -36,14 +38,14 @@ const counted = (out) => out.split('\n').reduce((list, line) => {
   if (/^\S/.test(line)) list.push(line);
   else if (line && list.length) list[list.length - 1] += `\n${line}`;
   return list;
-}, []).filter((d) => !SKIP.has(d.split('(')[0]));
+}, []).filter((d) => !SKIP.has(d.split('(')[0]) && !IGNORE.test(d));
 
 { // self-checks (as license-check.js): the line blanked in place, other exports kept; details stay with their error
   const assert = require('assert');
   const src = "const a = 1;\nif (typeof module !== 'undefined') module.exports = { a };\n";
   assert.strictEqual(blankExports(src), `const a = 1;\n${' '.repeat(58)}\n`);
   assert.strictEqual(blankExports("if (typeof module !== 'undefined') module.exports = Highlight;"), "if (typeof module !== 'undefined') module.exports = Highlight;");
-  assert.deepStrictEqual(counted('a.js(1,1): error X\n  detail\nrenderer/rtc.js(2,2): error Y\n  more\n'), ['a.js(1,1): error X\n  detail']);
+  assert.deepStrictEqual(counted('a.js(1,1): error X\n  detail\nrenderer/rtc.js(2,2): error Y\n  more\nb.js(3,3): error TS2362: left\n'), ['a.js(1,1): error X\n  detail']);
 }
 
 if (require.main === module) {

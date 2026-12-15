@@ -274,7 +274,7 @@ app.whenReady().then(() => {
     // Tailscale addresses are 100.64.0.0/10; list them first so the host knows what to give friends.
     const ips = Object.values(os.networkInterfaces()).flat()
       .filter((i) => i.family === 'IPv4' && !i.internal).map((i) => i.address)
-      .sort((a, b) => Number(isTailscale(b)) - Number(isTailscale(a)));
+      .sort((a, b) => isTailscale(b) - isTailscale(a));
     return { ips };
   });
 
