@@ -7,7 +7,7 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
@@ -152,10 +152,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
   // ---------- jam room: the same rules as the room server (rules.js); songs in chat.json, audio in jamDir (riffs' too)
   const riffs = () => riffsIn(Object.values(history).flat()); // riffs in chat: counted in the jam caps
-  const freeRiffs = (msgs) => msgs.forEach((m) => m.riff && fs.unlink(path.join(jamDir, m.riff.blob), () => {}));
+  // called after the messages are gone from history: a blob another message (a forward) still lists stays
+  const freeBlobs = (blobs) => blobs.forEach((b) => b && !riffs().some((r) => r.blob === b) && fs.unlink(path.join(jamDir, b), () => {}));
+  const freeRiffs = (msgs) => freeBlobs(msgs.map((m) => m.riff?.blob));
   function jamDone({ song, removed, freed = [] }, me, created) {
     jams = removed ? jams.filter((s) => s.id !== removed) : jams.some((s) => s.id === song.id) ? jams.map((s) => (s.id === song.id ? song : s)) : [...jams, song];
-    if (removed && history[`jam:${removed}`]) { freeRiffs(history[`jam:${removed}`]); delete history[`jam:${removed}`]; } // its chat goes with it
+    if (removed && history[`jam:${removed}`]) { const gone = history[`jam:${removed}`]; delete history[`jam:${removed}`]; freeRiffs(gone); } // its chat goes with it
     save();
     for (const blob of freed) fs.unlink(path.join(jamDir, blob), () => {});
     broadcast({ t: 'jamSong', song: song ?? { id: removed, deleted: true }, from: me.id, ...(created && { created }) });
@@ -266,7 +268,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (msg.do === 'newchannel' || msg.do === 'deletechannel') {
       const change = channelChange(texts(), msg);
       if (change.error) return notice(me.ws, change.error);
-      if (msg.do === 'newchannel') history[change.name] = []; else { freeRiffs(history[change.name]); delete history[change.name]; }
+      if (msg.do === 'newchannel') history[change.name] = []; else { const gone = history[change.name]; delete history[change.name]; freeRiffs(gone); }
       save();
       broadcast({ t: 'channels', channels: change.channels });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
@@ -284,6 +286,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
   }
 
+  // The stored message a forward copies, or null: only from a channel that exists
+  const source = (src) => (typeof src?.channel === 'string' && chats(src.channel).includes(src.channel) && (history[src.channel] ?? []).find((x) => x.id === src.id)) || null;
   // A new chat message: its id, the channel trimmed to KEEP (pins stay; a trimmed riff's audio goes), the newest
   // PIC_KEEP pictures' previews kept; saved and sent to everyone
   function postChat(entry) {
@@ -366,6 +370,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         const error = limit(me, chatTimes, LIMITS.message);
         if (error) return notice(ws, error);
         postChat(chatEntry(msg, me));
+      } else if (msg.t === 'forward') {
+        const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
+        const error = f.error ?? limit(me, chatTimes, LIMITS.message);
+        if (error) return notice(ws, error);
+        postChat(f.entry);
       } else if (msg.t === 'voice') {
         const voice = voiceOf(msg, voiceChannels, jams.map((s) => s.id));
         if (voice === undefined) return;
@@ -433,7 +442,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (change.error) return notice(ws, change.error);
         h[i] = change.entry;
         save();
-        (change.freed ?? []).forEach((blob) => fs.unlink(path.join(jamDir, blob), () => {})); // a deleted riff's audio
+        freeBlobs(change.freed ?? []); // a deleted riff's audio
         broadcast({ t: 'update', msg: shown(change.entry) });
       } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
         send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
@@ -455,7 +464,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'dm') {
         const to = members.get(msg.to);
         if (!to) return notice(ws, "They aren't in the room anymore.");
-        const entry = dmEntry(msg, me, to);
+        const fwd = msg.src && forwardEntry(source(msg.src), me, to);
+        if (fwd?.error) return notice(ws, fwd.error);
+        const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
         const error = entry && limited(dmTimes, ip, LIMITS.message);
         if (error) return notice(ws, error);
         if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry })); // never stored

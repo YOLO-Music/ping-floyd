@@ -4,7 +4,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
@@ -170,6 +170,8 @@ export class Room extends DurableObject {
       const error = limited(this.chatTimes ??= new Map(), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error });
       this.postChat(chatEntry(msg, me));
+    } else if (msg.t === 'forward') {
+      await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
       const voice = voiceOf(msg, await this.voiceChannels(), isJamVoice(msg.channel) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', msg.channel.slice(4)).length ? [msg.channel.slice(4)] : []);
       if (voice === undefined) return;
@@ -256,7 +258,9 @@ export class Room extends DurableObject {
     } else if (msg.t === 'dm') {
       const to = this.members().find((m) => m.id === msg.to);
       if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore." });
-      const entry = dmEntry(msg, me, to);
+      const fwd = msg.src && forwardEntry(await this.source(msg.src), me, to);
+      if (fwd?.error) return this.send(ws, { t: 'notice', text: fwd.error });
+      const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
       const error = entry && limited(this.dmTimes ??= new Map(), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error });
       if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
@@ -290,13 +294,33 @@ export class Room extends DurableObject {
       AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob`, channel, channel, Number(this.env.CHAT_KEEP) || KEEP));
     this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry) }));
   }
+  // The stored message a forward copies, or null: only from a channel that exists (a song's chat while the song does)
+  async source(src) {
+    const n = Number(src?.id);
+    const row = typeof src?.channel === 'string' && (await this.chats(src.channel)).includes(src.channel) && Number.isInteger(n) && this.sql('SELECT msg FROM chat WHERE n = ?', n)[0];
+    const m = row && JSON.parse(row.msg);
+    return m && m.channel === src.channel ? m : null;
+  }
+  // { t: 'forward', channel, src: { channel, id } } into a channel: the same ration as chat
+  async forward(ws, me, msg, targets) {
+    if (!targets.includes(msg.channel)) return this.send(ws, { t: 'notice', text: 'That channel is gone.' });
+    const error = limited(this.chatTimes ??= new Map(), me.ip, LIMITS.message);
+    if (error) return this.send(ws, { t: 'notice', text: error });
+    const f = forwardEntry(await this.source(msg.src), me, msg.channel);
+    if (f.error) return this.send(ws, { t: 'notice', text: f.error });
+    this.postChat(f.entry);
+  }
   // Riffs in chat (rules.js): their stored audio, counted in the jam caps and kept by join's cleanup. Reads only riff
   // rows (the chat_riffs index: SQLite uses it for this very WHERE term).
+  // A forward shares its riff's blob: listed once, under the oldest message (bare columns come from the MIN row).
   riffs() {
-    return this.sql(`SELECT json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.riff.size') AS size, json_extract(msg, '$.name') AS by
-      FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL`);
+    return this.sql(`SELECT json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.riff.size') AS size, json_extract(msg, '$.name') AS by, MIN(n)
+      FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL GROUP BY blob`);
   }
-  freeRiffs(rows) { for (const { blob } of rows) if (blob) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob); }
+  // Called after the messages are gone: a blob another message (a forward) still lists stays.
+  freeRiffs(rows) {
+    for (const { blob } of rows) if (blob && !this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL AND json_extract(msg, '$.riff.blob') = ? LIMIT 1", blob).length) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
+  }
 
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
   // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.

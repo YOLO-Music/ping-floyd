@@ -352,7 +352,7 @@ function appendDm(m) {
   const nearBottom = atBottom(box);
   const li = el('li'), who = el('strong', { textContent: m.name });
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
-  li.append(who, timeOf(m.ts), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  li.append(who, timeOf(m.ts), ...(m.fwd ? [fwdLine(m.fwd)] : []), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }

@@ -496,6 +496,8 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .reply-bar .icon { width: 16px; height: 16px; }
 .pins-dialog { width: min(480px, 94vw); }
 .pins-list { display: grid; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.fwd { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--muted); }
+.fwd .icon { width: 14px; height: 14px; }
 .pin-item { display: block; width: 100%; text-align: left; background: var(--surface); color: var(--text); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); }
 .pin-item:hover { background: var(--raised); filter: none; }
 .pin-item time { margin-left: 8px; font-size: var(--fs-sm); color: var(--muted); }

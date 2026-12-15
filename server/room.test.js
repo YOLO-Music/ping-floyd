@@ -1053,6 +1053,82 @@ test('riffs: a ticket, the bytes post the chat message, download with the key; k
   for (const c of [a, ...senders]) c.ws.close();
 });
 
+test('forward: the server copies a message it can see (author kept), refuses what it must not, a DM goes the DM way; a riff is shared by reference: counted once, kept until its last message goes', { timeout: 60000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/fwd${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('fwd', { ip: '198.51.100.60' }), b = client('fwd', { ip: '198.51.100.61' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'chat', channel: 'general', text: 'hello' });
+  const hello = (await until(b, 'chat', (m) => m.msg.text === 'hello')).msg;
+  b.send({ t: 'forward', channel: 'random', src: { channel: 'general', id: hello.id }, text: 'evil', riff: { blob: 'x' } });
+  const f = (await until(b, 'chat', (m) => m.msg.channel === 'random')).msg;
+  assert.deepEqual([f.text, f.name, f.fwd, f.riff], ['hello', 'bob', { name: 'alice', channel: 'general', ts: hello.ts }, undefined]);
+  assert.equal(wa.history.random.length, 0);
+
+  a.send({ t: 'chat', channel: 'general', text: 'pic [file:ab-12]' });
+  const file = (await until(b, 'chat', (m) => m.msg.text.includes('[file:'))).msg;
+  a.send({ t: 'chat', channel: 'general', text: 'bye' });
+  const bye = (await until(b, 'chat', (m) => m.msg.text === 'bye')).msg;
+  a.send({ t: 'delete', channel: 'general', id: bye.id });
+  await until(b, 'update', (m) => m.msg.id === bye.id);
+  for (const [m, re] of [[{ channel: 'random', src: { channel: 'nope', id: 1 } }, /gone/], [{ channel: 'random', src: { channel: 'general', id: 99999 } }, /gone/],
+    [{ channel: 'random', src: { channel: 'random', id: hello.id } }, /gone/], [{ channel: 'random', src: { channel: 'general', id: bye.id } }, /gone/], [{ channel: 'random' }, /gone/],
+    [{ channel: 'random', src: { channel: 'general', id: file.id } }, /Files/], [{ channel: 'nope', src: { channel: 'general', id: hello.id } }, /channel is gone/]]) {
+    b.send({ t: 'forward', ...m });
+    await noticeLike(b, re);
+  }
+  b.send({ t: 'dm', to: wa.id, src: { channel: 'general', id: hello.id } });
+  const dm = (await a.next('dm')).msg;
+  assert.deepEqual([dm.text, dm.name, dm.fwd.name], ['hello', 'bob', 'alice']);
+
+  // a riff shared by reference
+  const riff = async (channel, req, size = 1000) => {
+    a.send({ t: 'jam', do: 'riff', req, channel, size, length: 2, peaks: [0.5] });
+    const { ticket, error } = await until(a, 'jamTicket', (m) => m.req === req);
+    assert.ok(ticket, error);
+    const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: new Uint8Array(size).fill(7) })).json();
+    return (await until(a, 'chat', (m) => m.msg.riff?.blob === blob)).msg;
+  };
+  const has = async (blob, key = wa.jamKey) => (await http(`/jam/blob/${blob}?key=${key}`)).status === 200;
+  const fwd = async (m, channel) => { b.send({ t: 'forward', channel, src: { channel: m.channel, id: m.id } }); return (await until(b, 'chat', (x) => x.msg.channel === channel && x.msg.fwd && x.msg.riff)).msg; };
+  const m1 = await riff('general', 1, 1.5 * 2 ** 20);
+  const f1 = await fwd(m1, 'random');
+  assert.equal(f1.riff.blob, m1.riff.blob);
+  b.send({ t: 'dm', to: wa.id, src: { channel: 'general', id: m1.id } });
+  assert.equal((await a.next('dm')).msg.riff, undefined, 'a DM carries no audio');
+  // counted once in the 3 MB: a 1.25 MB riff still fits (twice: 4.25 MB)
+  const m1b = await riff('general', 2, 1.25 * 2 ** 20);
+  assert.ok(await has(m1b.riff.blob));
+  a.send({ t: 'delete', channel: 'general', id: m1b.id });
+  // a join's orphan cleanup lists both messages' blob
+  const c = client('fwd', { ip: '198.51.100.62' });
+  await c.join('cy', 'pw');
+  const wc = await c.next('welcome');
+  assert.ok(await has(m1.riff.blob, wc.jamKey), "the join's orphan cleanup kept the shared audio");
+  // the original deleted: the forward keeps the audio; the last one deleted: it goes
+  a.send({ t: 'delete', channel: 'general', id: m1.id });
+  await until(b, 'update', (m) => m.msg.id === m1.id);
+  assert.ok(await has(m1.riff.blob), 'the original deleted: the forward still lists it');
+  a.send({ t: 'delete', channel: 'random', id: f1.id });
+  await until(b, 'update', (m) => m.msg.id === f1.id);
+  assert.equal(await has(m1.riff.blob), false, 'the last message gone: the audio goes');
+  // a deleted channel: a forward elsewhere keeps the audio
+  a.send({ t: 'admin', do: 'newchannel', name: 'tmp' });
+  await until(a, 'channels', (m) => m.channels.includes('tmp'));
+  const m3 = await riff('tmp', 3);
+  const f3 = await fwd(m3, 'general');
+  a.send({ t: 'admin', do: 'deletechannel', name: 'tmp' });
+  await until(b, 'channels', (m) => !m.channels.includes('tmp'));
+  assert.ok(await has(m3.riff.blob), 'its channel deleted: the forward keeps the audio');
+  a.send({ t: 'delete', channel: 'general', id: f3.id });
+  await until(b, 'update', (m) => m.msg.id === f3.id);
+  assert.equal(await has(m3.riff.blob), false);
+  for (const x of [a, b, c]) x.ws.close();
+});
+
 test('jam: split takes share their audio (counted once, kept until the last part goes), join, trim, lane pick, comp', { timeout: 30000 }, async () => {
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamsplit${p}`, init);
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };

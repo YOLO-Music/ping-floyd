@@ -1985,6 +1985,107 @@ test('riffs on the host: a ticket, the bytes over HTTP post the chat message, do
   }
 });
 
+test('forward rules: a copy from the stored source, never from the sender; a riff by reference, counted once under its first sender; files and gone messages refused', () => {
+  const { forwardEntry, riffsIn, messageChange } = require('./rules');
+  const bob = { id: 2, name: 'bob' };
+  const src = { id: 7, channel: 'general', from: 1, name: 'alice', text: 'try this', ts: 100, reactions: { '👍': ['x'] }, pinned: true, reply: { id: 1, name: 'z', text: 'q' } };
+  assert.deepEqual(forwardEntry(src, bob, 'random', 500), { entry: { channel: 'random', from: 2, name: 'bob', text: 'try this', ts: 500, fwd: { name: 'alice', channel: 'general', ts: 100 } } });
+  const again = forwardEntry(forwardEntry(src, bob, 'random', 500).entry, { id: 3, name: 'cy' }, 'x', 600).entry;
+  assert.deepEqual(again.fwd, { name: 'alice', channel: 'general', ts: 100 }, 'a forward of a forward keeps the first author');
+  const riff = { blob: 'b1', ext: 'mp3', size: 1000, length: 2, peaks: [0.5] };
+  const fr = forwardEntry({ ...src, riff }, bob, 'random', 500).entry;
+  assert.deepEqual(fr.riff, riff, 'by reference: the same blob');
+  const dm = forwardEntry({ ...src, riff }, bob, { id: 1, name: 'alice' }).entry;
+  assert.deepEqual([dm.from, dm.to, dm.text, dm.fwd.name, dm.riff], [2, 1, 'try this', 'alice', undefined], 'a DM is text only');
+  assert.match(forwardEntry(src, bob, bob).error, /yourself/);
+  for (const bad of [null, undefined, { ...src, deleted: true }]) assert.match(forwardEntry(bad, bob, 'random').error, /gone/);
+  assert.match(forwardEntry({ ...src, text: 'pic [file:ab-12]' }, bob, 'random').error, /Files/);
+  // the room's caps count a shared blob once, under the original's sender, in any order
+  const msgs = [{ ...fr, ts: 500, id: 9 }, { ...src, riff, ts: 100 }];
+  assert.deepEqual(riffsIn(msgs), [{ blob: 'b1', size: 1000, by: 'alice' }]);
+  assert.equal(riffsIn(msgs.reverse()).length, 1);
+  assert.deepEqual(messageChange({ ...fr, id: 9 }, { t: 'delete', channel: 'random', id: 9 }, bob).freed, ['b1'], 'the rule frees; the server keeps a blob another message lists');
+});
+
+test('forward on the host: a copy with its author, refused sources, a DM, a riff by reference kept until the last message (delete, deleted channel, trim)', async () => {
+  const { KEEP } = require('./rules');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(dir, 'chat.json') });
+  await host.ready;
+  const base = `http://127.0.0.1:${PORT}`;
+  const file = (blob) => path.join(dir, 'jam', blob);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const gone = async (blob) => { for (let i = 0; i < 20 && fs.existsSync(file(blob)); i++) await wait(50); return !fs.existsSync(file(blob)); };
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  try {
+    const a = client(), b = client();
+    await a.join('alice', 'pw');
+    await b.join('bob', 'pw');
+    const wa = await a.next('welcome');
+    const wb = await b.next('welcome');
+    const say = async (text, channel = 'general') => { a.send({ t: 'chat', channel, text }); return (await until(b, 'chat', (m) => m.msg.text === text)).msg; };
+    const hello = await say('hello');
+    const src = { channel: 'general', id: hello.id };
+    b.send({ t: 'forward', channel: 'random', src, text: 'evil', riff: { blob: 'x' } });
+    const f = (await until(b, 'chat', (m) => m.msg.channel === 'random')).msg;
+    assert.deepEqual([f.text, f.name, f.fwd, f.riff], ['hello', 'bob', { name: 'alice', channel: 'general', ts: hello.ts }, undefined], 'the server copies the message; the sender names only where');
+    b.send({ t: 'forward', channel: 'general', src: { channel: 'random', id: f.id } });
+    assert.equal((await until(b, 'chat', (m) => m.msg.channel === 'general' && m.msg.fwd)).msg.fwd.name, 'alice');
+
+    const gonedmsg = await say('bye');
+    a.send({ t: 'delete', channel: 'general', id: gonedmsg.id });
+    const file1 = await say('pic [file:ab-12]');
+    for (const [m, re] of [[{ channel: 'random', src: { channel: 'nope', id: 1 } }, /gone/], [{ channel: 'random', src: { channel: 'general', id: 99999 } }, /gone/],
+      [{ channel: 'random', src: { channel: 'random', id: hello.id } }, /gone/], [{ channel: 'random', src: { channel: 'general', id: gonedmsg.id } }, /gone/],
+      [{ channel: 'random' }, /gone/], [{ channel: 'random', src: { channel: 'general', id: file1.id } }, /Files/], [{ channel: 'nope', src }, /channel is gone/]]) {
+      b.send({ t: 'forward', ...m });
+      await noticeLike(b, re);
+    }
+
+    // a DM goes the DM way: text and where it came from, never stored
+    b.send({ t: 'dm', to: wa.id, src });
+    const dm = (await a.next('dm')).msg;
+    assert.deepEqual([dm.text, dm.name, dm.fwd.name], ['hello', 'bob', 'alice']);
+    b.send({ t: 'dm', to: wb.id, src });
+    await noticeLike(b, /yourself/);
+
+    // a riff: forwarded by reference to the same file
+    const riff = async (channel, req) => {
+      const bytes = Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 5) & 255));
+      a.send({ t: 'jam', do: 'riff', req, channel, size: bytes.length, length: 2.5, peaks: [0.25] });
+      const { ticket } = await a.next('jamTicket');
+      const { blob } = await (await fetch(`${base}/jam/${ticket}`, { method: 'POST', body: bytes })).json();
+      return (await until(a, 'chat', (m) => m.msg.riff?.blob === blob)).msg;
+    };
+    const fwd = async (m, channel) => { b.send({ t: 'forward', channel, src: { channel: m.channel, id: m.id } }); return (await until(b, 'chat', (x) => x.msg.channel === channel && x.msg.fwd && x.msg.riff)).msg; };
+    const m1 = await riff('general', 1);
+    const f1 = await fwd(m1, 'random');
+    assert.equal(f1.riff.blob, m1.riff.blob);
+    b.send({ t: 'dm', to: wa.id, src: { channel: 'general', id: m1.id } });
+    assert.equal((await a.next('dm')).msg.riff, undefined, 'a DM carries no audio');
+    a.send({ t: 'delete', channel: 'general', id: m1.id });
+    await until(a, 'update', (m) => m.msg.id === m1.id);
+    await wait(300);
+    assert.ok(fs.existsSync(file(m1.riff.blob)), 'the original deleted: the forward still lists the audio');
+    a.send({ t: 'delete', channel: 'random', id: f1.id });
+    assert.ok(await gone(m1.riff.blob), 'the last message gone: the audio goes');
+
+    // a deleted channel, then the trim, each with a forward elsewhere
+    const m2 = await riff('random', 2);
+    const f2 = await fwd(m2, 'general');
+    a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
+    await wait(300);
+    assert.ok(fs.existsSync(file(m2.riff.blob)), 'its channel deleted: the forward keeps the audio');
+    for (let i = 0; i < KEEP; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
+    for (let i = 0; i < KEEP; i++) await a.next('chat');
+    assert.ok(await gone(m2.riff.blob), `the trim of the last message (${f2.id}) frees it`);
+    a.ws.close();
+    b.ws.close();
+  } finally {
+    await host.close();
+  }
+});
+
 test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Range, resuming from what Google says it has', async () => {
   const { driveUpload, PIECE } = require('./drive-upload');
   const bytes = new Uint8Array(PIECE * 2 + 1000).map((_, i) => i & 255);

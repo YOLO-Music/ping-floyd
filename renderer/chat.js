@@ -91,6 +91,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   const text = document.createElement('p');
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
+  if (m.fwd) li.append(fwdLine(m.fwd));
   const fileId = m.text.match(FILE_TAG)?.[1];
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
   const card = fileId && fileCard(m, fileId, !!sent.length); // a file: its card says the 📎 line (files.js); a picture's is its caption
@@ -695,6 +696,7 @@ function messageTools(li, m) {
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
+    ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
     ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
     ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
@@ -836,6 +838,26 @@ function showPins(msg) {
   if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
 }
 
+// ---------- forward
+// "Forwarded from Sam in #song-3": the original's author, place and time (the server wrote fwd; text only)
+function fwdLine(f) {
+  const where = isSongChat(f.channel) ? (songOf(f.channel)?.name ?? 'a song') : `#${f.channel}`;
+  const line = el('div', { className: 'fwd', title: new Date(f.ts).toLocaleString() }, iconOf('forward'), 'Forwarded from ', el('strong', { textContent: String(f.name) }), ` in ${where}`);
+  return line;
+}
+// Forward: the channels, songs and open conversations in a small list; the server copies the message (a riff by reference)
+function forwardPick(m) {
+  const src = { channel: m.channel, id: m.id };
+  const to = (label, msg) => {
+    const b = el('button', { type: 'button', className: 'pin-item', textContent: label });
+    b.onclick = () => { $('forward-dialog').close(); send({ ...msg, src }); notice(`Forwarded to ${label}.`); };
+    return el('li', {}, b);
+  };
+  $('forward-list').replaceChildren(...state.channels.map((c) => to(`#${c}`, { t: 'forward', channel: c })),
+    ...jam.list.map((s) => to(`♫ ${s.name}`, { t: 'forward', channel: `jam:${s.id}` })),
+    ...[...dms].filter(([, c]) => !c.left).map(([id, c]) => to(`@${c.name}`, { t: 'dm', to: id })));
+  $('forward-dialog').showModal();
+}
 // ---------- song chat: each jam song has its own chat, `jam:<song id>` (rules.js chatChannels): ordinary messages, never
 // in state.channels. The room sends its history when the song is opened ({t:'jamChat'}, before the song), live messages
 // like any channel's. It shows in the song's side panel (#jam-chat, docked or in the song's own window: $ looks there), drawn
