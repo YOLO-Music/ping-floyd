@@ -809,7 +809,7 @@ function renderRail() {
     ...savedRooms()
       .sort((a, b) => a.address.localeCompare(b.address))
       .map(({ address }) => {
-        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, roomIcon(address));
+        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click for more)` }, roomIcon(address));
         b.setAttribute('aria-label', address);
         b.setAttribute('aria-current', address === here);
         const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
@@ -820,20 +820,7 @@ function renderRail() {
         b.classList.toggle('unread', dot); // Discord's white pill
         if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
         b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
-        b.oncontextmenu = (e) => {
-          // also Shift+F10 or the menu key on the focused button
-          e.preventDefault();
-          if (address === here && jam.rec) return closeSong();
-          ask(
-            `Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`,
-            'Forget',
-            () => {
-              forgetRoom(address);
-              if (address === here) leaveRoom();
-              else renderRail();
-            }
-          );
-        };
+        b.dataset.address = address; // its right-click menu (menu.js roomItems)
         return el('li', {}, b);
       })
   );

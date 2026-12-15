@@ -617,10 +617,7 @@ function clipBox(t, c, color, ro, lane) {
   more.onclick = () => openMenu(more, items());
   tools.append(dragGrip(t, c), more);
   w.append(tools);
-  box.oncontextmenu = (e) => {
-    e.preventDefault();
-    openMenu(box, items());
-  };
+  contextMenu(box, () => [box, items()]); // right-click, the menu key, Shift+F10 (menu.js)
   const arrow = (e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.metaKey; // Ctrl/⌘ + arrows zoom
   box.onkeydown = (e) => {
     if (arrow(e)) {
@@ -636,9 +633,6 @@ function clipBox(t, c, color, ro, lane) {
       paintWave(box);
       clearTimeout(jam.nudge.timer);
       jam.nudge.timer = setTimeout(commitNudge, 300);
-    } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      e.preventDefault();
-      openMenu(box, items());
     }
   };
   box.onkeyup = (e) => arrow(e) && commitNudge();
@@ -1063,59 +1057,7 @@ const paintSel = () =>
   $('jam-rows')
     .querySelectorAll('.jam-clip')
     .forEach((b) => b.classList.toggle('sel', jam.sel.has(b.wave.c.id)));
-// a small menu (a popover) under its button: [[text, action]]; in the anchor's dialog (a modal makes the rest inert), so
-// the mixer's grips use it too, in its own window as well
-const menu = el('div', { className: 'jam-menu', role: 'menu' });
-menu.popover = 'auto';
-$('jam-dialog').append(menu);
-function openMenu(anchor, items) {
-  // [text, action, swatch?, checked?]: swatches are a grid of colors, named by their label
-  const home = anchor.closest('dialog') ?? document.body; // a modal dialog makes the rest of the page inert: the menu goes inside it
-  if (menu.parentNode !== home) home.append(menu);
-  menu.classList.toggle('swatches', !!items[0]?.[2]);
-  menu.anchor = anchor; // Escape puts focus back here
-  let heading = '';
-  menu.replaceChildren(
-    ...items.map(([text, act, swatch, on]) => {
-      if (!act) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = text) }); // a heading
-      const b = el('button', { type: 'button', role: swatch || on !== undefined ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
-      if (on !== undefined && !swatch) b.setAttribute('aria-checked', !!on);
-      if (heading && !swatch) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
-      if (swatch) {
-        Object.assign(b, { className: 'jam-swatch', title: text });
-        b.style.background = swatch;
-        b.setAttribute('aria-label', text);
-        b.setAttribute('aria-checked', !!on);
-      }
-      b.onclick = () => {
-        menu.hidePopover();
-        anchor.focus();
-        act();
-      };
-      return b;
-    })
-  );
-  menu.showPopover();
-  const at = anchor.getBoundingClientRect();
-  menu.style.left = `${Math.min(at.left, menu.ownerDocument.defaultView.innerWidth - menu.offsetWidth - 8)}px`;
-  menu.style.top = `${at.bottom + 4}px`;
-  menu.querySelector('button')?.focus();
-}
-menu.onkeydown = (e) => {
-  // up and down through the items; Escape back to the opener
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    menu.hidePopover();
-    menu.anchor?.focus();
-    return;
-  }
-  const all = [...menu.querySelectorAll('button')],
-    i = all.indexOf(menu.ownerDocument.activeElement);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
-  }
-};
+// openMenu: menu.js
 // Waveforms are drawn only for regions in or near view (waveSeen), and a wide region only around the view: a canvas past
 // ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, or when a scroll leaves the slice it has.
 let waveSeen, sized; // made in the song's window (watchView)

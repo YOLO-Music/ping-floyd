@@ -443,9 +443,9 @@ $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
 $('jam-notes').onchange = () => canEdit() && jam.song && editSong({ text: $('jam-notes').value });
 $('jam-dup').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'dupsong', song: jam.song.id }); // the copy opens (created)
-$('jam-delete').onclick = () => {
-  const s = jam.song;
-  if (!s) return;
+$('jam-delete').onclick = () => jam.song && askDeleteSong(jam.song);
+// the song's Delete, and its right-click in the Jams list (menu.js)
+function askDeleteSong(s) {
   const shared = (jam.known.get(s.id) ?? []).some((c) => c.blob && [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
   // shortcut: only songs this app has received in full (jam.known), so an unopened duplicate made before you joined isn't seen; ask the server if that bites
   ask(
@@ -453,7 +453,7 @@ $('jam-delete').onclick = () => {
     'Delete song',
     () => send({ t: 'jam', do: 'delsong', song: s.id })
   );
-};
+}
 // + Track: an audio track, or an instrument track playing a built-in sound (its MIDI regions bounced by pf-host)
 function addTrackMenu(anchor) {
   if (!jam.song || !canEdit()) return;
