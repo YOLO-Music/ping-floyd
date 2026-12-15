@@ -14,5 +14,5 @@ interface Window { pingFloyd?: any; }
 interface AudioContext { setSinkId(sinkId: string | { type: 'none' }): Promise<void>; onerror: ((ev: Event) => any) | null; }
 // Every element this page queries is an HTML element: querySelector()'s and .children' Element gets these HTMLElement
 // members, instead of a cast at each of many uses
-interface Element { readonly dataset: DOMStringMap; hidden: boolean; click(): void; focus(options?: FocusOptions): void; blur(): void;
+interface Element { readonly dataset: DOMStringMap; hidden: boolean | string; click(): void; focus(options?: FocusOptions): void; blur(): void;
   setAttribute(qualifiedName: string, value: string | number | boolean): void; } // the DOM makes it a string
