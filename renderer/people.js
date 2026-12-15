@@ -365,7 +365,7 @@ $('person-dm').onclick = () => { const id = personId; $('person-dialog').close()
 // ---------- ring a friend into voice (rules.js ringOf) ----------
 // The card's Ring (while you're in voice and they aren't in your channel). A ring rings for RING_MS (soundboard.js
 // ringtone), flashes the taskbar and notifies while you're away, with Join and Decline. DND, a muted room or caller:
-// shown, silently; Deafen: no sound. It stops on Join, Decline, the time, or the caller leaving their channel (ringSync).
+// shown, silently; Deafen or a jam take: no sound. It stops on Join, Decline, the time, or the caller leaving their channel (ringSync).
 const RING_MS = 20000;
 let ringing = null; // { from, channel, timer, tone: the ringtone's gain, or null }
 $('person-ring').onclick = () => {
@@ -378,7 +378,7 @@ function gotRing({ from, channel }) {
   if (!m || m.voice !== channel || state.voice === channel) return;
   stopRing();
   const quiet = localStorage.dnd === '1' || muteOn(localStorage[roomMuteKey()]) || person(m.name).muted; // Mute for me too
-  ringing = { from, channel, timer: setTimeout(stopRing, RING_MS), tone: quiet || state.deafened ? null : playCue('ring') };
+  ringing = { from, channel, timer: setTimeout(stopRing, RING_MS), tone: quiet || state.deafened || jamTaking() ? null : playCue('ring') }; // never into a take
   $('ring-text').textContent = `${m.name} is ringing you: join them in ${voiceTitle(channel)}?`;
   $('ring-dialog').showModal();
   if (quiet || !away()) return;
