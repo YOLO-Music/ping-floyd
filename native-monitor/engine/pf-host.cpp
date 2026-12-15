@@ -20,7 +20,8 @@
 //   input and output the output device, opened at exactly 48 kHz); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
 //   close; load {path?: only with --test (pf-host.test.js)} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
-//   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats. Slot 0 (or none) is the amp.
+//   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats (also pcmDropped: blocks of call PCM dropped
+//   since launch, stdout not read in time; trackUnderruns: blocks the backing track's reader didn't have ready). Slot 0 (or none) is the amp.
 //   add's uid "builtin:reverb" | "builtin:delay" | "builtin:eq" | "builtin:compressor" is a built-in effect (pf-fx.h, no file).
 // The console: strips {list: [{id, inputs: [i] | [i, j], bus?: 0 | 1}]} (1-16; a surviving id keeps its rack and mix, a new
 //   one starts with send off: private until its mix sends it); mix {strip?,
@@ -67,6 +68,7 @@
 #include <JuceHeader.h>
 #include "pf-synth.h"
 #include <cstdio>
+#include <future>
 #include <iostream>
 #include <map>
 #include <thread>
@@ -97,6 +99,18 @@ static var object (std::initializer_list<std::pair<const char*, var>> props)
     for (auto& [k, v] : props) o->setProperty (k, v);
     return var (o);
 }
+
+// A JSON number in [lo, hi] (and whole, if asked): every command's numeric check. NaN and infinities fail.
+static bool num (const var& v, double lo, double hi, bool whole = false)
+{
+    if (! (v.isInt() || v.isInt64() || v.isDouble())) return false;
+    const double x = v;
+    return x >= lo && x <= hi && (! whole || x == std::floor (x));
+}
+// The pan law everywhere (strips, jam tracks): a balance, centre is unity on both sides
+static std::array<float, 2> balance (float g, float p) { return { g * jmin (1.0f, 1.0f - p), g * jmin (1.0f, 1.0f + p) }; }
+// A gain ramped over a block: sample i of n, from the last block's value to this one's (no clicks)
+static float ramp (float from, float to, int i, int n) { const float f = (float) i / (float) n; return from + (to - from) * f; }
 
 // stdout carries data only: keep a private copy of it and point fd 1 at the null device, so a plug-in that prints
 // can't corrupt it.
@@ -353,6 +367,7 @@ class Jam final : private Thread
 {
 public:
     static constexpr int MAX_TRACKS = 16, RING = 1 << 16, CHUNK = 1024; // RING: ~1.4 s read ahead
+    static constexpr float GAIN_MAX = 2; // a track's gain (linear): main's limit, the page's
     using Tracks = std::vector<std::unique_ptr<JamTrack>>;
 
     explicit Jam (CriticalSection& l) : Thread ("pf-jam"), audioLock (l)
@@ -367,7 +382,7 @@ public:
         // shortcut: the take's disk writes share one high-priority thread; a polling writer with its own FIFO if dropouts show while recording
         writerThread.startThread (Thread::Priority::high);
     }
-    ~Jam() override { for (auto& t : finishing) t.join(); stopThread (2000); } // a quit waits for the FLACs (a kill keeps the WAVs)
+    ~Jam() override { finishing.clear(); stopThread (2000); } // a quit waits for the FLACs (an async's future waits as it goes; a kill keeps the WAVs)
 
     // ----- message thread. Lock order: the stream lock (held by the streaming thread while it reads a chunk), then the
     // audio lock (the callback only try-locks it: a busy lock = one silent block).
@@ -480,12 +495,13 @@ public:
         o->setProperty ("dropped", dropped.load()); // > 0: the disk fell behind and the takes have gaps (not in time after them)
         o->setProperty ("underruns", underruns - underrunsAtStart); // the timeline had gaps while recording (the takes are still in place)
         o->setProperty ("takes", list);
-        finishing.emplace_back ([v, files]
+        std::erase_if (finishing, [] (auto& f) { return f.wait_for (std::chrono::seconds (0)) == std::future_status::ready; }); // the earlier punch-outs' that are done
+        finishing.push_back (std::async (std::launch::async, [v, files]
         {
             for (auto& [c, f] : files) c.getDynamicObject()->setProperty ("file", finish (f).getFullPathName());
             v.getDynamicObject()->setProperty ("file", v["takes"][0]["file"]); // the top copy's file, as finished
             emit (v);
-        });
+        }));
     }
     void stop()
     {
@@ -540,18 +556,17 @@ public:
             {
                 auto& tr = *tracks[t];
                 // pan: a balance (centre: unity on both sides); a mono track is (L + R) / 2 first
-                const float g = tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), p = tr.pan, gl = g * jmin (1.0f, 1.0f - p), gr = g * jmin (1.0f, 1.0f + p);
+                const auto [gl, gr] = balance (tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), tr.pan);
                 const bool mono = ! tr.stereo;
                 const auto* a = ring.getReadPointer ((int) (2 * t));
                 const auto* b = ring.getReadPointer ((int) (2 * t + 1));
                 for (int i = 0; i < got; ++i)
                 {
                     const int j = i < n1 ? s1 + i : s2 + i - n1;
-                    const float f = (float) i / (float) n;
                     float x = a[j], y = b[j];
                     if (mono) x = y = 0.5f * (x + y);
-                    L[i] += x * (tr.l + (gl - tr.l) * f);
-                    R[i] += y * (tr.r + (gr - tr.r) * f);
+                    L[i] += x * ramp (tr.l, gl, i, n);
+                    R[i] += y * ramp (tr.r, gr, i, n);
                 }
                 tr.l = gl; tr.r = gr;
             }
@@ -738,14 +753,170 @@ private:
         int64 latency = 0;
     };
     std::vector<Take> takes; // changed on the message thread only while not recording; the audio thread reads it only while recording
-    std::vector<std::thread> finishing; // punch-outs converting and reporting; shortcut: joined only at quit, a few KB per take
+    std::vector<std::future<void>> finishing; // punch-outs converting and reporting; the finished ones are let go at the next punch-out
+};
+
+// ---------- the backing track: one file on the track bus, beside the jam timeline (track {load, play, seek, loop, volume})
+// As the jam's: a reader thread (pf-track) decodes ahead (resampling other rates to 48 kHz) into a lock-free FIFO, and the
+// audio thread only reads that FIFO. If the disk falls behind it plays silence (counted) and later skips what it missed,
+// so the track keeps its place; it never waits on the reader (JUCE's BufferingAudioSource decodes under a lock its
+// callback side takes: a slow disk read stalled the whole callback).
+class Track final : private Thread
+{
+public:
+    static constexpr int RING = 1 << 17, CHUNK = 1024; // RING: ~2.7 s read ahead
+    explicit Track (CriticalSection& l) : Thread ("pf-track"), audioLock (l) { startThread (Thread::Priority::high); }
+    ~Track() override { stopThread (2000); }
+
+    // ----- message thread. Lock order as the jam's: the stream lock (held by the reader while it decodes a chunk), then
+    // the audio lock (the callback only try-locks it: a busy lock = one silent block).
+    void load (AudioFormatReader* r, bool loop) // takes the reader (null: unload); stopped, at the start
+    {
+        std::unique_ptr<AudioFormatReaderSource> src (r != nullptr ? new AudioFormatReaderSource (r, true) : nullptr);
+        std::unique_ptr<ResamplingAudioSource> rs;
+        if (r != nullptr && r->sampleRate != 48000.0)
+        {
+            rs = std::make_unique<ResamplingAudioSource> (src.get(), false, 2);
+            rs->setResamplingRatio (r->sampleRate / 48000.0);
+            rs->prepareToPlay (CHUNK, 48000.0);
+        }
+        if (src) src->setLooping (loop);
+        const ScopedLock s (streamLock);
+        const ScopedLock a (audioLock);
+        std::swap (source, src); std::swap (resampler, rs); // the old ones are freed after the locks (rs before the src it reads)
+        rate = r != nullptr ? r->sampleRate : 48000.0;
+        dur = r != nullptr ? (double) r->lengthInSamples / rate : 0.0;
+        length = std::llround (dur * 48000.0);
+        looping = r != nullptr && loop;
+        playing = false; wasOn = false;
+        resetAt (0);
+    }
+    void start()
+    {
+        if (source == nullptr || playing) return;
+        if (finished) seek (0); // played to the end: again from the start
+        // the read-ahead holds the start: playing earlier would begin with a gap (the track would slip)
+        for (int i = 0; i < 400 && ! eof && fifo.getNumReady() < 8192; ++i) Thread::sleep (5);
+        playing = true;
+    }
+    void stop() { playing = false; } // the audio thread fades its last block out
+    void seek (double s) { const ScopedLock sl (streamLock); const ScopedLock a (audioLock); resetAt (std::llround (jlimit (0.0, dur, s) * 48000.0)); }
+    void setLooping (bool on)
+    {
+        const ScopedLock s (streamLock);
+        if (source == nullptr || on == looping) return;
+        if (! on)
+        {
+            source->setNextReadPosition (source->getNextReadPosition()); // its count of passes goes: the end is this pass's
+            const ScopedLock a (audioLock);
+            if (head + fifo.getNumReady() > length) resetAt (head); // the read-ahead holds the next pass's start: read again from here
+        }
+        source->setLooping (on);
+        looping = on; eof = false;
+    }
+    bool loaded() const { return source != nullptr; }
+    bool isPlaying() const { return playing; }
+    bool isLooping() const { return looping; }
+    double seconds() const { return dur; }
+    double position() const { return (double) head.load() / 48000.0; }
+    std::atomic<float> gain { 1 };
+    std::atomic<int> underruns { 0 }; // blocks the reader didn't have ready (the disk fell behind)
+    std::atomic<int> stall { 0 }; // pf-host.test.js only (trackStall): the reader sleeps this many ms in its next read
+
+    // ----- audio thread, under the engine's lock: the next n samples added into out (stereo)
+    void read (AudioBuffer<float>& out, int n)
+    {
+        const bool on = playing;
+        if (source == nullptr || (! on && ! wasOn)) { lastGain = gain; return; } // stopped (its last block faded out)
+        int s1, n1, s2, n2, skipped = 0;
+        if (owed > 0) // missed earlier (the disk was late): skip it, so the track stays in place
+        {
+            fifo.prepareToRead ((int) jmin<int64> (owed, fifo.getNumReady()), s1, n1, s2, n2);
+            skipped = n1 + n2;
+            fifo.finishedRead (skipped);
+            owed -= skipped;
+        }
+        fifo.prepareToRead (n, s1, n1, s2, n2);
+        const int got = n1 + n2;
+        if (got < n && on)
+        {
+            if (eof) { playing = false; finished = true; } // the end (no loop): stopped there
+            else { owed += n - got; if (! refilling) ++underruns; } // right after a seek: not the disk's fault
+        }
+        if (got > 0) refilling = false;
+        const float g0 = lastGain, g1 = gain;
+        for (int c = 0; c < 2; ++c)
+        {
+            const auto* a = ring.getReadPointer (c);
+            auto* o = out.getWritePointer (c);
+            for (int i = 0; i < got; ++i)
+                o[i] += a[i < n1 ? s1 + i : s2 + i - n1] * ramp (g0, g1, i, n) * (on ? 1.0f : ramp (1.0f, 0.0f, i, n)); // stopped: this block fades out
+        }
+        fifo.finishedRead (got);
+        lastGain = g1; wasOn = on;
+        const int64 h = head + got + skipped;
+        head = looping && length > 0 ? h % length : h;
+    }
+
+private:
+    void resetAt (int64 p) // under both locks
+    {
+        fifo.reset(); head = fill = p; owed = 0; eof = false; finished = false; refilling = true;
+        if (source == nullptr) return;
+        source->setNextReadPosition (std::llround ((double) p * rate / 48000.0));
+        if (resampler) resampler->flushBuffers();
+    }
+
+    // ----- the reader thread: the next chunk into the FIFO, up to the end (or round the loop)
+    void run() override
+    {
+        AudioBuffer<float> tmp (2, CHUNK);
+        while (! threadShouldExit())
+        {
+            {
+                const ScopedLock s (streamLock);
+                if (source != nullptr && ! eof && fifo.getFreeSpace() >= CHUNK) { readChunk (tmp); continue; }
+            }
+            wait (5);
+        }
+    }
+    void readChunk (AudioBuffer<float>& tmp)
+    {
+        if (const int ms = stall.exchange (0); ms > 0) Thread::sleep (ms); // tests: a disk that stops answering mid-read
+        const int k = looping ? CHUNK : (int) jmin<int64> (CHUNK, length - fill);
+        if (k <= 0) { eof = true; return; }
+        AudioSourceChannelInfo info (&tmp, 0, k);
+        if (resampler) resampler->getNextAudioBlock (info); else source->getNextAudioBlock (info); // a mono file on both sides
+        int s1, n1, s2, n2;
+        fifo.prepareToWrite (k, s1, n1, s2, n2);
+        for (int c = 0; c < 2; ++c)
+        {
+            ring.copyFrom (c, s1, tmp, c, 0, n1);
+            if (n2 > 0) ring.copyFrom (c, s2, tmp, c, n1, n2);
+        }
+        fifo.finishedWrite (n1 + n2);
+        fill = looping && length > 0 ? (fill + k) % length : fill + k;
+    }
+
+    CriticalSection& audioLock;
+    CriticalSection streamLock;
+    std::unique_ptr<AudioFormatReaderSource> source; // swapped under both locks
+    std::unique_ptr<ResamplingAudioSource> resampler; // files not at 48 kHz: the source through it
+    double rate = 48000, dur = 0;
+    int64 length = 0, fill = 0, owed = 0; // the file in 48 kHz samples; the reader's next (stream lock); the audio thread's skip
+    AbstractFifo fifo { RING };
+    AudioBuffer<float> ring { 2, RING };
+    std::atomic<int64> head { 0 }; // the next sample played (48 kHz)
+    std::atomic<bool> playing { false }, looping { false }, eof { false }, finished { false };
+    bool wasOn = false, refilling = false; // the audio thread's: playing in the last block; the FIFO emptied by a seek, not read since
+    float lastGain = 1;
 };
 
 class Engine final : public AudioIODeviceCallback, private Thread
 {
 public:
-    explicit Engine (FILE* pcmOut) : Thread ("pf-feed"), out (pcmOut) { startThread (Thread::Priority::high); readAhead.startThread (Thread::Priority::high); }
-    ~Engine() override { stopClock(); transport.setSource (nullptr); stopThread (2000); }
+    explicit Engine (FILE* pcmOut) : Thread ("pf-feed"), out (pcmOut) { startThread (Thread::Priority::high); }
+    ~Engine() override { stopClock(); stopThread (2000); }
 
     // A new chain (built and prepared on the message thread) goes on air under the lock; the audio thread skips one
     // block if it's busy. The old vector is freed by the caller, off the audio thread.
@@ -770,7 +941,16 @@ public:
     // Prepares a plug-in for the running device, before it goes into the chain (message thread).
     void prepareSlot (Slot& s)
     {
-        s.plugin->enableAllBuses();
+        // the main buses stereo and every other (a sidechain, extra outs) off, as render does: the strip feeds it 2
+        // channels; a plug-in that can't take stereo keeps its own main layout
+        auto& p = *s.plugin;
+        auto layout = p.getBusesLayout();
+        for (auto* b : { &layout.inputBuses, &layout.outputBuses })
+            for (int i = 1; i < b->size(); ++i) b->getReference (i) = AudioChannelSet::disabled();
+        auto stereo = layout;
+        for (auto* b : { &stereo.inputBuses, &stereo.outputBuses })
+            if (! b->isEmpty()) b->getReference (0) = AudioChannelSet::stereo();
+        if (! p.setBusesLayout (stereo)) p.setBusesLayout (layout);
         // (no setRateAndBufferSizeDetails first: JUCE's VST3 prepareToPlay then thinks it already runs at that size and skips)
         s.plugin->prepareToPlay (rate, jmax (block, 64));
     }
@@ -809,7 +989,7 @@ public:
         auxBuf.setSize (auxBuf.getNumChannels(), b);
         monBus.setSize (2, b);
         clickBuf.setSize (1, b);
-        transport.prepareToPlay (b, r);
+        midi.ensureSize (4096); // a plug-in's MIDI out lands here: room made now, not on the audio thread
         trackRing.clear();
         mon = 0; // a reopened device starts silent: no first block ramping down from the old monitor gain
     }
@@ -817,7 +997,6 @@ public:
     {
         const ScopedLock sl (lock);
         for (auto* s : strips) for (auto* p : s->chain) p->plugin->releaseResources();
-        transport.releaseResources();
     }
 
     void audioDeviceAboutToStart (AudioIODevice* d) override { prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples()); }
@@ -866,6 +1045,7 @@ public:
         for (auto* s : strips)
         {
             // The strip's input: one channel duplicated to stereo, or a stereo pair kept stereo, into its first plug-in.
+            // (A view: up to 31 channels it keeps its pointers inline, no allocation; make refuses a plug-in needing more.)
             AudioBuffer<float> buf (s->work.getArrayOfWritePointers(), s->work.getNumChannels(), n);
             buf.clear();
             const auto* l = input (s->in0);
@@ -891,8 +1071,8 @@ public:
 
             // The fader (gain, mute, pan as a balance: centre is unity on both sides), then into the call and the
             // monitor; each gain ramps to its new value over the block (no clicks). Solo picks what the monitor plays.
-            const float g = s->mute ? 0.0f : s->gain.load(), p = s->pan;
-            const float side[] = { g * jmin (1.0f, 1.0f - p), g * jmin (1.0f, 1.0f + p) }, was[] = { s->l, s->r };
+            const auto side = balance (s->mute ? 0.0f : s->gain.load(), s->pan);
+            const float was[] = { s->l, s->r };
             const float st = s->send ? 1.0f : 0.0f, mt = (solo ? s->solo.load() : s->monitor.load()) ? 1.0f : 0.0f;
             float pk = 0, sq = 0;
             for (int c = 0; c < 2; ++c)
@@ -902,11 +1082,11 @@ public:
                 auto* mb = monBus.getWritePointer (c);
                 for (int i = 0; i < n; ++i)
                 {
-                    const float f = (float) i / (float) n, y = x[i] * (was[c] + (side[c] - was[c]) * f);
+                    const float y = x[i] * ramp (was[c], side[(size_t) c], i, n);
                     pk = jmax (pk, std::abs (y));
                     sq += y * y;
-                    cb[i] += y * (s->s + (st - s->s) * f);
-                    mb[i] += y * (s->m + (mt - s->m) * f);
+                    cb[i] += y * ramp (s->s, st, i, n);
+                    mb[i] += y * ramp (s->m, mt, i, n);
                 }
             }
             s->l = side[0]; s->r = side[1]; s->s = st; s->m = mt;
@@ -917,9 +1097,9 @@ public:
         }
         jam.capture (n); // the takes: what each armed strip's rack made, all from the same sample
 
-        // The backing track, after the rack, at its own volume (transport.setGain); resampled to the device rate.
-        AudioSourceChannelInfo info (&trackBuf, 0, n);
-        transport.getNextAudioBlock (info);
+        // The backing track, after the rack, at its own volume: only its FIFO (its reader thread decodes ahead)
+        trackBuf.clear (0, n);
+        track.read (trackBuf, n);
         clickBuf.clear (0, n);
         jam.play (trackBuf, clickBuf.getWritePointer (0), n); // the jam timeline on the track bus: monitored, and delayed for the call, like the track
         finite (trackBuf);
@@ -939,8 +1119,7 @@ public:
             const auto* k = clickBuf.getReadPointer (0);
             for (int i = 0; i < n; ++i)
             {
-                const float f = (float) i / (float) n;
-                const float v = (g[i] + t[i] + k[i]) * (m0 + (m1 - m0) * f);
+                const float v = (g[i] + t[i] + k[i]) * ramp (m0, m1, i, n);
                 mp = jmax (mp, std::abs (v));
                 outs[c][i] = jlimit (-1.0f, 1.0f, v);
             }
@@ -965,7 +1144,7 @@ public:
             for (int i = 0; i < n; ++i)
             {
                 ring[(tw + i) & TRACK_MASK] = t[i];
-                const float v = o[i] + ring[(tw + i - d) & TRACK_MASK] * (s0 + (s1 - s0) * (float) i / (float) n);
+                const float v = o[i] + ring[(tw + i - d) & TRACK_MASK] * ramp (s0, s1, i, n);
                 cp = jmax (cp, std::abs (v));
                 o[i] = v; // unclamped: the page's soft clip shapes it
             }
@@ -984,7 +1163,7 @@ public:
     {
         Array<var> peaks;
         for (auto& p : outPeaks) peaks.add (p.exchange (0));
-        return object ({ { "callbacks", callbacks.exchange (0) }, { "outPeaks", peaks } });
+        return object ({ { "callbacks", callbacks.exchange (0) }, { "outPeaks", peaks }, { "pcmDropped", pcmDropped.load() } });
     }
 
     // The null device: an internal clock calling the callback with 4 inputs (2 test tones, then outputs 1-2 back after
@@ -1043,11 +1222,7 @@ public:
     }
 
     static constexpr int NULL_CH = 4;
-    AudioTransportSource transport; // the backing track (App sets its source)
-    // reads the track file ahead of the audio thread. High priority: it decodes each chunk under a lock the audio thread
-    // also takes (BufferingAudioSource), so it must not be preempted holding it.
-    // shortcut: a slow disk read under that lock still stalls one callback; a lock-free reader if dropouts show with a track
-    TimeSliceThread readAhead { "pf-track" };
+    std::atomic<int> pcmDropped { 0 }; // blocks of call PCM dropped since launch: nobody read stdout in time
 
 private:
     // RT side of the feed: both buses' stereo, interleaved as 4 channels, into a lock-free FIFO; the feed thread writes
@@ -1055,7 +1230,7 @@ private:
     void push (const AudioBuffer<float>& a, const AudioBuffer<float>& b, int n)
     {
         int s1, n1, s2, n2;
-        if (fifo.getFreeSpace() < n) return; // Electron isn't reading: drop, never block
+        if (fifo.getFreeSpace() < n) { ++pcmDropped; return; } // Electron isn't reading: drop, never block
         fifo.prepareToWrite (n, s1, n1, s2, n2);
         const auto put = [&] (int at, int from, int count)
         {
@@ -1142,7 +1317,8 @@ private:
     std::array<std::atomic<float>, 16> outPeaks {};
 
 public:
-    Jam jam { lock }; // after the lock it uses
+    Jam jam { lock }; // after the lock they use
+    Track track { lock };
 };
 
 class EditorWindow final : public DocumentWindow
@@ -1189,7 +1365,6 @@ struct Render final : private Thread
 
 private:
     static constexpr int64 QUIET = 9600; // 200 ms
-    void say (const var& v) { emit (v); }
     void finish (const var& v) { result = v; MessageManager::callAsync ([d = done, self = this] { d (self); }); }
 
     void run() override
@@ -1244,7 +1419,7 @@ private:
             if (const int pct = (int) jmin<int64> (9, (t - latency) * 10 / jmax<int64> (1, bodyEnd)); pct > told)
             {
                 told = pct;
-                say (object ({ { "event", "render" }, { "render", id }, { "pct", pct * 10 } }));
+                emit (object ({ { "event", "render" }, { "render", id }, { "pct", pct * 10 } }));
             }
             if (rt) if (const double wait = t0 + t / 48.0 - Time::getMillisecondCounterHiRes(); wait > 1) Thread::sleep ((int) wait);
         }
@@ -1270,7 +1445,7 @@ class App final : public JUCEApplication, private Timer, private ChangeListener
 {
 public:
     const String getApplicationName() override { return "pf-host"; }
-    const String getApplicationVersion() override { return "0.3.0"; }
+    const String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; } // CMake's project version
     bool moreThanOneInstanceAllowed() override { return true; }
 
     void initialise (const String&) override
@@ -1315,8 +1490,6 @@ public:
         engine->jam.disarm(); // armed, never recorded: no header-only file for the next launch to offer as a take
         editors.clear();
         engine->setStrips ({});
-        engine->transport.setSource (nullptr);
-        trackBuffer = nullptr; trackSource = nullptr; // before the engine's read-ahead thread they're registered with
         engine = nullptr; // stops the feed thread
         strips.clear(); // the plug-ins, after the engine stopped using them
     }
@@ -1348,6 +1521,13 @@ public:
             if (! getCommandLineParameterArray().contains ("--test")) return refuse ("auxNudge is for tests only");
             if (! aux || ! msg["frames"].isInt()) return refuse ("auxNudge needs an open aux and whole frames");
             aux->nudge = jlimit (-48000, 48000, (int) msg["frames"]);
+            return reply (object ({}));
+        }
+        if (cmd == "trackStall") // pf-host.test.js only: the backing track's reader sleeps in its next read (a disk that stops answering)
+        {
+            if (! getCommandLineParameterArray().contains ("--test")) return refuse ("trackStall is for tests only");
+            if (! num (msg["ms"], 0, 10000, true)) return refuse ("trackStall needs ms: 0-10000");
+            engine->track.stall = (int) msg["ms"];
             return reply (object ({}));
         }
         if (cmd == "monitor")
@@ -1483,6 +1663,7 @@ private:
         s->name = d->name;
         s->plugin = std::move (p);
         engine->prepareSlot (*s);
+        if (jmax (s->plugin->getTotalNumInputChannels(), s->plugin->getTotalNumOutputChannels()) > 31) { err = d->name + " needs more than 31 channels"; return nullptr; } // the callback's views stay allocation-free
         return s;
     }
 
@@ -1523,7 +1704,9 @@ private:
     var slotInfo (Slot& s)
     {
         return object ({ { "slot", s.id }, { "uid", s.uid }, { "name", s.name }, { "latencySamples", s.plugin->getLatencySamples() },
-                         { "bypass", s.bypass.load() }, { "hasEditor", s.plugin->hasEditor() } });
+                         { "bypass", s.bypass.load() }, { "hasEditor", s.plugin->hasEditor() },
+                         { "channels", jmax (s.plugin->getTotalNumInputChannels(), s.plugin->getTotalNumOutputChannels()) }, // what the strip feeds it: 2 (or 1)
+                         { "inputBuses", s.plugin->getBusCount (true) } }); // more than 1: a sidechain (off)
     }
     var rack (Strip& st)
     {
@@ -1638,10 +1821,9 @@ private:
     {
         auto* st = stripOf (msg);
         if (st == nullptr) return "no such strip";
-        const auto isNum = [] (const var& v) { return v.isInt() || v.isInt64() || v.isDouble(); };
-        if (msg.hasProperty ("gain") && (! isNum (msg["gain"]) || ! std::isfinite ((double) msg["gain"]) || (double) msg["gain"] > 18)) return "gain must be a number of dB, at most 18";
-        if (msg.hasProperty ("pan") && (! isNum (msg["pan"]) || ! (std::abs ((double) msg["pan"]) <= 1))) return "pan must be -1 to 1";
-        if (msg.hasProperty ("trim") && (! isNum (msg["trim"]) || ! (std::abs ((double) msg["trim"]) <= 24))) return "trim must be -24 to 24 dB";
+        if (msg.hasProperty ("gain") && ! num (msg["gain"], std::numeric_limits<double>::lowest(), 18)) return "gain must be a number of dB, at most 18";
+        if (msg.hasProperty ("pan") && ! num (msg["pan"], -1, 1)) return "pan must be -1 to 1";
+        if (msg.hasProperty ("trim") && ! num (msg["trim"], -24, 24)) return "trim must be -24 to 24 dB";
         for (auto* k : { "mute", "solo", "send", "monitor" })
             if (msg.hasProperty (k) && ! msg[k].isBool()) return String (k) + " must be true or false";
         if (msg.hasProperty ("gain")) { st->db = jmax (-100.0f, (float) msg["gain"]); st->gain = Decibels::decibelsToGain (st->db, -100.0f); }
@@ -1677,45 +1859,31 @@ private:
     // ---------- the backing track
     String track (const var& msg)
     {
-        auto& t = engine->transport;
-        if (msg["unload"]) { t.stop(); t.setSource (nullptr); trackBuffer = nullptr; trackSource = nullptr; trackName = {}; return {}; }
+        auto& t = engine->track;
+        if (msg["unload"]) { t.load (nullptr, false); trackName = {}; return {}; }
         if (msg["load"].isString())
         {
             const File f (msg["load"].toString());
-            auto* reader = trackFormats.createReaderFor (f);
+            std::unique_ptr<AudioFormatReader> reader (trackFormats.createReaderFor (f));
             if (reader == nullptr) return "can't read " + f.getFileName() + " (WAV, AIFF, FLAC, Ogg or MP3)";
-            auto src = std::make_unique<AudioFormatReaderSource> (reader, true);
-            src->setLooping (msg.hasProperty ("loop") ? (bool) msg["loop"] : trackSource && trackSource->isLooping()); // before the read-ahead fills
-            t.stop();
-            auto buffer = std::make_unique<BufferingAudioSource> (src.get(), engine->readAhead, false, 96000, 2);
-            t.setSource (buffer.get(), 0, nullptr, reader->sampleRate, 2); // resampled to the device's 48 kHz
-            trackBuffer = std::move (buffer); // the old ones, after the transport let go of them
-            trackSource = std::move (src);
+            // as a jam clip's: a crafted header (4 GHz) would make the resampler allocate without bound; an empty file can't loop
+            if (reader->lengthInSamples <= 0 || reader->sampleRate < 8000 || reader->sampleRate > 768000) return f.getFileName() + ": unsupported file (8 to 768 kHz, not empty)";
+            t.load (reader.release(), msg.hasProperty ("loop") ? (bool) msg["loop"] : t.isLooping()); // stopped, at the start
             trackName = f.getFileName();
         }
-        if (trackSource == nullptr) return "no track loaded";
-        if (msg.hasProperty ("loop")) trackSource->setLooping ((bool) msg["loop"]);
-        if (msg.hasProperty ("volume")) t.setGain (jlimit (0.0f, 1.0f, (float) msg["volume"]));
-        if (msg.hasProperty ("seek")) t.setPosition (jlimit (0.0, t.getLengthInSeconds(), (double) msg["seek"]));
-        if (msg.hasProperty ("play"))
-        {
-            if (! (bool) msg["play"]) t.stop();
-            else
-            {
-                if (t.hasStreamFinished()) t.setPosition (0);
-                AudioBuffer<float> probe (2, 8192); // the read-ahead holds the start: playing earlier inserts silence (the track would slip)
-                trackBuffer->waitForNextAudioBlockReady (AudioSourceChannelInfo (probe), 2000);
-                t.start();
-            }
-        }
+        if (! t.loaded()) return "no track loaded";
+        if (msg.hasProperty ("loop")) t.setLooping ((bool) msg["loop"]);
+        if (msg.hasProperty ("volume")) t.gain = jlimit (0.0f, 1.0f, (float) msg["volume"]);
+        if (msg.hasProperty ("seek")) t.seek ((double) msg["seek"]);
+        if (msg.hasProperty ("play")) { if ((bool) msg["play"]) t.start(); else t.stop(); }
         return {};
     }
     var trackInfo()
     {
-        auto& t = engine->transport;
-        if (trackSource == nullptr) return object ({ { "loaded", false } });
-        return object ({ { "loaded", true }, { "name", trackName }, { "pos", t.getCurrentPosition() }, { "dur", t.getLengthInSeconds() },
-                         { "playing", t.isPlaying() }, { "loop", trackSource->isLooping() }, { "volume", t.getGain() },
+        auto& t = engine->track;
+        if (! t.loaded()) return object ({ { "loaded", false } });
+        return object ({ { "loaded", true }, { "name", trackName }, { "pos", t.position() }, { "dur", t.seconds() },
+                         { "playing", t.isPlaying() }, { "loop", t.isLooping() }, { "volume", t.gain.load() },
                          { "syncMs", engine->trackDelay() / 48.0 } });
     }
 
@@ -1723,9 +1891,9 @@ private:
     String jam (const String& cmd, const var& msg)
     {
         auto& j = engine->jam;
-        const auto isNum = [] (const var& v) { return v.isInt() || v.isInt64() || v.isDouble(); };
-        // a position (48 kHz samples), or the fallback if missing; not a number: -1, which every caller refuses
-        const auto pos = [&] (const var& v, int64 fallback) { return v.isVoid() ? fallback : isNum (v) ? (int64) v : (int64) -1; };
+        // a position (48 kHz samples, at most an hour: the timeline's end), or the fallback if missing; anything else -1,
+        // which every caller refuses (checked before the cast: a huge double doesn't fit an int64)
+        const auto pos = [&] (const var& v, int64 fallback) { return v.isVoid() ? fallback : num (v, 0, 48000.0 * 3600) ? (int64) (double) v : (int64) -1; };
         if (cmd == "state") return {};
         if (cmd == "tempo") // any of {bpm, beats, click, level, countIn}; all checked before any is set
         {
@@ -1733,9 +1901,7 @@ private:
                                                                                        { "level", 0, 1, false }, { "countIn", 0, 2, true } };
             for (auto& r : ranges)
             {
-                const auto& v = msg[r.key];
-                const double x = v;
-                if (msg.hasProperty (r.key) && (! isNum (v) || x < r.lo || x > r.hi || (r.whole && x != std::floor (x))))
+                if (msg.hasProperty (r.key) && ! num (msg[r.key], r.lo, r.hi, r.whole))
                     return String (r.key) + " must be " + (r.whole ? "a whole number " : "a number ") + String (r.lo) + "-" + String (r.hi);
             }
             if (msg.hasProperty ("click") && ! msg["click"].isBool()) return "click must be true or false";
@@ -1750,9 +1916,9 @@ private:
         if (cmd == "stop") { j.stop(); return {}; }
         if (cmd == "mix")
         {
-            auto* t = isNum (msg["track"]) ? j.track ((int) msg["track"]) : nullptr;
+            auto* t = num (msg["track"], 0, Jam::MAX_TRACKS - 1, true) ? j.track ((int) msg["track"]) : nullptr;
             if (t == nullptr) return "no such track";
-            if (msg.hasProperty ("gain")) t->gain = jlimit (0.0f, 8.0f, (float) msg["gain"]);
+            if (msg.hasProperty ("gain")) t->gain = jlimit (0.0f, Jam::GAIN_MAX, (float) msg["gain"]);
             if (msg.hasProperty ("pan")) t->pan = jlimit (-1.0f, 1.0f, (float) msg["pan"]);
             if (msg.hasProperty ("mute")) t->mute = (bool) msg["mute"];
             if (msg.hasProperty ("solo")) t->solo = (bool) msg["solo"];
@@ -1767,7 +1933,7 @@ private:
             else if (! msg["file"].isVoid()) list.add (msg);
             if (list.isEmpty()) { j.disarm(); return j.isRecording() ? "recording" : String(); }
             const auto& adjust = msg["adjust"]; // signed samples added to the latency compensation ("recording offset")
-            if (! adjust.isVoid() && (! isNum (adjust) || std::abs ((double) adjust) > 48000 || (double) adjust != std::floor ((double) adjust)))
+            if (! adjust.isVoid() && ! num (adjust, -48000, 48000, true))
                 return "adjust must be whole samples, -48000 to 48000";
             std::vector<Jam::Arm> arms;
             for (auto& t : list)
@@ -1819,11 +1985,12 @@ private:
                 if (! tv.isObject()) return "each track must be an object";
                 if (tv.hasProperty ("clips") && ! tv["clips"].isArray()) return "clips must be a list";
                 auto t = std::make_unique<JamTrack>();
-                t->gain = jlimit (0.0f, 8.0f, tv.hasProperty ("gain") ? (float) tv["gain"] : 1.0f);
+                t->gain = jlimit (0.0f, Jam::GAIN_MAX, tv.hasProperty ("gain") ? (float) tv["gain"] : 1.0f);
                 t->pan = jlimit (-1.0f, 1.0f, (float) tv["pan"]);
                 t->mute = (bool) tv["mute"]; t->solo = (bool) tv["solo"];
                 t->stereo = ! tv.hasProperty ("stereo") || (bool) tv["stereo"];
-                t->l = t->gain * jmin (1.0f, 1.0f - t->pan); t->r = t->gain * jmin (1.0f, 1.0f + t->pan); // no ramp in the first block
+                const auto lr = balance (t->gain, t->pan);
+                t->l = lr[0]; t->r = lr[1]; // no ramp in the first block
                 const auto* cs = tv["clips"].getArray();
                 for (int k = 0; cs != nullptr && k < cs->size(); ++k)
                 {
@@ -1846,10 +2013,10 @@ private:
                     if (c->start < 0 || c->in < 0 || want <= 0) return File (path).getFileName() + ": start, in and length must be positions";
                     c->length = jmin (want, len - c->in); // cut at the file's real end (a page's length can be off by a sample or more)
                     const auto& gain = cv["gain"];
-                    if (! gain.isVoid() && (! isNum (gain) || ! ((double) gain >= 0 && (double) gain <= 4))) return "a clip's gain is 0 to 4";
+                    if (! gain.isVoid() && ! num (gain, 0, 4)) return "a clip's gain is 0 to 4";
                     if (! gain.isVoid()) c->gain = (float) (double) gain;
                     for (auto* f : { "fadeIn", "fadeOut" })
-                        if (cv.hasProperty (f) && (! isNum (cv[f]) || (double) cv[f] != std::floor ((double) cv[f]))) return "fades are whole samples";
+                        if (cv.hasProperty (f) && ! num (cv[f], 0, 48000.0 * 3600, true)) return "fades are whole samples, 0 to an hour";
                     c->fadeIn = pos (cv["fadeIn"], 0); c->fadeOut = pos (cv["fadeOut"], 0);
                     // within the length asked for (a length past the file's end is cut above; the ramps still hold)
                     if (c->fadeIn < 0 || c->fadeOut < 0 || c->fadeIn + c->fadeOut > want) return "fades are 0 or more samples, together at most the clip's length";
@@ -1892,8 +2059,7 @@ private:
             // mixer's rate; asked for exactly 48 kHz, shared mode gets it from Windows' resampler (JUCE asks for
             // AUTOCONVERTPCM), exclusive and low-latency modes only if the device runs at 48 kHz (else this fails and
             // main.js tries shared). One mode for both sides: JUCE has no exclusive input with a shared output.
-            AudioIODeviceType* t = nullptr;
-            for (auto* x : devices.getAvailableDeviceTypes()) if (x->getTypeName() == type) t = x;
+            auto* t = deviceType (type);
             if (t == nullptr) return "no device type " + type;
             t->scanForDevices();
             const auto in = msg["device"].toString(), out = msg.hasProperty ("output") ? msg["output"].toString() : in;
@@ -1973,8 +2139,7 @@ private:
         }
         else
         {
-            AudioIODeviceType* t = nullptr;
-            for (auto* x : devices.getAvailableDeviceTypes()) if (x->getTypeName() == type) t = x;
+            auto* t = deviceType (type);
             if (t == nullptr) return "no device type " + type;
             t->scanForDevices();
             if (! t->getDeviceNames (true).contains (name)) return "no input device " + name;
@@ -2039,7 +2204,7 @@ private:
         stopTimer();
         engine->stopClock();
         engine->setMonitor (false); // a reopened device starts silent: the app turns it on again
-        engine->transport.stop();
+        engine->track.stop();
         engine->jam.stop(); // a take under way is kept, up to here
         nullOpen = false;
         if (own != nullptr) { own->stop(); own = nullptr; } // closes it
@@ -2047,6 +2212,11 @@ private:
         devices.closeAudioDevice();
     }
     AudioIODevice* device() { return own != nullptr ? own.get() : devices.getCurrentAudioDevice(); }
+    AudioIODeviceType* deviceType (const String& name)
+    {
+        for (auto* x : devices.getAvailableDeviceTypes()) if (x->getTypeName() == name) return x;
+        return nullptr;
+    }
 
     // the main device's, plus the inputs with the aux device's after them
     var deviceInfo()
@@ -2106,6 +2276,7 @@ private:
             st.add (object ({ { "id", s->id }, { "plugins", (int) s->chain.size() }, { "latencySamples", s->latency() } }));
         o->setProperty ("strips", st);
         o->setProperty ("trackDelaySamples", engine->trackDelay());
+        o->setProperty ("trackUnderruns", engine->track.underruns.load()); // since launch: the backing track's reader fell behind
         o->setProperty ("buffer", nullOpen ? nullBuffer : d ? d->getCurrentBufferSizeSamples() : 0);
         o->setProperty ("dropouts", nullOpen ? 0 : own != nullptr ? jmax (0, own->getXRunCount()) : devices.getXRunCount()); // since the device opened
         o->setProperty ("cpu", nullOpen ? 0.0 : devices.getCpuUsage());
@@ -2136,12 +2307,6 @@ private:
     {
         if (render != nullptr) return "a render is running";
         if (engine->jam.isRecording()) return "Bounce after the take"; // it would compete with the take for the CPU
-        const auto whole = [] (const var& v, double lo, double hi)
-        {
-            if (! (v.isInt() || v.isInt64() || v.isDouble())) return false;
-            const double x = v;
-            return x >= lo && x <= hi && x == std::floor (x);
-        };
         const double HOUR = 48000.0 * 3600;
         auto r = std::make_unique<Render>();
         r->id = msg["render"].toString();
@@ -2150,16 +2315,16 @@ private:
         r->file = File::isAbsolutePath (path) ? File (path) : File();
         if (! (r->file.hasFileExtension ("flac") || r->file.hasFileExtension ("wav"))) return "file must be an absolute .flac or .wav path";
         if (r->file.exists() || Jam::recPath (r->file).exists()) return "file exists";
-        if (! whole (msg["length"], 1, HOUR)) return "length must be whole samples, 1 to an hour";
-        if (msg.hasProperty ("pre") && ! whole (msg["pre"], 0, 2 * 48000)) return "pre must be whole samples, 0 to 2 s";
-        if (msg.hasProperty ("tail") && ! whole (msg["tail"], 0, 10 * 48000)) return "tail must be whole samples, 0 to 10 s";
+        if (! num (msg["length"], 1, HOUR, true)) return "length must be whole samples, 1 to an hour";
+        if (msg.hasProperty ("pre") && ! num (msg["pre"], 0, 2 * 48000, true)) return "pre must be whole samples, 0 to 2 s";
+        if (msg.hasProperty ("tail") && ! num (msg["tail"], 0, 10 * 48000, true)) return "tail must be whole samples, 0 to 10 s";
         if (msg.hasProperty ("rt") && ! msg["rt"].isBool()) return "rt must be true or false";
         const auto* a = msg["notes"].getArray();
         if (a == nullptr || a->size() % 4 || a->size() > 4096 * 4) return "notes must be [on, length, key, velocity, ...], up to 4096 notes";
         for (int i = 0; i < a->size(); i += 4)
         {
             const auto& n = *a;
-            if (! whole (n[i], 0, HOUR) || ! whole (n[i + 1], 1, HOUR) || ! whole (n[i + 2], 0, 127) || ! whole (n[i + 3], 1, 127))
+            if (! num (n[i], 0, HOUR, true) || ! num (n[i + 1], 1, HOUR, true) || ! num (n[i + 2], 0, 127, true) || ! num (n[i + 3], 1, 127, true))
                 return "a note is on and length (samples), key 0-127, velocity 1-127";
             for (int j = 0; j < 4; ++j) r->notes.push_back ((int64) n[i + j]);
         }
@@ -2244,7 +2409,7 @@ private:
             if (dead || moved) { const auto name = aux->name; closeAux(); emit (object ({ { "event", "aux" }, { "lost", name }, { "rate", moved ? var (r) : var() } })); }
         }
         if (ticks % 5) return;
-        if (trackSource) { auto v = trackInfo(); v.getDynamicObject()->setProperty ("event", "track"); emit (v); } // 4x a second
+        if (engine->track.loaded()) { auto v = trackInfo(); v.getDynamicObject()->setProperty ("event", "track"); emit (v); } // 4x a second
         if (engine->jam.loaded()) { auto v = engine->jam.info(); v.getDynamicObject()->setProperty ("event", "jam"); emit (v); }
         if (ticks % 20) return;
         auto v = stats();
@@ -2280,8 +2445,6 @@ private:
     int64 auxBlocks = -1; // the aux device's callbacks at the last check
     std::map<Slot*, std::unique_ptr<EditorWindow>> editors;
     std::unique_ptr<Render> render; // the one running
-    std::unique_ptr<AudioFormatReaderSource> trackSource;
-    std::unique_ptr<BufferingAudioSource> trackBuffer;
     String trackName;
     bool nullOpen = false;
     int nullBuffer = 64;
