@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { startHost } = require('../host');
+const { startHost } = require('../desktop/host');
 const { launch, stop, page, sleep, STATE } = require('./e2e');
 
 const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);

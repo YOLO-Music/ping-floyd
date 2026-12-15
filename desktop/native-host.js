@@ -5,12 +5,12 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { JAM } = require('./rules');
+const { JAM } = require('../shared/rules');
 const fxInstall = require('./fx-install');
-const { WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
+const { WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('../renderer/native-pick');
 const { cached, takeFile, jamInt, jamNum, jamBool } = require('./jam-files');
 
-// ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
+// ---------- native guitar engine (native/engine: pf-host, Windows and macOS)
 // pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
 // stereo pair) of that one interface with its own rack of VST3 plug-ins in the driver's callback: PRE effects, the amp
 // (the TONE3000 plug-in, or none for a hardware amp), POST effects, then its fader. Commands go to its stdin as JSON
@@ -34,7 +34,7 @@ const NATIVE_TYPE = { win32: 'ASIO', darwin: 'CoreAudio' }[process.platform];
 const AUX_TYPE = NATIVE_TEST ? 'null' : { win32: WASAPI.shared, darwin: 'CoreAudio' }[process.platform];
 const NATIVE_BIN = process.platform === 'win32' ? 'pf-host.exe' : 'pf-host';
 const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesPath, NATIVE_BIN),
-  path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
+  path.join(__dirname, '../native/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
 const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, aux: null, master: null, crashes: [],
   strips: [], ids: 0, adding: null, suspect: null, plugins: null, scanning: null, track: null, trackSend: false, // the track bus's Send (the page's)
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped

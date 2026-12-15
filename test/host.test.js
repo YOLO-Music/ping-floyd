@@ -4,9 +4,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
-const hostJs = require('./host');
-const { mungeOpus, QUALITY, micRate, struggling } = require('./renderer/sdp');
-const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
+const hostJs = require('../desktop/host');
+const { mungeOpus, QUALITY, micRate, struggling } = require('../renderer/sdp');
+const { profileOf, NAME_COLORS, NAME_FONTS } = require('../shared/rules');
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
@@ -49,7 +49,7 @@ test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.
   assert.strictEqual(hostJs.hostPort('0'), 7777);
   assert.strictEqual(hostJs.hostPort('2100'), 9877);
   for (const junk of ['', '-5', '1e3', '99999', '20 ', 'x']) assert.strictEqual(hostJs.hostPort(junk), 7777, junk);
-  assert.match(fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
+  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.js'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
 });
 
 test('join, password, signaling relay, chat history', async () => {
@@ -298,7 +298,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   // run the worklet file with stand-ins for the AudioWorklet globals
   let Proc;
   const vm = require('vm');
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/app-audio.js'), 'utf8'), {
     AudioWorkletProcessor: class { constructor() { this.port = { sent: [], postMessage(m, t) { this.sent.push(structuredClone(m, { transfer: t })); } }; } },
     registerProcessor: (_name, cls) => { Proc = cls; },
     Int16Array, Float32Array,
@@ -339,7 +339,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
 
 test('app-audio worklet tracks ±0.1% clock drift for 2 minutes: no dropout, no skip, a continuous sine', () => {
   let Proc;
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/app-audio.js'), 'utf8'), {
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/app-audio.js'), 'utf8'), {
     AudioWorkletProcessor: class { constructor() { this.port = { postMessage() {} }; } },
     registerProcessor: (_name, cls) => { Proc = cls; },
     Int16Array, Float32Array,
@@ -441,7 +441,7 @@ test('message ids, reactions, replies, edits, deletes and pins; kept across a re
 });
 
 test('a pinned message outlives the history trim; an unpinned one does not', async () => {
-  const { KEEP } = require('./rules');
+  const { KEEP } = require('../shared/rules');
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
@@ -570,7 +570,7 @@ test("chat.json.quit (flush's rename failed at quit) is the chat at the next sta
 });
 
 test('a welcome keeps its history within WELCOME_MAX: newest first, then older previews and older messages left out', () => {
-  const { fitHistory, WELCOME_MAX, SEND, PIC_KEEP } = require('./rules');
+  const { fitHistory, WELCOME_MAX, SEND, PIC_KEEP } = require('../shared/rules');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`;
   const full = (c) => Array.from({ length: SEND }, (_, i) => ({ id: i, channel: c, text: 'x'.repeat(4000), ...(i >= SEND - PIC_KEEP && { image, w: 800, h: 600 }) }));
   const two = { general: full('general'), random: full('random') }; // a default room, full to the brim: sent whole
@@ -597,7 +597,7 @@ test('a welcome keeps its history within WELCOME_MAX: newest first, then older p
 });
 
 test('pins are capped per channel; unpinning always works', () => {
-  const { messageChange } = require('./rules');
+  const { messageChange } = require('../shared/rules');
   const m = { id: 1, channel: 'general', from: 2, name: 'a', text: 'hi' };
   const pin = (pinned, n, msg = m) => messageChange(msg, { t: 'pin', channel: 'general', id: 1, pinned }, { id: 3 }, () => n);
   assert.equal(pin(true, 49).entry.pinned, true);
@@ -607,7 +607,7 @@ test('pins are capped per channel; unpinning always works', () => {
 
 test('noise gate worklet: shut when quiet, opens at once, holds through gaps, then fades out', () => {
   let Proc;
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/noise-gate.js'), 'utf8'), {
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/noise-gate.js'), 'utf8'), {
     AudioWorkletProcessor: class { constructor() { this.port = {}; } },
     registerProcessor: (_name, cls) => { Proc = cls; },
     sampleRate: 48000, Float32Array,
@@ -629,7 +629,7 @@ test('noise gate worklet: shut when quiet, opens at once, holds through gaps, th
 });
 
 test('noise settings pick the chain: lone input direct unless Strong or the gate; music mode has its own choice', () => {
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, {});
   const mic = {};
   const ns = () => rtc.micConstraints(mic).audio.noiseSuppression;
   assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]); // as before
@@ -653,14 +653,14 @@ test('noise settings pick the chain: lone input direct unless Strong or the gate
 });
 
 test('vendored noise suppressor files are the installed package\'s', () => {
-  const dist = path.join(__dirname, 'node_modules/@sapphi-red/web-noise-suppressor/dist');
+  const dist = path.join(__dirname, '../node_modules/@sapphi-red/web-noise-suppressor/dist');
   const read = (f) => fs.readFileSync(f).toString('latin1').replace(/\r\n/g, '\n'); // git may check text out with CRLF
-  assert.equal(read(path.join(__dirname, 'renderer/vendor/noise/rnnoise.js')), read(path.join(dist, 'rnnoise/workletProcessor.js')));
-  assert.ok(fs.readFileSync(path.join(__dirname, 'renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
+  assert.equal(read(path.join(__dirname, '../renderer/vendor/noise/rnnoise.js')), read(path.join(dist, 'rnnoise/workletProcessor.js')));
+  assert.ok(fs.readFileSync(path.join(__dirname, '../renderer/vendor/noise/rnnoise_simd.wasm')).equals(fs.readFileSync(path.join(dist, 'rnnoise_simd.wasm'))));
 });
 
 test('setLocal: our own SDP is munged; a refused edit falls back to the plain one, but glare never does', async () => {
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, { mungeOpus, console: { warn() {} } });
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, { mungeOpus, console: { warn() {} } });
   const SDP = 'a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10\r\n';
   const fake = (refuse) => {
     const pc = { signalingState: 'stable', set: [], createOffer: async () => ({ type: 'offer', sdp: SDP }),
@@ -679,16 +679,16 @@ test('setLocal: our own SDP is munged; a refused edit falls back to the plain on
 });
 
 test('a guitar input is never voice-processed (its sound comes from pf-host)', () => {
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, {});
   const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
 test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
-  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8'), INTERFACE = /focusrite/i;
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8'), INTERFACE = /focusrite/i;
   const ctx = { INTERFACE, rtc: null }, rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
   ctx.rtc = rtc; // native-strip.js's firstGuitar, as written there
-  const firstGuitar = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/native-strip.js'), 'utf8').match(/^const firstGuitar = (.*);\r?$/m)[1]}`, ctx);
+  const firstGuitar = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/native-strip.js'), 'utf8').match(/^const firstGuitar = (.*);\r?$/m)[1]}`, ctx);
   const strip = (key, device, extra) => ({ key, type: 'guitar', native: { type: 'WASAPI', device, buffer: 128, ...extra } });
   const a = strip('a', 'Scarlett'), b = strip('b', 'Scarlett', { buffer: 64 }), c = strip('c', 'Focusrite USB');
   rtc.inputs = [a, b, c];
@@ -711,7 +711,7 @@ test('strip order never picks the interface: mainNative keeps the strip that ope
 });
 test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
   const timers = [];
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, {
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, {
     setTimeout: (f, ms) => timers.push({ f, ms }) - 1, clearTimeout: (id) => { if (timers[id]) timers[id].cleared = true; } });
   let stops = 0;
   rtc.stopMic = () => { stops++; };
@@ -726,7 +726,7 @@ test('the last release: a mix of only Low latency strips waits out the grace (a 
   assert.equal(stops, 3); assert.equal(timers.length, 2); // a backing track playing: no grace (it would play on unseen, then stop mid-bar)
 });
 test('worklet modules carry the web deploy\'s build (?v=), none in dev or without the meta', () => {
-  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8');
   const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });
   assert.equal(url('3f2c1ab'), 'app-audio.js?v=3f2c1ab');
   assert.equal(url('dev'), 'app-audio.js');
@@ -734,7 +734,7 @@ test('worklet modules carry the web deploy\'s build (?v=), none in dev or withou
 });
 
 test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never past −1 dBFS', () => {
-  const curve = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nSOFT_CLIP`, {});
+  const curve = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nSOFT_CLIP`, {});
   const at = (v) => curve[Math.round((v / 4 + 1) * 2048)]; // the bus gain 0.25 maps ±4 to the curve's ends
   for (const v of [0, 0.125, 0.25, -0.25, 0.5, -0.5]) // on the curve's points assert.ok(Math.abs(at(v) - v) < 1e-6, `${v}`);
   for (let k = 1; k < curve.length; k++) assert.ok(curve[k] >= curve[k - 1]); // flat only where float32 runs out, at the ends
@@ -744,7 +744,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 
 test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the Song\'s Plays for sets the track\'s Send', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf, panOf, balance })`,
+  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf, panOf, balance })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -905,7 +905,7 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
 });
 
 test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark theme (4.5:1)", () => {
-  const app = fs.readFileSync(path.join(__dirname, 'renderer/people.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/people.js'), 'utf8');
   const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
   const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(colors), NAME_COLORS);
@@ -978,7 +978,7 @@ test('typing is relayed to the others (one per member per 2 s, known channels on
 });
 
 test('code highlighting: comments, strings, keywords, numbers, names per language; unknown languages stay plain', () => {
-  const Highlight = require('./renderer/highlight');
+  const Highlight = require('../renderer/highlight');
   const marked = (code, lang) => Highlight.tokens(code, lang).filter(([cls]) => cls).map(([cls, text]) => `${cls}:${text}`);
   const whole = (code, lang) => Highlight.tokens(code, lang).map(([, text]) => text).join('');
   const js = 'const s = "a // not a comment"; // yes\nfoo(0x1F, `t`)';
@@ -1016,7 +1016,7 @@ const INSTANTS = `<div class="instants result-page">
 const BRUH = { name: "BRUH & co's", url: 'https://www.myinstants.com/media/sounds/bruh.mp3' };
 
 test('soundboard: search (a fake MyInstants), anyone edits the board (kept in chat.json), plays go to the same voice channel', async () => {
-  const { parseSounds, soundOf } = require('./rules');
+  const { parseSounds, soundOf } = require('../shared/rules');
   assert.deepEqual(parseSounds(INSTANTS), [BRUH]);
   assert.equal(soundOf({ ...BRUH, url: BRUH.url.replace('bruh', 'b'.repeat(201)) }), null); // every welcome carries the board
   assert.equal(parseSounds(INSTANTS.repeat(50).replace(/bruh\.mp3/g, () => `s${Math.random()}.mp3`)).length, 36); // one page at most
@@ -1085,7 +1085,7 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
 });
 
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
-  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('../shared/rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
   const now = 1000;
   let songs = [];
@@ -1200,7 +1200,7 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
 });
 
 test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 characters) and Duplicate song (its blobs shared, freed with the last song)', () => {
-  const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules');
   const alice = { id: 1, name: 'alice', byKey: 'k-alice' }, bob = { id: 2, name: 'bob' };
   let songs = [];
   const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
@@ -1238,7 +1238,7 @@ test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 charact
 });
 
 test('jam rules: track locks (several recorders; their tracks, the tempo and the song held; room kept for their takes)', () => {
-  const { JAM, jamChange, jamAdd, jamMove, jamLocksOf } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamMove, jamLocksOf } = require('../shared/rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
   const now = 5000;
   let songs = [];
@@ -1324,7 +1324,7 @@ test('jam rules: track locks (several recorders; their tracks, the tempo and the
 });
 
 test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, track color, blob refcount, segment cap, old songs', () => {
-  const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
   let songs = [];
   const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
@@ -1481,7 +1481,7 @@ test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, tr
 });
 
 test('jam markers: anyone adds, moves, renames and deletes them; whole beats, names cut to 24, 32 a song, junk refused', () => {
-  const { JAM, jamChange } = require('./rules');
+  const { JAM, jamChange } = require('../shared/rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
   let song = jamChange([], { do: 'new', name: 'Riff' }, alice).song;
   const ch = (msg, me = bob, locks) => jamChange([song], { do: 'marker', song: song.id, ...msg }, me, { now: 5, locks });
@@ -1509,8 +1509,8 @@ test('jam markers: anyone adds, moves, renames and deletes them; whole beats, na
   assert.ok(JSON.stringify(song.markers).length < 2000, 'a full set stays small in the song row');
 });
 test('jam take folders: a take recorded over a clip goes into it (lanes with their own file), caps, dellane, refcount, moves', () => {
-  const { JAM, jamChange, jamAdd, jamMove } = require('./rules');
-  const { playable } = require('./renderer/jam-pass');
+  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules');
+  const { playable } = require('../renderer/jam-pass');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
   let songs = [];
   const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
@@ -1601,7 +1601,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: s.id }, alice).freed.sort(), ['blob-31', 'blob-A', 'blob-P', 'blob-far']);
 
   // a split, a retake into its second half: the halves can't be joined (the retake's file would be lost), nor undone into one
-  const { editStep } = require('./renderer/jam-pass');
+  const { editStep } = require('../renderer/jam-pass');
   songs = [{ ...songs[0], next: 300, tracks: [{ ...songs[0].tracks[0], clips: [] }] }];
   up({ ext: 'wav', size: 10, start: 0, in: 0, length: 96000 }, alice, 'blob-S');
   const sid = clips()[0].id;
@@ -1798,7 +1798,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
 });
 
 test('riff rules: the length and peaks kept (clamped, capped), the text old apps show, the caps count riffs both ways, a delete frees', () => {
-  const { RIFF, JAM, riffOf, riffText, riffsIn, riffChange, riffAdd, jamChange, messageChange } = require('./rules');
+  const { RIFF, JAM, riffOf, riffText, riffsIn, riffChange, riffAdd, jamChange, messageChange } = require('../shared/rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
   assert.deepEqual(riffOf({ length: 42.04, peaks: [0.123, -1, 2, 'x', null, 0.5] }), { length: 42, peaks: [0.12, 0, 1, 0, 0, 0.5] });
   assert.equal(riffOf({ length: 99, peaks: Array(500).fill(0.5) }).peaks.length, RIFF.PEAKS);
@@ -1839,7 +1839,7 @@ test('riff rules: the length and peaks kept (clamped, capped), the text old apps
 });
 
 test('riffs on the host: a ticket, the bytes over HTTP post the chat message, download with the key; a delete, the trim and a deleted channel free the file', async () => {
-  const { KEEP } = require('./rules');
+  const { KEEP } = require('../shared/rules');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(dir, 'chat.json') });
   await host.ready;
@@ -1894,7 +1894,7 @@ test('riffs on the host: a ticket, the bytes over HTTP post the chat message, do
 });
 
 test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Range, resuming from what Google says it has', async () => {
-  const { driveUpload, PIECE } = require('./drive-upload');
+  const { driveUpload, PIECE } = require('../desktop/drive-upload');
   const bytes = new Uint8Array(PIECE * 2 + 1000).map((_, i) => i & 255);
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-drive-')), 'take.flac');
   fs.writeFileSync(file, bytes);
@@ -1918,8 +1918,8 @@ test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Ra
 });
 
 test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edits that stale the bounce, split/join, tempo, bounces', () => {
-  const { JAM, jamChange, jamAdd, jamLocksOf } = require('./rules');
-  const { playable, clipEdit, editStep } = require('./renderer/jam-pass');
+  const { JAM, jamChange, jamAdd, jamLocksOf } = require('../shared/rules');
+  const { playable, clipEdit, editStep } = require('../renderer/jam-pass');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' };
   let songs = [];
   const apply = (c) => { assert.ok(!c.error, c.error); songs = c.removed ? songs.filter((s) => s.id !== c.removed) : [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
@@ -2050,8 +2050,8 @@ test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edit
 });
 
 test('jam MIDI bounces: which regions a change makes due (jam.js bounceSoon), and their notes for pf-host in samples', () => {
-  const { jamChange, jamAdd } = require('./rules');
-  const { bounceDue, renderNotes } = require('./renderer/jam-pass');
+  const { jamChange, jamAdd } = require('../shared/rules');
+  const { bounceDue, renderNotes } = require('../renderer/jam-pass');
   const bob = { id: 2, name: 'bob' };
   let song = jamChange([], { do: 'new', name: 'B', bpm: 120 }, bob).song;
   const step = (msg) => { const was = song, r = jamChange([song], { song: song.id, ...msg }, bob); assert.ok(!r.error, r.error); song = r.song; return bounceDue(was, song); };
@@ -2081,7 +2081,7 @@ test('jam MIDI bounces: which regions a change makes due (jam.js bounceSoon), an
 });
 
 test('jam MIDI: a split while a bounce is on its way, then joined across bounces; a join after a tempo change', () => {
-  const { jamChange, jamAdd } = require('./rules');
+  const { jamChange, jamAdd } = require('../shared/rules');
   const bob = { id: 2, name: 'bob' };
   let songs = [];
   const apply = (c) => { assert.ok(!c.error, c.error); songs = [...songs.filter((s) => s.id !== c.song.id), c.song]; return c; };
@@ -2111,7 +2111,7 @@ test('jam MIDI: a split while a bounce is on its way, then joined across bounces
 });
 
 test('jam: a take plays its last full pass (a short first pass punched in mid-loop, a short last one cut by Stop)', () => {
-  const { takePlace, punchEnds } = require('./renderer/jam-pass');
+  const { takePlace, punchEnds } = require('../renderer/jam-pass');
   const p = (start, at, length) => ({ start, in: at, length, extra: 1 });
   assert.deepEqual(takePlace([]), { place: undefined });
   assert.deepEqual(takePlace([p(4800, 100, 96000)]), { place: { start: 4800, in: 100, length: 96000 } });
@@ -2134,7 +2134,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
 });
 
 test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf), on pf-host\'s clock when it plays (pfOffset, fileRate)', () => {
-  const { passesOf, pfOffset, fileRate, takePlace } = require('./renderer/jam-pass');
+  const { passesOf, pfOffset, fileRate, takePlace } = require('../renderer/jam-pass');
   // no loop: the file starts `latency` before the record point; the count-in before it (head) stays in the file, unplayed
   assert.deepEqual(passesOf({ at: 96000, recorded: 48000, latency: 300, loop: null }), [{ in: 0, start: 95700, length: 48000 }]);
   assert.deepEqual(passesOf({ at: 96000, recorded: 48000, latency: 300, loop: null, head: 1000 }), [{ in: 1000, start: 95700, length: 48000 }]);
@@ -2164,7 +2164,7 @@ test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf
 });
 
 test('jam: a file dropped on the timeline lands where it was dropped, on the nearest beat with Snap, never before the song', () => {
-  const { dropStart } = require('./renderer/jam-pass');
+  const { dropStart } = require('../renderer/jam-pass');
   const beat = 28800; // 100 BPM
   assert.equal(dropStart(100, 40, beat, false), 120000); // 2.5 s at 40 px a second
   assert.equal(dropStart(100, 40, beat, true), 115200); // beat 4.17 → 4
@@ -2174,8 +2174,8 @@ test('jam: a file dropped on the timeline lands where it was dropped, on the nea
 });
 
 test('jam editing: trims stay inside what was recorded; undo and redo (as the room applies them) put a take back, never over someone else\'s edit', () => {
-  const { trimmed, clipEdit, editStep } = require('./renderer/jam-pass');
-  const { jamChange } = require('./rules');
+  const { trimmed, clipEdit, editStep } = require('../renderer/jam-pass');
+  const { jamChange } = require('../shared/rules');
   // a plain clip: the file runs 0..96000 (end), the window 24000..72000 at timeline 48000
   const c = { id: 1, blob: 'b', start: 48000, in: 24000, length: 48000, end: 96000 };
   assert.deepEqual(trimmed(c, 'start', 40000), { start: 40000, in: 16000, length: 56000 });
@@ -2188,7 +2188,7 @@ test('jam editing: trims stay inside what was recorded; undo and redo (as the ro
   assert.deepEqual(trimmed(m, 'end', 200000), { start: 48000, in: 24000, length: 152000 });
   assert.deepEqual(trimmed(m, 'start', 0), { start: 0, in: -24000, length: 96000 });
   // what a region plays (and draws and exports) at 120 BPM: notes starting in its window, cut at its end; hidden ones not
-  const { tickSamples, notesHeard } = require('./renderer/jam-pass');
+  const { tickSamples, notesHeard } = require('../renderer/jam-pass');
   assert.deepEqual([tickSamples(60, 960), tickSamples(120, 480)], [96000, 24000]);
   assert.deepEqual(notesHeard({ length: 48000, notes: [-480, 960, 60, 100, 0, 480, 62, 90, 900, 480, 64, 80, 960, 10, 65, 70] }, 120), [0, 480, 62, 90, 900, 60, 64, 80]);
   // a loop take's pass: the next pass's audio follows it in the file, so the pass is the bound
@@ -2231,8 +2231,8 @@ test('jam editing: trims stay inside what was recorded; undo and redo (as the ro
 });
 
 test('jam editing: undo restores a trimmed comp; a split undone and redone keeps edits on its second part (new id); never joins over a seam fade', () => {
-  const { clipEdit, editStep, stepSent, remapPart } = require('./renderer/jam-pass');
-  const { jamChange } = require('./rules');
+  const { clipEdit, editStep, stepSent, remapPart } = require('../renderer/jam-pass');
+  const { jamChange } = require('../shared/rules');
   const me = { id: 1, name: 'ann', byKey: 'k' };
   const lanes = [{ start: 0, in: 0, length: 96000 }, { start: 0, in: 96000, length: 96000 }];
   const take = { id: 1, blob: 'b', ext: 'flac', by: 'ann', size: 1, start: 0, in: 96000, length: 96000, lanes, lane: 1, comp: [{ lane: 1, from: 0 }, { lane: 0, from: 48000 }] };
@@ -2271,7 +2271,7 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
 });
 
 test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
-  const { routeStrip } = require('./renderer/jam-pass');
+  const { routeStrip } = require('../renderer/jam-pass');
   const mic = { name: 'Mic' }; // keys are the input objects (jam-play.js armKey); strings stand in for the others here
   let r = routeStrip(new Map(), 'g1', 't1');
   r = routeStrip(r, mic, 't2');
@@ -2283,8 +2283,8 @@ test('jam routing: a strip onto a track, one strip per track (the one there move
 });
 
 test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the pass, merged, capped) the room takes; a whole take and undo', () => {
-  const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('./renderer/jam-pass');
-  const { jamChange, JAM } = require('./rules');
+  const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('../renderer/jam-pass');
+  const { jamChange, JAM } = require('../shared/rules');
   assert.equal(COMP, JAM.COMP);
   // 120 BPM (a beat: 24000); a short first pass punched in mid-loop, then two full ones; the last plays
   const lanes = [{ start: 60000, in: 0, length: 84000 }, { start: 48000, in: 84000, length: 96000 }, { start: 48000, in: 180000, length: 96000 }];
@@ -2348,7 +2348,7 @@ test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the p
 });
 
 test('jam: playable() gives pf-host and Web Audio plain clips; a comp is a sub-clip per segment with constant-sum 5 ms crossfades', () => {
-  const { playable, levelAt, SEAM } = require('./renderer/jam-pass');
+  const { playable, levelAt, SEAM } = require('../renderer/jam-pass');
   const base = { id: 1, blob: 'b1', ext: 'flac', by: 'ann', size: 9, start: 4800, in: 100, length: 4000 };
   assert.deepEqual(playable({ tracks: [{ clips: [base] }, { clips: [] }] }), [[{ blob: 'b1', ext: 'flac', start: 4800, in: 100, length: 4000, gain: 1, fadeIn: 0, fadeOut: 0 }], []], 'no new fields: as before');
   assert.deepEqual(playable({ tracks: [{ clips: [{ ...base, gain: 2, fadeIn: 5000, fadeOut: 10 }] }] })[0][0], { blob: 'b1', ext: 'flac', start: 4800, in: 100, length: 4000, gain: 2, fadeIn: 4000, fadeOut: 0 }, 'fades cut to the clip');
@@ -2386,7 +2386,7 @@ test('jam: playable() gives pf-host and Web Audio plain clips; a comp is a sub-c
 });
 
 test('jam: a clip\'s level (gain × linear fades, pf-host\'s formula) and the Web Audio ramp points that draw it exactly', () => {
-  const { levelAt, levelPoints } = require('./renderer/jam-pass');
+  const { levelAt, levelPoints } = require('../renderer/jam-pass');
   const c = { start: 1000, length: 1000, gain: 0.5, fadeIn: 100, fadeOut: 200 };
   assert.deepEqual([999, 1000, 1050, 1100, 1799, 1800, 1900, 1999, 2000].map((s) => levelAt(c, s)), [0, 0, 0.25, 0.5, 0.5, 0.5, 0.25, 0.5 / 200, 0]);
   assert.deepEqual(levelPoints(c, 0), [[1000, 0], [1100, 0.5], [1800, 0.5], [2000, 0]]);
@@ -2405,7 +2405,7 @@ test('jam: a clip\'s level (gain × linear fades, pf-host\'s formula) and the We
 });
 
 test('the Beth easter egg: the ways people say it, not names or words that only start the same', () => {
-  const { BETH } = require('./renderer/beth');
+  const { BETH } = require('../renderer/beth');
   for (const s of ['beth is gay', 'beths gay', "beth's gay", 'beth’s gay', 'beth is so gay', 'Beth is sooo very gay', 'beth iz gay',
     'beth = gay', 'beth=gay', 'BETH IS GAY!!!', 'gay beth', 'lol beth is totally gayyy', 'beth gay']) assert.ok(BETH.test(s), s);
   for (const s of ["bethany's gaye", 'bethgay', 'elizabeth is gay', 'beth is not gay', "beth isn't gay", 'gay bethany',
@@ -2413,7 +2413,7 @@ test('the Beth easter egg: the ways people say it, not names or words that only 
 });
 
 test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, deafened, sound off; the badge', () => {
-  const { alertOf, badgeOf, LEVELS } = require('./renderer/alerts');
+  const { alertOf, badgeOf, LEVELS } = require('../renderer/alerts');
   const a = (o) => alertOf({ away: true, ...o });
   assert.deepEqual(LEVELS, ['all', 'mentions', 'none']);
   // Mentions (the default): only a mention notifies, sounds and flashes
@@ -2448,7 +2448,7 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(a({ dm: true, muted: true }), { notify: true, sound: true, attention: true });
   assert.deepEqual(a({ dm: true, muted: true, dnd: true }), { notify: false, sound: false, attention: false });
   // a mute is a time: 0 forever, a future time on, a past one (ended), junk or none off
-  const { muteOn } = require('./renderer/alerts');
+  const { muteOn } = require('../renderer/alerts');
   assert.equal(muteOn('0'), true);
   assert.equal(muteOn(String(Date.now() + 60000)), true);
   assert.equal(muteOn(String(Date.now() - 1)), false);
@@ -2464,7 +2464,7 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
 });
 
 test('room clock: the quickest round trip gives the offset (±rtt/2); beats from a room time', () => {
-  const { clockOf, beatFrom } = require('./renderer/clock');
+  const { clockOf, beatFrom } = require('../renderer/clock');
   assert.equal(clockOf([]), null);
   // our clock is 1000 ms behind the room's; replies took 10, 4 (uneven: 3 out, 1 back) and 30 ms
   const samples = [{ c: 0, s: 1005, r: 10 }, { c: 100, s: 1103, r: 104 }, { c: 200, s: 1220, r: 230 }];
@@ -2708,7 +2708,7 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
 });
 
 test('clip ring (renderer/clip-ring.js): 16-bit mono, wraps, answers its last n oldest first in pieces from process(); clips line up on the context clock; WAV 16', () => {
-  const { ringPut, ringRead, clipAlign, wav16 } = require('./renderer/clip-ring');
+  const { ringPut, ringRead, clipAlign, wav16 } = require('../renderer/clip-ring');
   const ring = new Int16Array(5);
   let w = ringPut(ring, 0, [Float32Array.of(0.5, 2, -2), Float32Array.of(-0.5, 2, -2)], 3); // (L + R) / 2, clamped
   assert.deepEqual([...ring.subarray(0, 3)], [0, 32767, -32767]);
@@ -2725,7 +2725,7 @@ test('clip ring (renderer/clip-ring.js): 16-bit mono, wraps, answers its last n 
   let Proc;
   const g = { AudioWorkletProcessor: class { constructor() { this.port = { sent: [], postMessage(m) { this.sent.push(m); } }; } },
     registerProcessor: (_n, cls) => { Proc = cls; }, currentFrame: 0, Int16Array, Math };
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/clip-ring.js'), 'utf8'), g);
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/clip-ring.js'), 'utf8'), g);
   const frames = 60000, proc = new Proc({ processorOptions: { frames } });
   const block = (v) => { proc.process([[new Float32Array(128).fill(v)]]); g.currentFrame += 128; };
   for (let i = 0; i < 500; i++) block(((i % 200) - 100) / 128); // 64,000 frames: the ring has wrapped
@@ -2803,7 +2803,7 @@ test('clip buffer: the roster shows clip only while in voice, and the voice chan
 
 test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)', () => {
   let Proc;
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/protect.js'), 'utf8'), {
+  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/protect.js'), 'utf8'), {
     sampleRate: 48000, AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (m) => this.posts.push(m) }; this.posts = []; } }, registerProcessor: (_, c) => { Proc = c; } });
   // renders a stereo signal through it, 128 frames at a time, as the audio thread would
   const render = (p, sig) => {
@@ -2839,7 +2839,7 @@ test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, 
 });
 
 test('limited(): counts per key, and a map past LIMIT_KEYS drops its stalest keys (expired first), never the one just counted', () => {
-  const { limited, LIMIT_KEYS } = require('./rules');
+  const { limited, LIMIT_KEYS } = require('../shared/rules');
   const l = { n: 2, ms: 60000, error: 'no' };
   const times = new Map();
   assert.equal(limited(times, 'a', l), null);
@@ -2856,7 +2856,7 @@ test('limited(): counts per key, and a map past LIMIT_KEYS drops its stalest key
 });
 
 test('joins from a LAN address: 10 a minute, the 11th refused, a member\'s resume and the host\'s own 127.0.0.1 still let in', { skip: process.platform !== 'linux' && 'needs 127.0.0.2 as a source address (Linux)' }, async () => {
-  const { LIMITS } = require('./rules');
+  const { LIMITS } = require('../shared/rules');
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
   const lan = { localAddress: '127.0.0.2' }; // not in host.js's LOOPBACK list: counted like a friend on the LAN
@@ -2878,7 +2878,7 @@ test('joins from a LAN address: 10 a minute, the 11th refused, a member\'s resum
 });
 
 test('message sound choices: the file checks (200 KB, 3 s) and the fallback for a synced custom with no file', () => {
-  const { msgSoundError, msgSoundKind, MSG_FILE_MAX, MSG_SEC_MAX } = require('./renderer/msg-sound');
+  const { msgSoundError, msgSoundKind, MSG_FILE_MAX, MSG_SEC_MAX } = require('../renderer/msg-sound');
   assert.equal(msgSoundError(MSG_FILE_MAX, MSG_SEC_MAX), ''); // the limits themselves pass
   assert.match(msgSoundError(MSG_FILE_MAX + 1, 1), /200 KB/);
   assert.match(msgSoundError(1000, MSG_SEC_MAX + 0.1), /3 seconds/);

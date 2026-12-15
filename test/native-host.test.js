@@ -8,7 +8,7 @@ const path = require('path');
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun } = require('./native-host');
+const { native, strand, writeJson, presetRun } = require('../desktop/native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {

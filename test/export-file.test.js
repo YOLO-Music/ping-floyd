@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { checkAudio, clamp, wavBytes, encode, safeName, writeNew, dragTarget, MAX } = require('./export-file');
+const { checkAudio, clamp, wavBytes, encode, safeName, writeNew, dragTarget, MAX } = require('../desktop/export-file');
 
 test('wav (in the worker): header fields, 24-bit samples, clamped', async () => {
   const b = await encode('wav24', [Float32Array.of(0, 0.5, 2, -3), Float32Array.of(-1, 1, NaN, 0)]);
@@ -85,7 +85,7 @@ test('a region dragged out: its own folder under the root, a safe name, never tw
 });
 
 test('a disk error reaches the page without its path; our own messages pass', () => {
-  const { fileError } = require('./export-file');
+  const { fileError } = require('../desktop/export-file');
   const fsErr = (code, msg) => Object.assign(new Error(msg), { code, syscall: 'rename', path: 'C:\\Users\\x\\AppData\\takes\\a.flac' });
   assert.equal(fileError(fsErr('EPERM', "EPERM: operation not permitted, rename 'C:\\Users\\x\\takes\\a.flac' -> 'C:\\Users\\x\\jam-cache\\b.flac'")).message, 'the file is busy (EPERM)');
   assert.equal(fileError(fsErr('ENOENT', "ENOENT: no such file or directory, open '/Users/x/Library/a.wav'")).message, 'the file is gone (ENOENT)');

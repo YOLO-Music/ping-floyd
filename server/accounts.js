@@ -15,7 +15,7 @@ import Argon2 from '@phi-ag/argon2';
 import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
-import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../rules.js';
+import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../shared/rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { page } from './drive.js';
 

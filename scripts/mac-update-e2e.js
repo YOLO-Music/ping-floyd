@@ -15,7 +15,7 @@ const path = require('path');
 const http = require('http');
 const WebSocket = require('ws');
 
-const mac = require('../mac-update');
+const mac = require('../desktop/mac-update');
 
 const [oldDmg, feedDir] = process.argv.slice(2);
 const next = feedDir && fs.readFileSync(path.join(feedDir, 'latest-mac.yml'), 'utf8').match(/^version: (\S+)/m)[1];

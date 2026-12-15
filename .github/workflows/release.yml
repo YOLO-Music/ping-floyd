@@ -149,7 +149,7 @@ jobs:
       - name: pf-host is built
         if: runner.os != 'Linux'
         shell: bash
-        run: ls -l native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: ls -l native/engine/build/out/pf-host_artefacts/Release/pf-host${{ runner.os == 'Windows' && '.exe' || '' }}
       # The mac app is signed with the self-signed certificate in MAC_SIGN_P12 (scripts/mac-sign-cert.sh made it): one
       # designated requirement for every build, so macOS keeps the mic/camera/screen permissions across updates.
       # electron-builder imports it from CSC_LINK into a temp keychain and scripts/mac-sign.js (build.mac.sign) signs with

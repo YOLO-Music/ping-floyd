@@ -2,7 +2,7 @@
 // channel order) needs Chromium's decoder: node scripts/mp3-check.js.
 const test = require('node:test');
 const assert = require('node:assert');
-const { encodeMp3 } = require('./renderer/mp3.js');
+const { encodeMp3 } = require('../renderer/mp3.js');
 
 const tone = (n, sr, f) => Float32Array.from({ length: n }, (_, i) => 0.5 * Math.sin((2 * Math.PI * f * i) / sr));
 

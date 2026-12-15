@@ -7,8 +7,8 @@ const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost, hostPort } = require('./host');
 const macUpdate = require('./mac-update');
-const { globalOk, MAC_TAKEN } = require('./renderer/keys');
-const { dawsIn } = require('./renderer/native-pick');
+const { globalOk, MAC_TAKEN } = require('../renderer/keys');
+const { dawsIn } = require('../renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
 const { native, nativeRun, nativeStop } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
@@ -80,7 +80,7 @@ function setHotkeys(keys) {
   }
 }
 function trayIcon(draw = (i) => i) {
-  const big = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon-512.png'));
+  const big = nativeImage.createFromPath(path.join(__dirname, '../renderer/icon-512.png'));
   const icon = draw(big.resize({ width: 16, height: 16, quality: 'best' }));
   icon.addRepresentation({ scaleFactor: 2, buffer: draw(big.resize({ width: 32, height: 32, quality: 'best' })).toPNG() }); // HiDPI
   return icon;
@@ -202,7 +202,7 @@ function createWindow() {
   });
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
   // Not any file: either (a file dropped on the window would load, an .html one with window.pingFloyd).
-  const page = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
+  const page = pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
   const ours = (url) => url.split(/[?#]/)[0] === page;
   win.webContents.on('will-navigate', (e, url) => { if (!ours(url)) e.preventDefault(); });
   win.webContents.on('will-redirect', (e, url) => { if (!ours(url)) e.preventDefault(); });
@@ -230,7 +230,7 @@ function createWindow() {
     child.webContents.on('will-redirect', (e) => e.preventDefault());
     child.webContents.setWindowOpenHandler(external); // REQUIRED: links there (the mixer's TONE3000, free effects) open in the browser
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
+  win.loadFile(path.join(__dirname, '../renderer/index.html'), PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
 }
 
 app.whenReady().then(() => {

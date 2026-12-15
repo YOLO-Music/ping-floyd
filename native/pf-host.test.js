@@ -1185,7 +1185,7 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
-  const { native, nativeRun, nativeStop } = require('../native-host');
+  const { native, nativeRun, nativeStop } = require('../desktop/native-host');
   t.after(nativeStop);
   const events = [];
   native.owner = { isDestroyed: () => false, send: (ch, ev) => events.push(ev) };

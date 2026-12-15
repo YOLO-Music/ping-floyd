@@ -4,13 +4,13 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS } = require('./rules');
+const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS } = require('../shared/rules');
 
-const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
+const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
 
 test('renderer scripts compile together in index.html order', () => {
-  require('./scripts/check-scripts');
+  require('../scripts/check-scripts');
 });
 
 test("jam.js's limits match rules.js JAM", () => {
@@ -22,7 +22,7 @@ test("jam.js's limits match rules.js JAM", () => {
   assert.equal(value(jam, /\bSONG_NOTES = (\d+)/), JAM.SONG_NOTES);
   assert.equal(value(jam, /\bPPQ = (\d+)/), JAM.PPQ);
   assert.deepStrictEqual(value(jam, /\bSOUNDS = (\[[^\]]*\])/), JAM.SOUNDS);
-  const smf = require('./renderer/smf'); // .mid import and export
+  const smf = require('../renderer/smf'); // .mid import and export
   assert.deepStrictEqual([smf.SMF_PPQ, smf.SMF_NOTES], [JAM.PPQ, JAM.NOTES]);
   assert.equal(value(jam, /\bJAM_FILE_MAX = ([^;]+);/), JAM.FILE_MAX);
   assert.equal(value(jam, /\bJAM_MEMBER_MAX = ([^;]+);/), JAM.MEMBER_MAX);
@@ -37,8 +37,8 @@ test("riff.js's length and peak count are rules.js's RIFF", () => {
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
-  assert.equal(require('./renderer/jam-pass').PIECES, JAM.SEGMENTS);
-  const cpp = fs.readFileSync(path.join(__dirname, 'native-monitor/engine/pf-host.cpp'), 'utf8');
+  assert.equal(require('../renderer/jam-pass').PIECES, JAM.SEGMENTS);
+  const cpp = fs.readFileSync(path.join(__dirname, '../native/engine/pf-host.cpp'), 'utf8');
   assert.equal(Number(cpp.match(/\+\+clips > (\d+)\) return "(\d+) clips at most"/)?.[1]), JAM.SEGMENTS);
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)?.[1]), JAM.TRACKS);
 });

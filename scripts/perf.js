@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const WebSocket = require('ws');
-const { startHost } = require('../host');
+const { startHost } = require('../desktop/host');
 const { launch, stop, page, sleep, STATE } = require('./e2e');
 
 const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);

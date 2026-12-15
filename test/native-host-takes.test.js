@@ -10,8 +10,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-takes-'));
 const handlers = {};
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, shell: {}, nativeImage: {},
   ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on() {} }, MessageChannelMain: {} } };
-const { native, takeDone, strand } = require('./native-host');
-require('./jam-files').setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
+const { native, takeDone, strand } = require('../desktop/native-host');
+require('../desktop/jam-files').setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const takes = path.join(dir, 'takes');

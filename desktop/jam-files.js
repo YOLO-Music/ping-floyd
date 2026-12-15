@@ -6,7 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { driveUpload } = require('./drive-upload');
 const exportFile = require('./export-file');
-const { JAM, RIFF } = require('./rules');
+const { JAM, RIFF } = require('../shared/rules');
 // main.js's (setup): native-host.js's state and strand (no circular require), the app's window (a getter) and its pop-outs
 let native, strand, win, pops, EXPORT_TEST;
 
@@ -204,7 +204,7 @@ async function startDrag(a, e) {
     dragFiles.set(id, file = path.join(to, path.basename(file)));
   }
   const w = a.pop === true && pops['pf-jam'] && !pops['pf-jam'].isDestroyed() ? pops['pf-jam'].webContents : e.sender;
-  dragIcon ??= nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon-192.png')).resize({ width: 48, height: 48, quality: 'best' }); // mac refuses an empty icon
+  dragIcon ??= nativeImage.createFromPath(path.join(__dirname, '../renderer/icon-192.png')).resize({ width: 48, height: 48, quality: 'best' }); // mac refuses an empty icon
   w.startDrag({ file, icon: dragIcon });
 }
 const clearDrags = () => fs.rmSync(dragDir(), { recursive: true, force: true });
