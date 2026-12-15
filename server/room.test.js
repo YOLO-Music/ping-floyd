@@ -3361,3 +3361,31 @@ test('channel topics and polls on the room server', async () => {
   b.ws.close();
   c.ws.close();
 });
+
+test('who (#541): a valid signed identity makes who the account (a:<id>); a bad one joins as a guest', async () => {
+  const { identityOf } = await import('./identity.ts');
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.51' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const { token } = await http('/account/signup', { user: 'whoami', password: 'correct horse' });
+  const aud = 'ws://ping.shittydev.com'; // the room's own origin: wrangler dev hands it wrangler.toml's route, over http (live: https, so wss)
+  const { identity } = await http('/account/identity', { token, aud });
+  const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
+  const sub = await identityOf(identity, aud, key);
+  const elsewhere = (await http('/account/identity', { token, aud: 'ws://10.0.0.5:7777' })).identity;
+  const [body, sig] = identity.split('.');
+  const changed = `${body}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
+  const watch = client('who-signed');
+  await watch.send({ t: 'join', name: 'watch', password: 'pw' });
+  await watch.next('welcome');
+  const join = async (name, ident) => {
+    const c = client('who-signed');
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...(ident && { identity: ident }) });
+    return (await c.next('welcome')).id;
+  };
+  const ids = { ok: await join('ann', identity), other: await join('bea', elsewhere), bad: await join('cat', changed), none: await join('dan') };
+  let m;
+  do m = (await watch.next('members')).members;
+  while (m.length < 5);
+  const who = (id) => m.find((x) => x.id === id).who;
+  assert.equal(who(ids.ok), `a:${sub}`);
+  for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
+});

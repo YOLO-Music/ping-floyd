@@ -45,7 +45,8 @@ import {
 } from '../shared/rules.js';
 import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
-import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { accountHttp, discordCallback, accounts } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
 import {
   JAM,
@@ -293,6 +294,7 @@ export class Room extends DurableObject {
   declare chatTimes: Times;
   declare dmTimes: Times;
   declare joinTimes: Times;
+  declare keyAsked: number; // when the Accounts key was last asked for (signedIn)
   declare openTimes: Times;
   declare renameTimes: Times;
   declare signalTimes: Times;
@@ -395,7 +397,8 @@ export class Room extends DurableObject {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [ip]); // tagged: getWebSockets(ip)
     const room = new URL(req.url).pathname.slice(6); // /room/<name>, checked by the Worker
-    server.serializeAttachment({ ip, room, at: now });
+    // aud: this room's origin as the app dialled it (a signed identity's, #541): only until the join
+    server.serializeAttachment({ ip, room, at: now, aud: new URL(req.url).origin.replace(/^http/, 'ws') });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -905,7 +908,10 @@ export class Room extends DurableObject {
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
-    const who = owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16); // who this is (#551): per room, so rooms can't link a guest
+    // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
+    const { aud, ...was } = me;
+    const sub = await this.signedIn(msg.identity, aud);
+    const who = sub ? `a:${sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
     const name = nameFrom(msg.name) || 'anon';
     const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
@@ -937,7 +943,7 @@ export class Room extends DurableObject {
     const jamKey = crypto.randomUUID(); // lets this member download the room's jam audio while connected
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
     const self = {
-      ...me,
+      ...was,
       id,
       name,
       voice: back?.voice ?? false,
@@ -1006,6 +1012,21 @@ export class Room extends DurableObject {
     if (used !== (this.reported ?? 0)) await this.jamReport(undefined, used);
     this.send(ws, { t: 'peek', peek: await this.peekKey(stored) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
+  }
+
+  // A join's signed identity (#541): the account id, or null. The Accounts public key is kept in this room's kv (one
+  // write per room, ever) and asked for again for a token it can't check, at most once a minute and 1 s at most, so junk
+  // can't make every join wait on Accounts.
+  async signedIn(token, aud) {
+    if (typeof token !== 'string' || !aud) return null;
+    const kept: any = await this.ctx.storage.get('idkey');
+    const sub = await identityOf(token, aud, kept);
+    if (sub || Date.now() - (this.keyAsked ?? 0) < 60000) return sub;
+    this.keyAsked = Date.now();
+    const key: any = await Promise.race([accounts(this.env).identityKey(), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
+    if (!key?.kid || key.kid === kept?.kid) return null;
+    await this.ctx.storage.put('idkey', { kid: key.kid, key: key.key });
+    return identityOf(token, aud, key);
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.
