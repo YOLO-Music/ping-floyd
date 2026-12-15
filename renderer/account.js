@@ -240,6 +240,7 @@ async function discordStart(link) {
 function discordWait(flow, first = 1500, proof) {
   acct.flow = flow;
   paintAccount();
+  if ($('account-dialog').open) $('acct-wait-cancel').focus(); // the form it came from is hidden now
   const end = Date.now() + 10 * 60000;
   const stop = (text) => { acct.flow = null; paintAccount(); if (text) acctError(text); return false; };
   return new Promise((resolve) => {
@@ -327,7 +328,7 @@ function paintAccount() {
   $('account-open').replaceChildren(...(signed ? ['Signed in as ', el('strong', { textContent: user }), ' · Manage'] : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device']));
   // the join card: with Discord on the server and signed out, Continue with Discord leads (.pick: alone, until a saved name
   // or the guest choice; then a quiet line above the name); signed in, who you are and Sign out; else the link as before
-  const who = !!acct.discordOn && !signed, pick = who && !localStorage.name && !localStorage.guest; // booleans: toggle(c, undefined) flips
+  const who = !!acct.discordOn && !signed, pick = who && !localStorage.name && !localStorage.guest && !$('name').value; // booleans: toggle(c, undefined) flips; a name being typed is a choice
   $('connect').classList.toggle('pick', pick);
   $('who').hidden = !who;
   $('who-discord').lastChild.textContent = pick ? 'Continue with Discord' : 'Sign in with Discord';

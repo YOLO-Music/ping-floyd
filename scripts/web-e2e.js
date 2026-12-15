@@ -287,8 +287,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // an older server, or none set up (acct.discordOn false): the card as before, the name first and Sign in as a link
     const off = await A.run(`${vis} acct.discordOn = false; paintAccount();
       const r = { pick: $('connect').classList.contains('pick'), who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open'), text: $('account-open').textContent };
-      acct.discordOn = true; paintAccount(); return r`);
+      acct.discordOn = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
+      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); return r`);
     check('join card, Discord off: no Discord button, the name and room as before, Sign in a quiet link', !off.pick && !off.who && off.name && off.room && off.link && /optional/.test(off.text), JSON.stringify(off));
+    check('join card, Discord on: a name already typed keeps the name card; the desktop\'s Host stays on the Discord card', !off.typed && off.host, JSON.stringify(off));
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
     check('browser mode: web class, Host and Share hidden', ui.web && ui.host === 'none' && ui.share === 'none', JSON.stringify(ui));

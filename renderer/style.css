@@ -101,7 +101,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .who { display: grid; gap: 10px; justify-items: center; text-align: center; }
 .who-note { margin: -2px 0 0; font-size: var(--fs-md); color: var(--text-2); }
 .who-more { margin: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 8px; color: var(--text-2); }
-.connect.pick form > :not(h1, .tagline, .who, #connect-error, .update, .version) { display: none; }
+.connect.pick form > :not(h1, .tagline, .who, #host-btn, #connect-error, .update, .version) { display: none; } /* Host stays: hosting on your network needs no account */
 .connect:not(.pick) .who { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 8px; }
 .connect:not(.pick) .who :is(.who-note, #who-guest) { display: none; }
 .connect:not(.pick) .who .who-more::before { content: '·'; color: var(--text-2); }
