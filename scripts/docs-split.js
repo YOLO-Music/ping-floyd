@@ -73,7 +73,7 @@ const MAP = [
   `- The mixer and its strips, Listen, noise suppression, scenes (\`renderer/mixer.js\`, \`native-strip.js\`, \`presets.js\`, \`noise-gate.js\`, \`app-audio.js\`, the mix in \`rtc.js\`): ${N('mixer.md')}`,
   `- The native guitar engine, TONE3000, effects, WASAPI/ASIO, the guitar track (\`native-monitor/\`, \`native-host.js\`, \`renderer/native-pick.js\`, \`fx-install.js\`): ${N('native.md')}`,
   `- The jam room, playing together, Drive (\`renderer/jam*.js\`, \`together.js\`, \`clock.js\`, \`mp3.js\`, \`jam-files.js\`, \`export-file.js\`, \`server/drive.js\`, the jam parts of \`server/worker.js\`, \`host.js\` and pf-host): ${N('jam.md')}`,
-  `- Chat, files, riffs, people, profiles, admins, rooms, notifications, soundboard (\`renderer/chat.js\`, \`files.js\`, \`riff.js\`, \`people.js\`, \`admin.js\`, \`alerts.js\`, \`soundboard.js\`, \`rules.js\`): ${N('chat.md')}`,
+  `- Chat, files, riffs, people, profiles, admins, rooms (\`app.js\`'s room switcher and \`savedRooms\`, \`boot.js\`), notifications, soundboard (\`renderer/chat.js\`, \`files.js\`, \`riff.js\`, \`people.js\`, \`admin.js\`, \`alerts.js\`, \`soundboard.js\`, \`rules.js\`): ${N('chat.md')}`,
   `- Accounts and synced settings (\`server/accounts.js\`, the account code in the page): ${N('accounts.md')}`,
   `- Updates, deploys, CI, builds, mac signing and Info.plist, releases, dependencies (\`.github/\`, \`package.json\`'s \`build\`, \`main.js\`'s updater, \`scripts/changelog.js\`, \`scripts/mac-sign*\`, \`server/\` deploys): ${N('release.md')}`,
   `- The web app on phones, the room connection and reconnect, keybinds, zoom (\`renderer/app.js\`, \`index.html\`, \`shortcuts.js\`, \`keys.js\`, \`server/worker.js\`): ${N('web.md')}`,
@@ -88,6 +88,7 @@ const POINTERS = [
   `- **macOS needs its Info.plist usage strings** (mic, camera, audio capture): ${N('release.md')}.`,
   `- **Deploys go out right away** (a deploy restarts every room; seamless reconnect keeps calls up, older apps reload and redial): ${N('release.md')}.`,
   `- **Never a path filter on required CI checks** (a filtered-out required check stays pending; \`ci.yml\`): ${N('release.md')}.`,
+  `- **\`renderer/\` is the public web root: never put a secret or token there** (the web app serves it as is): ${N('architecture.md')}.`,
   `- **Account secrets** (the synced room passwords, admin keys and ownerKey are encrypted on the device; the key is never sent): ${N('accounts.md')} and ${N('data.md')}.`,
 ];
 const EXTRA = { '': MAP, '## Key rules': POINTERS }; // added to CLAUDE.md after that section's lines
