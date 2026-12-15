@@ -4,6 +4,23 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.5.0 (2026-12-15)
+
+### New
+- Mac: the menu bar icon now matches the menu bar (black or white, like other apps), with the unread count beside it
+- Mac: "Show in menu bar" and "Show Dock icon" switches, in User settings > App and in the menu bar icon's menu
+- Room settings: admins can turn on "Anyone can join without a password". The room keeps its password, so turning it off again brings it back; people already in the room stay
+
+### Better
+- Your chat messages and DMs show the moment you send them (dimmed until the room has them); one that fails says "Not sent" with a Retry button
+- On a Mac you hear yourself about 5 ms sooner.
+- Switching rooms from the rail no longer shows the connect screen: the app stays up and says "Connecting to <room>…" at the top until the room is in
+
+### Fixed
+- A small GIF you send from your photos (under 75 KB) now plays in chat instead of showing as a still picture, and you can send one in a direct message too
+- After the guitar engine restarts, a Low latency strip turned far down (or out of the call) no longer sends a short blip into the call.
+- If the Low latency engine stops just as you press Record, recording no longer starts without it: it says recording didn't start.
+
 ## 0.4.2 (2026-12-15)
 
 ### Better
