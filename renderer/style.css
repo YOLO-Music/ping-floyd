@@ -73,7 +73,7 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
-.connect { display: grid; place-items: safe center; height: 100vh; box-sizing: border-box; padding: 24px 0; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; scrolls: ten saved rooms outgrow a short window (safe: the overflow goes below, its top stays reachable) */
+.connect { display: grid; place-items: center; place-items: safe center; height: 100vh; box-sizing: border-box; padding: 24px 0; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; plain center first for Safari < 17.6 (no "safe"); scrolls: ten saved rooms outgrow a short window (safe: the overflow goes below, its top stays reachable) */
 .card { background: var(--bg); border: 0; border-radius: var(--r-4); padding: 32px; color: var(--text); box-shadow: var(--e-3); }
 /* dialogs: one title style, and a short rise as they open (translateY only: tests measure their width) */
 dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
