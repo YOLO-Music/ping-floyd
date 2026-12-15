@@ -544,7 +544,8 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .more-txt { display: grid; min-width: 0; }
 .more-txt b { font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); }
 .more-txt small { font-size: var(--fs-xs); line-height: var(--lh-tight); color: var(--text-2); }
-#more-btn[aria-expanded="true"] { background: var(--raised-hover); }
+:root:has(#call-more:popover-open) #more-btn { background: var(--raised-hover); } /* open (a popovertarget sets no aria-expanded attribute) */
+:root:has(#call-more:popover-open) .call-dock #more-btn::after { opacity: 0; } /* its tooltip would cover the menu */
 /* what's on, from ⋯ More: the metronome pulses on the beat (together.js sets --beat); the clip buffer has a red dot */
 .call-chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 32px; margin: 0; padding: 0 10px; border: 1px solid var(--led-green); border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--led-green) 14%, transparent); color: var(--text); font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; align-self: center; }

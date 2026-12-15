@@ -188,6 +188,7 @@ function paintTogether(error) {
   $('together-chip').hidden = !k; // on the call bar while it runs, pulsing on the beat
   if (k) {
     $('together-chip-bpm').textContent = k.bpm;
+    $('together-chip').ariaLabel = `Click for everyone, ${k.bpm} BPM: stop it`; // its visible number in its name
     $('together-chip').style.setProperty('--beat', `${60 / k.bpm}s`);
   }
   $('together-go').textContent = k ? 'Stop for everyone' : 'Start for everyone';
