@@ -54,6 +54,7 @@ const rtc = {
   onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)
+  onPeerState: () => {},       // (peerId, connectionState): the call tiles' Connecting…
   onShareEnded: () => {},      // ()
   onWatchers: () => {},        // () a friend started or stopped watching our share (peer.watching)
   onCameraEnded: () => {},     // ()
@@ -563,6 +564,7 @@ const rtc = {
       stream.onremovetrack = () => { if (!stream.getTracks().length) this.onRemoteStreamEnded(id, stream); };
     };
     pc.onconnectionstatechange = () => {
+      this.onPeerState(id, pc.connectionState);
       if (pc.connectionState === 'connected') { clearTimeout(peer.watchdog); this.tune(peer); }
       if (pc.connectionState === 'failed') pc.restartIce();
     };

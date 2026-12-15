@@ -14,9 +14,12 @@ function voiceRow(m) {
   const muted = mutedBadge(), mic = micBadge();
   const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
   const clip = clipBadge('●');
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), mic, clip, muted, latency);
+  // sharing their screen: LIVE, which opens the call (a share started while you're in the chat view went unnoticed)
+  const live = el('button', { type: 'button', className: 'live-pill', textContent: 'LIVE', title: `Watch ${m.name}'s screen`, hidden: true });
+  live.onclick = (e) => { e.stopPropagation(); if (phoneLayout.matches) showTab('voice'); else setView('call'); };
+  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), mic, clip, muted, latency, live);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
-  return { li, av, latency, muted, clip, mic };
+  return { li, av, latency, muted, clip, mic, live };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
@@ -25,8 +28,9 @@ function voiceTile(m) {
   const latency = el('span', { className: 'latency' });
   const muted = mutedBadge(), mic = micBadge();
   const clip = clipBadge('● clip buffer on');
-  const tile = el('figure', { className: 'ptile' }, av, video,
+  const tile = el('figure', { className: 'ptile arrive' }, av, video, // .arrive: only a new tile fades in (a re-insert would replay an animation of .ptile's own)
     el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), mic, clip, muted, latency));
+  tile.addEventListener('animationend', () => tile.classList.remove('arrive'), { once: true });
   let flip = null;
   if (me) {
     flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
@@ -63,8 +67,17 @@ const sameChildren = (box, kids) => kids.length === box.children.length && kids.
 function renderVoice() {
   const inVoice = state.members.filter(sameVoice); // our channel only; renderVoiceChannels lists the others
   const here = new Set(inVoice.map((m) => m.id));
-  for (const map of [voiceRows, voiceTiles]) for (const id of map.keys()) if (!here.has(id)) map.delete(id);
+  for (const id of voiceRows.keys()) if (!here.has(id)) voiceRows.delete(id);
+  for (const [id, t] of voiceTiles) { // a tile whose person left fades out (style.css .leaving), then goes; back meanwhile: it stays
+    if (here.has(id) !== !!t.leaving) continue;
+    t.leaving = !here.has(id);
+    t.tile.classList.toggle('leaving', t.leaving);
+    clearTimeout(t.gone); // left, back and left again: the fade starts over
+    if (t.leaving) t.gone = setTimeout(() => { if (t.leaving && voiceTiles.get(id) === t) { voiceTiles.delete(id); renderVoice(); } }, 150);
+  }
   const cams = cameraStreams();
+  const live = new Set([...state.media.values()].filter((x) => x.tile).map((x) => x.peerId)); // screen shares (ours too)
+  let connecting = !here.has(state.me); // until the roster has us, then until every call is up
   const rows = [], tiles = [];
   for (const m of inVoice) {
     if (!voiceRows.has(m.id)) voiceRows.set(m.id, voiceRow(m));
@@ -81,6 +94,11 @@ function renderVoice() {
     t.tile.classList.toggle('speaking', speaking);
     row.muted.hidden = t.muted.hidden = !mutedForMe;
     row.clip.hidden = t.clip.hidden = !m.clip;
+    row.live.hidden = !live.has(m.id);
+    const notYet = m.id !== state.me && rtc.peers.get(m.id)?.pc.connectionState !== 'connected'; // dimmed, "Connecting…"
+    row.li.classList.toggle('connecting', notYet);
+    t.tile.classList.toggle('connecting', notYet);
+    connecting ||= notYet;
     const mic = m.id === state.me ? { muted: state.muted, deafened: state.deafened } : m;
     for (const b of [row.mic, t.mic]) paintMic(b, mic.deafened ? 'deaf' : mic.muted ? 'muted' : '');
     const cam = cams.get(m.id) ?? null;
@@ -91,6 +109,11 @@ function renderVoice() {
     rows.push(row.li);
     tiles.push(t.tile);
   }
+  [...$('call-grid').children].forEach((tile, i) => { // a leaving tile keeps its place while it fades (in grid order, so two keep theirs)
+    if ([...voiceTiles.values()].some((t) => t.leaving && t.tile === tile)) tiles.splice(i, 0, tile);
+  });
+  const status = connecting ? 'Connecting…' : 'Voice connected';
+  if ($('voice-state').textContent !== status) { $('voice-state').textContent = status; $('voice-state').parentNode.dataset.state = connecting ? 'connecting' : ''; }
   if (!sameChildren(voiceMembers, rows)) voiceMembers.replaceChildren(...rows);
   $('call-grid').hidden = !tiles.length || !(phoneLayout.matches || state.inVoice);
   if (!sameChildren($('call-grid'), tiles)) { $('call-grid').replaceChildren(...tiles); fitGrid(); }
@@ -551,6 +574,7 @@ rtc.onRemoteStream = (peerId, stream) => {
   if (guitar) renderEars(); // their Instrument fader
 };
 rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
+rtc.onPeerState = () => renderVoice(); // Connecting… on their tile and the status line
 rtc.onPeerClosed = (peerId) => { state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); }); showWatchers(); };
 
 function addTile(key, stream, label, peerId, { local = false } = {}) {
@@ -580,6 +604,7 @@ function addTile(key, stream, label, peerId, { local = false } = {}) {
   showCall();
   state.media.set(key, { el: video, tile, peerId });
   if (local) showWatchers();
+  renderVoice(); // their LIVE
   return tile;
 }
 
@@ -669,6 +694,7 @@ function removeMedia(key) {
   if (m.tile && m.tile === shareTile) dockShare(); // its window closes with the share
   (m.tile ?? m.el).remove();
   state.media.delete(key);
+  if (m.tile) renderVoice(); // their LIVE goes
   $('stage').hidden = !$('stage').children.length;
   showCall();
 }
@@ -791,6 +817,7 @@ function showPreview() {
 async function openPreview(turn) {
   if (turn !== previewTurn || !$('camera-dialog').open) return;
   stopPreview(); // phones can't open a second camera while one is open
+  $('camera-preview').classList.add('starting'); // "Starting camera…" until its first frame (a BRIO takes seconds)
   $('camera-start').disabled = true;
   $('camera-error').textContent = '';
   try {
@@ -802,7 +829,7 @@ async function openPreview(turn) {
     $('camera-start').disabled = false;
     await fillCameras(); // device names show only once the camera is allowed
   } catch (e) {
-    if (turn === previewTurn) $('camera-error').textContent = cameraError(e);
+    if (turn === previewTurn) { $('camera-error').textContent = cameraError(e); $('camera-preview').classList.remove('starting'); }
   }
 }
 
@@ -813,6 +840,7 @@ $('camera-btn').onclick = async () => {
   await fillCameras();
   showPreview();
 };
+$('camera-preview').onplaying = () => $('camera-preview').classList.remove('starting');
 $('camera-device').onchange = showPreview;
 $('camera-res').onchange = showPreview;
 $('camera-dialog').onclose = () => { previewTurn++; stopPreview(); };

@@ -273,6 +273,19 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .ptile .flip { position: absolute; right: 6px; bottom: 6px; padding: 6px 8px; background: rgba(0,0,0,.7); }
 .ptile figcaption :is(.muted-badge, .mic-badge) { margin-left: 0; }
 .you-tag { color: var(--text-2); font-weight: 400; }
+/* call states (voice.js renderVoice): a call not up yet is dimmed and says so; a new tile fades in, a leaving one out (opacity and
+   transform only, once; the grid itself snaps: no relayout animation with live video) */
+.ptile.connecting, .voice-members li.connecting { opacity: .55; }
+.ptile.connecting figcaption::after { content: "Connecting…"; font-weight: 400; color: var(--text-2); }
+@keyframes pf-pop { from { opacity: 0; transform: scale(.96); } }
+.ptile.arrive { animation: pf-pop var(--t-3) var(--ease); }
+.ptile.leaving { opacity: 0; transform: scale(.96); transition: opacity var(--t-2) var(--ease), transform var(--t-2) var(--ease); }
+/* before the roster has us, and alone in the call */
+.call:has(> .call-grid[hidden]):not(.sharing)::before { content: "Joining…"; margin: auto; color: var(--muted); }
+.call:has(> .call-grid:not([hidden]) > .ptile:only-child):not(.sharing)::after { content: "Waiting for friends to join…"; align-self: center; color: var(--muted); font-size: var(--fs-md); }
+.call-dock { order: 1; } /* under the ::after */
+/* someone sharing their screen: LIVE on their voice row, which opens the call */
+.voice-members .live-pill { margin-left: auto; padding: 0 6px; border-radius: var(--r-1); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 18px; } /* no fade: a join re-inserts every row */
 
 /* one person's card (tap their tile or name): a band in their color (static), the picture over its edge, name and delay;
    what you hear of them; one row of actions, the admin's in a ⋯ menu */
@@ -325,6 +338,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .voice-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .voice-head > .icon { flex: none; width: 18px; height: 18px; margin: 0 4px 0 2px; color: var(--green); }
 .voice-status { flex: 1; min-width: 0; display: grid; color: var(--green); font-weight: 600; font-size: var(--fs-md); }
+.voice-status[data-state="connecting"] { color: var(--led-amber); } /* Connecting… until every call in the channel is up */
 .voice-where { color: var(--text-2); font-weight: 400; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* which channel, which room */
 .voice-bar .buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(28px, 1fr)); gap: 6px; }
 /* the call controls (wherever placeVoice put them): ghost icons; on: a red tint (muted, deafened), live: the accent (sharing,
@@ -698,6 +712,8 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 #camera-dialog { width: min(560px, 94vw); }
 .camera-preview { width: 100%; max-height: 50vh; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: var(--r-md); transform: scaleX(-1); }
 .camera-preview.back { transform: none; }
+.camera-wrap { position: relative; }
+.camera-wrap:has(.starting)::after { content: "Starting camera…"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; max-height: 50vh; overflow: auto; min-height: 100px; }
 .source { background: var(--surface); padding: 8px; display: grid; gap: 6px; text-align: left; border: 2px solid transparent; border-radius: var(--r-md); }
 .source:hover { background: var(--raised-hover); filter: none; }

@@ -960,6 +960,14 @@ if (mine('call')) { quiet = false;
       JSON.stringify({ a: ka?.heard.slice(0, 2), b: kb?.heard.slice(0, 2) }));
     await B.run("send({ t: 'click' })"); // anyone stops it
     check('click for everyone: anyone stops it for all', !!(await waitFor(A, 'return !together.click', 3000)));
+    // call states: a call not up yet (its connectionState faked) dims their tile and row, "Connecting…" in amber; up again, it clears
+    const conn = await B.run(`const p = [...rtc.peers.values()][0], t = voiceTiles.get(p.id), row = voiceRows.get(p.id);
+      const look = () => ({ tile: t.tile.classList.contains('connecting'), row: row.li.classList.contains('connecting'), status: $('voice-state').textContent,
+        amber: getComputedStyle($('voice-state').parentNode).color === 'rgb(242, 179, 61)', label: getComputedStyle(t.tile.querySelector('figcaption'), '::after').content });
+      Object.defineProperty(p.pc, 'connectionState', { value: 'connecting', configurable: true }); rtc.onPeerState(p.id, 'connecting'); const on = look();
+      delete p.pc.connectionState; rtc.onPeerState(p.id, p.pc.connectionState); return { on, off: look() }`);
+    check('call states: a friend not connected yet is dimmed with "Connecting…" and the status line says Connecting… in amber; connected, both clear',
+      conn.on.tile && conn.on.row && conn.on.status === 'Connecting…' && conn.on.amber && conn.on.label === '"Connecting…"' && !conn.off.tile && !conn.off.row && conn.off.status === 'Voice connected', JSON.stringify(conn));
     // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
     const micOf = (sel) => `const x = [...document.querySelectorAll('${sel}')].find((e) => /bob/.test(e.textContent))?.querySelector('.mic-badge'); return x && (x.hidden ? 'none' : x.ariaLabel)`;
     const micAnn = (want) => waitFor(A, `const t = (() => { ${micOf('#call-grid .ptile')} })(), r = (() => { ${micOf('#voice-members li')} })(); return t === '${want}' && r === '${want}' && t`, 5000);
@@ -2331,8 +2339,20 @@ if (mine('late')) { quiet = false;
     check('watch: a card until Watch; bob sends nothing to a friend not watching, sends once watched, stops on Stop watching and resumes; his tile lists who watches',
       w.card === 'bob is sharing their screen' && w.idle < 3000 && w.on > 20000 && w.stopped < 3000 && w.again > 20000 && w.cardBack
         && w.nobody === ' · Nobody watching' && w.list === ' · Watching: ann' && w.after === ' · Nobody watching', JSON.stringify(w));
+    // LIVE on the sharer's voice row (ours too); on a computer in the chat view it opens the call
+    const liveA = await A.run(`return [...document.querySelectorAll('#voice-members li')].find((li) => /bob/.test(li.textContent))?.querySelector('.live-pill')?.hidden === false`);
+    const liveB = await B.run(`setView('chat'); const p = voiceRows.get(state.me).live; const r = { shown: !p.hidden, chat: document.body.dataset.view }; p.click(); r.view = document.body.dataset.view; return r`);
+    check('LIVE on the sharer\'s voice row for everyone; clicking it in the chat view opens the call', liveA && liveB.shown && liveB.chat === 'chat' && liveB.view === 'call', JSON.stringify({ liveA, liveB }));
     await B.run(`$('share-btn').click()`); await sleep(1000);
-    check('stop sharing removes the tile on the phone', await A.run(`return !document.querySelector('#stage video')`));
+    check('stop sharing removes the tile on the phone, and LIVE', await A.run(`return !document.querySelector('#stage video') && !document.querySelector('#voice-members .live-pill:not([hidden])')`));
+    // tile motion (voice.js renderVoice): a leaving tile fades in place; back within 150 ms it stays (the same node); gone after
+    const motion = await B.run(`const all = state.members, ann = all.find((m) => m.name === 'ann'), tile = voiceTiles.get(ann.id).tile;
+      const r = {}; const drop = () => { state.members = all.filter((m) => m !== ann); renderVoice(); };
+      drop(); r.leaving = tile.classList.contains('leaving') && tile.isConnected;
+      state.members = all; renderVoice(); r.back = voiceTiles.get(ann.id)?.tile === tile && !tile.classList.contains('leaving');
+      drop(); await new Promise((res) => setTimeout(res, 250)); r.gone = !tile.isConnected && !voiceTiles.has(ann.id);
+      state.members = all; renderVoice(); r.again = !!voiceTiles.get(ann.id)?.tile.isConnected; return r`);
+    check('a leaving tile fades out in place, stays if they come back at once, then goes', motion.leaving && motion.back && motion.gone && motion.again, JSON.stringify(motion));
     // camera: B (a computer) picks a device in the dialog; A (the phone) picks front/back, then flips
     // cameras show in the person's tile in the call grid (by name)
     const tileFrames = (t, name) => t.run(`const m = state.members.find((x) => x.name === ${JSON.stringify(name)}); const v = m && voiceTiles.get(m.id);
@@ -2341,8 +2361,9 @@ if (mine('late')) { quiet = false;
     const camB = await B.run(`$('camera-btn').click(); for (let i = 0; i < 40 && $('camera-start').disabled; i++) await new Promise((r) => setTimeout(r, 100));
       return { dialog: $('camera-dialog').open, options: [...$('camera-device').options].map((o) => o.text), preview: !!$('camera-preview').srcObject, error: $('camera-error').textContent }`);
     await sleep(500); // let the preview paint
+    camB.starting = await B.run(`return $('camera-preview').classList.contains('starting')`); // "Starting camera…" gone with the first frame
     await shot(B, 'web-7-camera-dialog-computer.png');
-    check('computer: Camera opens a dialog with a preview and the device list', camB.dialog && camB.preview && camB.options.length >= 1 && !camB.error, JSON.stringify(camB));
+    check('computer: Camera opens a dialog with a preview and the device list', camB.dialog && camB.preview && camB.options.length >= 1 && !camB.error && !camB.starting, JSON.stringify(camB));
     await B.run(`$('camera-start').click()`);
     const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').getAttribute('aria-label'), dialog: $('camera-dialog').open, own: voiceTiles.get(state.me)?.tile.classList.contains('has-video'), mirror: voiceTiles.get(state.me)?.tile.classList.contains('mirror'), grid: !$('call-grid').hidden, saved: localStorage.camera }`);
     check('computer: Turn on sends the camera, shown (mirrored) in your own tile; the grid appears above the chat', sentB.on && sentB.label === 'Stop camera' && !sentB.dialog && sentB.own && sentB.mirror && sentB.grid, JSON.stringify(sentB));
