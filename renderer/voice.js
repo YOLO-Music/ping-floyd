@@ -178,8 +178,12 @@ function placeVoice() {
   const home = dock ? $('call') : $('voice-bar');
   if (callBtns.parentNode !== home) home.append(callBtns);
   callBtns.classList.toggle('call-dock', dock);
-  // the dock shows its own tooltips (style.css): no native title there, which came up a second later, unstyled
-  for (const b of callBtns.querySelectorAll('.call-btn')) if (dock) b.removeAttribute('title'); else b.title = b.ariaLabel;
+  // the dock shows its own tooltips (style.css): no native title there, which came up a second later, unstyled; out of it the
+  // title is back, wherever the button went (the me row, the status), index.html's longer ones kept (dataset.title, setIcon's too)
+  for (const b of document.querySelectorAll('.call-btn[aria-label]')) {
+    if (b.title) b.dataset.title = b.title;
+    if (b.closest('.call-dock')) b.removeAttribute('title'); else b.title = b.dataset.title ?? b.ariaLabel;
+  }
   showCall();
 }
 phoneLayout.addEventListener?.('change', placeVoice);

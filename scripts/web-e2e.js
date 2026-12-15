@@ -2026,10 +2026,10 @@ if (mine('late')) { quiet = false;
         && dock.chat.status === 'In Lounge', JSON.stringify(dock));
     // the dock's own tooltips (its label, no native title, which came a second late); out of the dock the title is back; a muted button reads on the dock
     const tips = await B.run(`const m = $('mute-btn'); const r = { dock: !m.title && getComputedStyle(m, '::after').content === '"Mute"' };
-      m.click(); r.muted = getComputedStyle(m).backgroundColor; r.label = getComputedStyle(m, '::after').content; m.click();
-      setView('chat'); r.chat = m.title; setView('call'); r.back = !m.title; return r`);
+      m.style.transition = 'none'; r.raised = getComputedStyle(m).backgroundColor; m.click(); r.muted = getComputedStyle(m).backgroundColor; r.ink = getComputedStyle(m).color; m.style.transition = ''; r.label = getComputedStyle(m, '::after').content; m.click();
+      setView('chat'); r.chat = m.title; r.mixer = $('mixer-btn').title; setView('call'); r.back = !m.title; return r`);
     check('the dock: styled tooltips from the label (no native title), the title back out of the dock; muted is a red fill', tips.dock && tips.label === '"Unmute"' && tips.chat === 'Mute' && tips.back
-      && tips.muted !== 'rgba(0, 0, 0, 0)', JSON.stringify(tips));
+      && tips.mixer === 'Mixer: inputs, instruments, output' && tips.muted !== tips.raised && tips.ink === 'rgb(255, 255, 255)', JSON.stringify(tips));
     // User settings (the gear by your name): Do Not Disturb, the keyboard shortcuts, the profile, Zoom (desktop) and the version in one place
     const us = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const r = { open: d.open, has: ['dnd-btn', 'keys-open', 'zoom', 'us-profile', 'us-rename'].every((id) => d.contains($(id))), version: d.querySelector('.version').textContent, fits: d.getBoundingClientRect().bottom <= innerHeight };

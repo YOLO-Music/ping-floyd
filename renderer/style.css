@@ -355,7 +355,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 /* on a raised button (the dock, the phone bar, the panel's row), muted must not read as disabled */
 :is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 28%, var(--raised)); color: #fff; }
 :is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--red) 38%, var(--raised)); }
-:is(#share-btn, #camera-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live, not a warning */
+:is(#share-btn, #camera-btn, #clipbuf-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live (the clip buffer on too), not a warning */
 #leave-btn { background: var(--red); color: #fff; }
 #leave-btn:hover { filter: brightness(1.1); }
 #voice-head #leave-btn { background: none; color: var(--danger-text); }
