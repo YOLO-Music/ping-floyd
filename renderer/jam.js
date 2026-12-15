@@ -1,4 +1,4 @@
-/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, renderNotes, bounceDue, nameOf, nativeState, ownerKey, applyMicState, together, nativeMeters */
+/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, renderNotes, bounceDue, nameOf, nativeState, applyMicState, together, nativeMeters */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -331,17 +331,11 @@ function goToBar() {
 }
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
 // a song, track or take I may delete (the servers' rule): in the song's mine (the room's list of what I made: its id, a
-// take folder's take by its file); from an older server, its byKey is my ownerKey's SHA-256 (or an older key's this
-// install had before an account's replaced it: ownerKeysOld, account.js), or older items by my name; or I'm an admin;
+// take folder's take by its file); from an older server, its byKey is in state.byKeys (app.js roomKeys: my ownerKey's
+// SHA-256 as this room knows it, or an older key's this install had), or older items by my name; or I'm an admin;
 // a take folder: every take recorded over it too
-const owns = (x) => (jam.song?.mine ? jam.song.mine.has(x.id ?? x.blob) : x.byKey ? jam.byKeys.includes(x.byKey) : x.by === myName());
+const owns = (x) => (jam.song?.mine ? jam.song.mine.has(x.id ?? x.blob) : x.byKey ? !!state.byKeys?.includes(x.byKey) : x.by === myName());
 const mine = (x) => desktop && (amAdmin() || (owns(x) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
-jam.byKeys = [];
-const hex = async (k) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, '0')).join('');
-Promise.all([ownerKey(), ...ownerKeysOld()].map(hex)).then((keys) => {
-  jam.byKeys = keys;
-  if (jam.song) { jam.rows.clear(); $('jam-rows').replaceChildren(); renderSong(); }
-});
 
 // ---------- audio files: from the local disk cache (desktop) or the room server, decoded once
 async function fetchBlob(c, asBlob) { // asBlob: a Blob (one copy in memory), else the bytes

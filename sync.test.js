@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { SYNC_KEYS, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue } = require('./renderer/sync.js');
+const { SYNC_KEYS, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('./renderer/sync.js');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
   for (const k of ['name', 'pic', 'profile', 'statusText', 'chatFont', 'theme', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'msgSoundKind', 'jamAlerts', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundMute', 'soundBoard', 'songLevel',
@@ -60,4 +60,18 @@ test('secrets: encrypted round trip, a new IV each time with the same fingerprin
     assert.equal(sealedOf(v), null);
     assert.equal(await openValue(key, 'rooms', v), null);
   }
+});
+
+test("roomOwnerKey: our room server's rooms get the ownerKey; any other host one of its own, the same each time (#418)", async () => {
+  const { ownerKeyOf } = require('./rules.js');
+  const S = 'wss://ping.shittydev.com', k = 'k'.repeat(32), host = 'ws://192.168.1.5:7777';
+  assert.equal(await roomOwnerKey(k, `${S}/room/band`, S), k);
+  const a = await roomOwnerKey(k, host, S);
+  assert.notEqual(a, k);
+  assert.equal(ownerKeyOf(a), a); // the servers take it as an ownerKey
+  assert.equal(await roomOwnerKey(k, host, S), a); // stable: a reconnect or the host's restart keeps what you made yours
+  for (const other of ['ws://192.168.1.6:7777', 'ws://192.168.1.5:7778', 'wss://ping.shittydev.com.evil.example/room/band', 'wss://evil.example/room/band'])
+    assert.notEqual(await roomOwnerKey(k, other, S), a, other);
+  assert.notEqual(await roomOwnerKey(k, 'wss://ping.shittydev.com.evil.example/room/band', S), k); // a look-alike isn't ours
+  assert.notEqual(await roomOwnerKey('j'.repeat(32), host, S), a); // another install
 });

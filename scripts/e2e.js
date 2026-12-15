@@ -1606,6 +1606,12 @@ async function runShard(k, n) {
     await B(`$('name').value = 'bob'; $('password').value = 'pw'; $('address').value = '127.0.0.1'; $('connect-form').requestSubmit();`);
     const members = await until(async () => { const m = await B(`return state.members.map((m) => m.name).join()`); return m === 'alice,bob' && m; }, 5000);
     if (k === 1 || !members) check(`join with password${k === 1 ? '' : ` (shard ${k}/${n})`}`, members === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. the Host port busy: another copy is hosting (PF_PORT_OFFSET)
+    // #418: a friend's hosted room gets an ownerKey derived for it (sync.js roomOwnerKey), never this install's own
+    if (k === 1) {
+      const ok = await B(`const [a] = await roomKeys(state.address), [b] = await roomKeys(state.address), [c] = await roomKeys('10.0.0.9');
+        return { raw: a === ownerKey(), stable: a === b, other: a !== c, shape: /^[\\w-]{43}$/.test(a), ours: (await roomOwnerKey(ownerKey(), SERVER + '/room/x', SERVER)) === ownerKey() }`);
+      check('a hosted room is sent its own ownerKey: not the raw one, the same each join, another for another host (#418)', !ok.raw && ok.stable && ok.other && ok.shape && ok.ours, JSON.stringify(ok));
+    }
 
     // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
     for (const X of [A, B]) await X(`document.hasFocus = () => true`);
