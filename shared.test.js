@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS, SEND } = require('./rules');
+const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND } = require('./rules');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -34,6 +34,10 @@ test("riff.js's length and peak count are rules.js's RIFF", () => {
   const riff = src('riff.js');
   assert.equal(value(riff, /\bRIFF_SECONDS = (\d+)/), RIFF.SECONDS);
   assert.equal(value(riff, /\bRIFF_PEAKS = (\d+)/), RIFF.PEAKS);
+});
+
+test("files.js's cap on a file kept in the room's Drive is rules.js's FILE_KEEP_MAX", () => {
+  assert.equal(value(src('files.js'), /\bKEEP_MAX = ([^;]+);/), FILE_KEEP_MAX);
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {

@@ -72,7 +72,8 @@ function messageChange(m, msg, me, pins) {
   }
   if (msg.t === 'delete') {
     if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
-    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [] }; // a riff's audio goes with it
+    // a riff's audio goes with it, and a file kept in the room's Drive to its trash (the room server)
+    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [], ...(m.drive && { trash: m.drive }) };
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
   if (!m.pinned && pins() >= MAX_PINS) return { error: `A channel can have ${MAX_PINS} pinned messages. Unpin one first.` };
@@ -879,6 +880,8 @@ Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange
 // which older apps show. Its audio is freed when the message goes: a delete (messageChange's freed), the history trim,
 // its channel deleted; the join's orphan cleanup keeps every riff's blob.
 const RIFF = { SECONDS: 60, FILE_MAX: 2 * 2 ** 20, PEAKS: 100 }; // 60 s of MP3 at 192 kbps is ~1.4 MB
+// A file shared in chat kept in the room's Google Drive (worker.js keepFile): at most a request Cloudflare's free plan takes
+const FILE_KEEP_MAX = 100e6;
 // what the app sends: { length, peaks }, kept to 0.1 s and 0.01, peaks clamped to 0-1 (not a number: 0), at most
 // PEAKS of them; undefined when length isn't over 0 or peaks isn't a list (a length over 60 s is cut to 60)
 function riffOf(r) {
@@ -908,7 +911,7 @@ function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = 
   return { entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: riffText(up.length), ts: now,
     riff: { blob, ext: up.ext, size: up.size, length: up.length, peaks: up.peaks } } };
 }
-Object.assign(module.exports, { RIFF, riffOf, riffText, riffsIn, riffChange, riffAdd });
+Object.assign(module.exports, { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd });
 // ---------- playing together in a voice channel (renderer/together.js): the room clock, a click for everyone, a jam song
 // played for everyone. { t: 'time', c } is answered { t: 'time', c, s: the server's Date.now() } (c is the app's own
 // clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and

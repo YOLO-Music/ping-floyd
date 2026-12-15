@@ -17,9 +17,15 @@ function fakeGoogle() {
   g.mint = () => { const t = `at-${++g.n}`; g.tokens.add(t); return t; };
   g.server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
-    let body = '';
-    for await (const c of req) body += c;
+    const parts = [];
+    for await (const c of req) parts.push(c);
+    const raw = Buffer.concat(parts), body = raw.toString();
     const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (req.method === 'PUT' && u.searchParams.get('upload_id') === 'LOCAL') { // a session URL (no token): the whole file at once
+      const id = `kept-file-${++g.n}`;
+      g.files.set(id, { data: new Uint8Array(raw), parents: g.started.meta.parents, appProperties: g.started.meta.appProperties, length: req.headers['content-length'] });
+      return json(200, { id, name: g.started.meta.name });
+    }
     if (u.pathname === '/token') {
       const f = new URLSearchParams(body);
       if (f.get('client_id') !== 'cid' || f.get('client_secret') !== 'csecret') return json(401, { error: 'invalid_client' });
@@ -44,7 +50,7 @@ function fakeGoogle() {
       const size = Number(req.headers['x-upload-content-length']);
       if (size > g.free) return json(403, { error: { code: 403, errors: [{ reason: 'storageQuotaExceeded' }] } });
       g.started = { meta: JSON.parse(body), size, type: req.headers['x-upload-content-type'] };
-      res.writeHead(200, { Location: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=SESSION' });
+      res.writeHead(200, { Location: g.session ?? 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=SESSION' });
       return res.end();
     }
     const id = u.pathname.match(/^\/drive\/v3\/files\/([\w-]+)$/)?.[1];
@@ -273,7 +279,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
   });
   g.redirect = 'http://127.0.0.1:1/oauth/google';
   try {
-    const client = async (name, ip) => { // ip: as if from that address (uploads are rationed per address)
+    const client = async (name, ip, ownerKey) => { // ip: as if from that address (uploads are rationed per address)
       const url = `ws://127.0.0.1:${worker.port}/room/drv`;
       const ws = ip ? new WS(url, { headers: { 'CF-Connecting-IP': ip } }) : new WebSocket(url);
       const inbox = [];
@@ -281,7 +287,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
       ws.onmessage = ({ data }) => { inbox.push(JSON.parse(data)); wake?.(); };
       const next = async (t) => { for (;;) { const i = inbox.findIndex((m) => m.t === t); if (i >= 0) return inbox.splice(i, 1)[0]; await new Promise((r) => { wake = r; }); } };
       await new Promise((r) => { ws.onopen = r; });
-      ws.send(JSON.stringify({ t: 'join', name, password: 'pw' }));
+      ws.send(JSON.stringify({ t: 'join', name, password: 'pw', ...(ownerKey && { ownerKey }) }));
       const w = await next('welcome');
       return { ws, next, w, send: (m) => ws.send(JSON.stringify(m)) };
     };
@@ -409,6 +415,39 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     for (let i = 0; i < 100 && trashed() < 45; i++) await sleep(20);
     assert.equal(trashed(), 45);
     assert.deepEqual(g.metaReads.filter((id) => ids.includes(id)), []);
+
+    // a file shared in chat kept in the Drive (files.js Keep): its sender POSTs it, the room passes it on to Google (one PUT,
+    // its length known), the message gains drive for everyone, friends download it through the room, a delete trashes it
+    g.session = `${env.GOOGLE_API}/upload/drive/v3/files?uploadType=resumable&upload_id=LOCAL`;
+    const e = await client('erin', '203.0.113.60', 'erin-install-key-0123456789'); // an app with an install key: its stored messages carry a byKey
+    const share = async (text) => { e.send({ t: 'chat', channel: 'general', text }); return (await b.next('chat')).msg; };
+    const shared = await share('📎 chart.pdf (3 KB)\n[file:0123456789abcdef]');
+    const keep = (key, id, body = bytes) => fetch(`http://127.0.0.1:${worker.port}/room/drv/jam/file/${id}?key=${key}`, { method: 'POST', body });
+    assert.equal((await keep('nope', shared.id)).status, 403, 'members only');
+    assert.equal((await keep(b.w.jamKey, shared.id)).status, 403, 'only its sender');
+    assert.equal((await keep(e.w.jamKey, (await share('no file here')).id)).status, 403, 'only a file');
+    assert.equal((await keep(e.w.jamKey, shared.id, new Uint8Array(0))).status, 413, 'a size to pass on'); // past the cap: Cloudflare's edge refuses it too
+    const kept = await keep(e.w.jamKey, shared.id);
+    assert.equal(kept.status, 200);
+    const { drive } = await kept.json();
+    const f = g.files.get(drive);
+    assert.deepEqual([g.started.meta.name, g.started.size, f.length, f.parents[0], f.data], ['chart.pdf', bytes.length, String(bytes.length), folder, bytes]);
+    const upd = (await b.next('update')).msg;
+    assert.deepEqual(upd, { ...shared, drive });
+    assert.ok(!('byKey' in shared) && !('byKey' in upd), "the sender's install key hash never reaches clients");
+    assert.equal((await keep(e.w.jamKey, shared.id)).status, 409, 'kept once');
+    g.release = null;
+    const fromDrive = fetch(`http://127.0.0.1:${worker.port}/room/drv/jam/blob/${drive}?key=${b.w.jamKey}`);
+    for (let i = 0; i < 50 && !g.release; i++) await sleep(20);
+    g.release?.(); g.release = null;
+    const gotKept = await fromDrive;
+    assert.equal(gotKept.status, 200);
+    assert.deepEqual(new Uint8Array(await gotKept.arrayBuffer()), bytes);
+    e.send({ t: 'delete', channel: 'general', id: shared.id });
+    for (let i = 0; i < 50 && !f.trashed; i++) await sleep(20);
+    assert.equal(f.trashed, true);
+    assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/drv/jam/blob/${drive}?key=${b.w.jamKey}`)).status, 404, 'gone with its message');
+    g.session = undefined;
 
     b.send({ t: 'drive', do: 'unlink' });
     assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
