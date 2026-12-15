@@ -383,9 +383,9 @@ struct JamTrack
     {
         if (const int want = hpHz; want != hpNow)
         {
+            if (want > 0 && hpNow == 0) for (auto& f : hp) f.reset(); // from off: no stale state (80 <-> 120 keeps it: no step)
             hpNow = want;
             if (want > 0) *hp[0].coefficients = dsp::IIR::ArrayCoefficients<float>::makeHighPass (48000.0, (float) want);
-            for (auto& f : hp) f.reset();
         }
         if (hpNow > 0)
             for (int i = 0; i < n; ++i) { x[i] = hp[0].processSample (x[i]); y[i] = hp[1].processSample (y[i]); }
@@ -629,8 +629,8 @@ public:
                 const auto lr = balance (tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), tr.pan);
                 const auto [gl, gr] = (seq & 1) != 0 || tr.seq != seq ? std::array<float, 2> { tr.l, tr.r } : lr;
                 const bool mono = ! tr.stereo;
-                auto* a = ring.getWritePointer ((int) (2 * t));
-                auto* b = ring.getWritePointer ((int) (2 * t + 1));
+                auto* a = const_cast<float*> (ring.getReadPointer ((int) (2 * t))); // not getWritePointer: it writes isClear, which the streaming thread's copyFrom writes too
+                auto* b = const_cast<float*> (ring.getReadPointer ((int) (2 * t + 1)));
                 if (tr.eqOn) // in place: this read is the ring's last (finishedRead below)
                 {
                     tr.runEq (a + s1, b + s1, n1);
