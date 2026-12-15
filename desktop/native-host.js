@@ -350,6 +350,9 @@ function nativeStart() {
   });
   native.ready.catch(() => {});
   native.ready.then(() => native.proc === proc && !native.meters && nativeCmd('meters', { on: false })).catch(() => {}); // pf-host starts them on: off until the page shows a meter
+  // pf-host's implicit "main" strip starts sent: out of the call before any open (a crash restart's open played input 1
+  // into the call until its strips and mixes came back), until the page's mix sends it. Written before any caller's command
+  native.ready.then(() => native.proc === proc && nativeCmd('mix', { send: false })).catch(() => {});
   let rest = Buffer.alloc(0);
   proc.stdout.on('data', (d) => {
     const all = rest.length ? Buffer.concat([rest, d]) : d;

@@ -1117,7 +1117,10 @@ public:
             // The fader (gain, mute, pan as a balance: centre is unity on both sides), then into the call and the
             // monitor; each gain ramps to its new value over the block (no clicks). Solo picks what the monitor plays.
             const auto side = balance (s->mute ? 0.0f : s->gain.load(), s->pan);
-            const float was[] = { s->l, s->r };
+            // out of the call and the monitor last block: nothing heard to click, so the fader starts at its value (a strip
+            // sent with its fader in one mix, as after a restart, once ramped down from unity into the call)
+            const bool unheard = s->s == 0 && s->m == 0;
+            const float was[] = { unheard ? side[0] : s->l, unheard ? side[1] : s->r };
             const float st = s->send ? 1.0f : 0.0f, mt = (solo ? s->solo.load() : s->monitor.load()) ? 1.0f : 0.0f;
             float pk = 0, sq = 0;
             for (int c = 0; c < 2; ++c)
