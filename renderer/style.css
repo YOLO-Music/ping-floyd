@@ -1199,6 +1199,9 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
    side by side like the inputs (.strip: their color a bar on top, their picture and name): Voice and Instrument, each a column
    with its % over a meter and a vertical fader, and its Mute lamp level with the inputs' lamps */
 .mixer > .friends { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; }
+/* the dialog sizes to its content and the Friends view has none of its own (it fills, as in the mixer's window): Inputs' height
+   (mixer.js fitFaders), #646; :where so a phone's full screen wins */
+:where(.mixer:modal:has(> .friends:not([hidden]))) { height: var(--mixh); }
 .ears { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
 .ears-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ears-out { flex: 1 1 240px; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 420px; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }
@@ -1932,6 +1935,13 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-clip.midi canvas { top: 19px; height: calc(100% - 22px); }
 .jam-clip.stale { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(0, 0, 0, .14) 6px 12px); }
 .jam-clip.stale .jam-clip-name { font-style: italic; }
+/* Jam / Mix (#478): the header's view switch (two joined pills), and a take's Dry/Wet flip in Mix (bottom left, always shown) */
+.jam-view { display: inline-flex; margin-right: 4px; }
+.jam-view .jam-pill { height: 28px; padding: 0 10px; }
+.jam-view .jam-pill:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+.jam-view .jam-pill:last-child { margin-left: -1px; border-radius: 0 var(--r-md) var(--r-md) 0; }
+.jam-view .jam-pill:disabled { opacity: var(--disabled); cursor: default; }
+.jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
 .jam-tool { min-width: 20px; height: 16px; padding: 0 5px; border-radius: var(--r-xs); background: var(--chip); color: #fff; font-size: var(--fs-sm); line-height: 1; }
