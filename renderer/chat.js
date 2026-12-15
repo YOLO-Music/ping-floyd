@@ -3,6 +3,7 @@
 // ---------- text chat ----------
 import './admin.js';
 import { workletUrl } from './rtc.js';
+import { Highlight } from './highlight.js';
 import { pingsOf, badgeOf, LEVELS, muteOn, alertOf, searchFilters } from './alerts.js';
 import { $, state, el, iconOf, showTab, send, searchBox, online, roomId, setIcon, urlFor, storedJson, desktop, renderRail, setToggle, nameOf, setPressed } from './app.js';
 import { notice, runCommand, hideSuggest, amAdmin, ask, showSuggest } from './admin.js';
