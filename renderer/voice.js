@@ -555,6 +555,11 @@ function addTile(key, stream, label, peerId, { local = false } = {}) {
   const cap = document.createElement('figcaption');
   cap.textContent = label;
   tile.append(video, cap);
+  if (desktop || document.pictureInPictureEnabled) {
+    const pop = el('button', { type: 'button', className: 'share-pop', onclick: () => popShare(tile, label, pop) });
+    setIcon(pop, 'external-link', 'Pop out');
+    tile.append(pop);
+  }
   if (!local) { tile.append(shareSound(peerId)); tile.append(watchCard(tile, peerId)); } // the card puts Stop watching by the sound
   else cap.append(el('span', { className: 'watchers' }));
   $('stage').append(tile);
@@ -592,6 +597,35 @@ function showWatchers() {
 }
 rtc.onWatchers = showWatchers;
 
+// Pop out (desktop): a share's tile in its own window (popOut in app.js, like the mixer's), one at a time, to watch it
+// beside chat, the mixer or another app; its button again or the window's × puts it back. The web app: picture-in-picture.
+let shareTile = null; // the tile in shareWin
+function popShare(tile, label, btn) {
+  const video = tile.querySelector('video');
+  if (!desktop) return video.requestPictureInPicture().catch(() => {});
+  const was = shareTile;
+  dockShare();
+  if (was === tile) return;
+  shareWin = popOut(tile, 'share', label, dockShare);
+  if (!shareWin) return;
+  shareTile = tile;
+  setIcon(btn, 'external-link', 'Put back in the call');
+  video.play().catch(() => {}); // moved to another document: keep it playing
+  $('stage').hidden = !$('stage').children.length;
+  showCall();
+}
+function dockShare() {
+  const t = shareTile, w = shareWin;
+  shareTile = shareWin = null;
+  if (!w) return;
+  dock(t, w);
+  $('stage').append(t);
+  setIcon(t.querySelector('.share-pop'), 'external-link', 'Pop out');
+  if (!t.classList.contains('unwatched')) t.querySelector('video').play().catch(() => {}); // Stop watching out there stays stopped
+  $('stage').hidden = false;
+  showCall();
+}
+
 // The volume and mute on a share's tile: only what you hear of that share, not their voice.
 function shareSound(peerId) {
   const name = () => nameOf(peerId);
@@ -619,6 +653,7 @@ function removeMedia(key) {
   if (m.camera) { state.media.delete(key); return renderVoice(); }
   if (!m.el) return state.media.delete(key);
   m.el.srcObject = null;
+  if (m.tile && m.tile === shareTile) dockShare(); // its window closes with the share
   (m.tile ?? m.el).remove();
   state.media.delete(key);
   $('stage').hidden = !$('stage').children.length;

@@ -1,5 +1,5 @@
 /* global rtc, jam, openSong, voiceThere */
-let mixWin = null, jamWin = null; // desktop: the mixer's and the song's own windows while open (popOut); same realm, so all code stays here
+let mixWin = null, jamWin = null, shareWin = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
 const PORT = Number(new URLSearchParams(location.search).get('pfPort')) || 7777; // the hosted relay's; main.js adds pfPort only for a test copy shifted by PF_PORT_OFFSET
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
@@ -669,9 +669,9 @@ window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute
 
 // Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
 
-// ---------- pop-out windows (desktop: the mixer, the song)
+// ---------- pop-out windows (desktop: the mixer, the song, a screen share)
 // Desktop: a dialog in its own window, to drag anywhere (owner: the mixer, the song). The node moves into an empty
-// about:blank window of this page's realm (main.js allows only pf-mixer and pf-jam), so rtc, the meters and IPC all stay
+// about:blank window of this page's realm (main.js allows only pf-mixer, pf-jam and pf-share), so rtc, the meters and IPC all stay
 // in this page. gone() runs when the window goes (its ×, Alt+F4, quitting): it docks first, so the dialog's close event
 // fires in this page. Returns the window, or null.
 function popOut(node, kind, title, gone) {
@@ -690,7 +690,7 @@ function popOut(node, kind, title, gone) {
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
   // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one
-  w.addEventListener('pagehide', () => w.name && (kind === 'mixer' ? mixWin : jamWin) === w && gone());
+  w.addEventListener('pagehide', () => w.name && { mixer: mixWin, jam: jamWin, share: shareWin }[kind] === w && gone());
   return w;
 }
 // a popped-out node back into this page and its window w closed
@@ -702,7 +702,7 @@ function dock(node, w) {
   w.close();
 }
 addEventListener('pagehide', () => {
-  mixWin?.close(); jamWin?.close(); // a reload or quit: main.js closes them too
+  mixWin?.close(); jamWin?.close(); shareWin?.close(); // a reload or quit: main.js closes them too
   // leaving (quit, leave or switch rooms, an update): friends hang up now, not after a reconnect's grace (ghosted)
   if (state.inVoice && state.room?.readyState === 1) state.room.send(JSON.stringify({ t: 'voice', joined: false }));
 });
