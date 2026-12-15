@@ -1380,7 +1380,7 @@ test('forward: the server copies a message it can see (author kept), refuses wha
     a.send({ t: 'jam', do: 'riff', req, channel, size, length: 2, peaks: [0.5] });
     const { ticket, error } = await until(a, 'jamTicket', (m) => m.req === req);
     assert.ok(ticket, error);
-    const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: new Uint8Array(size).fill(7) })).json();
+    const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: audio(new Uint8Array(size).fill(7), 'mp3') })).json();
     return (await until(a, 'chat', (m) => m.msg.riff?.blob === blob)).msg;
   };
   const has = async (blob, key = wa.jamKey) => (await http(`/jam/blob/${blob}?key=${key}`)).status === 200;
@@ -1430,7 +1430,7 @@ test('forward: the history trim keeps the riff audio while either message lists 
   for (const [i, c] of pads.entries()) { await c.join(`p${i}`, 'pw'); await c.next('welcome'); }
   a.send({ t: 'jam', do: 'riff', req: 1, channel: 'general', size: 1000, length: 1, peaks: [0.5] });
   const { ticket } = await until(a, 'jamTicket', (m) => m.req === 1);
-  const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: new Uint8Array(1000).fill(3) })).json();
+  const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: audio(new Uint8Array(1000).fill(3), 'mp3') })).json();
   const m1 = (await until(a, 'chat', (m) => m.msg.riff?.blob === blob)).msg;
   a.send({ t: 'forward', channel: 'random', src: { channel: 'general', id: m1.id } });
   const f = (await until(a, 'chat', (m) => m.msg.channel === 'random' && m.msg.fwd)).msg;

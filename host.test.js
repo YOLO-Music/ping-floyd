@@ -2384,7 +2384,7 @@ test('forward on the host: a copy with its author, refused sources, a DM, a riff
 
     // a riff: forwarded by reference to the same file
     const riff = async (channel, req) => {
-      const bytes = Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 5) & 255));
+      const bytes = audio(Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 5) & 255)), 'mp3'); // a riff upload must look like MP3 (audioOk)
       a.send({ t: 'jam', do: 'riff', req, channel, size: bytes.length, length: 2.5, peaks: [0.25] });
       const { ticket } = await a.next('jamTicket');
       const { blob } = await (await fetch(`${base}/jam/${ticket}`, { method: 'POST', body: bytes })).json();
