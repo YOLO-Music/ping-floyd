@@ -12,7 +12,7 @@ const { dawsIn } = require('./renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
 const { native, nativeRun, nativeStop, writeJson } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
-const { recsGone, clearDrags, pruneDragged } = jamFiles;
+const { recsGone, clearDrags } = jamFiles;
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -235,7 +235,6 @@ function createWindow() {
 app.whenReady().then(() => {
   if (second) return; // quitting: the running copy shows its window
   try { clearDrags(); } catch (e) { console.warn('jam-drag', e.message); } // regions made ready to drag last time
-  pruneDragged();
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
   // The default menu's shortcuts fire even hidden: Ctrl/Cmd+R reload drops the call, its zoom isn't the app's (zoomKeys).
   // Mac keeps Edit (Cmd+C/V/Z in text fields; the page's own keydown goes first) and Cmd+W/Q/H/M, View has only Full Screen (Ctrl+Cmd+F).

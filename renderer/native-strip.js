@@ -42,7 +42,7 @@ async function listNative() {
 function nativeEvent(ev) {
   if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
-  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render')) return; // a bounce's: jam.js
+  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;

@@ -1,4 +1,4 @@
-/* global el, nameOf, state, send, $, rtc, jam, jamPlaying, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
+/* global el, nameOf, state, send, $, rtc, jam, jamPlaying, ctxOf, openSong, stopPlayback, play, nowPos, playFrom, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
 const together = {
@@ -94,7 +94,7 @@ function voiceChanged() { endTogether(); rtc.setPlaysFor('me'); paintTogether();
 function playForEveryone() { // the transport's Play while the Song plays for Everyone
   if (!state.inVoice) return jamStatus('Join a voice channel first: the song plays for everyone in it.');
   if (jam.rec || !jam.song) return;
-  send({ t: 'play', song: jam.openId, from: Math.round(nowPos()), at: Math.round(roomNow() + 500), ...(jam.loop.on && { loop: { from: jam.loop.from, to: jam.loop.to } }) });
+  send({ t: 'play', song: jam.openId, from: Math.round(playFrom()), at: Math.round(roomNow() + 500), ...(jam.loop.on && { loop: { from: jam.loop.from, to: jam.loop.to } }) });
 };
 async function gotPlay(msg) {
   if (!msg.song) return endTogether();
