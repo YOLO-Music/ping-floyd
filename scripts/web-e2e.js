@@ -2189,7 +2189,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       return { shown: !h.hidden && r.height > 0, label: h.getAttribute('aria-label'), focus: h.contains(document.activeElement), modal: !!document.querySelector('dialog[open]'),
         inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, aboveTabs: !tabs?.height || r.bottom <= tabs.top + 1, tall: Math.min(...[...h.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height)) }`);
     for (const [T, size] of [[B, 'computer'], [A, 'phone']]) {
-      await hintBack(T, `delete localStorage.signinHinted`);
+      await hintBack(T, `delete localStorage.signinHinted; delete sessionStorage.left`); // B left its room above (no auto-join this session)
       const h = await hintOf(T);
       check(`sign-in hint (${size}): a returning guest gets the card after joining, labelled, not modal, focus left alone, on screen${size === 'phone' ? ' above the tabs, 44 px buttons' : ''}`,
         h.shown && h.label && !h.focus && !h.modal && h.inside && (size === 'computer' || (h.aboveTabs && h.tall >= 44)), JSON.stringify(h));
@@ -2308,7 +2308,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // /oauth/discord, then /?discord=<flow>, and ends signed in as a new account, Discord-only: no sync key, so its rooms
     // stay on this tab until a passphrase is typed (then they go up encrypted)
     const nelly = { ...dc.user }; // the fake Discord's user for A
-    await A.run(`Object.assign(localStorage, ${'${JSON.stringify(aKeys)}'}); saveRoom('kept-here', 'pw-local')`); // a guest who is admin of rooms, only on this device
+    await A.run(`Object.assign(localStorage, ${JSON.stringify(aKeys)}); saveRoom('kept-here', 'pw-local')`); // a guest who is admin of rooms, only on this device
     await A.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
     const dIn = await waitFor(A, `return document.readyState === 'complete' && localStorage.account && $('account-dialog').open && acct.info
       && { user: sessionStorage.accountUser, url: location.search, key: !!localStorage.accountKey, title: $('account-title').textContent, phrase: !$('acct-phrase-form').hidden,
