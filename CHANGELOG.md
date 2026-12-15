@@ -4,6 +4,11 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.5.3 (2026-12-15)
+
+### Fixed
+- Signing in with Discord no longer passes through a page Chrome can flag.
+
 ## 0.5.2 (2026-12-15)
 
 ### Better

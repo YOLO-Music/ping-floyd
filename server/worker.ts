@@ -43,7 +43,7 @@ import {
   joinName,
   jamUsed
 } from '../shared/rules.js';
-import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../shared/rules.js';
+import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { accountHttp, discordCallback, accounts } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
@@ -790,7 +790,8 @@ export class Room extends DurableObject {
   }
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
-  // at most every stored message (KEEP per channel).
+  // at most every stored message (KEEP per channel). The text and name are matched here, not in SQL: SQLite's lower() and
+  // NOCASE fold ASCII only, and É must find é (as in a hosted room).
   search(s) {
     const where = [`json_extract(msg, '$.text') IS NOT NULL`],
       args = [];
@@ -798,8 +799,6 @@ export class Room extends DurableObject {
       where.push(sql);
       args.push(...a);
     };
-    if (s.q) add(`instr(lower(json_extract(msg, '$.text')), lower(?)) > 0`, s.q); // not LIKE: the DO's SQLite refuses a pattern over 50 bytes
-    if (s.from) add(`json_extract(msg, '$.name') = ? COLLATE NOCASE`, s.from);
     if (s.in) add(`channel = ? COLLATE NOCASE`, s.in);
     if (s.before) add(`json_extract(msg, '$.ts') < ?`, s.before);
     if (s.after) add(`json_extract(msg, '$.ts') > ?`, s.after);
@@ -808,15 +807,16 @@ export class Room extends DurableObject {
     if (s.has === 'file') add(`${text} LIKE '%[file:%'`);
     if (s.has === 'riff') add(`json_extract(msg, '$.riff') IS NOT NULL`);
     if (s.has === 'image') add(`(json_extract(msg, '$.image') IS NOT NULL OR ${['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'].map((x) => `${text} LIKE '%${x}%'`).join(' OR ')})`);
-    return {
-      results: this.sql(
-        `SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
+    const results = [];
+    // the cursor reads rows only as it's walked, so stopping at SEARCH_MAX stops the reads
+    for (const row of this.ctx.storage.sql.exec(
+      `SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
       json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
-      WHERE ${where.join(' AND ')} ORDER BY n DESC LIMIT ?`,
-        ...args,
-        SEARCH_MAX
-      ).map(searchHit)
-    };
+      WHERE ${where.join(' AND ')} ORDER BY n DESC`,
+      ...args
+    ))
+      if (searchMatch({ q: s.q, from: s.from }, row) && results.push(searchHit(row)) >= SEARCH_MAX) break;
+    return { results };
   }
 
   // Room emoji (rules.js): one storage value like the board, written only on an edit (admins; LIMITS.emoji per address)

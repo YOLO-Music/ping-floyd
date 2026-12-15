@@ -1284,7 +1284,9 @@ test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
         }
       }
     },
-    nativeState: { levels }
+    nativeState: { levels },
+    eqOf: require('../renderer/presets.js').eqOf,
+    eqOn: require('../renderer/presets.js').eqOn
   });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -1379,6 +1381,16 @@ test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   calls.length = 0;
   rtc.setPan(1, 0.25);
   assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3, pan: 0.25 }]);
+  // the EQ (presets.js eqOf, rtc.js eqNodes: high-pass, low, mid, high): live and gliding on a web strip's filters, the
+  // high-pass a 0 dB shelf while off; saved as cleaned; a lone mic with a band off flat leaves the direct path
+  const band = () => ({ type: 'lowshelf', gain: node().gain, frequency: node().gain });
+  web.eq = [band(), band(), band(), band()];
+  rtc.setEq(0, { low: 3.2, mid: -20, freq: 300, hp: 80 });
+  const [hp, low, mid, high] = web.eq;
+  assert.deepEqual([hp.type, hp.frequency.value, low.gain.value, mid.gain.value, mid.frequency.value, high.gain.value, low.gain.glided], ['highpass', 80, 3, -12, 300, 0, true]);
+  assert.deepEqual(voice.eq, { low: 3, mid: -12, freq: 300, high: 0, hp: 80 });
+  rtc.setEq(0, {});
+  assert.deepEqual([hp.type, low.gain.value, mid.frequency.value], ['lowshelf', 0, 1000], 'flat: the high-pass off');
   guitar.solo = false;
   web.set();
   assert.deepEqual([web.pan.merge.to, web.gain.to], [[rtc.monitor], []], 'Listen after the pan');
@@ -1391,6 +1403,11 @@ test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   delete rtc.inputs[0].pan;
   rtc.inputs[0].trim = 2;
   assert.strictEqual(rtc.direct(), false, 'a trim needs Web Audio');
+  delete rtc.inputs[0].trim;
+  rtc.inputs[0].eq = { low: 0, mid: 0, freq: 300, high: 0, hp: 0 };
+  assert.strictEqual(rtc.direct(), true, 'a flat EQ stays direct');
+  rtc.inputs[0].eq.hp = 80;
+  assert.strictEqual(rtc.direct(), false, 'an EQ needs Web Audio');
   assert.deepEqual(rtc.strip({ input: {} }).inLevel(), null, 'no raw tap: no input level');
 });
 
@@ -2737,6 +2754,58 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   up({ into: sid, ext: 'wav', size: 5, start: 10000, in: 0, length: 1000 }, alice, 'blob-seg');
   c = clips()[0];
   assert.deepEqual([c.lanes.length, c.comp, c.blob], [2, undefined, 'blob-S'], 'one piece under the cap: a comp-in (3 pieces) would pass it, so added unplayed');
+});
+
+test('jam dry takes (#512): the upload names its dry copy (checked), the clip and a split carry it, a take folder lane keeps its own, the caps never count it', () => {
+  const { jamChange, jamAdd } = require('../shared/rules');
+  const alice = { id: 1, name: 'alice' },
+    bob = { id: 2, name: 'bob' };
+  let songs = [];
+  const apply = (c) => {
+    assert.ok(!c.error, c.error);
+    songs = [...songs.filter((s) => s.id !== c.song.id), c.song];
+    return c;
+  };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Dry' }, alice)).song;
+  apply(jamChange(songs, { do: 'addtrack', song: s.id }, alice));
+  const t = songs[0].tracks[0].id;
+  const clips = () => songs[0].tracks[0].clips;
+  const ask = (msg, who = alice, caps) => jamChange(songs, { do: 'upload', song: s.id, track: t, ext: 'flac', size: 1000, start: 0, in: 0, length: 96000, ...msg }, who, caps);
+  for (const dry of [{ key: '../x' }, { key: 'k'.repeat(65) }, { key: 7 }, 'k', null, {}]) assert.match(ask({ dry }).error, /dry copy/, JSON.stringify(dry));
+  const key = 'a1b2c3d4-0000-4000-8000-000000000001';
+  const r = ask({ dry: { key, extra: 1 } });
+  assert.deepEqual(r.upload.dry, { key }, 'only the key goes on');
+  assert.equal(ask({}).upload.dry, undefined);
+  apply(jamAdd(songs, r.upload, 'blob-A', alice));
+  assert.deepEqual(clips()[0].dry, { key });
+  assert.match(ask({ dry: { key } }, bob).error, /dry copy/, "someone else's key: refused");
+  assert.ok(ask({ dry: { key } }).upload, 'its maker may (a retry)');
+  // the caps: what the files hold, the dry copy nothing (it stays on its recorder's computer)
+  assert.match(ask({ size: 1 }, alice, { memberMax: 1000 }).error, /You have/);
+  assert.ok(ask({ size: 1 }, alice, { memberMax: 1001 }).upload);
+  assert.ok(ask({ size: 1 }, alice, { roomMax: 1001 }).upload);
+  // a split: both halves play the one take, so both name its dry copy
+  const id = clips()[0].id;
+  apply(jamChange(songs, { do: 'split', song: s.id, track: t, clip: id, at: 48000 }, bob));
+  assert.deepEqual(
+    clips().map((c) => c.dry),
+    [{ key }, { key }]
+  );
+  // a take recorded into it: its lane carries its own dry copy, and the window names the playing lane's (none: none)
+  const key2 = 'a1b2c3d4-0000-4000-8000-000000000002';
+  apply(jamAdd(songs, ask({ into: id, length: 48000, dry: { key: key2 } }, bob).upload, 'blob-B', bob));
+  let c = clips().find((x) => x.id === id);
+  assert.deepEqual(
+    c.lanes.map((l) => l.dry),
+    [{ key }, { key: key2 }]
+  );
+  assert.deepEqual([c.blob, c.dry], ['blob-B', { key: key2 }]);
+  apply(jamChange(songs, { do: 'clip', song: s.id, track: t, clip: id, lane: 0 }, bob));
+  c = clips().find((x) => x.id === id);
+  assert.deepEqual([c.blob, c.dry], ['blob-A', { key }]);
+  apply(jamAdd(songs, ask({ into: id, length: 48000 }, bob).upload, 'blob-C', bob));
+  c = clips().find((x) => x.id === id);
+  assert.deepEqual([c.blob, c.dry, c.lanes[2].dry], ['blob-C', undefined, undefined], 'a take with no dry copy plays as one');
 });
 
 test('jam room on the host: songs, ticketed HTTP upload, download with the member key, files on disk, the record lock', async () => {
