@@ -541,7 +541,7 @@ function addTile(key, stream, label, peerId, { local = false } = {}) {
   if (local) video.dataset.local = '1'; else routeOutput(video);
   const cap = el('figcaption', { textContent: label });
   const tile = el('figure', { className: 'tile' }, video, cap);
-  if (!local) tile.append(shareSound(peerId), watchCard(tile, peerId)); // the card puts Stop watching by the sound
+  if (!local) { tile.append(shareSound(peerId)); tile.append(watchCard(tile, peerId)); } // in turn: the card puts Stop watching in the sound
   else cap.append(el('span', { className: 'watchers' }));
   $('stage').append(tile);
   $('stage').hidden = false;
