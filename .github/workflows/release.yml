@@ -1,11 +1,12 @@
 # Builds the installers on Windows and macOS runners and publishes a GitHub Release when:
-# - a release PR (the usual way: the org has deploy keys off, so nothing pushes to main). In a worktree:
-#   `npm version <patch|minor|major> --no-git-tag-version --ignore-scripts`, then `node scripts/changelog.js <version>`
-#   (`## Unreleased` plus the changes/*.md fragments, which it deletes; with none it fails), a PR titled
-#   "Release x.y.z", then `gh pr merge N --auto`. Its merge push is the trigger below, then build and release.
-#   If build, deploy or release fails after the merge, use "Re-run failed jobs" on that run.
-# - you click "Run workflow" (Actions -> Release) with patch/minor/major: needs org deploy keys (RELEASE_DEPLOY_KEY,
-#   a bypass actor of the "main protec" ruleset); currently off, so it can not push.
+# - you click "Run workflow" (Actions -> Release) with patch/minor/major (the usual way, one click): the version job
+#   bumps package.json, writes the notes (`scripts/changelog.js`: `## Unreleased` plus the changes/*.md fragments,
+#   which it deletes; with none it fails) and pushes "Release x.y.z" to main as the ping-floyd-release GitHub App
+#   (RELEASE_APP_ID, RELEASE_APP_KEY; a bypass actor of the "main protec" ruleset), then build, deploy and release.
+# - a release PR is merged (the old way, still works): in a worktree
+#   `npm version <patch|minor|major> --no-git-tag-version --ignore-scripts`, then `node scripts/changelog.js <version>`,
+#   a PR titled "Release x.y.z", then `gh pr merge N --auto`. Its merge push is the trigger below.
+#   If build, deploy or release fails, use "Re-run failed jobs" on that run.
 # - a push to main changes package.json's version (from the commit before it) to one with no v<version> tag yet (the
 #   release creates the tag): a merged release PR that ran `npm version patch --no-git-tag-version` and
 #   `node scripts/changelog.js`, or
@@ -39,9 +40,8 @@ concurrency:
 
 jobs:
   version:
-    # The deploy key's secret lives only in the "release" environment (deployment branches: main only), so only a
-    # button release from main can read it. An empty name means no environment (checked: a run on another branch
-    # passed the main-only policy and saw no secret).
+    # The "release" environment (deployment branches: main only) gates the button: a run from another branch can't
+    # start this job. An empty name means no environment.
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.bump != 'none' && 'release' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -50,11 +50,26 @@ jobs:
       release: ${{ steps.v.outputs.release }}
       sha: ${{ steps.v.outputs.sha }}
     steps:
-      # The button pushes over SSH with the write deploy key: GitHub refuses the Actions app as a ruleset bypass actor
-      # on a personal repo. Unlike this run's token, a deploy key's push starts CI on the commit.
+      # The button pushes "Release x.y.z" with a ping-floyd-release App token (contents: write on this repo only,
+      # revoked when the job ends): the App bypasses the ruleset, and unlike this run's token its push starts workflows.
+      - name: Release app secrets are set
+        if: github.event_name == 'workflow_dispatch' && inputs.bump != 'none'
+        env:
+          SET: ${{ secrets.RELEASE_APP_ID != '' && secrets.RELEASE_APP_KEY != '' }}
+        run: |
+          [ "$SET" = true ] || { echo "::error::Add the RELEASE_APP_ID and RELEASE_APP_KEY secrets (the ping-floyd-release GitHub App's ID and private key): Settings > Secrets and variables > Actions. Nothing was released."; exit 1; }
+      - id: app
+        if: github.event_name == 'workflow_dispatch' && inputs.bump != 'none'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ssh-key: ${{ github.event_name == 'workflow_dispatch' && inputs.bump != 'none' && secrets.RELEASE_DEPLOY_KEY || '' }}
+          token: ${{ steps.app.outputs.token || github.token }} # persisted for release-version.js's git push
       - id: v
         env:
           BUMP: ${{ inputs.bump }}
