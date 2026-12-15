@@ -84,16 +84,20 @@ function paintRuler() {
   cv.style.width = `${w}px`;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) Object.assign(cv, { width: Math.round(w * dpr), height: Math.round(h * dpr) });
   const g = cv.getContext('2d'), x0 = box.scrollLeft, b = px(bar()), bt = px(beat()), beats = jam.song?.beats ?? 4;
+  const css = getComputedStyle(cv), ink = css.getPropertyValue('--text').trim(), num = css.getPropertyValue('--text-2').trim(); // the theme's
   const every = [1, 2, 4, 8, 16, 32, 64].find((n) => n * b >= 44) ?? 128; // bar numbers that fit
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
   g.font = '600 11px ui-monospace, "SF Mono", Consolas, monospace';
   for (let i = Math.max(0, Math.floor(x0 / b)); i * b < x0 + w; i++) {
     const x = Math.round(i * b - x0), big = i % every === 0;
-    g.fillStyle = big ? 'rgba(255,255,255,.4)' : 'rgba(255,255,255,.18)';
+    g.fillStyle = ink;
+    g.globalAlpha = big ? 0.4 : 0.18;
     g.fillRect(x, big ? 17 : 25, 1, h);
-    if (big) { g.fillStyle = '#b5bac1'; g.fillText(String(i + 1), x + 4, 29); }
-    if (bt >= 8) for (let k = 1; k < beats; k++) { g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(Math.round(i * b + k * bt - x0), h - 5, 1, 5); }
+    g.globalAlpha = 0.14;
+    if (bt >= 8) for (let k = 1; k < beats; k++) g.fillRect(Math.round(i * b + k * bt - x0), h - 5, 1, 5);
+    g.globalAlpha = 1;
+    if (big) { g.fillStyle = num; g.fillText(String(i + 1), x + 4, 29); }
   }
 }
 // Markers (rules.js 'marker', for everyone): a flag each under the bar numbers, at a whole beat (--x in seconds, so zoom
