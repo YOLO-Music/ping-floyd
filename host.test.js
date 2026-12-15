@@ -483,6 +483,74 @@ test("a member's floods are refused (chat, message changes, jam edits), not the 
   assert.deepEqual([stored.length, stored.at(-1)], [40, 'a29']); // bob's 10 and the host's 30, all on disk
 });
 
+test("the room server's rations for a friend (voice, song opens, searches, signals), not for the host's own app", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  await a.join('host', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both on this machine: bob is a friend now
+  await noticeLike(b, /bob is no longer an admin/);
+  for (let i = 0; i < 31; i++) b.send({ t: 'voice', channel: i % 2 ? 'lounge' : false });
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip and open
+  b.send({ t: 'jam', do: 'open', song: 'x' });
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.');
+  for (let i = 0; i < 11; i++) b.send({ t: 'search', q: 'hello' });
+  let s;
+  do s = await b.next('search'); while (!s.error);
+  assert.match(s.error, /too many searches/);
+  for (let i = 0; i < 1001; i++) b.send({ t: 'signal', to: wa.id, data: i });
+  b.send({ t: 'typing', channel: 'general' }); // relayed after the signals: they're all in by then
+  await a.next('typing');
+  assert.equal(a.inbox.filter((m) => m.t === 'signal').length, 1000); // the 1001st dropped without a word
+  for (let i = 0; i < 31; i++) a.send({ t: 'voice', channel: i % 2 ? 'lounge' : false }); // the host's own app: none
+  for (let i = 0; i < 11; i++) a.send({ t: 'search', q: 'hello' });
+  for (let i = 0; i < 11; i++) assert.ok(!(await a.next('search')).error);
+  assert.ok(!a.inbox.some((m) => m.t === 'notice' && /Slow down/.test(m.text)));
+  a.ws.close(); b.ws.close();
+  await host.close();
+});
+
+test('a keepalive ping gets its pong; a socket silent 75 s, or not joined in 10 s, is dropped', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const raw = () => { const ws = new WebSocket(`ws://127.0.0.1:${PORT}`); ws.on('error', () => {}); return ws; };
+  const closed = (ws) => new Promise((r) => (ws.readyState === 3 ? r() : ws.once('close', r)));
+  const lurker = raw(), friend = raw();
+  await Promise.all([lurker, friend].map((ws) => new Promise((r) => ws.once('open', r))));
+  friend.send(JSON.stringify({ t: 'join', name: 'f', password: 'pw' }));
+  await new Promise((r) => friend.on('message', (m) => String(m).includes('"welcome"') && r()));
+  friend.send('ping');
+  assert.equal(String(await new Promise((r) => friend.on('message', (m) => String(m) === 'pong' && r(m)))), 'pong');
+  t.mock.timers.tick(11000);
+  await closed(lurker); // never joined
+  assert.equal(friend.readyState, 1);
+  friend.send('ping'); // seen
+  await new Promise((r) => friend.on('message', (m) => String(m) === 'pong' && r()));
+  t.mock.timers.tick(70000);
+  assert.equal(friend.readyState, 1); // 70 s since it was last heard
+  t.mock.timers.tick(10000);
+  await closed(friend);
+  await host.close();
+});
+
+test("chat.json.quit (flush's rename failed at quit) is the chat at the next start", async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  fs.writeFileSync(file, JSON.stringify({ general: [{ id: 1, text: 'older', ts: 1 }] }));
+  fs.writeFileSync(`${file}.quit`, JSON.stringify({ general: [{ id: 1, text: 'older', ts: 1 }, { id: 2, text: 'newest', ts: 2 }] }));
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: file });
+  await host.ready;
+  const c = client();
+  await c.join('a', 'pw');
+  assert.deepEqual((await c.next('welcome')).history.general.map((m) => m.text), ['older', 'newest']);
+  assert.ok(!fs.existsSync(`${file}.quit`));
+  c.ws.close();
+  await host.close();
+});
+
 test('a welcome keeps its history within WELCOME_MAX: newest first, then older previews and older messages left out', () => {
   const { fitHistory, WELCOME_MAX, SEND, PIC_KEEP } = require('./rules');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`;

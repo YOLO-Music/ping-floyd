@@ -7,8 +7,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const { pipeline } = require('stream/promises');
+const { download } = require('./download');
 const { execFile, spawn } = require('child_process');
 
 // latest-mac.yml (electron-builder): version, then per dmg "- url", "sha512" (base64), "size". The dmg for this arch,
@@ -47,38 +46,6 @@ const paths = (app) => {
 const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000 },
   (e, out, err) => (e ? reject(new Error(`${path.basename(cmd)}: ${(err || e.message).trim()}`)) : resolve(out))));
 
-// To file, refused past size bytes; then the size and sha512 must match. progress(percent). A download with nothing
-// new for idleMs is abandoned (else a stalled connection showed "Downloading…" until the next launch).
-async function download(fetchFn, url, file, { size, sha512 }, progress = () => {}, idleMs = 60000) {
-  const ctl = new AbortController();
-  let timer;
-  const idle = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), idleMs); };
-  const hash = crypto.createHash('sha512');
-  let got = 0, shown = -1, out;
-  idle();
-  try {
-    const res = await fetchFn(url, { signal: ctl.signal });
-    if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
-    await pipeline(res.body, async function* count(chunks) {
-      for await (const c of chunks) {
-        idle();
-        if ((got += c.length) > size) throw new Error('the download is bigger than expected');
-        hash.update(c);
-        const pct = Math.floor((got / size) * 100);
-        if (pct !== shown) progress(shown = pct);
-        yield c;
-      }
-    }, out = fs.createWriteStream(file));
-  } catch (e) {
-    throw ctl.signal.aborted ? new Error('the download stalled') : e;
-  } finally {
-    clearTimeout(timer);
-    if (out && !out.closed) await new Promise((r) => out.once('close', r)); // as fx-install.js: a late open would outlive the cleanup
-  }
-  if (got !== size) throw new Error('the download is smaller than expected');
-  if (hash.digest('base64') !== sha512) throw new Error('the download doesn\'t match its checksum');
-}
-
 // The dmg's app copied (ditto) to .pf-update/<name>.app, then checked: signature, version, pf-host
 async function stage(dmg, work, app, version) {
   const { dir, next } = paths(app), mnt = path.join(work, 'mnt');
@@ -110,7 +77,7 @@ async function prepare({ fetch: fetchFn, url, feed, work, app, progress }) {
   try {
     fs.mkdirSync(work, { recursive: true });
     const dmg = path.join(work, 'update.dmg');
-    await download(fetchFn, url, dmg, feed, progress);
+    await download(url, dmg, { size: feed.size, sha512: feed.sha512, onProgress: progress, fetch: fetchFn });
     await stage(dmg, work, app, feed.version);
   } catch (e) {
     await clean(work, app).catch(() => {});
@@ -150,4 +117,4 @@ function install(app, args, log, version, failed) {
   fs.closeSync(out);
 }
 
-module.exports = { parseFeed, newer, whyNot, download, prepare, install, clean, paths, SWAP };
+module.exports = { parseFeed, newer, whyNot, prepare, install, clean, paths, SWAP };
