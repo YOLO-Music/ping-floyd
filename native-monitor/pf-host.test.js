@@ -1,7 +1,11 @@
 // pf-host's JSON-lines protocol against its null device (no audio I/O, internal clock, test tones): part of npm test.
 // Skipped when pf-host isn't built (npm run native:build); the plug-in parts are skipped when TONE3000 (or any other
 // VST3 effect) isn't installed.
-const test = require('node:test');
+const nodeTest = require('node:test');
+// npm test runs this file as three at once (pf-host.protocol|aux|console.test.js set PF_PART: the first test, the aux device's four, the rest):
+// each test has its own pf-host process and temp folder, so they don't share anything but the CPU (busy() below loosens the aux bounds then).
+const partOf = (name) => (/^pf-host protocol/.test(name) ? 'protocol' : /^aux device/.test(name) ? 'aux' : 'console');
+const test = (name, ...rest) => (!process.env.PF_PART || process.env.PF_PART === partOf(name) ? nodeTest(name, ...rest) : undefined);
 const assert = require('node:assert');
 const { spawn, execFileSync } = require('child_process');
 const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('fs');
