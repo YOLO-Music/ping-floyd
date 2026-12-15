@@ -355,7 +355,7 @@ function cacheOf(c) {
   if (!jam.downloads.has(c.blob)) {
     const p = (async () => {
       if ((await jamFile('has', { clips: [{ blob: c.blob, ext: c.ext }] })).length) return;
-      await jamFile('put', { blob: c.blob, ext: c.ext, bytes: await fetchBlob(c) });
+      await jamFile('put', { blob: c.blob, ext: c.ext, bytes: await fetchBlob(c), old: true }); // a room's file: 0.3.0 stored any bytes
     })();
     p.catch(() => jam.downloads.delete(c.blob)); // tried again next time
     jam.downloads.set(c.blob, p);
