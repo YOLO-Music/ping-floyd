@@ -120,3 +120,33 @@ test('rebuild queue: a build whose mix was stopped and restarted meanwhile is dr
   assert.ok(builds[1].tracks[0].stopped, 'its track stopped');
   assert.notEqual(rtc.mic, builds[1].mix.stream);
 });
+
+// openInput (#579): a saved mic that's missing falls back to the system default only when no other strip is on it
+test('a missing mic uses the default unless another strip is on it', async () => {
+  const devices = [
+    { kind: 'audioinput', deviceId: 'default', groupId: 'built-in', label: 'Default - MacBook Pro Microphone' },
+    { kind: 'audioinput', deviceId: 'mbp', groupId: 'built-in', label: 'MacBook Pro Microphone' },
+    { kind: 'audioinput', deviceId: 'brio', groupId: 'cam', label: 'Logitech BRIO' }
+  ];
+  const navigator = {
+    mediaDevices: {
+      enumerateDevices: async () => devices,
+      getUserMedia: async ({ audio }) => {
+        const id = audio.deviceId?.exact ?? 'default';
+        if (!devices.some((d) => d.deviceId === id)) throw Object.assign(new Error('missing'), { name: 'OverconstrainedError' });
+        return { id };
+      }
+    }
+  };
+  const ctx = vm.createContext({ console, setTimeout, clearTimeout, document: { querySelector: () => null }, window: {}, navigator, Float32Array, Map, Set, Promise });
+  const rtc = vm.runInContext(fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8') + '\nrtc', ctx);
+  const usb = { id: 'usb', label: 'USB headset' };
+  const open = (others) => {
+    rtc.inputs = [...others, usb];
+    return rtc.openInput(usb);
+  };
+  assert.equal((await open([])).id, 'default', 'a lone voice mic: the default');
+  assert.equal((await open([{ id: 'brio' }])).id, 'default', 'another strip on another mic');
+  assert.equal((await open([{ id: '', app: 'Spotify' }])).id, 'default', "an app strip's id '' is no mic");
+  for (const other of [{ id: '' }, { id: 'mbp' }]) await assert.rejects(open([other]), { name: 'OverconstrainedError', message: "USB headset isn't plugged in." });
+});

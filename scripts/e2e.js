@@ -144,13 +144,19 @@ async function voiceChecks(X) {
     voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80 && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10,
     JSON.stringify(voice)
   );
-  // an unplugged voice mic falls back to the default and keeps its id; on another port it's found by its saved name
-  const missing = await X(`rtc.inputs.push({ id: 'unplugged-mic', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
-    const r = { voice: [rtc.part(v).stream?.getAudioTracks()[0].readyState, v.id] };
+  // an unplugged mic beside a strip on the default mic doesn't become a second copy of it: its strip says so, keeps its id
+  // and the rest of the mix builds (#579; a lone voice mic falls back to the default: test/rtc-queue.test.js); on another
+  // port it's found by its saved name
+  const missing = await X(`rtc.inputs.push({ id: 'unplugged-mic', label: 'USB headset', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
+    const r = { voice: [rtc.part(v).stream ? 'opened' : rtc.part(v).error, v.id, rtc.part(rtc.inputs[0]).stream?.getAudioTracks()[0].readyState] };
     const dev = (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && !/^(default|communications)$/.test(d.deviceId));
     Object.assign(v, { id: 'moved-mic', label: dev.label }); await rtc.restartMic(); r.byName = v.id === dev.deviceId;
     rtc.inputs.pop(); await rtc.restartMic(); $('mixer').close(); return r`);
-  check('a missing voice mic uses the default and keeps its id; found by its name on a new id', missing.voice.join() === 'live,unplugged-mic' && missing.byName, JSON.stringify(missing));
+  check(
+    "a missing mic beside a strip on the default mic: its strip says it isn't plugged in and keeps its id, the other plays on; found by its name on a new id",
+    missing.voice.join() === "USB headset isn't plugged in.,unplugged-mic,live" && missing.byName,
+    JSON.stringify(missing)
+  );
 }
 
 // Keybinds (shortcuts.js, main.js) on X, in voice: a global hotkey's press through main's own handler (test copies register
