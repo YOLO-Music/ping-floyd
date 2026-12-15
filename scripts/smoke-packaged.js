@@ -51,14 +51,24 @@ async function main() {
     exited = code ?? 'signal';
   });
   try {
+    let page;
     for (const t = Date.now(); ; await new Promise((r) => setTimeout(r, 500))) {
       if (exited !== null) throw new Error(`the app exited (${exited}) before the join screen\n${err.slice(-1500)}`);
       if (/Uncaught|Cannot find module|TypeError|ReferenceError/.test(err)) throw new Error(`error on stderr:\n${err.slice(-1500)}`);
       if (Date.now() - t > 45000) throw new Error(`no join screen within 45 s\n${err.slice(-1500)}`);
       try {
         const pg = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:'));
-        if (pg && (await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect') && !!window.pingFloyd"))) break;
+        if (pg && (await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect') && !!window.pingFloyd"))) {
+          page = pg.webSocketDebuggerUrl;
+          break;
+        }
       } catch {} // not up yet
+    }
+    // Windows: the bundled main still require()s loopback-capture (native, external to esbuild) from the asar's node_modules
+    if (process.platform === 'win32') {
+      const r = await evalIn(page, "window.pingFloyd.listApps().then(() => 'ok', (e) => e.message)", true);
+      if (/loopback-capture/.test(r)) throw new Error(`app sound: ${r}`);
+      console.log(`ok: loopback-capture loads (listApps: ${r})`);
     }
     console.log('PASS  packaged app reached the join screen');
   } finally {
@@ -77,7 +87,7 @@ async function main() {
   }
 }
 
-function evalIn(url, expression) {
+function evalIn(url, expression, awaitPromise = false) {
   return new Promise((res, rej) => {
     const ws = new WebSocket(url.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${PORT}`));
     ws.once('error', rej);
@@ -85,7 +95,7 @@ function evalIn(url, expression) {
       ws.terminate();
       rej(new Error('no answer'));
     }, 5000).unref(); // a silent page must not stall the 45 s limit
-    ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } })));
+    ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise } })));
     ws.once('message', (m) => {
       ws.close();
       res(JSON.parse(m).result?.result?.value);
