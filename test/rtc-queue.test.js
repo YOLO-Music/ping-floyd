@@ -152,3 +152,27 @@ test('rebuild queue: a build that ends in the grace (an all Low latency mix clos
   rtc.release('voice');
   clearTimeout(rtc.graceTimer);
 });
+
+test('rebuild queue: a build that ends in the grace with a browser mic in it stops at once (no mic left open unheld)', async () => {
+  const { rtc } = load();
+  const part = { native: {}, input: {}, set() {}, close() {} },
+    mic = {
+      input: {},
+      set() {},
+      close() {
+        this.closed = true;
+      }
+    },
+    stream = { id: 'nat', getAudioTracks: () => [], getTracks: () => [] };
+  Object.assign(rtc, { mic: stream, mixParts: [part], nat: null, actx: { suspend() {} }, sendTrack() {} });
+  let done;
+  rtc.getMic = () => new Promise((r) => (done = () => r({ stream, parts: [part, mic] }))); // a mic strip added
+  const run = rtc.restartMic();
+  await tick();
+  rtc.release('voice'); // into the grace
+  done();
+  assert.equal(await run, null);
+  assert.equal(rtc.mic, null);
+  assert.ok(mic.closed, 'the browser mic closed');
+  clearTimeout(rtc.graceTimer);
+});
