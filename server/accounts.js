@@ -123,9 +123,11 @@ const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(
 // ---------- Sign in with Discord (scope identify: Discord's user id, nothing else; no email). The app asks to start
 // (discord/start: a flow row with its state and PKCE verifier, 10 minutes), the browser goes through Discord's consent to
 // GET /oauth/discord (discordCallback: the state checked, the code swapped with the verifier, the user's id read, Discord's
-// token dropped; the account found, made or linked), and the app picks the result up once with the flow's id (128 bits,
-// the only secret it holds: discord/finish, polled from desktop; the web page comes back to /?discord=<flow>). The session
-// token is made only then (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
+// token dropped; only noted, nothing linked or made yet), and the app picks the result up once with the flow's id (128 bits)
+// AND the proof: a one-time secret the callback hands only to the device that started it (desktop: a redirect to the app's
+// own 127.0.0.1 port; web: /?discord=<proof>, redeemed only by the tab whose sessionStorage has the flow). So a sign-in link
+// sent to someone else can't give its sender their account (login CSRF): the sender never sees the proof. discord/finish
+// then finds, makes or links the account and makes the session token (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
 // DISCORD_API and DISCORD_REDIRECT at a fake (scripts/fake-discord.js).
 const discordOn = (env) => !!(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET);
 const DISCORD_REDIRECT = (env) => env.DISCORD_REDIRECT ?? 'https://ping.shittydev.com/oauth/discord'; // as registered with Discord
@@ -150,8 +152,10 @@ export async function discordCallback(req, env) {
   const q = new URL(req.url).searchParams;
   try {
     const r = await accounts(env).discordDone(q.get('state') ?? '', q.get('code'), q.get('error'), lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
-    // the web page started it: back to it with only the flow's id (never anywhere else: no open redirect)
-    if (r.web && FLOW.test(r.flow)) return new Response(null, { status: 302, headers: { Location: `/?discord=${r.flow}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+    // approved: the proof goes only to the device that started it; the web page also hears a failure there (an empty
+    // proof: the app reads the error). Never anywhere else: no open redirect.
+    const to = r.port ? r.proof && `http://127.0.0.1:${r.port}/discord?proof=${r.proof}` : r.web && `/?discord=${r.proof ?? ''}`;
+    if (to) return new Response(null, { status: 302, headers: { Location: to, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
     return page(r.status ?? 200, r.text);
   } catch (e) {
     console.error('discord', e?.message);
@@ -203,7 +207,7 @@ export class Accounts extends DurableObject {
     // flows: Sign in with Discord in progress, one row each, deleted when the app picks it up or once it ran out.
     if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'discord'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN discord TEXT');
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
-      CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT)`);
+      CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, port INTEGER, until INTEGER, done TEXT, proof TEXT)`);
   }
   sql(q, ...args) { return this.ctx.storage.sql.exec(q, ...args).toArray(); }
 
@@ -367,38 +371,40 @@ export class Accounts extends DurableObject {
   }
 
   // ---------- Sign in with Discord (see discordCallback). Start: { url, flow }; link: true (with the session) links
-  // Discord to this account instead of signing in. web: the web page (the callback sends it back to /?discord=<flow>).
+  // Discord to this account instead of signing in. web: the web page; else port: the desktop app's 127.0.0.1 port.
   async ['discord/start'](body, ip) {
     if (!discordOn(this.env)) return { status: 503, error: NO_DISCORD };
     const me = body.link === true ? await this.session(body.token) : null;
     if (body.link === true && !me) return { status: 401, error: SIGNED_OUT };
     const slow = limited(this.starts ??= new Map(), ip, { n: 10, ms: 600000, error: 'Too many Discord sign-ins from here. Wait a few minutes.' }); // each is a row
     if (slow) return { status: 429, error: slow };
+    // desktop: the app's 127.0.0.1 port, where the callback sends the proof (web: none, the proof comes back to the page)
+    const port = body.web === true ? null : Number.isInteger(body.port) && body.port >= 1024 && body.port <= 65535 ? body.port : 0;
+    if (port === 0) return { status: 400, error: 'Bad request.' };
     const now = Date.now(), flow = b64u(random(16)), state = b64u(random(32)), verifier = b64u(random(32));
     this.sql('DELETE FROM flows WHERE until < ?', now); // the ones that ran out (a small table: every start sweeps it)
-    this.sql('INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?, ?, NULL)', flow, state, verifier, me?.account ?? null,
-      str(body.device, 1, 40)?.replace(/[\p{Cc}]/gu, ' ') ?? 'A device', body.web === true ? 1 : 0, now + FLOW_MS);
+    this.sql('INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)', flow, state, verifier, me?.account ?? null,
+      str(body.device, 1, 40)?.replace(/[\p{Cc}]/gu, ' ') ?? 'A device', port, now + FLOW_MS);
     const url = new URL(this.env.DISCORD_AUTH ?? 'https://discord.com/oauth2/authorize');
     for (const [k, v] of Object.entries({ client_id: this.env.DISCORD_CLIENT_ID, response_type: 'code', redirect_uri: DISCORD_REDIRECT(this.env), scope: 'identify',
       state, code_challenge: await sha(verifier), code_challenge_method: 'S256', prompt: me ? 'consent' : 'none' })) url.searchParams.set(k, v); // sha: b64u SHA-256, PKCE's S256
     return { url: url.href, flow };
   }
-  // The callback's part (an RPC from discordCallback): { status, text } for the page, web and flow to send the web page back
+  // The callback's part (an RPC from discordCallback): { status, text } for the page, and proof, port, web to send the browser on
   async discordDone(state, code, error, ip) {
     if (limited(this.calls ??= new Map(), ip, { n: 60, ms: 60000, error: 'slow' })) return { status: 429, text: 'Slow down. Try again in a minute.' };
     const f = /^[\w-]{43}$/.test(state) ? this.sql('SELECT * FROM flows WHERE state = ?', state)[0] : null; // exact: the unique index
     if (!f || f.done || f.until < Date.now() || (this.busyFlows ??= new Set()).has(f.id)) return { status: 400, text: 'This sign-in link was used, ran out or is unknown. Start again from Ping Floyd.' };
     this.busyFlows.add(f.id); // one callback per flow, also while this one waits for Discord
     try {
-      const r = await this.discordResolve(f, code, error, ip);
-      this.sql('UPDATE flows SET done = ?, until = ? WHERE id = ?', JSON.stringify(r), Date.now() + TICKET_MS, f.id);
-      const text = r.error ?? (r.linked ? 'Discord is linked to your Ping Floyd account. You can close this tab and go back to Ping Floyd.' : 'Signed in. You can close this tab and go back to Ping Floyd.');
-      return { status: r.error ? 400 : 200, text, web: !!f.web, flow: f.id };
+      const r = await this.discordWho(f, code, error), proof = r.error ? null : b64u(random(32));
+      this.sql('UPDATE flows SET done = ?, proof = ?, until = ? WHERE id = ?', JSON.stringify(r), proof && await sha(proof), Date.now() + TICKET_MS, f.id);
+      return { status: r.error ? 400 : 200, text: r.error, proof, port: f.port, web: !f.port };
     } finally { this.busyFlows.delete(f.id); }
   }
-  // Discord's answer → { account } (sign-in), { linked, name } (link; the name is shown once, never kept) or { error }.
+  // Discord's answer → { id, name } (its user id; the name is shown once at a link, never kept) or { error }.
   // Discord's tokens are used for the one read and dropped: never stored.
-  async discordResolve(f, code, error, ip) {
+  async discordWho(f, code, error) {
     if (error || typeof code !== 'string' || !code || code.length > 200) return { error: error === 'access_denied' ? 'Discord was not linked: access was declined.' : AGAIN };
     const api = this.env.DISCORD_API ?? 'https://discord.com/api';
     const res = await fetch(`${api}/oauth2/token`, { method: 'POST', signal: AbortSignal.timeout(15000), body: new URLSearchParams({ client_id: this.env.DISCORD_CLIENT_ID,
@@ -409,44 +415,49 @@ export class Accounts extends DurableObject {
       .then((r) => (r.ok ? r.json() : null)).catch(() => null);
     const id = typeof who?.id === 'string' && /^\d{1,25}$/.test(who.id) ? who.id : null; // a snowflake
     if (!id) return { error: AGAIN };
-    const owner = this.sql('SELECT id FROM accounts WHERE discord = ?', id)[0];
-    if (f.link) {
-      if (owner && owner.id !== f.link) return { error: 'That Discord account is already linked to another Ping Floyd account.' };
-      if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', f.link).length) return { error: SIGNED_OUT };
-      this.sql('UPDATE accounts SET discord = ? WHERE id = ?', id, f.link);
-      return { linked: true, name: String(who.username ?? '').slice(0, 32) };
-    }
-    if (owner) return { account: owner.id };
-    // a new account, under the sign-up rations (this address being the browser's): Discord's username, a suffix if taken
-    if (this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', SIGNUPS_PER_DAY)) return { error: 'Too many new accounts right now. Try again later.' };
-    if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return { error: 'No new accounts for now.' };
-    const base = discordName(who.username);
-    const user = [base, ...Array.from({ length: 5 }, () => `${base}-${suffix()}`)].find((u) => !this.sql('SELECT 1 FROM accounts WHERE user = ?', u).length);
-    if (!user) return { error: AGAIN };
-    const account = crypto.randomUUID();
-    this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)', account, user, '{}', Date.now(), b64u(random(16)), id);
-    this.spend(`new:${ip}`, 3600000);
-    this.spend('new:all', 864e5);
-    return { account, made: true };
+    return { id, name: String(who.username ?? '').slice(0, 32) };
   }
-  // The app picks the result up, once: { waiting } until Discord has answered; then a session as a password sign-in gives
-  // ({ token, user, ksalt, pass: false when Discord-only, made: a new account }), or { linked, name }, or the error. The row goes either way.
+  // The app picks the result up, once, with the proof the callback sent only to it: { waiting } until then (also with
+  // no or a wrong proof: the app's may still be on its way); then the account is found, made or linked, and a session
+  // as a password sign-in gives ({ token, user, ksalt, pass: false when Discord-only, made: a new account }), or
+  // { linked, name }, or the error. The row goes either way.
   async ['discord/finish'](body, ip) {
     if (typeof body.flow !== 'string' || !FLOW.test(body.flow)) return { status: 400, error: 'Bad request.' };
-    const f = this.sql('SELECT link, device, until, done FROM flows WHERE id = ?', body.flow)[0];
-    if (f && f.until >= Date.now() && !f.done) return { waiting: true };
+    const proof = typeof body.proof === 'string' && /^[\w-]{43}$/.test(body.proof) ? await sha(body.proof) : null; // before the row is read: no await from here to its delete
+    const f = this.sql('SELECT link, device, until, done, proof FROM flows WHERE id = ?', body.flow)[0];
     if (!f || f.until < Date.now()) {
       if (f) this.sql('DELETE FROM flows WHERE id = ?', body.flow);
       return { status: 410, error: 'This Discord sign-in ran out. Try again.' };
     }
-    const r = JSON.parse(f.done);
-    if (r.account && this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' }; // kept: it can be picked up later
-    this.sql('DELETE FROM flows WHERE id = ?', body.flow); // single use
-    if (r.error) return { status: 400, error: r.error };
-    if (r.linked) return { linked: true, name: r.name };
-    const acct = this.sql('SELECT id, user, ksalt, pass FROM accounts WHERE id = ?', r.account)[0];
-    if (!acct) return { status: 410, error: AGAIN };
-    return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass, made: !!r.made };
+    const r = f.done ? JSON.parse(f.done) : null;
+    const gone = (status, error) => { this.sql('DELETE FROM flows WHERE id = ?', body.flow); return { status, error }; }; // single use
+    if (r?.error) return gone(400, r.error);
+    if (!r || !proof || proof !== f.proof) return { waiting: true };
+    const owner = this.sql('SELECT id FROM accounts WHERE discord = ?', r.id)[0];
+    if (f.link) {
+      if (owner && owner.id !== f.link) return gone(400, 'That Discord account is already linked to another Ping Floyd account.');
+      if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', f.link).length) return gone(401, SIGNED_OUT);
+      this.sql('UPDATE accounts SET discord = ? WHERE id = ?', r.id, f.link);
+      this.sql('DELETE FROM flows WHERE id = ?', body.flow);
+      return { linked: true, name: r.name };
+    }
+    if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' }; // kept: it can be picked up later
+    let account = owner?.id;
+    if (!account) {
+      // a new account, under the sign-up rations: Discord's username, a suffix if taken
+      if (this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', SIGNUPS_PER_DAY)) return gone(400, 'Too many new accounts right now. Try again later.');
+      if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return gone(400, 'No new accounts for now.');
+      const base = discordName(r.name);
+      const user = [base, ...Array.from({ length: 5 }, () => `${base}-${suffix()}`)].find((u) => !this.sql('SELECT 1 FROM accounts WHERE user = ?', u).length);
+      if (!user) return gone(400, AGAIN);
+      account = crypto.randomUUID();
+      this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)', account, user, '{}', Date.now(), b64u(random(16)), r.id);
+      this.spend(`new:${ip}`, 3600000);
+      this.spend('new:all', 864e5);
+    }
+    this.sql('DELETE FROM flows WHERE id = ?', body.flow);
+    const acct = this.sql('SELECT id, user, ksalt, pass FROM accounts WHERE id = ?', account)[0];
+    return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass, made: !owner };
   }
   // Unlink: only with a password, so nobody locks themselves out
   ['discord/unlink'](body, ip, me) {
