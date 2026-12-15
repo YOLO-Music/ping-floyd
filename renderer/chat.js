@@ -952,6 +952,7 @@ const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @me
 function paintNotify(btn = $('notify-btn'), c = state.channel) {
   const [icon, what] = isMuted(c) ? ['bell-off', 'Muted'] : BELLS[levelOf(c)];
   setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`); // three levels: the name says which (no aria-pressed)
+  paintRoomBells(); // a level or the room's default changed: the room's bell too
 }
 paintNotify();
 function setLevel(c, btn, v) {
@@ -1071,10 +1072,11 @@ const PAUSES = [
   ['2 hours', 120],
   ['Until tomorrow', 'tomorrow']
 ];
-const clockAt = (t) => {
+// function declarations: paintNotify runs paintRoomBells at load, before the consts below exist
+function clockAt(t) {
   const day = new Date(t).toDateString() === new Date().toDateString() ? '' : `${new Date(t).toLocaleDateString([], { weekday: 'short' })} `;
   return day + new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-};
+}
 // The durations as buttons, then Custom…: a time to stop at (its next one). pick(end ms)
 function pauseButtons(label, pick) {
   const box = el('div', { className: 'ui-menu pause-durs', role: 'group', ariaLabel: label }); // the ⋯ menu's buttons, two columns
@@ -1105,8 +1107,8 @@ function pauseButtons(label, pick) {
   return box;
 }
 const roomLevel = () => (muteOn(localStorage[roomMuteKey()]) ? 'none' : levelIn(localStorage[`notifyRoom:${urlFor(state.address)}`], localStorage.notify === 'all' ? 'all' : 'mentions'));
-const ROOM_BELLS = { all: ['bell', 'All messages'], mentions: ['bell', '@mentions only'], none: ['bell-off', 'Nothing'] };
 function paintRoomBells() {
+  const ROOM_BELLS = { all: ['bell', 'All messages'], mentions: ['bell', '@mentions only'], none: ['bell-off', 'Nothing'] };
   const paused = pauseOn(localStorage.pauseUntil),
     lvl = state.address ? roomLevel() : 'mentions',
     [icon, what] = paused ? ['bell-off', `Paused until ${clockAt(+localStorage.pauseUntil)}`] : ROOM_BELLS[lvl];

@@ -39,12 +39,12 @@ function muteOn(v, now = Date.now()) {
 }
 // Pause notifications and Do Not Disturb for…: an end time (ms) that counts while it is ahead, so it ends on its own
 const pauseOn = (v, now = Date.now()) => Number(v) > now;
-// The end of a pause chosen at now: minutes (30), 'tomorrow' (8:00 the next morning) or a clock time 'HH:MM' (its next
+// The end of a pause chosen at now: minutes (30), 'tomorrow' (8:00 the next morning; before 5:00 that is today's) or a clock time 'HH:MM' (its next
 // one: today, or tomorrow once it has passed); NaN for anything else
 function pauseEnd(choice, now = Date.now()) {
   const d = new Date(now);
   if (typeof choice === 'number') return choice > 0 ? now + choice * 60000 : NaN;
-  if (choice === 'tomorrow') return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 8).getTime();
+  if (choice === 'tomorrow') return new Date(d.getFullYear(), d.getMonth(), d.getDate() + (d.getHours() < 5 ? 0 : 1), 8).getTime();
   const t = /^(\d{1,2}):(\d{2})$/.exec(String(choice));
   if (!t || +t[1] > 23 || +t[2] > 59) return NaN;
   const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), +t[1], +t[2]).getTime();

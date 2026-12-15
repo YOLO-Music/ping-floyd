@@ -4310,6 +4310,7 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   for (const v of [null, undefined, '', 'x', '0']) assert.equal(pauseOn(v, now), false);
   assert.equal(pauseEnd(60, now), now + 3600e3);
   assert.equal(pauseEnd('tomorrow', now), new Date(2026, 11, 16, 8).getTime());
+  assert.equal(pauseEnd('tomorrow', new Date(2026, 11, 16, 0, 30).getTime()), new Date(2026, 11, 16, 8).getTime()); // after midnight: this morning
   assert.equal(pauseEnd('15:40', now), new Date(2026, 11, 15, 15, 40).getTime()); // later today
   assert.equal(pauseEnd('9:05', now), new Date(2026, 11, 16, 9, 5).getTime()); // passed: tomorrow
   for (const v of ['24:00', '9:60', 'soon', '', 0, -5]) assert.ok(Number.isNaN(pauseEnd(v, now)));

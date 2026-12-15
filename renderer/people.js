@@ -779,6 +779,7 @@ uiPopover($('me-pic'), statusPop, fillStatus);
 statusPop.addEventListener('placed', () => statusPop.querySelector('input:checked')?.focus());
 $('me-pic').setAttribute('aria-haspopup', 'dialog');
 $('me-name').onclick = () => $('me-pic').click();
+statusPop.addEventListener('toggle', (/** @type {ToggleEvent} */ e) => ($('me-name').ariaExpanded = String(e.newState === 'open')));
 $('us-activity').onclick = () => {
   if (localStorage.activity === 'on') delete localStorage.activity;
   else localStorage.activity = 'on';

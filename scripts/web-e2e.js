@@ -4479,9 +4479,10 @@ const siteUp = async () => {
       const seg = sp.querySelector('[aria-label="Status"]'); seg.querySelector('input[value="dnd"]').click();
       r.dnd = [localStorage.dnd, $('dnd-btn').getAttribute('aria-pressed'), $('room-bell').classList.contains('dnd')].join();
       seg.querySelector('input[value="online"]').click(); r.off = [localStorage.dnd ?? null, $('room-bell').classList.contains('dnd')].join(); sp.hidePopover();
+      setPresence('dnd'); localStorage.dndUntil = String(Date.now() - 1); endPauses(); r.ended = [localStorage.dnd ?? null, localStorage.dndUntil ?? null].join(); // DND for… ran out
       unread.clear(); return r`);
       check(
-        "the room's bell: Pause for 30 minutes and a mention gets no notification, Resume and the next one does; the status menu from your picture turns Do Not Disturb on and off",
+        "the room's bell: Pause for 30 minutes and a mention gets no notification, Resume and the next one does; the status menu from your picture turns Do Not Disturb on and off, and Do Not Disturb for… ends on its own",
         npause.open &&
           npause.focus &&
           npause.popup === 'dialog' &&
@@ -4493,7 +4494,8 @@ const siteUp = async () => {
           npause.resumed === 1 &&
           npause.status &&
           npause.dnd === '1,true,true' &&
-          npause.off === ',false',
+          npause.off === ',false' &&
+          npause.ended === ',',
         JSON.stringify(npause)
       );
       // SHOTS: the bell's popover and the status menu, dark and light, at 1440 and 390 px
