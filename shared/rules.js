@@ -521,7 +521,7 @@ const searchQuery = (q) => {
 };
 // Filters (renderer/alerts.js `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
 // timestamps, exclusive). searchSpec validates a whole message: { q, from?, in?, has?, before?, after? } or null; q may be ''
-// when a filter is there. searchMatch is the same test for host.js (the room server does it in SQL).
+// when a filter is there. searchMatch is the same test for host.js and the room server (which filters the rest in SQL).
 const SEARCH_HAS = ['link', 'file', 'image', 'riff'];
 const searchSpec = (msg) => {
   const q = searchQuery(msg?.q) ?? '';
@@ -559,6 +559,9 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // size and drive are the playing lane's (so older apps play the right file). gain: linear 0-4 (1); fadeIn/fadeOut: linear, in samples, together no
 // longer than the clip; comp: [{lane, from}] plays lanes from `from` (relative to the clip's start) to the next one's.
 // end: how far into the file the clip may play (endOf). Split clips share one blob: it is freed when no clip plays it.
+// dry: { key } (#512, mix mode #474): the take before its rack or noise suppression, kept on its recorder's computer
+// (desktop/jam-files.js userData/dry/<key>.<ext>); key is the take id main made (a uuid). It comes with the upload, goes
+// with its file (a split copies it, a take folder's lane carries its own) and is never counted in the caps: nothing is uploaded.
 // by: a member name, shown; byKey: the SHA-256 (hex) of its maker's ownerKey (ownerKeyOf),
 // on songs, tracks and clips made since; it decides who may delete (items without one fall back to the name). Apps never
 // get it: jamSongFor.
@@ -708,6 +711,8 @@ function pickLane(c, k) {
     Object.assign(n, { blob, ext: l.ext, size: l.size });
     if (l.drive) n.drive = true;
     else delete n.drive;
+    if (l.dry) n.dry = l.dry;
+    else delete n.dry;
   }
   return n;
 }
@@ -727,7 +732,18 @@ function intoFolder(c, passes, file, pieces = JAM.COMP) {
       return { start: s, in: p.in + s - p.start, length: e - s, ...file };
     })
     .filter((p) => p.length > 0);
-  const own = (l) => ({ start: l.start, in: l.in, length: l.length, blob: c.blob, ext: c.ext, size: c.size, by: c.by, ...(c.byKey && { byKey: c.byKey }), ...(c.drive && { drive: true }) });
+  const own = (l) => ({
+    start: l.start,
+    in: l.in,
+    length: l.length,
+    blob: c.blob,
+    ext: c.ext,
+    size: c.size,
+    by: c.by,
+    ...(c.byKey && { byKey: c.byKey }),
+    ...(c.drive && { drive: true }),
+    ...(c.dry && { dry: c.dry })
+  });
   const old = c.lanes ? c.lanes.map((l) => (l.blob ? l : own(l))) : [own(c)];
   if (!cut.length || old.length + cut.length > JAM.LANES) return undefined;
   const longest = Math.max(...cut.map((p) => p.length)),
@@ -1221,6 +1237,11 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       const place = placeOf(msg);
       const lanes = msg.lanes === undefined ? undefined : Array.isArray(msg.lanes) && msg.lanes.length <= JAM.LANES ? msg.lanes.map(placeOf) : [undefined];
       if (!place || lanes?.some((l) => !l)) return { error: 'That take has no place on the timeline.' };
+      // dry: the take's dry copy stays on this computer (the clip's dry), the key main gave the take
+      const dry = msg.dry === undefined ? undefined : typeof msg.dry?.key === 'string' && /^[\w-]{1,64}$/.test(msg.dry.key) ? { key: msg.dry.key } : null;
+      // a key on someone else's file: refused (their app would forget its dry copy with this clip)
+      const theirs = dry && jamFiles(songs).some((f) => f.dry?.key === dry.key && !(f.byKey ? myKey(f, me) : f.by === me.name));
+      if (dry === null || theirs) return { error: "That take's dry copy has a bad name." };
       const full = jamRoom(songs, msg.size, me, caps);
       if (full) return { error: full };
       const lane = lanes && (jamInt(msg.lane, 0, lanes.length - 1) ?? lanes.length - 1); // the pass that plays: the last full one
@@ -1234,6 +1255,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
           ...place,
           ...(lanes?.length && { lanes, lane }),
           ...(into && { into: into.id }),
+          ...(dry && { dry }),
           ...(caps.drive && { drive: true })
         }
       };
@@ -1285,13 +1307,28 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   const { start, in: at, length, lanes, lane, ext, size } = up;
   const folder = up.into !== undefined && track?.clips.find((c) => c.id === up.into);
   const pieces = folder && JAM.SEGMENTS - segmentsOf(song) + (folder.comp?.length || 1); // what the folder may play
-  const retake = folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }) }, pieces);
+  const retake =
+    folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }), ...(up.dry && { dry: up.dry }) }, pieces);
   // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
   if (!retake && up.into !== undefined && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
   if (retake) return { song: { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) } };
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
-  const clip = { id: next++, blob, ext, by: me.name, ...byKeyOf(me), size, ts: now, start, in: at, length, ...(lanes && { lanes, lane, ...lanes[lane] }), ...(up.drive && { drive: true }) };
+  const clip = {
+    id: next++,
+    blob,
+    ext,
+    by: me.name,
+    ...byKeyOf(me),
+    size,
+    ts: now,
+    start,
+    in: at,
+    length,
+    ...(lanes && { lanes, lane, ...lanes[lane] }),
+    ...(up.drive && { drive: true }),
+    ...(up.dry && { dry: up.dry })
+  };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
   return { song: { ...song, next, changed: now, tracks } };
@@ -1527,3 +1564,10 @@ function eventsFor(events, me) {
   return { t: 'events', events: now.map(({ byKey, ...e }) => e), mine: now.filter((e) => ownEvent(e, me)).map((e) => e.id) };
 }
 Object.assign(module.exports, { EVENTS, eventsNow, eventChange, eventsFor });
+
+// Lite join (#542): { t: 'join', lite: { since: { <channel>: ts } } } for a room the app isn't showing. No resume and no
+// history: only each channel's messages after its since (at most LITE_SEND), and each channel's newest ts (as peek).
+// The since time per channel of the room (0 when missing or junk), or null: a full join.
+const LITE_SEND = 50;
+const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
+Object.assign(module.exports, { LITE_SEND, liteOf });

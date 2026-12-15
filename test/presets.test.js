@@ -107,6 +107,8 @@ test('presetOnto: the strip keeps its source, takes the processing; a Low latenc
   assert.deepStrictEqual(racks, []);
   // agc unset in the preset: the strip's own Off goes (on by default)
   assert.ok(!('agc' in P.presetOnto({ ...mic }, { id: id(8), name: 'x', strip: { ns: 'off' } }, () => 'k').input));
+  // Record a dry copy (#477) is processing too: a preset carries it
+  assert.equal(P.presetOnto({ ...mic }, { id: id(8), name: 'x', strip: P.presetFrom({ ...mic, recordDry: true }, false) }, () => 'k').input.recordDry, true);
   // a looks preset (it has a fader) saved centred puts a panned strip back in the centre; one without looks keeps its pan
   assert.ok(!('pan' in P.presetOnto({ ...mic, pan: -0.4 }, { id: id(8), name: 'x', strip: { ns: 'off', gain: 1 } }, () => 'k').input));
   assert.equal(P.presetOnto({ ...mic, pan: -0.4 }, { id: id(8), name: 'x', strip: { ns: 'off' } }, () => 'k').input.pan, -0.4);

@@ -1308,6 +1308,63 @@ test("console: the track bus has its own Send, independent of the strips' (and s
   await call((c) => assert.ok(near(c.tone, 0.05, 0.002) && c.clicks >= 6, `both sent: ${JSON.stringify(c)}`));
 });
 
+test('console: a mix caught half-stored never sends the new fader with the old Send (#530)', NATIVE, async (t) => {
+  const h = start('--test');
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok);
+  assert.ok((await h.send('mix', { strip: 'a', gain: -100, send: true })).ok);
+  await until(async () =>
+    assert.ok(
+      side(await h.feed(200), 0).every((v) => Math.abs(v) < 1),
+      'sent at −100 dB: silent'
+    )
+  );
+  // up to unity and out of the call in one mix, the message thread stalled 300 ms after storing the gain: the audio
+  // thread keeps the old mix meanwhile, then the call's gain (fader × Send) ramps from ~0 to 0: silent throughout
+  assert.strictEqual((await h.send('mixStall', { ms: 300 })).ok, true);
+  h.takePcm();
+  assert.ok((await h.send('mix', { strip: 'a', gain: 0, send: false })).ok);
+  await sleep(200);
+  const peak = Math.max(...side(h.takePcm(), 0).map(Math.abs));
+  assert.ok(peak < 1, `the tone never in the call while the mix was half-stored or after it: peak ${peak / 32768}`);
+  // the mix took (not held for good): sent now, the tone at unity
+  assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
+  await until(async () => assert.ok(near(amp(side(await h.feed(200), 0), 110), 0.05), 'sent at unity after the stalled mix'));
+});
+
+test('console: a jam.mix caught half-stored never plays the new gain with the old mute (#572)', NATIVE, async (t) => {
+  const h = start('--test');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-jmix-'));
+  t.after(() => {
+    h.p.kill();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok); // a new strip, not sent: only the jam in the call
+  clickWav(path.join(dir, 'c.wav'), 48000, 20, 480); // a click every 10 ms: on the track bus, so in the call
+  assert.ok((await h.send('jam.load', { tracks: [{ gain: 0, clips: [{ file: path.join(dir, 'c.wav'), start: 0 }] }] })).ok);
+  assert.ok((await h.send('jam.play')).ok);
+  await until(async () =>
+    assert.ok(
+      side(await h.feed(200), 0).every((v) => v === 0),
+      'at gain 0: silent'
+    )
+  );
+  // up to unity and muted in one jam.mix, the message thread stalled 300 ms after storing the gain: silent throughout
+  assert.strictEqual((await h.send('mixStall', { ms: 300 })).ok, true);
+  h.takePcm();
+  assert.ok((await h.send('jam.mix', { track: 0, gain: 1, mute: true })).ok);
+  await sleep(200);
+  const peak = Math.max(...side(h.takePcm(), 0).map(Math.abs));
+  assert.ok(peak === 0, `no click in the call while the jam.mix was half-stored or after it: peak ${peak / 32768}`);
+  // the mix took: unmuted, the clicks at unity
+  assert.ok((await h.send('jam.mix', { track: 0, mute: false })).ok);
+  await until(async () => assert.ok(clicks(side(await h.feed(200), 0)).length >= 10, 'unmuted: the clicks in the call'));
+});
+
 test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
@@ -1408,6 +1465,61 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.deepStrictEqual(takeClicks(done.takes[1]), hits);
   assert.deepStrictEqual(clicks(B[1], 0.35), clicks(A[0], 0.35), "b's right side (input 4) in step with its left (input 3)");
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
+});
+
+test('console: a take with dry on records its dry input beside it (#475): after the trim, before the rack, from the same sample, the same length; dry off: none', NATIVE, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-dry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = (n) => path.join(dir, n);
+  const tone = (x) =>
+    amp(
+      Array.from(x, (v) => v * 32768),
+      110
+    ); // a float take's 110 Hz amplitude
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  // g: the EQ lifts its 110 Hz tone 6 dB; p and q: no rack (q records FLAC); n: the EQ, dry off. All on input 1, trimmed -6 dB (0.05 -> 0.025)
+  assert.ok((await h.send('strips', { list: ['g', 'p', 'q', 'n'].map((id) => ({ id, inputs: [0] })) })).ok);
+  for (const strip of ['g', 'p', 'q', 'n']) assert.ok((await h.send('mix', { strip, trim: -6 })).ok);
+  const eq = await h.send('add', { strip: 'g', side: 'pre', index: 0, uid: 'builtin:eq' });
+  assert.ok(eq.ok && (await h.send('setState', { strip: 'g', slot: eq.slot, state: Buffer.from(JSON.stringify({ mid: 6, freq: 110 })).toString('base64') })).ok);
+  assert.ok((await h.send('add', { strip: 'n', side: 'pre', index: 0, uid: 'builtin:eq' })).ok);
+  assert.strictEqual((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('z.wav'), dry: 1 }] })).ok, false, 'dry is true or false');
+
+  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('x.wav'), dry: true }] })).ok && existsSync(f('x-dry.wav')));
+  assert.ok((await h.send('jam.arm', { file: null })).ok && !existsSync(f('x.wav')) && !existsSync(f('x-dry.wav')), 'disarmed: both empty files go');
+  writeFileSync(f('y-dry.wav'), 'mine');
+  assert.strictEqual((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('y.wav'), dry: true }] })).ok, false, 'a file where the dry take goes: refused');
+  assert.ok(readFileSync(f('y-dry.wav'), 'utf8') === 'mine' && !existsSync(f('y.wav')), 'and untouched');
+
+  const takes = [
+    { strip: 'g', file: f('g.wav'), dry: true },
+    { strip: 'p', file: f('p.wav'), dry: true },
+    { strip: 'q', file: f('q.flac'), dry: true },
+    { strip: 'n', file: f('n.wav'), dry: false }
+  ];
+  assert.ok((await h.send('jam.arm', { takes })).ok);
+  assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
+  await h.rec(1000);
+  assert.ok((await h.send('jam.stop')).ok);
+  const done = await h.event('take.done');
+  assert.strictEqual(done.dry, undefined, 'the dry take only in takes');
+  const off = done.takes.pop();
+  assert.ok(off.strip === 'n' && off.dry === undefined && existsSync(f('n.wav')) && !existsSync(f('n-dry.wav')), 'dry off: no dry copy, even with a plug-in');
+  for (const [i, k] of done.takes.entries())
+    assert.deepStrictEqual(
+      [k.dry.file, k.dry.latencySamples, k.dry.passes],
+      [takes[i].file.replace(/\.(\w+)$/, '-dry.$1'), k.latencySamples, k.passes],
+      `${k.strip}: beside its take, placed the same (the EQ adds no latency)`
+    );
+  assert.ok(existsSync(f('q-dry.flac')) && !existsSync(f('q-dry.flac.wav')) && !existsSync(f('q-dry.part.flac')), 'a FLAC dry take finished at punch-out');
+  const [wet, dry, plain] = [readWav(f('g.wav')), readWav(f('g-dry.wav')), readWav(f('p.wav'))];
+  assert.deepStrictEqual([dry.length, dry[0].length], [2, wet[0].length], 'stereo, the same length as the take');
+  assert.ok(dry[0].length > 24000 && [0, 1].every((c) => dry[c].every((v, i) => v === plain[c][i])), "g's dry take is p's take (no rack), sample for sample: the same input from the same sample");
+  const lift = 20 * Math.log10(tone(wet[0]) / tone(dry[0]));
+  assert.ok(near(tone(dry[0]), 0.025, 0.002) && Math.abs(lift - 6) <= 0.5, `dry: the trimmed input (${tone(dry[0]).toFixed(4)}); the take 6 dB over it (${lift.toFixed(2)})`);
 });
 
 const scanned = existsSync(EXE)

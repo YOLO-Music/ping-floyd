@@ -1005,8 +1005,9 @@ function noiseSaved(i) {
     trim: trimOf(i?.trim) || undefined,
     pan: panOf(i?.pan) || undefined,
     agc: i?.agc === false ? false : undefined,
-    eq: eqOf(i?.eq)
-  }; // the input trim, pan, Auto level (on unless turned off) and EQ
+    eq: eqOf(i?.eq),
+    recordDry: i?.recordDry === true || undefined
+  }; // the input trim, pan, Auto level (on unless turned off), EQ and Record a dry copy (off unless turned on)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
@@ -1031,13 +1032,14 @@ function micSettings(input, i, n) {
     : `Standard is ${desktop ? "the app's" : "your browser's"} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
   const ns = pick.selectedOptions[0].textContent.replace(' (RNNoise)', ''),
     gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' }),
-    eq = el('small', { textContent: eqOn(input.eq) ? 'On' : 'Off' });
+    eq = el('small', { textContent: eqOn(input.eq) ? 'On' : 'Off' }),
+    dry = dryToggle(input, n);
   const pop = stripPop(
     input,
     n,
     el(
       'div',
-      { className: 'pop-body' },
+      { className: 'pop-body', oninput: dry.paint, ondblclick: dry.paint }, // an EQ band moved or reset live: the dry copy's line again
       el('label', {}, 'Noise suppression', pick),
       ...gateControls(input, i, n, gate),
       el('p', { className: 'hint', textContent: note }),
@@ -1053,7 +1055,8 @@ function micSettings(input, i, n) {
         () => {
           if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
         } // off flat takes a lone mic off Direct, once let go (as a trim)
-      )
+      ),
+      ...dry
     )
   );
   // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
@@ -1109,6 +1112,30 @@ function gateControls(input, i, n, shown) {
     parts.push(el('div', { className: 'gate' }, bar, out));
   }
   return parts;
+}
+
+// Record a dry copy (desktop: jam takes; off unless turned on): a take also keeps the strip's sound before Strong and the
+// gate and the EQ, on this computer (jam.js startWeb, #477); read when a take starts, so no rebuild. None of them on: a
+// line says the copy sounds the same (the browser's Standard suppression and Auto level come before both files).
+// The array's paint: the line again (micSettings, as an EQ band moves)
+function dryToggle(input, n) {
+  if (!desktop) return Object.assign([], { paint: null });
+  const on = el('input', { type: 'checkbox', checked: input.recordDry === true, ariaLabel: `Input ${n} record a dry copy` }),
+    same = el('p', { className: 'hint warn dry-same', textContent: 'Nothing is processed on this input, so the dry copy will sound the same as the take.' });
+  const paint = () => (same.hidden = !on.checked || rtc.processed(input) || eqOn(input.eq));
+  on.onchange = () => {
+    input.recordDry = on.checked || undefined;
+    saveInputs();
+    paint();
+  };
+  paint();
+  return Object.assign(
+    [
+      el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression, the gate and the EQ, on this computer' }, on, ' Record a dry copy (to re-amp later)'),
+      same
+    ],
+    { paint }
+  );
 }
 
 // The built-in EQ's controls (rtc.js eqNodes: a Low latency strip's built-in EQ's bands), a mic strip's and a jam track's:
