@@ -1284,7 +1284,9 @@ test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
         }
       }
     },
-    nativeState: { levels }
+    nativeState: { levels },
+    eqOf: require('../renderer/presets.js').eqOf,
+    eqOn: require('../renderer/presets.js').eqOn
   });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -1379,6 +1381,16 @@ test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   calls.length = 0;
   rtc.setPan(1, 0.25);
   assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3, pan: 0.25 }]);
+  // the EQ (presets.js eqOf, rtc.js eqNodes: high-pass, low, mid, high): live and gliding on a web strip's filters, the
+  // high-pass a 0 dB shelf while off; saved as cleaned; a lone mic with a band off flat leaves the direct path
+  const band = () => ({ type: 'lowshelf', gain: node().gain, frequency: node().gain });
+  web.eq = [band(), band(), band(), band()];
+  rtc.setEq(0, { low: 3.2, mid: -20, freq: 300, hp: 80 });
+  const [hp, low, mid, high] = web.eq;
+  assert.deepEqual([hp.type, hp.frequency.value, low.gain.value, mid.gain.value, mid.frequency.value, high.gain.value, low.gain.glided], ['highpass', 80, 3, -12, 300, 0, true]);
+  assert.deepEqual(voice.eq, { low: 3, mid: -12, freq: 300, high: 0, hp: 80 });
+  rtc.setEq(0, {});
+  assert.deepEqual([hp.type, low.gain.value, mid.frequency.value], ['lowshelf', 0, 1000], 'flat: the high-pass off');
   guitar.solo = false;
   web.set();
   assert.deepEqual([web.pan.merge.to, web.gain.to], [[rtc.monitor], []], 'Listen after the pan');
@@ -1391,6 +1403,11 @@ test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   delete rtc.inputs[0].pan;
   rtc.inputs[0].trim = 2;
   assert.strictEqual(rtc.direct(), false, 'a trim needs Web Audio');
+  delete rtc.inputs[0].trim;
+  rtc.inputs[0].eq = { low: 0, mid: 0, freq: 300, high: 0, hp: 0 };
+  assert.strictEqual(rtc.direct(), true, 'a flat EQ stays direct');
+  rtc.inputs[0].eq.hp = 80;
+  assert.strictEqual(rtc.direct(), false, 'an EQ needs Web Audio');
   assert.deepEqual(rtc.strip({ input: {} }).inLevel(), null, 'no raw tap: no input level');
 });
 

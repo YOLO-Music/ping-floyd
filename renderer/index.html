@@ -820,10 +820,12 @@
     </form>
   </dialog>
 
-  <dialog id="viewer" class="viewer" aria-label="Picture">
+  <dialog id="viewer" class="viewer" aria-label="Picture" aria-describedby="viewer-help">
     <button type="button" class="dialog-x viewer-x" aria-label="Close picture" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
-    <img id="viewer-img" alt="" referrerpolicy="no-referrer">
+    <img id="viewer-img" alt="" referrerpolicy="no-referrer" draggable="false">
     <p id="viewer-link" class="viewer-link"></p>
+    <output id="viewer-zoom" class="viewer-zoom" aria-live="polite"></output>
+    <p id="viewer-help" class="sr-only">Press plus or minus to zoom, 0 to fit the window, 1 for actual size. Right-click a linked picture to open it in your browser.</p>
   </dialog>
 
   <dialog id="sound-dialog" class="card dlg sound-dialog" aria-labelledby="sound-title">
@@ -1091,8 +1093,8 @@
 <script src="invite.js"></script>
   <script src="app.js"></script>
   <script src="native-strip.js"></script>
-  <script src="mixer.js"></script>
   <script src="presets.js"></script>
+  <script src="mixer.js"></script>
   <script src="scenes.js"></script>
   <script src="admin.js"></script>
   <script src="chat.js"></script>
