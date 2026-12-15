@@ -425,7 +425,7 @@ fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
 
 // ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
 // page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:
-// main's `daws` runs a child process, so it's asked once a minute, only while the window shows. Sent only on a change.
+// main's `daws` runs a child process, so it's asked once a minute, only while the window shows or you're in voice. Sent only on a change.
 const IDLE_MS = 10 * 60000;
 const PRESENCE = { idle: 'Idle', dnd: 'Do Not Disturb' };
 let lastInput = Date.now(), idle = false, daw, sentStatus = '';
@@ -440,8 +440,9 @@ function sendStatus(again) {
 async function statusTick() {
   const away = Math.min(Date.now() - lastInput, desktop ? (await window.pingFloyd.idleTime()) * 1000 : Infinity);
   idle = away >= IDLE_MS;
-  if (!desktop || localStorage.activity !== 'on') daw = undefined;
-  else if (!document.hidden) daw = (await window.pingFloyd.daws().catch(() => []))[0];
+  // hidden (the tray) and out of voice: not asked, so not claimed (a stale "In Reaper" would mislead)
+  if (!desktop || localStorage.activity !== 'on' || (document.hidden && !state.inVoice)) daw = undefined;
+  else daw = (await window.pingFloyd.daws().catch(() => []))[0];
   sendStatus();
 }
 setInterval(statusTick, 60000);
