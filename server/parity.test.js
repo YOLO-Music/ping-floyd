@@ -9,7 +9,7 @@ const net = require('net');
 const path = require('path');
 const { client } = require('./test-client');
 const { unstable_dev } = require('wrangler');
-const { startHost } = require('../desktop/host'); // the repo-layout move makes this ../desktop/host: the only path to change
+const { startHost } = require('../desktop/host');
 
 // What differs on purpose, per backend. A case reads its expectation here, never `backend === 'host' ? …` inline.
 const DIFFERENT = {
