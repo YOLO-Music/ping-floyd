@@ -2327,6 +2327,23 @@ if (mine('signin')) { quiet = false;
     await hintBack(A, '');
     const hintGone = await A.run(`return { flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }`);
     check('sign-in hint: Not now hides it for good (after a reload too)', hintGone.flag === '1' && !hintGone.shown, JSON.stringify(hintGone));
+    // your own message after a reload (a new member id): still yours to edit (the welcome's mine, by the install's ownerKey)
+    const typo = await A.run(`$('chat-input').value = 'tpyo before reload'; $('chat-form').requestSubmit();
+      const find = () => state.history[state.channel]?.find((m) => m.text === 'tpyo before reload');
+      for (let i = 0; i < 30 && !find(); i++) await new Promise((r) => setTimeout(r, 100));
+      return { me: state.me, id: find()?.id, channel: state.channel }`);
+    await hintBack(A, '');
+    const fixed = await A.run(`const c = ${JSON.stringify(typo.channel)}, id = ${Number(typo.id)}, now = () => state.history[c]?.find((m) => m.id === id);
+      if (state.channel !== c) openChannel(c);
+      await new Promise((r) => setTimeout(r, 300));
+      const li = document.querySelector('#messages li[data-id="' + id + '"]'); li?.dispatchEvent(new PointerEvent('pointerenter'));
+      const edit = li?.querySelector('.msg-tools [aria-label="Edit"]'), r = { me: state.me, mine: !!state.mine?.has(id), edit: !!edit };
+      edit?.click(); const box = li?.querySelector('.edit-box');
+      if (box) { box.value = 'typo fixed after reload'; box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); }
+      for (let i = 0; i < 30 && now()?.text !== 'typo fixed after reload'; i++) await new Promise((res) => setTimeout(res, 100));
+      return { ...r, text: now()?.text, edited: !!now()?.edited }`);
+    check('after a reload (a new member id) your own earlier message still offers Edit, and the edit goes through',
+      typo.id && fixed.me !== typo.me && fixed.mine && fixed.edit && fixed.text === 'typo fixed after reload' && fixed.edited, JSON.stringify({ typo, fixed }));
     const hintGo = await B.run(`$('signin-hint-go').click(); const r = { open: $('account-dialog').open, flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }; $('account-dialog').close(); return r`);
     check('sign-in hint: Sign in opens the account dialog and ends the hint', hintGo.open && hintGo.flag === '1' && !hintGo.shown, JSON.stringify(hintGo));
     // a fresh profile (no name when the page loaded): the join screen's link is enough

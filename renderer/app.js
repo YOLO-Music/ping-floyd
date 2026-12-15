@@ -319,6 +319,8 @@ function handle(msg) {
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.history = msg.history;
+      // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
+      state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -391,6 +393,7 @@ function handle(msg) {
     case 'chat': {
       const h = state.history[msg.msg.channel] ??= []; // a song's chat not opened yet (chat.js song chat)
       h.push(msg.msg);
+      if (msg.msg.from === state.me) state.mine?.add(msg.msg.id);
       if (h.length > 1000) h.shift(); // the server keeps 1000 too; older ones come from it (search, pins)
       gotSongChat(msg.msg);
       const here = msg.msg.channel === state.channel && !state.dm;
