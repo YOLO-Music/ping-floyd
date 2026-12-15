@@ -13,6 +13,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["*.js", "types/node.d.ts"],
-  "exclude": ["*.test.js"]
+  "include": ["desktop/*.js", "shared/*.js", "types/node.d.ts"]
 }

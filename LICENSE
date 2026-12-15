@@ -22,5 +22,5 @@ SOFTWARE.
 
 ---
 
-The `native-monitor/` folder (the pf-host audio engine) is a separate program
-licensed under AGPL-3.0; see `native-monitor/LICENSE.md`.
+The `native/` folder (the pf-host audio engine) is a separate program
+licensed under AGPL-3.0; see `native/LICENSE.md`.
