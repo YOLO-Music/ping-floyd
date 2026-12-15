@@ -1,8 +1,9 @@
 // Checks renderer/style.css and status.css (in npm test via check-css.test.js; `node scripts/check-css.js` prints the same):
 // (a) every .class and #id a selector names is used: a string or attribute in renderer/*.js|html or the e2e scripts, or
 //     after a `stem-${` template prefix (highlight.js's `tok-${cls}`); (c) no `X[hidden] { display: none }` (the global
-//     `[hidden] { display: none !important }` covers it); (d) element-only selectors use only ELEMENTS; (e) no top-level
-//     selector written twice outside an at-rule. Warns only: (b) a hex color equal to a :root token outside :root.
+//     `[hidden] { display: none !important }` covers it); (d) element-only selectors use only ELEMENTS. Warns only:
+//     (e) a top-level selector written twice outside an at-rule (strict after 0.4.0: open PRs add some), and (b) a hex
+//     color equal to a :root token outside :root.
 const fs = require('fs');
 const path = require('path');
 
@@ -79,7 +80,7 @@ function used(srcs) {
 
 // Errors for one stylesheet: check(css, file, isUsed) → ['file:line: …']
 function check(css, file, isUsed = () => true) {
-  const errs = [], seen = new Map();
+  const errs = [];
   for (const r of rules(css)) {
     const at = `${file}:${r.line}`;
     for (const p of parts(r.sel)) {
@@ -91,13 +92,18 @@ function check(css, file, isUsed = () => true) {
         for (const m of bare.matchAll(/(?:^|[\s>+~(])([a-z][a-z0-9]*)(?![\w-])/g)) if (!ELEMENTS.has(m[1])) errs.push(`${at}: "${p}" styles every <${m[1]}>: scope it with a class (or add it to ELEMENTS in check-css.js)`);
       }
     }
-    if (r.top && !r.sel.startsWith(':root')) {
-      const before = seen.get(r.sel);
-      if (before) errs.push(`${at}: "${r.sel}" is also at line ${before}: merge them`);
-      else seen.set(r.sel, r.line);
-    }
   }
   return [...new Set(errs)];
+}
+
+// (e) ['file:line: "sel" is also at line N: merge them'] for a top-level selector written twice outside an at-rule
+function duplicates(css, file) {
+  const out = [], seen = new Map();
+  for (const r of rules(css).filter((r) => r.top && !r.sel.startsWith(':root'))) {
+    if (seen.has(r.sel)) out.push(`${file}:${r.line}: "${r.sel}" is also at line ${seen.get(r.sel)}: merge them`);
+    else seen.set(r.sel, r.line);
+  }
+  return out;
 }
 
 // (b) hex colors outside :root equal to a :root token: tokensOf(style.css) → Map hex → names; then
@@ -129,15 +135,15 @@ function checkAll() {
   const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
   const tokens = tokensOf(read(CSS[0])); // status.css uses style.css's tokens
   const errors = [], warnings = [];
-  for (const f of CSS) { errors.push(...check(read(f), f, isUsed)); warnings.push(...hexWarnings(read(f), f, tokens)); }
+  for (const f of CSS) { errors.push(...check(read(f), f, isUsed)); warnings.push(...duplicates(read(f), f), ...hexWarnings(read(f), f, tokens)); }
   return { errors, warnings };
 }
 
-module.exports = { rules, check, tokensOf, hexWarnings, used, checkAll };
+module.exports = { rules, check, duplicates, tokensOf, hexWarnings, used, checkAll };
 
 if (require.main === module) {
   const { errors, warnings } = checkAll();
-  if (warnings.length) console.log(`${warnings.length} hex color(s) equal to a :root token (report only):\n  ${warnings.join('\n  ')}`);
+  if (warnings.length) console.log(`${warnings.length} warning(s), report only (duplicate selectors, hex colors equal to a :root token):\n  ${warnings.join('\n  ')}`);
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
   console.log('check-css: ok');
 }

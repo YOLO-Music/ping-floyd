@@ -1077,9 +1077,10 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .dm-row .channel { flex: 1; width: auto; min-width: 0; margin-right: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dm-row .dm-x { width: 24px; height: 24px; padding: 0; margin: 0 8px 0 2px; }
 .dm-x .icon { width: 16px; height: 16px; }
-.dm.unread { color: var(--text); font-weight: 600; }
-/* an unread dot after the name: a DM, the phone's Chat tab, a jam song */
-:is(.dm.unread, .tabs .unread span, .jam-song.unread .jam-song-name)::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
+.dm.unread { color: var(--text); font-weight: 600; --dot: 8px; }
+.tabs .unread { --dot-gap: 4px; }
+/* an unread dot after the name: a DM (8 px), the phone's Chat tab (4 px from the word), a jam song */
+:is(.dm.unread, .tabs .unread span, .jam-song.unread .jam-song-name)::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; }
 .person-dialog .dialog-buttons { flex-wrap: wrap; }
 button.me-name { background: none; color: var(--text); text-align: left; min-width: 0; }
 button.me-name:hover { background: var(--bg-3); }
