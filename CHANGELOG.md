@@ -4,19 +4,6 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
-## --help (2026-12-15)
-
-- The official room server is now invite-only. Only the developers, and people they give access to, can make new rooms there. You can still join any room you're invited to or have the password for. To make your own room, use Host in the desktop app.
-
-### New
-- Mic strips in the mixer have an EQ: a high-pass, and Low, Mid and High bands, the same as the built-in EQ on Low latency strips. It works in the web app too.
-- The picture viewer zooms: click a picture for actual size, scroll or pinch to zoom, drag to look around, and press + − 0 1 on the keyboard. Right-click a linked picture to open it in your browser.
-
-### Fixed
-- Chat search in a room on the room server now ignores case for accented letters too: "élan" finds "Élan".
-- On a phone turned sideways, the web app keeps clear of the notch, and the tabs take less room.
-- Room settings and the jam room no longer sit under the iPhone status bar.
-
 ## 0.5.3 (2026-12-15)
 
 ### Fixed
