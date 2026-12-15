@@ -87,10 +87,11 @@ async function previewOf(file) {
   let bmp;
   try {
     bmp = await createImageBitmap(file);
-    if (file.type === 'image/gif' && file.size < 75000) {
+    if (file.type === 'image/gif' && file.size < 74980) {
+      // as base64 it stays under the room's 100,000-character limit
       const image = await new Promise((ok, no) => Object.assign(new FileReader(), { onload: (e) => ok(e.target.result), onerror: no }).readAsDataURL(file));
       const k = Math.min(1, 800 / Math.max(bmp.width, bmp.height)); // the room keeps sizes up to 800 px; the GIF scales down to it
-      if (image.length <= 100000) return { image, w: Math.max(1, Math.round(bmp.width * k)), h: Math.max(1, Math.round(bmp.height * k)) };
+      return { image, w: Math.max(1, Math.round(bmp.width * k)), h: Math.max(1, Math.round(bmp.height * k)) };
     }
     for (const [max, q] of [
       [800, 0.75],
