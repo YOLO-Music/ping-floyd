@@ -37,6 +37,8 @@ jobs:
       - name: Production dependencies are permissive
         run: node scripts/license-check.js package-lock.json server/package-lock.json
       - run: npm audit --omit=dev --audit-level=high
+      - name: changes/ fragments build, no Beth in docs
+        run: node scripts/check-fragments.js
       - run: npm test
       - run: npm run format:check # Prettier, JS and TS (.prettierrc.json, .prettierignore)
       - run: npm run typecheck # tsc, no emit: scripts/typecheck.js (CLAUDE.md: Type checking)
@@ -97,10 +99,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read # the checkout below (a job's permissions set every other scope to none)
       pull-requests: read
     outputs:
       app: ${{ steps.f.outputs.app }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/changed-app.js
+          sparse-checkout-cone-mode: false
       - id: f
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,7 +116,7 @@ jobs:
           app=true
           if [ -n "$PR" ]; then # push, merge_group and manual runs have no PR: everything runs
             files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') || files=unknown # an API error runs the e2e
-            grep -q -v -E '\.md$|^\.claude/|^native/engine/' <<<"$files" || app=false
+            app=$(node scripts/changed-app.js <<<"$files")
           fi
           echo "app=$app" | tee -a "$GITHUB_OUTPUT"
 

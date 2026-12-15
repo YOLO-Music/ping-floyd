@@ -152,7 +152,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   li.append(who, time);
   if (m.fwd) li.append(fwdLine(m.fwd));
   const fileId = m.text.match(FILE_TAG)?.[1];
-  const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
+  const sent = /^data:image\/(jpeg|gif);base64,/.test(m.image) ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '', gif: m.image.startsWith('data:image/gif') }] : []; // a shared picture
   const card = fileId && fileCard(m, fileId, !!sent.length); // a file: its card says the 📎 line (files.js); a picture's is its caption
   if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')));
   const linked = imagesIn(m.text);
