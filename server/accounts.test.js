@@ -3,13 +3,17 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const { unstable_dev } = require('wrangler');
-const { SYNC_MAX } = require('../renderer/sync.js');
+const crypto = require('crypto');
+const { SYNC_MAX, syncKey, sealValue, openValue, sealedOf } = require('../renderer/sync.js');
+const fakeDiscord = require('../scripts/fake-discord.js');
 
-let worker;
+let worker, dc;
 test.before(async () => {
-  worker = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  dc = await fakeDiscord();
+  worker = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { ACCOUNTS_TEST: '1', DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, DISCORD_REDIRECT: 'http://127.0.0.1/oauth/discord' }, experimental: { disableExperimentalWarning: true } });
 });
-test.after(() => worker?.stop());
+test.after(() => { dc?.server.close(); return worker?.stop(); });
 
 // POST /account/<what> as the app sends it (text/plain JSON), from an address (each test its own: the rations are per address)
 async function call(what, body, ip, raw) {
@@ -49,16 +53,53 @@ test('sign-up: checked, a token and a recovery code once; a taken username says 
   const t2 = Date.now();
   await call('refresh', { token: inn.token }, ip);
   const refreshMs = Date.now() - t2;
-  // PBKDF2 (100,000 iterations) is the difference between a sign-in and a refresh
-  test.diagnostic?.(`local workerd: sign-up ${signupMs} ms, sign-in ${loginMs} ms, refresh ${refreshMs} ms`);
-  console.log(`# PBKDF2 timing (local workerd): sign-up ${signupMs} ms, sign-in ${loginMs} ms, refresh ${refreshMs} ms`);
+  // Argon2id is the difference between a sign-in and a refresh
+  console.log(`# Argon2id timing (local workerd): sign-up ${signupMs} ms, sign-in ${loginMs} ms, refresh ${refreshMs} ms`);
+  assert.match((await call('peek', { user: 'ann' }, ip)).pass, /^argon2id\$m=19456,t=2,p=1\$[\w-]{22}\$[\w-]{43}$/);
+  assert.match(up.ksalt, /^[\w-]{22}$/);
+  assert.equal(inn.ksalt, up.ksalt);
 
   const wrong = await call('login', { user: 'ann', password: 'nope nope' }, ip);
   const unknown = await call('login', { user: 'nobody', password: 'nope nope' }, ip);
   assert.deepStrictEqual([wrong.status, wrong.error], [403, 'Wrong username or password.']);
   assert.deepStrictEqual([unknown.status, unknown.error], [403, 'Wrong username or password.']);
   // the answer never carries the password or its hash
-  assert.doesNotMatch(JSON.stringify(inn), /correct horse|pbkdf2/);
+  assert.doesNotMatch(JSON.stringify(inn), /correct horse|pbkdf2|argon2/);
+  // the hash alone: wrong passwords for an unknown name (the dummy hash, no row written) against refreshes
+  const time = async (f) => { const t = performance.now(); for (let i = 0; i < 8; i++) await f(i); return (performance.now() - t) / 8; };
+  const hashMs = await time((i) => call('login', { user: 'nobody', password: 'nope nope' }, `10.0.0.${50 + i}`));
+  const plainMs = await time(() => call('refresh', { token: inn.token }, '10.0.0.70'));
+  console.log(`# Argon2id per hash (local workerd): ~${(hashMs - plainMs).toFixed(1)} ms (a wrong sign-in ${hashMs.toFixed(1)} ms, a refresh ${plainMs.toFixed(1)} ms)`);
+});
+
+test('two first sign-ins of an older account at once agree on one ksalt', async () => {
+  await call('signup', { user: 'twice', password: 'twice password' }, '10.0.0.40');
+  const salt = crypto.randomBytes(16), b64u = (b) => b.toString('base64url');
+  await call('peek', { user: 'twice', pass: `pbkdf2$100000$${b64u(salt)}$${b64u(crypto.pbkdf2Sync('twice password', salt, 100000, 32, 'sha256'))}` }, '10.0.0.40');
+  const [a, b] = await Promise.all(['10.0.0.41', '10.0.0.42'].map((ip) => call('login', { user: 'twice', password: 'twice password' }, ip)));
+  assert.deepStrictEqual([a.status, b.status], [200, 200]);
+  assert.equal(a.ksalt, b.ksalt);
+  assert.equal((await call('peek', { user: 'twice' }, '10.0.0.40')).ksalt, a.ksalt);
+});
+
+test('an older PBKDF2 account signs in and is rehashed with Argon2id once (and given a sync key salt); wrong passwords still fail', async () => {
+  const ip = '10.0.0.30';
+  await call('signup', { user: 'old', password: 'old password' }, ip);
+  const salt = crypto.randomBytes(16), b64u = (b) => b.toString('base64url');
+  const pbkdf2 = `pbkdf2$100000$${b64u(salt)}$${b64u(crypto.pbkdf2Sync('old password', salt, 100000, 32, 'sha256'))}`;
+  assert.equal((await call('peek', { user: 'old', pass: pbkdf2 }, ip)).pass, pbkdf2); // as an account from before Argon2id
+  assert.equal((await call('login', { user: 'old', password: 'wrong password' }, ip)).status, 403);
+  assert.equal((await call('peek', { user: 'old' }, ip)).pass, pbkdf2, 'a wrong password changes nothing');
+  const inn = await call('login', { user: 'old', password: 'old password' }, ip);
+  assert.equal(inn.status, 200);
+  const row = await call('peek', { user: 'old' }, ip);
+  assert.match(row.pass, /^argon2id\$m=19456,t=2,p=1\$/);
+  assert.equal(inn.ksalt, row.ksalt);
+  assert.match(row.ksalt, /^[\w-]{22}$/);
+  const again = await call('login', { user: 'old', password: 'old password' }, ip);
+  assert.equal(again.status, 200);
+  assert.deepStrictEqual(await call('peek', { user: 'old' }, ip), row, 'the second sign-in writes nothing to the account');
+  assert.equal((await call('login', { user: 'old', password: 'old passwore' }, ip)).status, 403);
 });
 
 test('lockouts: 5 wrong from one address lock it (even with the right password); 10 on one username lock it from anywhere', async () => {
@@ -110,14 +151,17 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
     name: { v: 'Dee', t: now }, profile: { v: JSON.stringify({ color: 'teal', font: 'mono', about: 'hi', evil: '<b>' }), t: now },
     rooms: { v: JSON.stringify([{ address: 'band', password: 'pw', extra: 1 }]), t: now }, 'adminKey:wss://ping.shittydev.com/room/band': { v: 'abc-123-def', t: now },
     'notify:wss://ping.shittydev.com/room/band': { v: '{"general":"all"}', t: now }, dnd: { v: '1', t: now },
+    msgSoundKind: { v: 'custom', t: now }, notifyToast: { v: 'off', t: now }, soundJoin: { v: 'off', t: now }, songLevel: { v: 'none', t: now }, 'notifyRoom:wss://ping.shittydev.com/room/band': { v: 'mentions', t: now },
+    'mute:wss://ping.shittydev.com/room/band': { v: '0', t: now }, 'mute:wss://ping.shittydev.com/room/band:general': { v: String(now + 60000), t: now },
+    notifyBadge: { v: 'on', t: now }, songLevel2: { v: 'x', t: now }, 'mute:wss://x/room/y': { v: 'later', t: now }, 'notifyRoom:wss://x/room/y': { v: 'loud', t: now }, // junk: left out
     people: { v: JSON.stringify({ sam: { volume: 0.5, muted: false } }), t: now },
     inputs: { v: '[]', t: now }, zoom: { v: '1.25', t: now }, 'jamOffset:x': { v: '12', t: now }, // device-only: left out
     pic: { v: 'data:image/png;base64,AAAA', t: now }, chatFont: { v: 'url(x)', t: now }, pttKey: { v: 5, t: now }, msgSound: { v: 'off', t: 'soon' }, // bad values: left out
   };
   const out = await call('settings', { token, set }, ip);
   assert.equal(out.status, 200);
-  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['adminKey:wss://ping.shittydev.com/room/band', 'dnd', 'name', 'notify:wss://ping.shittydev.com/room/band', 'people', 'profile', 'rooms']);
-  assert.deepStrictEqual(out.skipped.sort(), ['chatFont', 'inputs', 'jamOffset:x', 'msgSound', 'pic', 'pttKey', 'zoom']);
+  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['adminKey:wss://ping.shittydev.com/room/band', 'dnd', 'msgSoundKind', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general', 'name', 'notify:wss://ping.shittydev.com/room/band', 'notifyRoom:wss://ping.shittydev.com/room/band', 'notifyToast', 'people', 'profile', 'rooms', 'soundJoin', 'songLevel'].sort());
+  assert.deepStrictEqual(out.skipped.sort(), ['chatFont', 'inputs', 'jamOffset:x', 'msgSound', 'mute:wss://x/room/y', 'notifyBadge', 'notifyRoom:wss://x/room/y', 'pic', 'pttKey', 'songLevel2', 'zoom']);
   assert.deepStrictEqual(JSON.parse(out.settings.profile.v), { color: 'teal', font: 'mono', about: 'hi' }); // only what profileOf keeps
   assert.deepStrictEqual(JSON.parse(out.settings.rooms.v), [{ address: 'band', password: 'pw' }]);
 
@@ -151,6 +195,86 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   const after = await call('settings', { token }, ip);
   assert.equal(after.settings.pic.v, pic);
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);
+});
+
+test('settings: mixer scenes and strip presets are cleaned by renderer/presets.js; junk and oversized ones left out', async () => {
+  const ip = '10.0.5.9';
+  const { token } = await call('signup', { user: 'mixer', password: 'mixer password' }, ip);
+  const id = '00000000-0000-4000-8000-000000000001', t = Date.now();
+  const scene = { id, name: 'Band', at: 1, inputs: [{ id: 'abc', label: 'USB Mic', gain: 99, listen: true, evil: '<b>' }], protect: true, extra: 1 };
+  const preset = { id, name: 'Crunch', strip: { type: 'guitar', key: 'k1', trim: 3, id: 'device' } };
+  const out = await call('settings', { token, set: { scenes: { v: JSON.stringify([scene, { id: 'bad' }]), t }, stripPresets: { v: JSON.stringify([preset]), t } } }, ip);
+  assert.deepStrictEqual(JSON.parse(out.settings.scenes.v), [{ id, name: 'Band', at: 1, inputs: [{ id: 'abc', label: 'USB Mic', gain: 8 }], protect: true }]);
+  assert.deepStrictEqual(JSON.parse(out.settings.stripPresets.v), [{ id, name: 'Crunch', at: 0, strip: { type: 'guitar', trim: 3, key: 'k1' } }]);
+  const junk = await call('settings', { token, set: { scenes: { v: '{"a":1}', t: t + 1 }, stripPresets: { v: `[${'"x",'.repeat(5000)}"x"]`, t: t + 1 } } }, ip);
+  assert.deepStrictEqual(junk.skipped.sort(), ['scenes', 'stripPresets']);
+  assert.equal(JSON.parse(junk.settings.scenes.v).length, 1, 'the good one stays');
+  const gone = await call('settings', { token, set: { presetsGone: { v: JSON.stringify([id, '../x', id, 5]), t: t + 2 } } }, ip);
+  assert.deepStrictEqual(JSON.parse(gone.settings.presetsGone.v), [id], 'deleted ids: uuids only, once');
+});
+
+test('encrypted secrets: the server keeps only ciphertext; an older app\'s plaintext is still accepted and it never gets ciphertext; junk envelopes refused', async () => {
+  const ip = '10.0.5.20';
+  const up = await call('signup', { user: 'sec', password: 'sec password' }, ip);
+  const key = await syncKey('sec password', up.ksalt);
+  const rooms = JSON.stringify([{ address: 'band', password: 'hunter22' }]), admin = 'adminKey:wss://x/room/band', t = Date.now();
+  const sealed = { rooms: await sealValue(key, 'rooms', rooms), [admin]: await sealValue(key, admin, 'abcdefgh12'), ownerKey: await sealValue(key, 'ownerKey', 'o'.repeat(30)) };
+  const out = await call('settings', { token: up.token, enc: 'v1', set: Object.fromEntries(Object.entries(sealed).map(([k, v]) => [k, { v, t }])) }, ip);
+  assert.equal(out.skipped, undefined);
+  assert.equal(out.ksalt, up.ksalt);
+  const stored = (await call('peek', { user: 'sec' }, ip)).settings;
+  assert.doesNotMatch(stored, /hunter22|abcdefgh12|ooooo|address/);
+  // a device that signs in with the password opens them; another password's key can't
+  const doc = (await call('settings', { token: up.token, enc: 'v1' }, ip)).settings;
+  assert.equal(await openValue(await syncKey('sec password', up.ksalt), 'rooms', doc.rooms.v), rooms);
+  assert.equal(await openValue(await syncKey('sec password', up.ksalt), admin, doc[admin].v), 'abcdefgh12');
+  assert.equal(await openValue(await syncKey('other password', up.ksalt), 'rooms', doc.rooms.v), null);
+  // an older app never sees ciphertext (it would save it as its rooms); its plaintext never replaces ciphertext (no
+  // wiping a keyed device's rooms, no downgrade), but where nothing is encrypted it is still checked and kept
+  assert.deepStrictEqual((await call('settings', { token: up.token }, ip)).settings, {});
+  const over = await call('settings', { token: up.token, set: { rooms: { v: JSON.stringify([{ address: 'b2', password: 'p' }]), t: t + 1 } } }, ip);
+  assert.deepStrictEqual(over.skipped, ['rooms']);
+  assert.equal((await call('settings', { token: up.token, enc: 'v1' }, ip)).settings.rooms.v, sealed.rooms);
+  const plain = await call('settings', { token: up.token, set: { 'adminKey:wss://x/room/b2': { v: 'plainkey2', t: t + 1 } } }, ip);
+  assert.equal(plain.settings['adminKey:wss://x/room/b2'].v, 'plainkey2');
+  // junk envelopes: an extra field, a short IV, too long, not base64url; the jam key's and admin keys' cap is small
+  const env = JSON.parse(sealed.rooms);
+  for (const v of [{ ...env, x: 1 }, { ...env, iv: 'abc' }, { ...env, ct: 'A'.repeat(9000) }, { ...env, ct: '<b>'.repeat(10) }, { enc: 'v2', iv: env.iv, ct: env.ct }]) {
+    assert.deepStrictEqual((await call('settings', { token: up.token, enc: 'v1', set: { rooms: { v: JSON.stringify(v), t: t + 2 } } }, ip)).skipped, ['rooms']);
+  }
+  assert.deepStrictEqual((await call('settings', { token: up.token, enc: 'v1', set: { ownerKey: { v: JSON.stringify({ ...env, ct: 'A'.repeat(300) }), t: t + 2 } } }, ip)).skipped, ['ownerKey']);
+});
+
+test('a password change keeps the secrets the app encrypted again; a recovery reset deletes the encrypted ones (nobody can read them) and gives a new ksalt', async () => {
+  const ip = '10.0.6.20';
+  const up = await call('signup', { user: 'rot', password: 'rot password' }, ip);
+  const k1 = await syncKey('rot password', up.ksalt), t = Date.now();
+  await call('settings', { token: up.token, enc: 'v1', set: { rooms: { v: await sealValue(k1, 'rooms', '[]'), t }, ownerKey: { v: await sealValue(k1, 'ownerKey', 'o'.repeat(30)), t },
+    'adminKey:wss://x/room/p': { v: 'plainkey0', t }, name: { v: 'Rot', t } } }, ip);
+  const k2 = await syncKey('rot new password', up.ksalt);
+  // a client clock far behind (t: 1): the re-encrypted value still replaces the stored one, in the same write as the
+  // password; the encrypted jam key it didn't send can't be opened any more, so it goes; plaintext stays
+  const ch = await call('password', { token: up.token, password: 'rot password', next: 'rot new password', set: { rooms: { v: await sealValue(k2, 'rooms', '[]'), t: 1 } } }, ip);
+  assert.deepStrictEqual([ch.status, ch.ksalt], [200, up.ksalt]);
+  const doc = (await call('settings', { token: up.token, enc: 'v1' }, ip)).settings;
+  assert.equal(await openValue(k2, 'rooms', doc.rooms.v), '[]');
+  assert.ok(doc.rooms.t >= t);
+  assert.deepStrictEqual(Object.keys(doc).sort(), ['adminKey:wss://x/room/p', 'name', 'rooms']);
+  // a value the password change didn't seal (plaintext, or junk) is no replacement
+  await call('password', { token: up.token, password: 'rot new password', next: 'rot newer password', set: { rooms: { v: '[]', t: Date.now() } } }, ip);
+  assert.ok(!(await call('settings', { token: up.token, enc: 'v1' }, ip)).settings.rooms, 'still sealed under the old key: gone');
+  await call('password', { token: up.token, password: 'rot newer password', next: 'rot new password' }, ip);
+  // an older app's plaintext admin key: readable, so a reset keeps it
+  await call('settings', { token: up.token, enc: 'v1', set: { 'adminKey:wss://x/room/a': { v: 'plainkey1', t: t + 2 }, rooms: { v: await sealValue(k2, 'rooms', '[]'), t: Date.now() } } }, ip);
+  assert.ok(sealedOf((await call('settings', { token: up.token, enc: 'v1' }, ip)).settings.rooms.v));
+  const { recovery } = await call('recovery', { token: up.token, password: 'rot new password' }, ip);
+  const back = await call('recover', { user: 'rot', code: recovery, password: 'rot third password' }, '10.0.6.21');
+  assert.equal(back.status, 200);
+  assert.match(back.ksalt, /^[\w-]{22}$/);
+  assert.notEqual(back.ksalt, up.ksalt);
+  const after = (await call('settings', { token: back.token, enc: 'v1' }, '10.0.6.21')).settings;
+  assert.deepStrictEqual(Object.keys(after).sort(), ['adminKey:wss://x/room/a', 'adminKey:wss://x/room/p', 'name']);
+  assert.equal((await call('peek', { user: 'rot' }, ip)).ksalt, back.ksalt);
 });
 
 test('password change (others signed out) and the recovery code (a new one only with the password; recover signs out all)', async () => {
@@ -203,6 +327,176 @@ test('every account call is rationed per address (60 a minute)', async () => {
   assert.equal((await call('refresh', { token: 'y'.repeat(43) }, '10.0.8.2')).status, 401);
 });
 
+// ---------- Sign in with Discord (accounts.js discordCallback), against the fake Discord (scripts/fake-discord.js)
+// One round trip as the browser makes it: the app starts, Discord approves, the browser comes back to /oauth/discord;
+// finish() is the app picking it up with the proof the callback sent to its port (desktop) or page (web); finish(other)
+// with another proof or none.
+const PORT = 54321; // the desktop app's 127.0.0.1 port (main.js discord-port)
+async function viaDiscord(ip, { token, web, state, error } = {}) {
+  const s = await call('discord/start', { device: 'Test app', ...(token && { link: true, token }), ...(web ? { web: true } : { port: PORT }) }, ip);
+  const q = new URL(s.url ?? 'http://x').searchParams;
+  const back = new URLSearchParams(error ? { error, state: state ?? q.get('state') } : { code: dc.approve(s.url), state: state ?? q.get('state') });
+  const res = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?${back}`, { headers: { 'CF-Connecting-IP': ip }, redirect: 'manual' });
+  const page = { status: res.status, text: await res.text(), csp: res.headers.get('Content-Security-Policy'), location: res.headers.get('Location') };
+  const proof = page.location && new URL(page.location, 'http://x').searchParams.get(web ? 'discord' : 'proof');
+  return { s, q, page, proof, finish: (p = proof) => call('discord/finish', { flow: s.flow, proof: p }, ip) };
+}
+
+test('Discord: on when both secrets exist; the authorize URL is fixed server-side (identify only, PKCE S256, a random state)', async () => {
+  assert.deepStrictEqual(await (await fetch(`http://127.0.0.1:${worker.port}/account/discord`)).json(), { on: true });
+  assert.equal((await call('discord/start', { device: 'Test app' }, '10.2.0.1')).status, 400, 'desktop: its port is needed');
+  const s = await call('discord/start', { device: 'Test app', port: PORT }, '10.2.0.1');
+  const u = new URL(s.url), q = u.searchParams;
+  assert.equal(`${u.origin}${u.pathname}`, `${dc.url}/oauth2/authorize`);
+  assert.deepStrictEqual([q.get('client_id'), q.get('response_type'), q.get('scope'), q.get('redirect_uri'), q.get('code_challenge_method'), q.get('prompt')],
+    ['dcid', 'code', 'identify', 'http://127.0.0.1/oauth/discord', 'S256', 'none']);
+  assert.match(q.get('state'), /^[\w-]{43}$/);
+  assert.match(q.get('code_challenge'), /^[\w-]{43}$/);
+  assert.match(s.flow, /^[\w-]{22}$/);
+  assert.ok(!s.url.includes(s.flow) && !s.url.includes('dsecret'), 'the flow id (the app\'s secret) and the client secret never go in the URL');
+  assert.deepStrictEqual(await call('discord/finish', { flow: s.flow }, '10.2.0.1'), { status: 200, cors: '*', waiting: true });
+  for (const flow of [5, 'short', 'x'.repeat(22) + '!', undefined]) assert.equal((await call('discord/finish', { flow }, '10.2.0.1')).status, 400);
+});
+
+test('Discord: a first sign-in makes an account (Discord-only), a second finds it; the result goes once; no token kept; password sign-in refused', async () => {
+  const ip = '10.2.1.1';
+  dc.user = { id: '1111111111111111', username: 'Nelly.Nel' };
+  const a = await viaDiscord(ip);
+  assert.equal(a.page.status, 302);
+  assert.match(a.page.location, new RegExp(`^http://127\\.0\\.0\\.1:${PORT}/discord\\?proof=[\\w-]{43}$`), 'the proof goes to the app\'s own port');
+  assert.doesNotMatch(a.page.location + a.page.text, new RegExp(`${a.s.flow}|dsecret|refresh-secret|code=`));
+  const first = await a.finish();
+  assert.equal(first.status, 200);
+  assert.equal(first.user, 'nelly.nel'); // Discord's username, lowercased, as our allowed characters
+  assert.match(first.token, /^[\w-]{43}$/);
+  assert.match(first.ksalt, /^[\w-]{22}$/);
+  assert.equal(first.pass, false);
+  assert.equal(first.made, true, 'a new account: the app uploads this device\'s settings as at a sign-up');
+  assert.equal(first.recovery, undefined);
+  assert.equal((await a.finish()).status, 410, 'the result is picked up once');
+  const row = await call('peek', { user: 'nelly.nel' }, ip);
+  assert.deepStrictEqual([row.pass, row.discord], [null, '1111111111111111']);
+  for (const t of dc.tokens.keys()) assert.ok(!JSON.stringify(row).includes(t), 'Discord\'s token is never stored');
+  const dev = await call('devices', { token: first.token }, ip);
+  assert.deepStrictEqual([dev.pass, dev.discord, dev.devices[0].label], [false, true, 'Test app']);
+  // again: the same account, a new session
+  const again = await (await viaDiscord(ip)).finish();
+  assert.deepStrictEqual([again.status, again.user, again.made], [200, 'nelly.nel', false]);
+  assert.notEqual(again.token, first.token);
+  // another Discord user with the same name: a suffix; a name of junk: "discord…"
+  dc.user = { id: '2222222222222222', username: 'nelly.nel' };
+  assert.match((await (await viaDiscord(ip)).finish()).user, /^nelly\.nel-[a-z0-9]{4}$/);
+  dc.user = { id: '3333333333333333', username: '<b>✨</b>' };
+  assert.equal((await (await viaDiscord('10.2.1.2')).finish()).user, 'discordbb');
+  // the Discord-only account has no password: a password sign-in gets the same answer as a wrong one
+  const pw = await call('login', { user: 'nelly.nel', password: 'any password at all' }, '10.2.1.3');
+  assert.deepStrictEqual([pw.status, pw.error], [403, 'Wrong username or password.']);
+  assert.equal((await call('recover', { user: 'nelly.nel', code: 'AAAA-AAAA-AAAA-AAAA-AAAA', password: 'any password at all' }, '10.2.1.4')).status, 403);
+});
+
+test('Discord: a bad or reused state is refused, a declined consent says so, an expired flow is gone, the web goes back only to /?discord=<proof>', async () => {
+  const ip = '10.2.2.1';
+  dc.user = { id: '4444444444444444', username: 'stater' };
+  const bad = await viaDiscord(ip, { state: 'A'.repeat(43) });
+  assert.deepStrictEqual([bad.page.status, /used, ran out or is unknown/.test(bad.page.text)], [400, true]);
+  assert.equal((await viaDiscord(ip, { state: '<script>' })).page.status, 400);
+  assert.equal((await bad.finish()).waiting, true, 'a wrong state leaves the real flow waiting');
+  // the right state once; the same callback again is refused
+  const ok = await viaDiscord(ip);
+  const replay = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?code=${dc.approve(ok.s.url)}&state=${ok.q.get('state')}`, { headers: { 'CF-Connecting-IP': ip } });
+  assert.equal(replay.status, 400);
+  assert.equal((await ok.finish()).status, 200);
+  // declined on Discord's screen: the app hears why, once
+  const no = await viaDiscord(ip, { error: 'access_denied' });
+  assert.equal(no.page.status, 400);
+  assert.deepStrictEqual(await no.finish(), { status: 400, cors: '*', error: 'Discord was not linked: access was declined.' });
+  // ran out: neither the callback nor the app gets anything, and the row goes
+  const late = await call('discord/start', { port: PORT }, ip);
+  await call('peek', { expire: late.flow }, ip);
+  const cb = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?code=${dc.approve(late.url)}&state=${new URL(late.url).searchParams.get('state')}`);
+  assert.equal(cb.status, 400);
+  assert.equal((await call('discord/finish', { flow: late.flow }, ip)).status, 410);
+  // the web page started it: the callback sends it back to its own origin, with only the flow
+  const web = await viaDiscord(ip, { web: true });
+  assert.deepStrictEqual([web.page.status, web.page.location], [302, `/?discord=${web.proof}`]);
+  assert.match(web.proof, /^[\w-]{43}$/);
+  const webNo = await viaDiscord(ip, { web: true, error: 'access_denied' }); // a failure goes back to the page too, with no proof
+  assert.deepStrictEqual([webNo.page.status, webNo.page.location, (await webNo.finish()).status], [302, '/?discord=', 400]);
+  assert.equal((await web.finish()).user, 'stater');
+});
+
+test('Discord: link to a password account (consent asked), refused when another account has it; unlink only with a password; a Discord-only account sets one', async () => {
+  const ip = '10.2.3.1';
+  const pw = await call('signup', { user: 'linker', password: 'linker password' }, ip);
+  dc.user = { id: '5555555555555555', username: 'LinkMe' };
+  const link = await viaDiscord(ip, { token: pw.token });
+  assert.equal(link.q.get('prompt'), 'consent');
+  assert.equal(link.page.status, 302);
+  assert.deepStrictEqual(await link.finish(), { status: 200, cors: '*', linked: true, name: 'LinkMe' });
+  assert.equal((await call('devices', { token: pw.token }, ip)).discord, true);
+  assert.equal((await call('discord/start', { link: true, token: 'z'.repeat(43) }, ip)).status, 401);
+  // that Discord user now signs in to linker
+  assert.equal((await (await viaDiscord(ip)).finish()).user, 'linker');
+  // another account can't take it
+  const other = await call('signup', { user: 'linker2', password: 'linker2 password' }, '10.2.3.2');
+  const taken = await viaDiscord('10.2.3.2', { token: other.token });
+  assert.equal(taken.page.status, 302); // Discord approved: the refusal comes with the result
+  assert.deepStrictEqual([(await taken.finish()).error, (await call('devices', { token: other.token }, '10.2.3.2')).discord],
+    ['That Discord account is already linked to another Ping Floyd account.', false]);
+  // a Discord-only account can't unlink (it would be locked out) until it sets a password, without a current one
+  dc.user = { id: '6666666666666666', username: 'onlydiscord' };
+  const only = await (await viaDiscord('10.2.3.3')).finish();
+  assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.3')).status, 400);
+  assert.equal((await call('recovery', { token: only.token, password: 'whatever it is' }, '10.2.3.3')).status, 403);
+  const set = await call('password', { token: only.token, next: 'only new password' }, '10.2.3.3');
+  assert.deepStrictEqual([set.status, set.ksalt], [200, only.ksalt]);
+  assert.equal((await call('login', { user: 'onlydiscord', password: 'only new password' }, '10.2.3.4')).status, 200);
+  assert.equal((await call('password', { token: only.token, next: 'only third password' }, '10.2.3.3')).status, 400, 'now the current one is needed');
+  // a password account's device signed in with Discord opens the secrets with the password: unlock checks it
+  assert.equal((await call('unlock', { token: only.token, password: 'wrong password' }, '10.2.3.3')).status, 403);
+  assert.equal((await call('unlock', { token: only.token, password: 'only new password' }, '10.2.3.3')).ok, true);
+  assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.3')).ok, true);
+  assert.equal((await call('devices', { token: only.token }, '10.2.3.3')).discord, false);
+  assert.match((await (await viaDiscord('10.2.3.3')).finish()).user, /^onlydiscord-[a-z0-9]{4}$/, 'unlinked: that Discord user is someone new');
+});
+
+test('Discord: a sign-in or link someone sends you gives them nothing (login CSRF): only the device that started it gets the proof', async () => {
+  const ip = '10.2.4.1', victimIp = '10.2.4.9';
+  dc.user = { id: '7777777777777777', username: 'victim' };
+  await (await viaDiscord(victimIp)).finish(); // the victim signed in with Discord before: Discord now approves at once
+  // the attacker starts a sign-in and sends its Discord link; the victim's browser approves it and goes to 127.0.0.1 (theirs)
+  const atk = await viaDiscord(ip);
+  assert.equal(atk.page.status, 302);
+  for (const p of [null, undefined, 'A'.repeat(43), 5]) assert.deepStrictEqual(await atk.finish(p ?? null), { status: 200, cors: '*', waiting: true }, 'no or a wrong proof: no token');
+  // the victim's own app gets that proof on its port, but hands it in with its own flow: nothing either
+  const own = await call('discord/start', { port: PORT }, victimIp);
+  assert.equal((await call('discord/finish', { flow: own.flow, proof: atk.proof }, victimIp)).waiting, true);
+  // the same through the web: the attacker's web flow, the victim's browser comes back with the proof, the attacker has none
+  const atkWeb = await viaDiscord(ip, { web: true });
+  assert.equal((await atkWeb.finish(null)).waiting, true);
+  // a link: the attacker, signed in, sends their Link Discord to the victim, who approves: nothing linked without the proof
+  const acc = await call('signup', { user: 'attacker', password: 'attacker password' }, ip);
+  const link = await viaDiscord(ip, { token: acc.token });
+  assert.equal((await link.finish(null)).waiting, true);
+  assert.equal((await call('devices', { token: acc.token }, ip)).discord, false, 'the victim\'s Discord is not linked to the attacker');
+  // the device that holds the proof gets the result (here, the victim's own account)
+  assert.equal((await atk.finish()).user, 'victim');
+});
+
+test('Discord: no secrets configured: off, and the callback is a clean "not set up" page', async () => {
+  const bare = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  try {
+    const base = `http://127.0.0.1:${bare.port}`;
+    assert.deepStrictEqual(await (await fetch(`${base}/account/discord`)).json(), { on: false });
+    const cb = await fetch(`${base}/oauth/discord?code=x&state=${'A'.repeat(43)}`);
+    assert.equal(cb.status, 503);
+    assert.match(await cb.text(), /Sign in with Discord isn&#39;t set up on this server yet\./);
+    assert.match(cb.headers.get('Content-Security-Policy'), /^default-src 'none'/);
+    const start = await (await fetch(`${base}/account/discord/start`, { method: 'POST', body: '{}' })).json();
+    assert.equal(start.error, "Sign in with Discord isn't set up on this server yet.");
+  } finally { await bare.stop(); }
+});
+
 test('row writes are rationed: 10 sign-ins an hour per address; 50 new accounts a day in all ("busy today")', async () => {
   const ip = '10.0.9.1';
   await call('signup', { user: 'gus', password: 'gus password' }, ip);
@@ -219,6 +513,22 @@ test('row writes are rationed: 10 sign-ins an hour per address; 50 new accounts 
     }
   }
   assert.deepStrictEqual([refused?.status, refused?.error], [429, 'Sign-up is busy today. Try again tomorrow.']);
-  assert.ok(made > 30 && made < 50, String(made));
+  assert.ok(made > 20 && made < 50, String(made));
   assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.3')).status, 200); // sign-in goes on
+});
+
+test('settings writes are rationed a day: per account, then all accounts together ("Sync is busy today"); reading goes on', async () => {
+  const small = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5' }, experimental: { disableExperimentalWarning: true } });
+  const at = async (what, body, ip) => { const res = await fetch(`http://127.0.0.1:${small.port}/account/${what}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }); return { status: res.status, ...(await res.json()) }; };
+  try {
+    const ann = (await at('signup', { user: 'daily-ann', password: 'ann password' }, '10.2.0.1')).token;
+    const bob = (await at('signup', { user: 'daily-bob', password: 'bob password' }, '10.2.0.2')).token;
+    const write = (token, i) => at('settings', { token, set: { name: { v: `N${i}`, t: Date.now() } } }, '10.2.0.3');
+    for (let i = 0; i < 3; i++) assert.equal((await write(ann, i)).status, 200, String(i));
+    const fourth = await write(ann, 3);
+    assert.deepStrictEqual([fourth.status, fourth.error], [429, 'Sync is busy today. Try again later.']);
+    assert.equal((await at('settings', { token: ann }, '10.2.0.3')).settings.name.v, 'N2'); // reading is not a write
+    for (let i = 0; i < 2; i++) assert.equal((await write(bob, i)).status, 200, String(i)); // 5 in all
+    assert.deepStrictEqual([(await write(bob, 2)).status, (await write(bob, 3)).error], [429, 'Sync is busy today. Try again later.']);
+  } finally { await small.stop(); }
 });

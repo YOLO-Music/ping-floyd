@@ -28,6 +28,22 @@ const dbfs = (samples) => {
 const trimOf = (v) => (v != null && Number.isFinite(+v) ? Math.min(24, Math.max(-24, Math.round(+v * 2) / 2)) : 0);
 // The input before its trim (raw: the converter, ≥ −0.1 dBFS is a clip there) and after it (peak), from the raw peak
 const inLevelOf = (raw, trim) => ({ raw, peak: raw > -100 ? raw + trimOf(trim) : -100 });
+// A strip's pan (saved and sent): -1 (left) to 1 (right) in hundredths; unset or junk is 0 (centre)
+const panOf = (v) => (v != null && Number.isFinite(+v) ? Math.min(1, Math.max(-1, Math.round(+v * 100) / 100)) : 0);
+// Pan as a balance, pf-host's law (its strips, the jam's tracks): [left, right] gains, unity on both sides at centre (so
+// centre changes nothing), hard left the left at unity and the right silent. A mono source goes on both sides first, so it
+// pans as a mono source; a stereo one keeps its image. Not a StereoPannerNode: equal-power, a mono source 3 dB down at centre
+const balance = (pan) => [Math.min(1, 1 - pan), Math.min(1, 1 + pan)];
+// The balance on a context: `wide` (a mono source on both sides) -> a splitter -> a gain per side (l, r) -> `merge`
+function panNodes(ctx) {
+  const wide = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 });
+  const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }), merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+  const l = new GainNode(ctx), r = new GainNode(ctx);
+  wide.connect(split);
+  split.connect(l, 0).connect(merge, 0, 0);
+  split.connect(r, 1).connect(merge, 0, 1);
+  return { wide, l, r, merge, nodes: [wide, split, l, r, merge] };
+}
 
 const rtc = {
   myId: null,
@@ -111,7 +127,7 @@ const rtc = {
   // one plain mic is sent as is: no Web Audio, so no bus soft clip and no added delay
   direct() {
     const [lone] = this.inputs;
-    return this.inputs.length === 1 && !lone.app && !lone.type && lone.send !== false && !this.processed(lone) && !trimOf(lone.trim) && !(this.stereo && [0, 1].includes(lone.channel));
+    return this.inputs.length === 1 && !lone.app && !lone.type && lone.send !== false && !this.processed(lone) && !trimOf(lone.trim) && !panOf(lone.pan) && !(this.stereo && [0, 1].includes(lone.channel));
   },
 
   // Builds the mix from rtc.inputs, keeping what the mix on air already has (the persistent bus): a web strip whose `sig`
@@ -169,17 +185,20 @@ const rtc = {
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
         if (hasApp && part.stream) src = src.connect(part.delay = new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) })); // a jam take counts it (jam.js selfOf)
         // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising
-        // privately. Silent until applyStrips: on a bus already on air, a replaced strip's new part comes in as the old one goes
-        const send = new GainNode(this.actx, { gain: 0 });
+        // privately. Silent until applyStrips: on a bus already on air, a replaced strip's new part comes in as the old one goes.
+        // The pan after the fader, before the send and Listen (as in a DAW); the meter before it (the fader's level)
+        const send = new GainNode(this.actx, { gain: 0 }), pan = panNodes(this.actx);
         src?.connect(gain);
-        gain.connect(send).connect(bus.gain);
+        gain.connect(pan.wide);
+        pan.merge.connect(send).connect(bus.gain);
         gain.connect(meter);
-        const strip = this.strip({ ...part, input, pre: src, gain, send, meter, sig: sig(input) });
+        const strip = this.strip({ ...part, input, pre: src, gain, pan, send, meter, sig: sig(input) });
         parts.push(strip); made.push(strip);
       }
     } catch (e) {
       made.forEach((p) => p.close());
       if (nat?.pcm !== this.nat) nat?.pcm?.stop(); // the interface, if this build opened it
+      [bus, gbus].forEach((b) => b !== this.bus && b !== this.gbus && this.dropBus(b)); // buses this build made
       throw e;
     }
     nat?.node?.connect(gbus.gain); // only now: a changed device's old PCM goes in rebuildMic's same task, never both on the bus
@@ -203,6 +222,18 @@ const rtc = {
     out.connect(meter);
     return bus;
   },
+  // a bus no mix uses any more: its worklet and its track stop
+  dropBus(b) {
+    b?.limit?.port.postMessage('close');
+    b?.dest.stream.getTracks().forEach((t) => t.stop());
+  },
+  // what the voice track sends, as one analyser (the master meter, your speaking light): a mix's bus meter, or a direct
+  // mic's one tap off its part's source; never a new MediaStreamSource on the sent track (a second one starved both, measured)
+  micMeter() {
+    if (this.bus) return this.bus.meter;
+    const p = this.micDirect && this.mixParts[0];
+    return p?.source ? (p.sent ??= p.source.connect(new AnalyserNode(this.actx, { fftSize: 512 }))) : null;
+  },
   // Protect from clipping (protect.js): saved (mixer.js), on by default; live on both buses
   protect: true,
   setProtect(on) { this.protect = on; [this.bus, this.gbus].forEach((b) => b?.limit?.port.postMessage({ on })); },
@@ -218,7 +249,7 @@ const rtc = {
     await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
     const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
     const key = `app${++this.appKeys}`;
-    const stop = await this.pcmInto(node, key, () => window.pingFloyd.startAppAudio(key, name));
+    const stop = await this.pcmInto(node, key, () => window.pingFloyd.startAppAudio(key, name)).catch((e) => { node.port.postMessage('close'); throw e; }); // its worklet ends
     return { node, stop: () => { stop(); node.port.postMessage('close'); node.disconnect(); } }; // 'close': the worklet ends
   },
   appKeys: 0,
@@ -269,17 +300,20 @@ const rtc = {
     const { input, gain, send } = part; // a native strip has none: pf-host mixes it
     let tap; // a direct mic's meter, made when first read (it has no `meter`: that marks a Web Audio mix)
     const native = () => window.pingFloyd.native.call('mix', { key: input.key, gain: input.gain > 0 ? 20 * Math.log10(input.gain) : -100,
-      send: this.sends(input), monitor: !!input.listen, solo: !!input.solo, trim: trimOf(input.trim) }).catch(() => {});
+      send: this.sends(input), monitor: !!input.listen, solo: !!input.solo, trim: trimOf(input.trim), pan: panOf(input.pan) }).catch(() => {});
     const web = (patch) => {
       const to = (param, v) => (patch ? param.setTargetAtTime(v, this.actx.currentTime, 0.01) : (param.value = v)); // no zipper clicks
       to(gain.gain, input.gain); // a direct mic's gain is only its Listen tap
       if (part.trim) to(part.trim.gain, 10 ** (trimOf(input.trim) / 20));
+      if (part.pan) balance(panOf(input.pan)).forEach((v, k) => to([part.pan.l, part.pan.r][k].gain, v));
+      if (part.gate) part.gate.parameters.get('threshold').value = input.threshold ?? -50; // at once (the gate's attack and release smooth it); a part made during a rebuild takes a moved slider
       if (send) to(send.gain, this.sends(input) ? 1 : 0);
       if (patch || !this.monitor || !this.mixParts.includes(part)) return;
-      for (const node of [part.pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
-      // Listen: after the fader; while any strip is soloed, only soloed ones, before it (PFL)
+      const post = part.pan?.merge ?? gain; // a direct mic has no pan (it isn't direct with one)
+      for (const node of [part.pre, gain, part.pan?.merge]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
+      // Listen: after the fader and pan; while any strip is soloed, only soloed ones, before them (PFL)
       const soloing = this.inputs.some((x) => x.solo);
-      (soloing ? (input.solo ? part.pre : null) : (input.listen ? gain : null))?.connect(this.monitor);
+      (soloing ? (input.solo ? part.pre : null) : (input.listen ? post : null))?.connect(this.monitor);
     };
     return Object.assign(part, {
       set: (patch) => { if (part.native) native(); else if (gain) web(patch); }, // neither: a guitar strip in error, silent
@@ -297,7 +331,7 @@ const rtc = {
         part.closed = true;
         const { stream, stop, pre, source, rnnoise, gate } = part;
         stream?.getTracks().forEach((t) => t.stop());
-        stop?.(); pre?.disconnect(); gain?.disconnect(); send?.disconnect(); part.trim?.disconnect();
+        stop?.(); pre?.disconnect(); gain?.disconnect(); send?.disconnect(); part.trim?.disconnect(); part.pan?.nodes.forEach((n) => n.disconnect());
         [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
         [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
       },
@@ -344,7 +378,7 @@ const rtc = {
     this.gbus = gbus ?? this.gbus; // a direct mix keeps it (silent): the guitar's senders stay
     this.guitar = this.gbus?.dest.stream ?? null;
     this.mixParts = parts;
-    if (this.bus !== bus) this.bus?.limit?.port.postMessage('close'); // a direct mix drops it: its worklet stops
+    if (this.bus !== bus) this.dropBus(this.bus); // a direct mix drops it: its worklet stops
     this.bus = bus ?? null; // a Web Audio mix's bus, kept by the next build (getMic)
     this.nat = pcm ?? null; // pf-host's PCM into it, kept while the device is the same (openNatives)
     this.micDirect = !!direct; // the mix on air (direct() reads the inputs, which may have changed since)
@@ -398,11 +432,13 @@ const rtc = {
   // Live; a lone mic's trim moving off or back to 0 also moves it off or onto the direct path: the caller rebuilds then
   // (rtc.direct() !== rtc.micDirect), once the slider is let go
   setTrim(i, db) { this.change(i, { trim: trimOf(db) || undefined }); },
+  setPan(i, pan) { this.change(i, { pan: panOf(pan) || undefined }); }, // the same: unset at centre; off it a lone mic isn't direct
   setInputMuted(i, muted) { this.change(i, { muted }); },
   // A live change to strip i (no part yet: the mix being built takes it from the input, applyStrips)
   change(i, patch) {
     Object.assign(this.inputs[i], patch);
     this.part(this.inputs[i])?.set(patch);
+    if ('send' in patch || 'muted' in patch) this.applyGuitar(); // a Low latency strip's: the guitar track may go on or off
   },
 
   // One rebuild at a time: an older rebuild finishing last would put a stale mix on air. One waiting is enough: it reads
@@ -425,8 +461,7 @@ const rtc = {
     }
     if (!this.holds.size || this.mic !== was) { // released meanwhile (stopMic closed the parts this build kept): drop it
       next.parts.forEach((p) => p.close()); next.pcm?.stop(); if (next.stream !== this.mic) next.stream.getTracks().forEach((t) => t.stop());
-      if (next.gbus && next.gbus !== this.gbus) next.gbus.dest.stream.getTracks().forEach((t) => t.stop());
-      [next.bus, next.gbus].forEach((b) => b && b !== this.bus && b !== this.gbus && b.limit?.port.postMessage('close'));
+      [next.bus, next.gbus].forEach((b) => b !== this.bus && b !== this.gbus && this.dropBus(b));
       return null;
     }
     this.mixParts.filter((p) => !next.parts.includes(p)).forEach((p) => p.close());
@@ -441,7 +476,7 @@ const rtc = {
     [this.mic, this.guitar].forEach((s) => s?.getTracks().forEach((t) => t.stop()));
     this.mixParts.forEach((p) => p.close());
     this.nat?.stop();
-    [this.bus, this.gbus].forEach((b) => b?.limit?.port.postMessage('close'));
+    [this.bus, this.gbus].forEach((b) => this.dropBus(b));
     this.mic = this.bus = this.nat = this.gbus = this.guitar = null;
     this.mixParts = [];
   },
@@ -449,8 +484,22 @@ const rtc = {
   setMicOn(on) { this.micOn = on; this.applyMicOn(); },
   applyMicOn() {
     this.mic?.getAudioTracks().forEach((t) => { t.enabled = this.sending(this.micDirect); });
-    this.guitar?.getAudioTracks().forEach((t) => { t.enabled = this.micOn; }); // Mute (and a jam take's) silences it too; its Sends are pf-host's
+    this.guitar?.getAudioTracks().forEach((t) => { t.enabled = this.guitarOn(); });
     this.peers.forEach((p) => this.tune(p)); // a disabled track stops sending (tune: cbr would pad its silence to the full rate)
+  },
+  // The guitar track carries something only while pf-host's PCM feeds it (rtc.nat) and a strip on its bus is sent (Send on,
+  // not muted; a vocal with amp None is on pf-host's voice bus: rack.voice, main's busOf) or the Song plays into the call.
+  // Off (Mute, a jam take's, a vocal-only mix, every Send off, a direct mix, the last strip removed) it stays, silent, and
+  // tune makes its sender inactive: no renegotiation, nothing sent (cbr would pad the silence to 510 kbps)
+  guitarOn() {
+    return this.micOn && !!this.nat && (this.trackSend || this.mixParts.some((p) => p.native && this.sends(p.input) && !p.native.rack?.voice));
+  },
+  // A Send, Mute, amp or Plays for change: re-tunes only when the guitar track goes on or off
+  applyGuitar() {
+    const t = this.guitar?.getAudioTracks()[0];
+    if (!t || t.enabled === this.guitarOn()) return;
+    t.enabled = !t.enabled;
+    this.peers.forEach((p) => this.tune(p));
   },
   // a direct mix is the mic itself: its Send off must disable the track (a mix's Send is its own gain)
   sending(direct) { return this.micOn && !(direct && this.inputs[0]?.send === false); },
@@ -604,7 +653,9 @@ const rtc = {
       // the mic is always negotiated before any guitar or share audio, so it has the lowest mid
       if (r.type === 'inbound-rtp' && r.kind === 'audio' && (!mic || Number(r.mid) < Number(mic.mid))) mic = r;
     });
-    peer.up = [...(peer.up ?? []), { lost }].slice(-5); // packets lost to this friend (struggling() in sdp.js): the last 5 polls
+    // packets lost to this friend (struggling() in sdp.js): the last 5 polls; muted, nothing goes out (the last report's
+    // loss is stale), so the poll is skipped, not cleared (push-to-talk mutes between presses)
+    if (this.micOn) peer.up = [...(peer.up ?? []), { lost }].slice(-5);
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };
     peer.jb = { delay: mic.jitterBufferDelay, count: mic.jitterBufferEmittedCount };
@@ -807,11 +858,7 @@ Object.assign(rtc, {
   },
 
   // live, no rebuild
-  setThreshold(i, db) {
-    this.inputs[i].threshold = db;
-    const param = this.part(this.inputs[i])?.gate?.parameters.get('threshold');
-    if (param) param.value = db;
-  },
+  setThreshold(i, db) { this.change(i, { threshold: db }); },
 });
 
 // ---------- native guitar engine
@@ -840,23 +887,28 @@ Object.assign(rtc, {
   // PCM on air, is kept while the device is the same. A strip on another interface (or none) is refused: it gets its own
   // error. -> { pcm: { node, vnode, stop }, node, vnode, open, strips: { key: { rack, missing, error } }, errors: Map }
   // The interface among the strips' devices: an ASIO driver's, else a guitar's (not a vocal's), else the first. Strip
-  // order never decides it: a Vocal on the laptop mic added first stays the other input.
+  // order never decides it: a Vocal on the laptop mic added first stays the other input. Within each of those, the strip
+  // that set the open device, else one on it (natOpen, from openNatives), so a reordered mixer keeps its buffer and output.
   mainNative(inputs) {
-    const has = inputs.filter((i) => i.native?.device);
-    return (has.find((i) => i.native.type === 'ASIO') ?? has.find((i) => !i.vocal) ?? has.find((i) => INTERFACE.test(i.native.device)) ?? has[0])?.native; // INTERFACE: mixer.js
+    const has = inputs.filter((i) => i.native?.device), { key, device } = this.natOpen ?? {};
+    const pick = (ok) => has.find((i) => ok(i) && i.key === key) ?? has.find((i) => ok(i) && i.native.device === device) ?? has.find(ok);
+    return (pick((i) => i.native.type === 'ASIO') ?? pick((i) => !i.vocal) ?? pick((i) => INTERFACE.test(i.native.device)) ?? pick(() => true))?.native; // INTERFACE: mixer.js
   },
   async openNatives(inputs, was) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
     const native = window.pingFloyd.native;
     const first = this.mainNative(inputs), { type = 'ASIO', device, buffer = 64, output } = first ?? {};
     if (!device) throw new Error('Pick your interface');
-    // another device (not an ASIO driver: one at a time) is the aux device: the first one met, one at a time
-    const aux = inputs.find((i) => i.native?.device && i.native.device !== device && i.native.type !== 'ASIO')?.native.device;
+    // another device (not an ASIO driver: one at a time) is the aux device: the open one if a strip is still on it, else the
+    // first one met, one at a time
+    const others = inputs.filter((i) => i.native?.device && i.native.device !== device && i.native.type !== 'ASIO');
+    const aux = (others.find((i) => i.native.device === this.natOpen?.aux) ?? others[0])?.native.device;
     const errors = new Map(), on = inputs.filter((i) => i.native?.device && [device, aux].includes(i.native.device));
     for (const i of inputs) if (!on.includes(i)) errors.set(i, `One interface${aux ? ' and one other input' : ''} at a time: your other strips are on ${device}${aux ? ` and ${aux}` : ''}. Pick ${aux ? 'one' : 'it'} here too.`);
     const shared = type === 'WASAPI' ? this.wasapiShared(first) : undefined;
     const open = await native.call('open', { type, device, buffer, ...(output && { output }), ...(shared !== undefined && { shared }) }); // output: an input-only device's playback
     this.wasapiSharedSent = shared;
+    this.natOpen = { key: inputs.find((i) => i.native === first)?.key, device, aux }; // mainNative and the aux keep to it
     const how = JSON.stringify([type, device, buffer, output, shared]);
     let pcm = was?.how === how && !was.closed ? was : null;
     if (!pcm) {
@@ -912,7 +964,7 @@ Object.assign(rtc, {
   // 'me' on leaving or switching voice channel, so a private song never goes out by itself.
   playsFor: 'me',
   trackSend: false,
-  setPlaysFor(v) { this.playsFor = v; this.trackSend = v === 'call'; this.sendTrack(); },
+  setPlaysFor(v) { this.playsFor = v; this.trackSend = v === 'call'; this.sendTrack(); this.applyGuitar(); },
   sendTrack(parts = this.mixParts) {
     if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
   },
