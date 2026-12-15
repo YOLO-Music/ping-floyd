@@ -10,7 +10,7 @@ const fakeDiscord = require('../scripts/fake-discord.js');
 let worker, dc;
 test.before(async () => {
   dc = await fakeDiscord();
-  worker = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+  worker = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
     vars: { ACCOUNTS_TEST: '1', DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, DISCORD_REDIRECT: 'http://127.0.0.1/oauth/discord' }, experimental: { disableExperimentalWarning: true } });
 });
 test.after(() => { dc?.server.close(); return worker?.stop(); });
@@ -484,7 +484,7 @@ test('Discord: a sign-in or link someone sends you gives them nothing (login CSR
 });
 
 test('Discord: no secrets configured: off, and the callback is a clean "not set up" page', async () => {
-  const bare = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  const bare = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
   try {
     const base = `http://127.0.0.1:${bare.port}`;
     assert.deepStrictEqual(await (await fetch(`${base}/account/discord`)).json(), { on: false });
@@ -518,7 +518,7 @@ test('row writes are rationed: 10 sign-ins an hour per address; 50 new accounts 
 });
 
 test('settings writes are rationed a day: per account, then all accounts together ("Sync is busy today"); reading goes on', async () => {
-  const small = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5' }, experimental: { disableExperimentalWarning: true } });
+  const small = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5' }, experimental: { disableExperimentalWarning: true } });
   const at = async (what, body, ip) => { const res = await fetch(`http://127.0.0.1:${small.port}/account/${what}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }); return { status: res.status, ...(await res.json()) }; };
   try {
     const ann = (await at('signup', { user: 'daily-ann', password: 'ann password' }, '10.2.0.1')).token;
