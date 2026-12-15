@@ -350,19 +350,19 @@ if (mine('chat')) { quiet = false;
       fence.kept.endsWith('def f():') && fence.sent && code?.lang === 'py' && code.copy === 'Copy code' && code.wraps === 'pre'
         && code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one', JSON.stringify({ fence, code }));
     // a line with the date over the day's first message; back in a channel, "New" over the first message not seen there
-    await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click()`);
+    await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random')).click()`);
     await A.run(`$('chat-input').value = 'while you were away'; $('chat-form').requestSubmit();`);
     await waitFor(B, `return state.history.general.some((m) => m.text === 'while you were away')`);
     const lines = await B.run(`$('channels').querySelector('.channel').click(); const r = {}; const lis = [...$('messages').children];
       const d = lis.filter((li) => li.classList.contains('divider')), nl = document.querySelector('#messages .new-line'), t = lis.at(-1).querySelector('time');
       Object.assign(r, { days: d.filter((li) => !li.classList.contains('new-line')).map((li) => li.textContent), today: new Date().toLocaleDateString([], { dateStyle: 'long' }),
-        plain: d.every((li) => !li.querySelector('p')), first: lis[0].classList.contains('divider'), news: d.length - 1,
+        plain: d.every((li) => !li.querySelector('p')), first: lis[1].classList.contains('divider'), start: lis[0].matches('.channel-start') && lis[0].querySelector('h2').textContent, hash: !!$('channels').querySelector('.channel > .icon use[href="#i-hash"]'), news: d.length - 1,
         newBefore: nl?.nextElementSibling?.querySelector('p')?.textContent, lastIsMsg: !!lis.at(-1).querySelector('p'), time: !!t?.dateTime && t.title.length > t.textContent.length });
       // a deleted message takes its date and New lines along when nothing of theirs follows (drawn alone, then put back)
       const box = $('messages'), only = el('li'); only.dataset.id = 999999; box.replaceChildren(...breaksBefore({ ts: Date.now() }, null, true), only);
       redraw({ id: 999999, deleted: true }); r.orphans = box.children.length; box.replaceChildren(...lis); return r`);
-    check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
-      lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
+    check('chat: the channel\'s top (Welcome to #general!) above its history, its row\'s # an icon; a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
+      lines.start === 'Welcome to #general!' && lines.hash && lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
     // a reaction or edit redraws a message under the one above it, not the newest: Carol, Alice a, Bob, Alice c, Alice d
     const regroup = await B.run(`const box = $('messages'), was = [...box.children]; box.replaceChildren();
       const t = Date.now(), msg = (id, from, name) => ({ id, from, name, text: 'm' + id, ts: t + id, channel: state.channel });
@@ -431,7 +431,7 @@ if (mine('chat')) { quiet = false;
       r.room = $('room-name').textContent; r.label = document.querySelector('#rail-rooms .avatar').textContent; return r`);
     await shot(A, 'web-2d-drawer-phone.png');
     const picked = await A.run(`${ON} $('scrim').click(); await wait(400); const r = { scrim: !isOpen() && !on($('drawer')) && !on($('rail')) };
-      $('menu-btn').click(); await wait(400); [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click(); await wait(400);
+      $('menu-btn').click(); await wait(400); [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random')).click(); await wait(400);
       Object.assign(r, { closed: !isOpen() && !on($('drawer')), tab: document.body.dataset.tab, title: $('channel-title').textContent, box: on($('chat-form')) });
       $('menu-btn').click(); await wait(400); $('channels').querySelector('.channel').click(); await wait(400); r.back = $('channel-title').textContent; return r`);
     check('phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (with Jams) like a computer\'s, inside the screen, tap targets ≥ 40 px',
@@ -448,9 +448,9 @@ if (mine('chat')) { quiet = false;
     const MODK = process.platform === 'darwin' ? 4 : 2; // ⌘ : Ctrl
     await press('k', 'KeyK', 75, MODK); await sleep(200);
     const sw = await A.run(`return { open: $('switcher').open, focus: document.activeElement?.id, role: $('switcher-list').getAttribute('role'),
-      kinds: [...new Set([...$('switcher-list').children].map((li) => li.lastChild.textContent))].join() }`);
+      kinds: [...new Set([...$('switcher-list').children].map((li) => li.lastChild.textContent))].join(), marks: [...$('switcher-list').children].every((li) => li.firstChild.matches('svg.icon, .avatar')) }`);
     await A.cdp('Input.insertText', { text: 'rand' }); await sleep(100);
-    Object.assign(sw, await A.run(`const li = $('switcher-list').firstElementChild; return { first: li?.firstChild.textContent, selected: li?.getAttribute('aria-selected'),
+    Object.assign(sw, await A.run(`const li = $('switcher-list').firstElementChild; return { first: li?.querySelector('strong').textContent, selected: li?.getAttribute('aria-selected'),
       active: $('switcher-input').getAttribute('aria-activedescendant') === li?.id }`));
     await press('Enter', 'Enter', 13, 0, '\r'); await sleep(400);
     Object.assign(sw, await A.run(`return { closed: !$('switcher').open, title: $('channel-title').textContent }`));
@@ -459,7 +459,7 @@ if (mine('chat')) { quiet = false;
     await A.run(`document.activeElement?.blur()`); await press('ArrowUp', 'ArrowUp', 38, 1); await sleep(400);
     sw.up = await A.run(`return $('channel-title').textContent`);
     check('keys: Ctrl/⌘ + K opens the quick switcher (focus in it, a listbox of channels, voice channels, songs, rooms), "rand" ranks #random first, Enter goes there, Escape closes; Alt + ↑ goes back to #general',
-      sw.open && sw.focus === 'switcher-input' && sw.role === 'listbox' && /Text channel/.test(sw.kinds) && /Voice channel/.test(sw.kinds) && /Room/.test(sw.kinds)
+      sw.open && sw.focus === 'switcher-input' && sw.role === 'listbox' && sw.marks && /Text channel/.test(sw.kinds) && /Voice channel/.test(sw.kinds) && /Room/.test(sw.kinds)
         && sw.first === 'random' && sw.selected === 'true' && sw.active && sw.closed && sw.title === '# random' && sw.escaped && sw.up === '# general', JSON.stringify(sw));
     // a swipe right from the left edge opens it, a swipe left closes it (real touch events)
     const swipe = async (x0, x1) => { await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: 400 }] });
@@ -539,6 +539,10 @@ if (mine('chat')) { quiet = false;
       await new Promise((res) => setTimeout(res, 600)); r.gone = !document.querySelector('.reply-quote'); return r`);
     check('B sees the edit and the pin; the pin list shows it; B deletes its own reply', pins.edited === 'hello from a phone, edited' && pins.pinned && pins.noEdit
       && pins.list.length === 1 && pins.list[0].startsWith('ann') && pins.list[0].endsWith('hello from a phone, edited') && pins.gone, JSON.stringify(pins));
+    // a channel's topic (/topic by the admin: the header shows it, as text)
+    await A.run(`$('chat-input').value = '/topic Setlist <b>for</b> Saturday'; $('chat-form').requestSubmit();`);
+    const topic = await waitFor(B, `const t = $('channel-topic'); return t.textContent.includes('Saturday') && { text: t.textContent, bold: !!t.querySelector('b'), title: t.title }`);
+    check('a channel topic shows in the header of everyone, as text', topic?.text === 'Setlist <b>for</b> Saturday' && !topic.bold && topic.title === topic.text, JSON.stringify(topic));
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);
@@ -976,7 +980,7 @@ if (mine('jam1')) { quiet = false;
       seek(0); jamStatus(''); return r`);
     const jamId = await B.run(`return jam.song.id`);
     const linked = await A.run(`const ch = ${JSON.stringify(marks.ch)};
-      if (state.channel !== ch) [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + ch)).click();
+      if (state.channel !== ch) [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(ch)).click();
       let b; for (let i = 0; i < 50 && !(b = [...document.querySelectorAll('#messages .jam-link')].at(-1)); i++) await new Promise((r) => setTimeout(r, 100));
       const r = { label: b?.textContent, text: b?.closest('li')?.textContent };
       b.click(); for (let i = 0; i < 50 && !(jam.song && jam.pos); i++) await new Promise((res) => setTimeout(res, 100));
@@ -1312,6 +1316,29 @@ if (mine('jam2')) { quiet = false;
       const r = { start: dropPlace(e).start / bar(), under: !!row && row.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1, ghost: Number(g?.style.getPropertyValue('--x')) * 48000 / bar() };
       dropGhost(); return r`);
     check('jam: a file dragged over an empty song at bar 3 shows its ghost row under the drop zone and lands at bar 3', emptyDrop.start === 2 && emptyDrop.ghost === 2 && emptyDrop.under, JSON.stringify(emptyDrop));
+    // the playhead (#301) over a long made-up song (12 tracks × 120 regions): ~2 s of frames as jam-play.js's frame() paints
+    // them (paintHead, followHead); CDP's style recalc and layout counts and times over them. It once set --ph on #jam-tracks
+    // every frame, which every lane inherited: a restyle of the whole timeline per frame. Now one element moves by a transform.
+    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
+    await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
+      const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
+        clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
+      openSong('long', { id: 'long', name: 'Long song', bpm: 120, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9999, tracks }); $('jam-tracks').scrollLeft = 0; jam.pos = 0;`);
+    await sleep(500);
+    await B.cdp('Performance.enable');
+    const perf = async () => Object.fromEntries((await B.cdp('Performance.getMetrics')).result.metrics.map((x) => [x.name, x.value]));
+    const p0 = await perf();
+    const ran = await B.run(`let n = 0; const t0 = performance.now(); jam.headAt = undefined; jam.pos = Math.round((($('jam-tracks').clientWidth - HEAD_W - 30) / jam.pps) * 48000); // near the view's right edge: it turns the page
+      await new Promise((done) => { const f = () => { jam.pos += 800; paintHead(); followHead(jam.pos); n++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); });
+      const box = $('jam-tracks'), lane = document.querySelector('#jam-rows .jam-lane').getBoundingClientRect(), x = lane.left + px(jam.pos);
+      const at = (e) => { if (!e) return false; const q = e.getBoundingClientRect(); return Math.abs(q.left + q.width / 2 - x) < 1.5; };
+      const w = document.querySelector('#jam-rows .jam-clipw'); w.querySelector('.jam-clip').focus({ preventScroll: true }); const over = +getComputedStyle(w).zIndex < +getComputedStyle($('jam-ph').parentNode).zIndex; // a focused region stays under the line
+      return { n, moved: box.scrollLeft > 0, noVar: !box.style.getPropertyValue('--ph'), line: at($('jam-ph')), top: at($('jam-ph-top')), over }`);
+    const p1 = await perf(), per = (k) => (p1[k] - p0[k]) / ran.n;
+    const playhead = { frames: ran.n, styles: +per('RecalcStyleCount').toFixed(2), layouts: +per('LayoutCount').toFixed(2), styleMs: +(per('RecalcStyleDuration') * 1000).toFixed(3), layoutMs: +(per('LayoutDuration') * 1000).toFixed(3) };
+    console.log('info  playhead per frame, 12 × 120 regions', JSON.stringify(playhead));
+    check('jam playhead: one element moved by a transform (no --ph on #jam-tracks), in step with the lanes and the ruler while it plays and the view follows, over a focused region, none on an empty song; over a long song a frame restyles in under 4 ms (21 ms with --ph on a Mac, 0.15 with the transform)',
+      ran.moved && ran.noVar && ran.line && ran.top && ran.over && emptyPh && playhead.styleMs < 4, JSON.stringify({ ...ran, emptyPh, ...playhead }));
     // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
     const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 300));
       const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;
@@ -1899,8 +1926,10 @@ if (mine('mixer')) { quiet = false;
       const pk = () => $('strips').querySelector('[aria-label^="Input 1 peak"]'), num = (t) => (t.includes('∞') ? -Infinity : parseFloat(t.replace('−', '-')));
       let seen = false; for (let i = 0; i < 60 && !seen; i++) { seen = num(pk().textContent) > -60; if (!seen) await wait(100); }
       pk().focus(); const r = { seen, text: pk().textContent, label: pk().getAttribute('aria-label'), master: $('master-pk').textContent };
-      const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.hold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
-      const slot = $('strips').querySelector('.fader-slot'), fr = slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
+      const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.pkHold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
+      const real = m.level, T = 1e9, at = (db, t) => { m.level = () => ({ peak: db, rms: db }); drawMeter(m, T + t, 30); return m.peak.style.transform; }; // the 1 s peak line follows a peak, holds, then falls back
+      r.line = [at(-6, 0), at(-30, 500), at(-30, 1100)].join(); m.level = real; m.hold = 0; m.holdAt = 0;
+      const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
       const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
       Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
       const rows = [...$('strips').querySelectorAll('.strip[aria-label^=Input]')].map((st) => [st.querySelector('.peak'), st.querySelector('.strip-body')].map((b) => Math.round(b.getBoundingClientRect().top)).join());
@@ -1912,7 +1941,7 @@ if (mine('mixer')) { quiet = false;
     await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('mixer numbers: a peak readout shows the fake mic\'s level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick, numbers are decorative, the readout and meter line up across strips',
-      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
+      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.line === 'translateY(10%),translateY(10%),translateY(50%)' && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
     check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -2038,7 +2067,7 @@ if (mine('late')) { quiet = false;
     check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed; Message sound off plays no cue, on again does',
       nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
     const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
-      const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general'));
+      const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general'));
       const pick = (t) => { $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
       $('notify-btn').click(); const items = () => [...document.querySelectorAll('.jam-menu [role="menuitemradio"]')].slice(0, 3).map((b) => b.textContent + ':' + b.getAttribute('aria-checked')).join();
       const bell = { popup: $('notify-btn').getAttribute('aria-haspopup'), pressed: $('notify-btn').hasAttribute('aria-pressed'), chevron: !!document.getElementById('notify-more'), before: items() };
@@ -2214,15 +2243,18 @@ if (mine('late')) { quiet = false;
     // direct messages (live only): B opens one from ann's person card; ann, on the Voice tab, gets dots
     const dmSent = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); $('person-dm').click();
       $('chat-input').value = 'psst https://example.com/dm'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 700));
-      return { title: $('channel-title').textContent, texts: [...$('messages').children].map((li) => li.textContent), gif: $('gif-btn').hidden }`);
-    check('DM: Message on a person opens @ann, says DMs aren\'t saved, shows the sent copy', dmSent.title === '@ann' && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
-    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread')?.textContent };
+      const row = document.querySelector('#dms .dm-row'), x = row.querySelector('.dm-x').getBoundingClientRect(), b = row.querySelector('.dm').getBoundingClientRect();
+      return { title: $('channel-title').textContent, texts: [...$('messages').children].map((li) => li.textContent), gif: $('gif-btn').hidden, start: $('messages').firstChild.querySelector('h2')?.textContent,
+        avatar: !!row.querySelector('.dm .avatar'), xInside: x.left >= b.left && x.right <= b.right && x.top >= b.top - 1 && x.bottom <= b.bottom + 1 }`);
+    check('DM: Message on a person opens @ann, its top (her picture and name) says DMs aren\'t saved, shows the sent copy; the DM row has her picture and its × inside the row',
+      dmSent.title === '@ann' && dmSent.start === 'ann' && dmSent.avatar && dmSent.xInside && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
+    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread .dm-name')?.textContent };
       $('menu-btn').click(); await wait(400); const b = document.querySelector('#dms .dm').getBoundingClientRect(); r.inDrawer = on(document.querySelector('#dms .dm'));
       document.querySelector('#dms .dm').click(); await wait(400);
       return Object.assign(r, { closed: !isOpen(), tab: document.body.dataset.tab, title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,
         read: !chatTab.classList.contains('unread') && !document.querySelector('#dms .unread'), onScreen: b.right <= 390 && b.bottom <= innerHeight })`);
     await shot(A, 'web-9-dm-phone.png');
-    check('DM: the phone gets a dot on the Chat tab, ☰ and @bob (in the drawer); opening it closes the drawer, shows the message and clears them', dmGot.tabDot && dmGot.menuDot && dmGot.inDrawer && dmGot.closed && dmGot.tab === 'chat' && dmGot.pill === '@bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
+    check('DM: the phone gets a dot on the Chat tab, ☰ and @bob (in the drawer); opening it closes the drawer, shows the message and clears them', dmGot.tabDot && dmGot.menuDot && dmGot.inDrawer && dmGot.closed && dmGot.tab === 'chat' && dmGot.pill === 'bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
     // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
     await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
     await sleep(700);
@@ -2278,7 +2310,7 @@ if (mine('late')) { quiet = false;
     check('switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff is named before a switch',
       /^Stop recording\?/.test(midTake.sw) && /^Stop recording\?/.test(midTake.leave) && /Your unsent riff will be lost/.test(midTake.riff) && midTake.stay && midTake.room === 'webtest', JSON.stringify(midTake));
     // a half-typed message (and its channel) survives a reload (a new web version); a "Slow down" refusal keeps the text
-    await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random')).click();
+    await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random')).click();
       const t = $('chat-input'); t.value = 'half typed'; t.dispatchEvent(new Event('input')); window.stale = true; setTimeout(reloadForUpdate)`);
     const draft = await waitFor(B, `if (window.stale || $('app').hidden) return null; return { text: $('chat-input').value, channel: state.channel }`, 15000);
     const slow = await B.run(`const t = $('chat-input'); for (let i = 1; i <= 12; i++) { t.value = 'burst ' + i; $('chat-form').requestSubmit(); }

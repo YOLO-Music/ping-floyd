@@ -61,6 +61,7 @@
     <symbol id="i-crown" viewBox="0 0 24 24"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"/><path d="M5 21h14"/></symbol>
     <symbol id="i-external-link" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
     <symbol id="i-music" viewBox="0 0 24 24"><path d="M21 16V3a1 1 0 0 0-1.28-.96l-10 2.917a1 1 0 0 0-.72.96V19"/><circle cx="18" cy="16" r="3"/><circle cx="6" cy="19" r="3"/></symbol>
+    <symbol id="i-hash" viewBox="0 0 24 24"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-grip-vertical" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
@@ -293,6 +294,7 @@
       <div class="chat-head">
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
         <header id="channel-title" class="channel-title"></header>
+        <span id="channel-topic" class="channel-topic"></span>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
@@ -926,9 +928,10 @@
     <!-- one scroll box: heads stick left, the ruler (one viewport-wide canvas, the cycle brace over it) sticks to the top; under
          the tracks an empty row fills the rest of the window (Logic's empty track area: a click or drop target for a new track) -->
     <div id="jam-tracks" class="jam-tracks">
+      <div class="jam-ph" aria-hidden="true"><i id="jam-ph"></i></div>
       <div class="jam-row jam-ruler-row">
         <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track: audio, or an instrument" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB, or a MIDI file: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3,.mid,.midi"></label></span></div>
-        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" aria-hidden="true"></canvas><div id="jam-markers" class="jam-markers" title="Markers: click one to jump there (its name, Share in chat, Delete), drag one to move it; double-click here, or press M, for a new one"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
+        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" aria-hidden="true"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Markers: click one to jump there (its name, Share in chat, Delete), drag one to move it; double-click here, or press M, for a new one"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
       </div>
       <div id="jam-rows"></div>
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track: audio, or an instrument (or drop files here)" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>

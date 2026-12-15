@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS } = require('./rules');
+const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS, SEND } = require('./rules');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -48,6 +48,7 @@ test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's
 test("people.js's name colors and fonts are rules.js's keys, chat.js's reactions rules.js's list", () => {
   const people = src('people.js');
   assert.deepStrictEqual(value(src('chat.js'), /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);
+  assert.equal(value(src('chat.js'), /\bSEND = (\d+)/), SEND); // a join's history size: under it the channel's start shows
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });

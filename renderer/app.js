@@ -291,6 +291,7 @@ function handle(msg) {
       return notice(msg.text);
     case 'channels':
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       for (const c of msg.channels) state.history[c] ??= [];
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       renderChannels();
@@ -316,6 +317,7 @@ function handle(msg) {
       state.me = msg.id;
       rtc.myId = msg.id;
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       state.history = msg.history;
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
@@ -385,6 +387,7 @@ function handle(msg) {
       if (msg.pic) state.pics.set(msg.id, msg.pic); else state.pics.delete(msg.id);
       renderMembers();
       renderVoice();
+      renderDms(); // DM rows show their picture too
       return;
     case 'profile':
       return gotProfile(msg);

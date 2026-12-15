@@ -3,12 +3,13 @@
 // ---------- text chat ----------
 function renderChannels() {
   $('channels').replaceChildren(...state.channels.map((c) => {
-    const b = el('button', { className: 'channel', textContent: `# ${c}`, onclick: () => showChannel(c) });
+    const b = el('button', { className: 'channel', onclick: () => showChannel(c) }, iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
     unreadBadge(b, c);
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     return el('li', {}, b);
   }));
   $('channel-title').textContent = `# ${state.channel}`;
+  $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
   paintNotify();
   renderDms();
@@ -23,19 +24,28 @@ function showChannel(c) {
   showTab('chat');
 }
 
+const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
 function renderMessages() {
   if (state.dm) return renderDm();
   below = 0;
-  drawHistory($('messages'), state.channel);
+  // its top only when the whole history is here: a join brings the newest SEND
+  // shortcut: the welcome's size cap can send fewer, so a busy channel with big messages may show it over a cut history; exact if the server said "that's all"
+  const c = state.channel, start = (state.history[c]?.length ?? 0) < SEND && channelStart(el('span', { className: 'start-disc' }, iconOf('hash')), `Welcome to #${c}!`, `This is the start of the #${c} channel.`);
+  drawHistory($('messages'), c, start);
   stuck = atBottom();
   paintJump();
   chatShown();
 }
-// a channel's loaded messages into a list (the channel's, or a song chat's), its New line in view (else the bottom)
-function drawHistory(box, c) {
+// The top of a channel or DM, like Discord's: a big disc (a # or their picture), a welcome, what this is; the first row of
+// the list (above the history, and live messages go under it), never a message (no data-id: no tools, no grouping)
+function channelStart(disc, title, line, sub) {
+  return el('li', { className: 'channel-start' }, disc, el('h2', { textContent: title }), el('p', { textContent: line }), ...(sub ? [el('p', { className: 'channel-start-sub', textContent: sub })] : []));
+}
+// a channel's loaded messages into a list (the channel's, or a song chat's) under its top row if any, its New line in view (else the bottom)
+function drawHistory(box, c, top) {
   const since = seen[c]; // before it's marked seen
   let fresh = since !== undefined;
-  box.replaceChildren();
+  box.replaceChildren(...(top ? [top] : []));
   (state.history[c] ?? []).forEach((m, i, h) => {
     const isNew = fresh && m.ts > since && m.from !== state.me;
     if (isNew) fresh = false;

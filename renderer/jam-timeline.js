@@ -71,6 +71,7 @@ function layout() {
   box.style.setProperty('--bar', `${px(bar())}px`);
   box.style.setProperty('--beat', `${px(beat()) >= 6 ? px(beat()) : px(bar())}px`); // beat lines only where they don't blur
   box.style.setProperty('--view', `${box.clientWidth}px`);
+  box.style.setProperty('--tracks-h', `${box.clientHeight}px`); // the playhead's height (.jam-ph): the view's, it sticks to the top
 }
 const paintView = () => { paintRuler(); paintWaves(); };
 // The ruler: one canvas as wide as the view (sticky over the lanes), redrawn on scroll, zoom and tempo: bar lines, numbers
