@@ -37,8 +37,8 @@ function decide({ env, exec, version, log }) {
     tag = `v${v}`;
     release = true;
     sha = exec('git', ['rev-parse', 'HEAD'], true).trim();
-  } else if (env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF_TYPE === 'tag') {
-    // Run workflow with none only builds, from a tag too
+  } else if (env.GITHUB_REF_TYPE === 'tag') {
+    // any event from a tag releases it: a pushed tag, or Run workflow with none started from a tag (a re-release)
     tag = env.GITHUB_REF_NAME;
     release = true;
   } else {
@@ -72,15 +72,14 @@ function versionAt(exec, before) {
   }
 }
 
-// --exit-code exits 2 when the tag isn't there; any other failure (no answer from GitHub) can't tell, so it fails the job
-// rather than releasing a version that may be out already
+// --exit-code exits 2 when the tag isn't there; like the old shell's `! git ls-remote --exit-code`, any failure counts
+// as no tag
 function tagExists(exec, tag) {
   try {
     exec('git', ['ls-remote', '--exit-code', '--tags', 'origin', `refs/tags/${tag}`], true);
     return true;
-  } catch (e) {
-    if (e.status === 2) return false;
-    throw e;
+  } catch {
+    return false;
   }
 }
 
