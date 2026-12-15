@@ -521,7 +521,7 @@ if (mine('chat')) { quiet = false;
       const t = $('chat-input'); t.value = 'hot  now'; t.focus(); t.setSelectionRange(4, 4); $('emoji-btn').click(); // typing, then the smiley
       const r = { open: $('emoji-dialog').open, before: typeof EMOJI }; await wait(() => document.querySelector('.emoji-pick'));
       r.count = document.querySelectorAll('.emoji-pick').length; $('emoji-search').value = 'fire'; $('emoji-search').dispatchEvent(new Event('input'));
-      r.shown = [...document.querySelectorAll('.emoji-pick:not([hidden])')].slice(0, 3).map((b) => b.textContent).join('');
+      r.shown = [...document.querySelectorAll('.emoji-pick:not([hidden])')].map((b) => b.textContent).join('');
       $('emoji-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); r.closed = !$('emoji-dialog').open; r.box = t.value;
       ${LAST} ${tool('Add reaction')} r.again = $('emoji-dialog').open && !$('emoji-search').value && !document.querySelector('.emoji-pick[hidden]');
       [...document.querySelectorAll('.emoji-pick')].find((b) => b.getAttribute('aria-label') === 'guitar').click();
@@ -530,7 +530,7 @@ if (mine('chat')) { quiet = false;
       t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); r.chose = t.value; t.value = ''; t.dispatchEvent(new Event('input')); return r`).catch(asFail);
     const guitar = await waitFor(A, `${LAST} return [...li.querySelectorAll('.reaction')].find((c) => c.textContent.startsWith('🎸'))?.textContent`);
     check('emoji: the smiley loads the list once and opens a picker; a search and Enter put 🔥 at the cursor; Add reaction reacts with any emoji (🎸); ":jo" suggests 😂 and Enter puts it in',
-      picker.open && picker.before === 'undefined' && picker.count > 1500 && picker.shown.startsWith('🔥') && picker.closed && picker.box === 'hot 🔥 now' && picker.again
+      picker.open && picker.before === 'undefined' && picker.count > 1500 && picker.shown.includes('🔥') && !picker.shown.includes('😀') && picker.closed && picker.box === 'hot 🔥 now' && picker.again
         && guitar === '🎸 1' && picker.suggest.some((s) => s.startsWith('😂')) && /^so funny \p{RGI_Emoji} $/v.test(picker.chose), JSON.stringify({ picker, guitar }));
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
