@@ -523,6 +523,14 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--muted); font-size: var(--fs-sm); text-align: center; overflow-wrap: anywhere; }
 .pics.grid .pic-off { width: 100%; }
 .pic-off .icon { width: 28px; height: 28px; margin: 0; stroke-width: 1.5; }
+/* a link's preview (chat.js linkPreview), like Discord's embed: the provider's color bar, its name, author, title, thumbnail */
+.embed { display: flex; flex-direction: column; gap: 2px; width: fit-content; max-width: min(100%, 432px); margin-top: 4px; padding: 8px 12px 10px;
+  background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--bar); border-radius: var(--r-sm); color: var(--text); text-decoration: none; }
+.embed-site { font-size: var(--fs-xs); color: var(--muted); }
+.embed-author { font-size: var(--fs-sm); font-weight: 600; }
+.embed-title { font-weight: 600; color: var(--link); }
+.embed:hover .embed-title { text-decoration: underline; }
+.embed img { display: block; width: 320px; max-width: 100%; height: auto; margin-top: 6px; border-radius: var(--r-sm); }
 .viewer { padding: 0; border: 0; background: none; max-width: 96vw; max-height: 96vh; overflow: visible; }
 .viewer::backdrop { background: rgba(0, 0, 0, .85); }
 .viewer img { display: block; max-width: 94vw; max-height: 86vh; margin: auto; object-fit: contain; cursor: zoom-out; }
@@ -626,6 +634,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .rail-room:hover, .rail-room[aria-current="true"] { border-radius: 16px; }
 /* the pill: a dot on hover, a bar for the room you're in */
 .rail-room::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0; background: var(--text); transform: translateY(-50%); transition: height .15s; }
+.rail-room.unread::before { height: 8px; } /* another room has news (app.js peekRooms) */
 .rail-room:hover::before { height: 20px; }
 .rail-room[aria-current="true"]::before { height: 40px; }
 .rail-add { background: var(--bg); color: var(--green); }

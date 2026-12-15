@@ -36,6 +36,12 @@ function badgeOf(unread, levelOf, dmUnread = 0, muted = () => false, show = true
   }
   return { count, dot: dot && !count };
 }
+// Another saved room's rail dot: its newest message time per channel (the room server's peek) against what this device saw
+// there (seen: channel -> ts; none: a room new here, so nothing is new); channels set to Nothing don't count, as in the badge
+function roomUnread(latest, seen, levelOf) {
+  if (!latest || typeof latest !== 'object' || !seen || typeof seen !== 'object') return false;
+  return badgeOf(Object.keys(latest).filter((c) => Number(latest[c]) > (Number(seen[c]) || 0)).map((c) => [c, { n: 1, mentions: 0 }]), levelOf).dot;
+}
 
 // The search box: "from:alex in:gear has:link after:2026-12-01 take" -> { q: 'take', from, in, has, before, after }. A filter is
 // word:value ("quoted value" for spaces); before/after are local-day timestamps (before: the day's start, after: its end).
@@ -59,4 +65,4 @@ function searchFilters(raw) {
   return { q, ...f };
 }
 
-if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, badgeOf, muteOn, searchFilters };
+if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, badgeOf, muteOn, searchFilters, roomUnread };
