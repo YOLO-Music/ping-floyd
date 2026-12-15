@@ -70,14 +70,12 @@ test('rec: a browser take: overlapping appends, its header, a partial frame refu
   assert.deepEqual({ ...offered }, { take: r.take, ext: 'wav', size: 44 + 6000, crashed: true });
 });
 
-test('drag folders: jam-dragged loses only folders past 30 days; jam-drag keeps the newest 8', async () => {
+test('drag folders: jam-dragged is never pruned; jam-drag keeps the newest 8', async () => {
   const dragged = path.join(dir, 'jam-dragged');
   for (const d of ['a', 'b']) fs.mkdirSync(path.join(dragged, d, 'x'), { recursive: true });
   const day = 24 * 3600;
   fs.utimesSync(path.join(dragged, 'a'), Date.now() / 1000 - 31 * day, Date.now() / 1000 - 31 * day);
-  fs.utimesSync(path.join(dragged, 'b'), Date.now() / 1000 - day, Date.now() / 1000 - day);
-  await jamFiles.pruneDragged();
-  assert.deepEqual(fs.readdirSync(dragged), ['b']);
+  assert.deepEqual(fs.readdirSync(dragged).sort(), ['a', 'b'], 'old folders stay');
 
   const mid = new Uint8Array(Buffer.from('MThd\0\0\0\x06\0\0\0\x01\0\x60'));
   const ids = [];

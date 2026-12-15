@@ -195,6 +195,7 @@ async function downloadFile(m, id, b, name, done, status = b) {
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
   const dc = pc.createDataChannel('file');
   dc.binaryType = 'arraybuffer';
+  dc.onopen = () => dc.send('ready'); // the sender waits for it: sent at once from ondatachannel, its first message was sometimes lost (#412)
   let meta = null, got = 0;
   const parts = [];
   const fail = (why) => {
@@ -232,7 +233,7 @@ async function downloadFile(m, id, b, name, done, status = b) {
   pc.onconnectionstatechange = () => pc.connectionState === 'failed' && fail("Couldn't connect");
   await pc.setLocalDescription();
   await gathered(pc);
-  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription, voice: state.inVoice, pings: true } });
+  rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription, voice: state.inVoice, pings: true, ready: true } });
 }
 
 // Signals for files: a friend asks for one of ours (want), or the sender answers our ask.
@@ -255,7 +256,7 @@ const PACE = { start: 64 * 1024, min: 16 * 1024, max: 4 << 20, queued: 25 }; // 
 const nextRate = (rate, extraMs) => (extraMs > PACE.queued ? Math.max(PACE.min, rate * 0.7) : Math.min(PACE.max, rate * 1.25));
 // At most SERVE_MAX transfers served at once: each is an RTCPeerConnection, and near Chrome's ~500 new calls fail
 const SERVE_MAX = 8, serving = new Set();
-async function serveFile(from, { want, xfer, description, voice, pings }) {
+async function serveFile(from, { want, xfer, description, voice, pings, ready }) {
   const file = sharedFiles.get(want);
   if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
   if (serving.size >= SERVE_MAX) return rtc.sendSignal(from, { file: { xfer, error: 'busy' } });
@@ -295,7 +296,8 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
         }
       } catch { close(); } // the channel closed under us
     };
-    if (dc.readyState === 'open') go(); else dc.onopen = go;
+    if (ready === true) dc.onmessage = () => { dc.onmessage = null; go(); }; // the asker's end is open too (askers before #412 never say)
+    else if (dc.readyState === 'open') go(); else dc.onopen = go;
   };
   pc.onconnectionstatechange = () => pc.connectionState === 'failed' && close();
   try {
