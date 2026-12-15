@@ -1,12 +1,13 @@
 # Where data lives
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Where data lives
 - localStorage: name, address, rooms (passwords in plain text), `adminKey:<url>`, ownerKey, pic, profile, chatFont, people, inputs (per strip: source, fader, pan, trim, To call, Mute, noise, name, color…), outputId, camera, speaker, zoom, soundVolume, notify (the old global bell: now only the default level), `notify:<url>` (per-channel levels), `notifyRoom:<url>` (a room's default level),
   `mute:<url>` and `mute:<url>:<channel>` (a time in ms, 0 = until turned back on), notifyToast, notifyBadge, notifyFlash, soundJoin, soundBoard (each `off` when off), songLevel (song chats: All unless set), msgSound, msgSoundKind (`uhoh` default, `classic`, `custom`;
   synced), jamAlerts, dnd, notifyAsked, seen…, `jamSeen:<room>`, `jamOffset:<device>` (a browser strip's: `jamOffset:<label or app> (browser)`), `jamTake:<id>`, jamClick, jamCountIn, protect, guitarsOff, audioQuality, pttKey, midi, clipMinutes, clipLen, account (the session token), accountKey (the key that encrypts the synced secrets, derived from the password;
-  never sent), accountKsalt (the account salt that key came from), accountSync (per synced key: [changed ms, fingerprint, waiting to go up]), scenes, stripPresets, presetsGone (see Scenes and strip presets), syncSkip (keys this device keeps out of its account: its rooms and admin keys when you said no at sign-in), ownerKeysOld (≤ 2: this install's ownerKeys from before an account's replaced it;
+  never sent), accountKsalt (the account salt that key came from), accountSync (per synced key: [changed ms, fingerprint, waiting to go up]), scenes, stripPresets, presetsGone (see Scenes and strip presets in [mixer.md](mixer.md)), syncSkip (keys this device keeps out of its account: its rooms and admin keys when you said no at sign-in), ownerKeysOld (≤ 2:
+  this install's ownerKeys from before an account's replaced it;
   never synced, sent in every join)
 - sessionStorage: retry, left, removed, accountSynced (the launch sync ran: a reconnect's reload skips it), accountUser, `draft:<room>` (the message box's half-typed text and its channel: restored after a reload, cleared on send, put back on a "Slow down" refusal)
 - IndexedDB: `tones` (legacy, migrated once to racks, then deleted); `pf-sound` (the message sound's own file, `{name, bytes}`: this device only, never synced or sent)
@@ -21,5 +22,5 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Older plaintext may stay in Cloudflare's 30-day point-in-time recovery.
   **Accepted risk:** a recovery-code reset deletes them from the account (each device keeps its own and sends them back at its next sign-in); a device signed in before encryption, or an older app, can still send them in plain text where the account holds none encrypted (plaintext never replaces ciphertext) until it signs in again or updates;
   a Discord- or Google-only account would need a sync passphrase, else they stay on each device
-- Secrets: Worker: KLIPY_API_KEY, TURN_*, GOOGLE_CLIENT_ID/SECRET, DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET (Sign in with Discord; without them its buttons stay hidden), DRIVE_KEY, GITHUB_TOKEN (unused: delete it); Actions: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, MAC_SIGN_P12 + MAC_SIGN_PASSWORD (the mac signing certificate: see Updates).
+- Secrets: Worker: KLIPY_API_KEY, TURN_*, GOOGLE_CLIENT_ID/SECRET, DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET (Sign in with Discord; without them its buttons stay hidden), DRIVE_KEY, GITHUB_TOKEN (unused: delete it); Actions: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, MAC_SIGN_P12 + MAC_SIGN_PASSWORD (the mac signing certificate: see Updates in [release.md](release.md)).
   Accounts need none: sessions are random tokens looked up by hash, no signing key

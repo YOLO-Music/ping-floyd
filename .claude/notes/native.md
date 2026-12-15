@@ -1,6 +1,6 @@
 # The native guitar engine (pf-host) and effects
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Key rules (from CLAUDE.md)
 - **Guitar track** (idea from the haxnz-commits/ping-floyd fork's `guitar-own-track`): pf-host's call PCM (the Low latency strips with Send on, the backing track, the jam song; not a vocal strip with amp None: pf-host's bus 1, on the voice track) goes to friends on its **own WebRTC audio track**, so each listener can turn a friend's guitar down or off without losing their voice.
@@ -8,7 +8,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   It is made by the first build with a Low latency strip and kept, with each peer's `guitarSender`, until `stopMic` (a direct mix or a removed guitar leaves it silent), so a peer renegotiates once (`addGuitar`: from `createPeer` after the mic, so the voice keeps the lowest mid for `latency()`, or from `rebuildMic` for a peer without one), never per rebuild.
   `addGuitar` signals `{label: {stream, kind: 'guitar'}}` before `addTrack`, like the camera.
   `tune` sets each track's ceiling from **Audio quality** (Opus stereo/FEC/ptime from `mungeOpus`, which touches every Opus line; a guitar still forces music mode, `guitarStereo`, which only changes processing).
-  See Audio quality.
+  See Audio quality in [voice-call.md](voice-call.md).
   `applyMicOn` enables it (`rtc.guitarOn`) with `micOn` (Mute, Deafen and a jam take's `recMute` silence it too), only while pf-host's PCM feeds it (`rtc.nat`) and it carries something: a Low latency strip on the guitar bus sent (Send on, not muted, not a vocal with amp None: `rack.voice`, main's `busOf`) or the Song into the call (`rtc.trackSend`).
   Otherwise (a vocal-only mix, every Send off, a direct mix, the last Low latency strip removed) it is disabled, so `tune` makes its sender inactive: no 510 kbps of silence to every friend, no renegotiation.
   `rtc.applyGuitar` re-tunes on a flip only, from `change` (Send, Mute), `setPlaysFor` and native-strip.js `rackDo` (an amp on a vocal); web e2e: ~0 kbps once its strip goes, and each case's `active` on made-up native parts.
@@ -21,14 +21,14 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   **Words** (owner, 2026-12-14): the UI says To call (what friends get: a strip's Send, the master strip), Hear (Listen), Output (where you hear friends) and Instrument (the guitar track: any instrument); code names stay (`send`, `listen`, `guitar`, `guitarsOff`).
   **Older apps:** they ignore the label (only `camera` was kept) and play an unlabelled second audio stream as another voice `<audio>` at that person's volume (web e2e); an older sender has one track and nothing changes.
   **Latency:** the guitar's path is the same hops as before (pf-host → worklet → a bus → a destination → Opus → NetEq), so no added delay by construction (not measured with `npm run latency`); it has its own jitter buffer, so guitar and voice may sit a few ms apart, and the upload per friend grows (see the bitrates above), which on a slow uplink may queue.
-  Clip that's rings take the guitar track too (see Clip that).
+  Clip that's rings take the guitar track too (see Clip that in [voice-call.md](voice-call.md)).
 - **TONE3000** (tone3000.com, free NAM amp captures): the guitar's amp is TONE3000's own VST3 plug-in, hosted in pf-host (see Native guitar engine).
   Each friend installs it from https://www.tone3000.com/plugin/download (never redistributed: `native-monitor/LICENSE.md`) and signs in to TONE3000 inside the plug-in's own window, with their **own** account (TONE3000's API terms: no pooled accounts);
   the app has no TONE3000 sign-in, API calls or keys (the in-app web picker, its OAuth and the in-app NAM amp were removed in favour of the plug-in, owner's choice 2026-12-13).
   Attribution: the strip shows "Powered by TONE3000" under its AMP slot while the plug-in is loaded, as TONE3000's design rules ask.
   Never sign in to the real TONE3000 from tests.
 - **Native guitar engine** (native-host.js, `// ---------- native guitar engine` in rtc.js and native-strip.js;
-  `native-monitor/engine/pf-host.cpp`): hearing yourself through the browser is ~65–85 ms on Windows (see Listen delay), so a Guitar strip runs in **pf-host**, which native-host.js finds at `native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host[.exe]` in dev,
+  `native-monitor/engine/pf-host.cpp`): hearing yourself through the browser is ~65–85 ms on Windows (see Listen delay in [mixer.md](mixer.md)), so a Guitar strip runs in **pf-host**, which native-host.js finds at `native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host[.exe]` in dev,
   packaged at `resources/pf-host.exe` (`build.win.extraResources`) or `Contents/Resources/pf-host` (`build.mac.extraResources`) (the page asks `native.available()`). pf-host opens the interface (ASIO on Windows, CoreAudio on macOS;
   48 kHz only, buffer 64/128/256), runs the strip's input (one channel duplicated to stereo, or a stereo pair kept stereo) through its **rack** in the driver's callback: PRE effects → the amp (the TONE3000 plug-in, which the user installs and we never redistribute, or **None (hardware amp)**) → POST effects, then a NaN guard (also limits to ±64),
   plays it on the chosen output pair (default 1 + 2) when **Hear yourself** is on (gain ramped per block;

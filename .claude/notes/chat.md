@@ -1,8 +1,12 @@
 # Chat, rooms, people and admins
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Key rules (from CLAUDE.md)
+- **Beth easter egg** (owner's request, a running joke Beth loves; keep it a surprise: not in CHANGELOG.md or user docs): `BETH` in `renderer/beth.js` (tested in host.test.js) matches "beth is gay" and variations;
+  a **live** `chat` message (never history, search or pins) gets a rainbow (`li.beth`), and `bethParty` in soundboard.js shows confetti (skipped with reduced motion) and a banner for 3 s, then removes them, plus `playCue('beth')`, a synthesized fanfare (not while deafened).
+  At most every 10 s, not in a hidden tab.
+  `web-e2e.js` checks it.
 - **Images and GIFs in chat:** a chat message stays plain text; `imagesIn` in chat.js shows up to 4 pictures for https links that are images: a GIF-service link (KLIPY `static.klipy.com/ii/…`;
   a Giphy page link `giphy.com/gifs/name-ID` becomes `media.giphy.com/media/ID/giphy.gif`) or any URL whose path ends in .png/.jpg/.jpeg/.gif/.webp/.avif, or a known image host whose links have no extension (`imageHost`: Google image results `encrypted-tbn*.gstatic.com/images`, `lh*.googleusercontent.com`, `pbs.twimg.com/media/`, `images.unsplash.com`).
   Not http, not SVG.
@@ -49,7 +53,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Tests: a member's own `riff` field is dropped from chat, a pinned riff outlives the trim (host and room server).
   An older room server answers a riff ticket with "Unknown jam change."
   (a notice; the app times out after 15 s) until the release deploys.
-  Not verified: the desktop e2e's `riffChecks` (written, not run in the session that made it), real interfaces through pf-host, phones playing riffs.
+  Not verified: real interfaces through pf-host, phones playing riffs.
 - **Admins** (`rules.js` is shared by both servers: chat limits, `adminError`, `channelChange`; `// ---------- admin commands` in admin.js): there are no accounts and names are free text, so admin is a secret key, not a name.
   The room server stores only hashes (`admins` table); the maker of a new room gets a key in `welcome`, a promoted member in `{t:'key'}`; the app keeps it per room (`localStorage['adminKey:<url>']`) and sends it with every join.
   Rooms from before this (or whose last admin unadmined themselves) have no admin until someone runs `/claim`. host.js: the host (a loopback socket) is admin; promotions last until that member reconnects; bans until the host closes.
@@ -100,7 +104,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Shortcut: a song chat's unread is lost on a reconnect's welcome (no per-song summary in it).
   Older apps get song chat messages live and throw on `state.history[c].push` (harmless, uncaught).
   Tests: host.test.js and room.test.js (`song chat: …`: a live song only, junk refused, not a channel, not in the welcome, history on open, limits, reply/reaction/pin/search, a riff freed with the song), web e2e (ann posts, bob's dot and count, reads, reply, reaction, Share this spot, history on reopening, 390 px, delete;
-  `SHOTS`: `web-10j-jam-chat-computer.png`, `web-10k-jam-chat-phone.png`), e2e `jamPopChecks` (in the song's own window; written, not run in the session that made it).
+  `SHOTS`: `web-10j-jam-chat-computer.png`, `web-10k-jam-chat-phone.png`), e2e `jamPopChecks` (in the song's own window).
 - **Notifications** (like Discord; `// ---------- notifications` in chat.js, the rules in `renderer/alerts.js`, unit-tested in host.test.js): each text channel's bell cycles **All / Only @mentions / Nothing** (`levelOf`, `localStorage['notify:<url>']`, default the old global `notify`; hidden in a DM: DMs always count).
   `raise(m, …)` for every live channel message (`noteChat`) and DM (`gotDm`) asks `alertOf`: a desktop **notification** (`toast`; silent when our sound plays) while away (`document.hidden || !document.hasFocus()`) for All, a mention or a DM;
   the **message sound** (`playCue('message')` → `msgCue` by `msgSoundKind` (`renderer/msg-sound.js`): **Uh-oh** (the default: our own two-syllable falling cue, ~350 ms, `uhoh()`: detuned saws through formant bandpasses, peak under -12 dBFS, no recording: ICQ's is copyrighted, so it is not that), **Classic** (two sine blips) or **Custom file** (User settings picks one: ≤ 200 KB and ≤ 3 s decoded,

@@ -1,6 +1,6 @@
 # Voice, calls, screen share and camera
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Key rules (from CLAUDE.md)
 - **Only the lower member id starts a call** (`syncPeers` creates peers only for `id > myId`). The other side creates its end when the offer arrives (`handleSignal`). When both sides started at once, the yielding side sometimes never gathered ICE candidates on a fresh launch, and the call hung. Don't "simplify" this back.
@@ -15,7 +15,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Receivers can't tell a camera from a screen by the track, so the sender signals `{ label: { stream, kind: 'camera' } }` **before** adding the track; it goes over the same socket as the offer, so it arrives first.
   `handleSignal` stores it in `rtc.remoteKinds` even with no peer yet (the starter's label precedes the peer).
   Unlabelled video is a screen (older versions).
-  The guitar track is labelled the same way (`kind: 'guitar'`; see Guitar track).
+  The guitar track is labelled the same way (`kind: 'guitar'`; see Guitar track in [native.md](native.md)).
   The dialog's preview stream is the one sent (the camera opens once).
   Previews open one at a time (`cameraQueue`): changing camera or resolution while one was still opening opened the webcam twice at once, a likely cause of "Timeout starting video source" (`AbortError`) on a Logitech BRIO (Windows, 2026-12-12, not confirmed).
   Switching cameras uses `replaceTrack` on the same `MediaStream` (no renegotiation, friends keep the tile), and stops the old camera first: phones open one camera at a time; a failed switch reopens the previous one.
@@ -25,8 +25,8 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
 - **Clip that** (`renderer/clip.js`, `renderer/clip-ring.js`; owner's gap analysis #3; desktop only: ✂ `#clipbuf-btn` in the voice bar, `.desktop-only`, opens `#clip-pop`): the **clip buffer** is off by default and per call (not saved; leaving voice turns it off, and both servers drop the flag when `voice` goes false).
   On (`clipOn`), the app keeps the last 2–5 minutes (`clip-minutes`, saved as `clipMinutes`, fixed while on) of the call **in memory only**: one `clip-ring` AudioWorklet node per stream on `rtc.actx` (pulled by a silent gain to the destination), a ring of 16-bit mono 48 kHz ((L + R) / 2, clamped): 5.76 MB a minute a stream, at most `CLIP_STREAMS` = 6 (you + 5 friends;
   a 7th is said once and left out), so ≤ 5 min × 6 ≈ 173 MB; the popover says the MB.
-  A ring per person, fed by every track of theirs summed at its input (`r.srcs`: a Map track → `{clone, src}`, each a **clone**, never the track itself: see Riffs;
-  each clone's `enabled` follows its track, so Mute/Deafen and a direct mic's Send off are silence here as for friends): **yours** is your mix (`rtc.mic`) and your guitar track (`rtc.guitar`, see Guitar track), **each friend's** every audio-only `state.media` stream of theirs but a share's (their voice and their guitar; raw, before your volume/mute for them).
+  A ring per person, fed by every track of theirs summed at its input (`r.srcs`: a Map track → `{clone, src}`, each a **clone**, never the track itself: see Riffs in [chat.md](chat.md);
+  each clone's `enabled` follows its track, so Mute/Deafen and a direct mic's Send off are silence here as for friends): **yours** is your mix (`rtc.mic`) and your guitar track (`rtc.guitar`, see Guitar track in [native.md](native.md)), **each friend's** every audio-only `state.media` stream of theirs but a share's (their voice and their guitar; raw, before your volume/mute for them).
   `clipSync` runs every second, on each roster, from `applyMicState` and after `swapMic`: a new track moves a ring's source (your mix swapping direct ↔ mixed keeps the ring), a friend who leaves takes their ring (shortcut).
   **Consent:** `{t:'clip', on}` (only while in voice; junk or a repeat ignored) puts `clip: true` in the roster (worker: the attachment; host.js: the member) while the member is in voice, and every app shows **● clip buffer on** on that person's call tile and **●** in the sidebar row (`clipBadge` in voice.js, web too); it goes with leaving voice or the room.
   Both servers also send a `notice` (rules.js `clipNotice`) to the others in that voice channel when it turns on, so older apps without the badge are told.
@@ -43,7 +43,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Main's thread does only copies and the riff's sum; the rings run on the audio thread.
   Tests: host.test.js (`ringPut`/`ringRead` wrap and order, the worklet itself in a `vm` (a whole-ring answer in pieces while it keeps recording equals the ring as asked; transfers emulated with `structuredClone`), `clipAlign` with rings asked a block apart and a late joiner, `wav16`'s header;
   host.js's roster flag and notice), room.test.js (the roster flag: only in voice, junk ignored, the channel's notice, cleared by leaving voice and the room; the worst-case attachment with `clip`), web e2e (the badge and a real grab: both streams heard, lined up; with a guitar track each ring holds two sources, the guitar among them;
-  a socket that drops `clip`: no rings, off after ~5 s with the reason), e2e `clipChecks` (not run; also: your ring holds your guitar track when you have one).
+  a socket that drops `clip`: no rings, off after ~5 s with the reason), e2e `clipChecks` (also: your ring holds your guitar track when you have one).
   Not verified: by ear, the memory on a real 5-minute buffer, a friend's received audio on a Mac.
 - **Audio quality** (owner, 2026-12-14: "options for their audio quality, Max by default"; `QUALITY`, `micRate` and `struggling` in sdp.js, unit-tested in host.test.js): a choice per device (`rtc.quality`, `localStorage.audioQuality`, loaded in voice.js;
   not synced: uplinks differ), picked in the mixer's master strip (`#audio-quality`) or User settings' Voice and audio (`#us-quality`, desktop: that section is; the web app picks in the mixer).
@@ -118,7 +118,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   **A song's jam voice** (owner: "like a sub channel inside the jam room … you can optionally join"; one per song; voice.js `jamVoiceSong`/`voiceThere`/`leaveJamVoice`, jam.js `jamVoiceItem`/`paintJamVoice`): the channel `jam:<song id>`, made on demand: `voiceOf(msg, voiceChannels, songIds)` takes it while that song is in the room, never stored in `voiceChannels` (a channel name has no `:`;
   `MAX_VOICE` and `/newvoice` untouched); calls, clicks and plays stay inside it like any channel.
   The song's header has **Join jam voice · N here** / **Leave jam voice** (`#jam-voice`, web too; Leave goes back to the channel you came from, `state.voiceBack`, else out of voice); the Jams list shows **Jam voice** under the song with who's in it while anyone is (a click opens the song).
-  In it the song is shared: desktop's Play is Play for everyone, a latecomer gets the song playing (see Playing together), and a take is heard live (no take mute; switching or joining voice mid-take runs `recMute` again, so a take that leaves its jam voice is muted).
+  In it the song is shared: desktop's Play is Play for everyone, a latecomer gets the song playing (see Playing together in [jam.md](jam.md)), and a take is heard live (no take mute; switching or joining voice mid-take runs `recMute` again, so a take that leaves its jam voice is muted).
   Both relays drop a play of another song there.
   A shared play that reaches the song's end ends for each app (`endTogether`), and its starter sends the stop, so the room keeps no dead play for latecomers.
   Closing the song keeps you in it.
@@ -126,5 +126,5 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   An older server ignores the join: after 5 s with no roster there the app goes back, "This room's server doesn't have jam voice yet."; older apps show its members in no channel.
   Not done (mixer-daw-model.md §2.2): Stereo on while there.
   Tests: host.test.js and room.test.js (`jam voice: …`: only a song in the room, junk refused, never stored, the kept play, another song's play dropped, delete drops), web e2e (join from the header, the list item, calls only inside, Leave back to Lounge, a latecomer joining the play in step, delete drops both), e2e `togetherChecks` (written, not run: both join from the header,
-  its Play is everyone's) and `jamChecks` (written, not run: a take there heard live; switched to Lounge mid-take, muted).
+  its Play is everyone's) and `jamChecks` (a take there heard live; switched to Lounge mid-take, muted).
 - **Join/leave sounds** (`playCue` in soundboard.js): a knock when someone else joins your voice channel, a door shutting when someone leaves; only while you're in voice and not deafened. Synthesized (`thump`: a decaying sine plus band-passed noise) in their own AudioContext with `setSinkId` to your chosen output, so no sound files (and no licenses).

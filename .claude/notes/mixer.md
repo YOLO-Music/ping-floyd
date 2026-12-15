@@ -1,6 +1,6 @@
 # The mixer and its strips
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Key rules (from CLAUDE.md)
 - **Mixer:** one input is sent **direct** (no Web Audio, no added delay).
@@ -17,7 +17,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Off, or if its module fails to load (`loadProtect`, started with the AudioContext in `audio()` and awaited before a bus is made; never blocks the mix; then `rtc.protectError` and the lamp is disabled with the reason in its title), the soft clip alone still keeps the call under −1 dBFS.
   A lone direct mic has no bus (capture is ≤ 0 dBFS).
   Tests: host.test.js runs the worklet in a `vm` (ceiling held from the first sample, linked, cross-correlation peak at lag 0, bit-exact below and again at rest, off passes everything); the web e2e renders it on an `OfflineAudioContext` (the quiet half bit-exact sample for sample, +12 dBFS held) and finds it on a mixed bus.
-  What the mix sends goes out at a **fixed** rate, whatever the sound (`cbr=1`: see Audio quality).
+  What the mix sends goes out at a **fixed** rate, whatever the sound (`cbr=1`: see Audio quality in [voice-call.md](voice-call.md)).
   In music mode every input picks its interface input (`channel`: In 1, In 2, or both; `rtc.pick`), so a vocal mic on In 2 doesn't carry the guitar on In 1; a Voice input's "both" stays stereo.
   **Trim** (every strip but an app's; `input.trim`, dB, −24…+24 in half dB, unset at 0: `trimOf` in rtc.js): a `GainNode` (`part.trim`) right after the channel pick, so before the gate, Solo, a take, the fader and Listen; on a Low latency strip pf-host's `mix {trim}`, before the rack (a take records after it).
   Its slot comes first in the strip's well (`trimSettings` in mixer.js): lit while trimmed, amber while the trimmed input peaks past −6 dBFS, red while the converter clips (the raw peak before the trim ≥ −0.1 dBFS: `part.raw`, an analyser, or pf-host's `levels` `in`; the strip's `inLevel()`), which also shows a red line on the strip ("turn its gain knob down");
@@ -38,9 +38,10 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   toggling is live (`rtc.setSend`), except when it moves a lone input on or off the direct path (a rebuild: only a lone input with Send on, no processing and no trim is direct; Send off disables the direct mic track at once, and `applyMicOn`/`sending` keep it off while that direct mix is on air, `rtc.micDirect`).
   A strip's **Mute** is the same gate (`rtc.sends`: Send on and not muted), not its fader, on every kind of strip: friends stop hearing it, its meter and Listen go on (a lone plain input has no strip Mute: its lamp is the master Mute).
   A Send, Mute or fader change made while a mix is being built reaches only the old parts, so `applyStrips` sets each new part's send and gain from its input after `getMic` and again in `use`.
-  Guitar strips' fader, Send and Mute are pf-host's, per strip (the native strip's `set` → main's `mix`: the fader in dB, Send off and the app's Mute both `send: false`, Listen `monitor`, Solo `solo`): their PCM comes into Web Audio once, at unity, onto **the guitar bus** (`rtc.gbus`, its own track: see Guitar track) (`rtc.nat`; no second fader, no gate: pf-host mixes what is sent;
+  Guitar strips' fader, Send and Mute are pf-host's, per strip (the native strip's `set` → main's `mix`: the fader in dB, Send off and the app's Mute both `send: false`, Listen `monitor`, Solo `solo`): their PCM comes into Web Audio once, at unity, onto **the guitar bus** (`rtc.gbus`, its own track: see Guitar track in [native.md](native.md)) (`rtc.nat`;
+  no second fader, no gate: pf-host mixes what is sent;
   guitar parts have no Web Audio nodes, the first only points at the PCM node as `node`).
-  **The track bus** (the backing track and the jam song, pf-host's) has its own Send, `rtc.trackSend`: on only while the Song **Plays for** Into the call (`rtc.setPlaysFor`; see the Song strip under Native guitar engine), never saved and never tied to the guitars' Sends.
+  **The track bus** (the backing track and the jam song, pf-host's) has its own Send, `rtc.trackSend`: on only while the Song **Plays for** Into the call (`rtc.setPlaysFor`; see the Song strip under Native guitar engine in [native.md](native.md)), never saved and never tied to the guitars' Sends.
   `rtc.sendTrack` sends it (main's `mix {track: true, send}`) from `applyStrips` and on each pick.
   Off, friends hear none of it while you still do; on, they hear it even with every guitar strip's Send off.
 - **The mixer runs without voice** (owner: "each person just has their own mixer";
@@ -52,7 +53,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Calls still need the `voice` hold (`syncPeers`, `handleSignal`).
   Desktop opens the mixer from the footer (`#mixer-open`, by your name, shown out of voice; also User settings' Voice and audio row) as well as the voice bar; the web app only in voice (its button is the voice bar's).
   **On desktop the mixer is its own window** (owner: a pop-out to drag anywhere;
-  `popMixer` in mixer.js on the shared `popOut(node, kind, title, gone)`/`dock(node, w)`, also the song's: see Jam room): `window.open('', 'pf-mixer', 'popup')` makes an empty about:blank window in the page's own realm, and the `#mixer` node (with `#ll-help` and `#fx-dialog` nested in it) moves into it with the stylesheet link and a copy of the icon sprite (`body.mixer-window`;
+  `popMixer` in mixer.js on the shared `popOut(node, kind, title, gone)`/`dock(node, w)`, also the song's: see Jam room in [jam.md](jam.md)): `window.open('', 'pf-mixer', 'popup')` makes an empty about:blank window in the page's own realm, and the `#mixer` node (with `#ll-help` and `#fx-dialog` nested in it) moves into it with the stylesheet link and a copy of the icon sprite (`body.mixer-window`;
   a native title bar).
   All code stays in the main page (rtc, analysers, IPC): `$` also looks in `mixWin` (and `jamWin`), and mixer code uses `$('mixer').ownerDocument` for focus, frames (`nextMeters`: a 25 ms timer then the mixer window's rAF, so a minimized main window doesn't stop the meters and a 120 Hz screen doesn't wake a frame per vsync for drawMeters' 30 fps) and sizes, and `(mixWin ?? window).alert`;
   its document cancels file drops and takes the zoom keys.
@@ -61,7 +62,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   A second click on Mixer raises it (`focusPop('pf-mixer')`: `window.focus()` doesn't in Electron).
   The web app keeps the in-page modal dialog.
   The speaking light (`watchLevel`) runs only in voice.
-  A reconnect leaves the mixer and the song as they are (no reload: see Reconnect); the fallback reload reopens them (`saveRetry` `mixer`, `song`; desktop only: Electron resumes the AudioContext without a tap).
+  A reconnect leaves the mixer and the song as they are (no reload: see Reconnect in [web.md](web.md)); the fallback reload reopens them (`saveRetry` `mixer`, `song`; desktop only: Electron resumes the AudioContext without a tap).
 - **Windows lists one mic three times**: `default`, `communications` and its own name, all with the same `groupId`. "Add input" skips hardware already in the mix by `groupId`.
 - **Add app (Windows 11):** main lists windowed processes (PowerShell `Get-Process`), captures one with `loopback-capture` (optional dependency, process-tree WASAPI loopback, build 20348+) and posts chunks on a MessagePort straight into the worklet.
   Inputs save the process *name*, resolved to a PID at start.
@@ -78,7 +79,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   On Windows `latencyHint: 0` asks the driver for its smallest period (IAudioClient3); only virtual devices offered one here, and each failed: Sonar Gaming started at ~10 ms and climbed past 100 ms in 30 s, Sonar Chat ran the context clock 1.33× fast (that breaks what we send), Voicemeeter clicked.
   Numeric hints above the minimum equal `'interactive'`.
   `--audio-buffer-size`, `--enable-exclusive-audio` and turning off the out-of-process audio service gave no clean gain (history.md, 2026-12-13).
-  The browser path is ~65–85 ms round trip on that PC; under ~15 ms on Windows needs native ASIO/WASAPI exclusive (pf-host does both: see Windows audio).
+  The browser path is ~65–85 ms round trip on that PC; under ~15 ms on Windows needs native ASIO/WASAPI exclusive (pf-host does both: see Windows audio in [native.md](native.md)).
   Measure with `npm run monitor-latency` (several seconds per device: the climb starts after 1 s) before changing it.
 - **Mix rebuilds are queued** (`restartMic` chains `rebuildMic`): an older rebuild finishing last would put a stale mix on air.
   At most one waits (`rtc.queued`): it reads `rtc.inputs` when it starts, so rapid toggles don't each reload an amp.
@@ -109,7 +110,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   **No footer:** two ends pinned right of the lane, laid out like strips.
   **To call** (`.master`: what friends get from you) has its well (`.master-notes`: a line on what To call does, the echo-cancelling warning `#mixer-hint`, and the Audio quality picker `#audio-quality` with its `#quality-hint`), a hidden dB pill (`.db.ghost`: its meter level with the strips';
   its bottom margin adds the lane's scrollbar, `--sb`), the meter with Protect's gain-reduction bar (`#master-gr`), and the Stereo, Mute and Protect lamps.
-  **My ears** (`.master.ears`: what you hear) has the output pill (`#output-device`, `aria-label` "Output: where you hear friends"), its well `#ears-list` (a compact strip per friend in your call: see Your own mix) and the Mute instr. and Deafen lamps (`#mixer-guitars-off`, "Mute friends' instruments": the only place it lives;
+  **My ears** (`.master.ears`: what you hear) has the output pill (`#output-device`, `aria-label` "Output: where you hear friends"), its well `#ears-list` (a compact strip per friend in your call: see Your own mix in [voice-call.md](voice-call.md)) and the Mute instr. and Deafen lamps (`#mixer-guitars-off`, "Mute friends' instruments": the only place it lives;
   `#ears-deafen` clicks the call's Deafen, its `aria-pressed` set in `applyMicState`).
   On phones My ears is a band under the lane and To call (a grid; its friends side by side).
   The web dialog's header is the title and ×; the mixer's own window has none (its title bar) and lets My ears grow into the room the strips leave (the lane is `flex: 0 1 auto`, My ears `1 0 184px`: with both growing, My ears took half the window and pushed Add input out of view at 900 px;
@@ -135,7 +136,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Order decides nothing else: the interface pf-host opens is `rtc.mainNative`'s pick (by tier: ASIO, non-vocal, an interface name; within a tier the strip that opened it, then one on its device, `rtc.natOpen` from `openNatives`, then the first), the aux device stays the open one while a strip is on it, `firstGuitar` (which Low latency strip shows the interface's buffer, output and monitor pair;
   the jam offset's device) is that same pick, and with no strip armed `moveInput` first pins the default armed strip (the first guitar, else the first strip) into `jam.arms`, so a take records what it did.
   The master and Song strips and Add input stay where they are.
-  Web e2e (touch drag, ← and the menu's Move right with real keys: saved, focus, said, no open, no rebuild, B's energy); host.test.js (`mainNative` and `firstGuitar` pick the same strip in any order); e2e `multiChecks` (two Low latency strips keep their racks and the first keeps the interface; not run in the session that made it).
+  Web e2e (touch drag, ← and the menu's Move right with real keys: saved, focus, said, no open, no rebuild, B's energy); host.test.js (`mainNative` and `firstGuitar` pick the same strip in any order); e2e `multiChecks` (two Low latency strips keep their racks and the first keeps the interface).
 - **Scenes and strip presets** (owner: "recall the whole suite of everything, and a sub layer … of each fader", so nobody rebuilds from scratch; `renderer/presets.js` (pure, shared), `renderer/scenes.js` (UI), native-host.js `presetRun`): two layers.
   A **scene** is the whole mix: every input in order (`sceneInputs`: `inputOf` keeps the input's known fields: source id and name (`label`), app, Low latency (`type`, `native`, `key`), channel, trim, fader, pan, To call, Mute, noise, gate, threshold, Auto level, name, color, vocal, music; never Listen or Solo) and Protect (Audio quality is per device: not in it).
   A **strip preset** is one strip's processing (`presetFrom`: Low latency and its rack, vocal, music, trim, noise, gate, Auto level; its fader, pan, name and color only when "Include fader, pan, name and color" is ticked: where it sits in the mix goes with the looks, so a Vocal preset doesn't move your guitar), never its source.
@@ -155,7 +156,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   a scene from another computer loads its Low latency strips with default racks and says "Plug-in settings … are on the computer that saved it".
   Shortcut: a scene deleted on another device leaves its presets file here (small; nothing prunes it).
   Tests: presets.test.js (also `listUnion`, `goneUnion`), accounts.test.js (cleaned, junk and oversized skipped, presetsGone), the web e2e (save, change everything, load back in one rebuild with Protect; a preset onto another strip; a missing device kept, one found by name, a Low latency strip left out; two loads at once make one, none asked right after a load;
-  signing in unites both devices' scenes minus one deleted), e2e `nativeChecks` (the rack and states in `userData/presets` and back onto a new key, asked first; main refuses a `../` id or key and a map onto a live strip; written, not run in the session that made it).
+  signing in unites both devices' scenes minus one deleted), e2e `nativeChecks` (the rack and states in `userData/presets` and back onto a new key, asked first; main refuses a `../` id or key and a map onto a live strip).
 - **Noise suppression** (`// ---------- noise suppression` in rtc.js and mixer.js, `noise-gate.js`): per mic input, on its strip (Noise and Gate slots, the controls in its settings popover): Off, Standard (the browser's own) or Strong (RNNoise from `@sapphi-red/web-noise-suppressor`, copied into `renderer/vendor/noise/`; `host.test.js` checks the copy;
   the CSP allows `'wasm-unsafe-eval'`), plus a noise gate with a threshold slider (never on Guitar strips: their sound is pf-host's).
   Strong or the gate route even a lone input through Web Audio (a little delay); music mode defaults to Off.
@@ -167,7 +168,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   The lamp shows only when `rtc.nativeOk` (native-host.js found pf-host), so never in the web app, nor on Linux; a saved low-latency strip there keeps its lamp to turn it off.
   A new input starts On when its name looks like an interface (`INTERFACE`, `lowLatencyFirst`: Focusrite, Quad Cortex, "Analogue 1 + 2"…), else Off (a laptop, headset or webcam mic).
   **Add input asks what it is for** (`#add-dialog`, `choosePreset` in mixer.js;
-  owner: "idiot proof, with advanced options"): **Voice** (noise suppression Standard in both modes, gate off), **Instrument / Low latency** (only with pf-host: Low latency on, an unused interface first), **Vocal** (Low latency on an interface, amp None, sent with your voice (`input.vocal`: see Native guitar engine), else the browser path with suppression and gate off),
+  owner: "idiot proof, with advanced options"): **Voice** (noise suppression Standard in both modes, gate off), **Instrument / Low latency** (only with pf-host: Low latency on, an unused interface first), **Vocal** (Low latency on an interface, amp None, sent with your voice (`input.vocal`: see Native guitar engine in [native.md](native.md)), else the browser path with suppression and gate off),
   **DAW / Music** (shown on desktop, or on the web once a virtual device is listed: an unused virtual cable, `channel` null (stereo), suppression and gate off, name "DAW", purple, `input.music` = music mode held on while it is there (`getMic`, like a guitar; unticking Music mode clears it);
   Low latency only on Voicemeeter when pf-host lists its ASIO driver and no other interface is open, `dawLowLatency`; the Voice and DAW texts say when music mode costs a talking mic its echo cancelling).
   The guess from the next unused device is focused (a virtual cable: DAW; what used to start Low latency: Instrument; else Voice), so Enter or one click adds what one click added before; every field stays editable on the strip.

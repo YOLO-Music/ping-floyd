@@ -1,6 +1,6 @@
 # Architecture
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Architecture (read these files first)
 - `main.js`: Electron main.
@@ -40,11 +40,11 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
 - `native-host.js`: The native guitar engine's supervisor, split from main.js (main calls its `ipc()` in `whenReady`; it requires nothing of main's): IPC `native-available`, `native-call` (`nativeRun`: every page command checked here), `native-pcm`, `fx-install`;
   the pf-host process (`nativeStart`/`nativeCmd`/`nativeLine`, crash restarts in `nativeExit`, `nativeStop` on `will-quit`), strips, racks and mixes (`stripsSet`, `rackApply`, `userData/racks`), scenes' and strip presets' racks (`presetRun`, `userData/presets`), the plug-in scan (`scanPlugins`, `userData/plugins.json`), the jam room's pf-host commands (`jamRun`) and its takes (`takeDone`,
   `strand`).
-  See Native guitar engine.
+  See Native guitar engine in [native.md](native.md).
 - `jam-files.js`: The jam room's files on disk, split from main.js: the `jam-file` IPC (`jamFiles`: has/get/put/rec/take/keep/drop/move/forget/pending/drive/export/exportDir/reveal/riff/saveTake/dragFile/drag;
   errors through export-file.js `fileError`), `renameRetry`, Export (`jamExport`), drag out (`dragFile`, `startDrag`, `clearDrags`, `pruneDragged`), browser takes (`recTake`, `recsGone`), and the id/path checks native-host.js uses (`cached`, `takeFile`, `jamInt`/`jamNum`/`jamBool`). main.js calls `setup({native, strand, NATIVE_TEST, win, pops})` in `whenReady` (native-host.js's state passed in:
   no circular require).
-  See Jam room.
+  See Jam room in [jam.md](jam.md).
 - `preload.js`: Exposes `window.pingFloyd.{listSources, pickSource, startHost, setZoom, cameraAccess, micAccess, listApps, daws, startAppAudio, onUpdate, installUpdate, onTray, trayState, keys, showWindow, badge, attention, alertTest (tests only), focusPop, native: {available, call, onEvent, pcm, installFx}, jamFile}`.
   Nothing else.
   It also passes main's `pcm-port` MessagePorts on to the page (`window.postMessage({pcmPort: key}, '*', ports)`: contextBridge can't carry a port), which moves each into its worklet (`rtc.pcmInto`).
@@ -67,7 +67,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   `'close'` closes it), never through the page's main thread (it posts `'dry'` when it runs dry: the e2e's stall check), with a 20 ms target buffer, held there against clock drift by steering the read rate (±0.2% max, cubic Hermite interpolation); drops backlog past 100 ms (a stall), waits for 20 ms again after running dry.
   Unit-tested in `host.test.js` (incl. ±0.1% drift for 2 simulated minutes).
 - `renderer/jam.js`, `jam-timeline.js`, `jam-play.js`, `jam-export.js`: The jam room (experimental): a shared timeline per song (tracks, clips, loop lanes, per-track mix), the transport (pf-host or Web Audio), recording any strip with the record lock (Low latency strips in pf-host, the others from the browser: `renderer/jam-rec.js`, an AudioWorklet); web: view and listen.
-  `jam.js`: the state (`jam`, consts, helpers like `lockOf`), the list, open/close, socket messages, files, recording, upload, move to Drive; `jam-timeline.js`: `renderSong`, track headers, regions (clips), waveforms, drag, selection, editing (trim, fades, gain, split/join, undo), take folders and swipe comping, the ruler and cycle brace, zoom;
+  `jam.js`: the state (`jam`, consts, helpers like `heldBy`), the list, open/close, socket messages, files, recording, upload, move to Drive; `jam-timeline.js`: `renderSong`, track headers, regions (clips), waveforms, drag, selection, editing (trim, fades, gain, split/join, undo), take folders and swipe comping, the ruler and cycle brace, zoom;
   `jam-play.js`: the transport (`nowPos`, play/stop/seek, loop), pf-host sync, Web Audio; `jam-export.js`: Export (`mixdown`, the popover).
   Loaded in that order (jam.js first: its state is used at load; the others only in callbacks).
   `drive-upload.js` (main): a take to the room's Google Drive.
@@ -82,9 +82,10 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   `native-strip.js`: the native guitar engine's UI (`nativeState`, `listNative`, `useNative`, the Low latency settings `nativeSettings`/`nativeRow` (the popover's body), the channel strip `nativeTop`, the backing track, the effects dialog, TONE3000, free effects). native-strip.js loads first: mixer.js restores the saved inputs at load with its `guitarSaved`.
 - `renderer/admin.js`, `chat.js`, `files.js`, `riff.js`, `people.js`, `voice.js`, `soundboard.js`, `clip.js`, `shortcuts.js`, `boot.js`: The rest of the UI, split from app.js along its `// ---------- <section>` markers (classic scripts sharing one global scope, no modules).
   `admin.js`: admin commands, room settings; `chat.js`: text chat, images and GIFs, chat extras, message tools; `files.js`: files in chat; `riff.js`: riffs (recording, the inline audio player; its capture worklet `riff-rec.js`); `people.js`: members, profile pictures, profiles, the person dialog, direct messages, rename, User settings;
-  `voice.js`: joining voice, voice channels, the voice bar and where the call controls sit (`placeVoice`), per-person volume, the call grid, remote media and the stage, screen share, camera; `soundboard.js`: join/leave cues, Beth, the soundboard; `shortcuts.js`: keybinds (see Keybinds); `together.js`: playing together (see Playing together); `clip.js`: Clip that (see Clip that;
+  `voice.js`: joining voice, voice channels, the voice bar and where the call controls sit (`placeVoice`), per-person volume, the call grid, remote media and the stage, screen share, camera; `soundboard.js`: join/leave cues, Beth, the soundboard; `shortcuts.js`: keybinds (see Keybinds in [web.md](web.md)); `together.js`: playing together (see Playing together in [jam.md](jam.md));
+  `clip.js`: Clip that (see Clip that in [voice-call.md](voice-call.md);
   its ring and helpers `clip-ring.js`, loaded both as a page script and as the AudioWorklet module); `boot.js`: the launch auto-join (resume), loaded last so every script is in place before a `welcome`.
-  `scenes.js`: mixer scenes and strip presets (see Scenes and strip presets). index.html's order: sdp, rtc, highlight, native-pick, keys, beth, alerts, clock, app, native-strip, mixer, presets, scenes, admin, chat, files, riff, people, voice, soundboard, jam-pass, smf, jam, jam-timeline, jam-play, jam-export, together, clip-ring, clip, shortcuts, sync, account, boot.
+  `scenes.js`: mixer scenes and strip presets (see Scenes and strip presets in [mixer.md](mixer.md)). index.html's order: sdp, rtc, highlight, native-pick, keys, beth, alerts, clock, app, native-strip, mixer, presets, scenes, admin, chat, files, riff, people, voice, soundboard, jam-pass, smf, jam, jam-timeline, jam-play, jam-export, together, clip-ring, clip, shortcuts, sync, account, boot.
   Code that runs at load may use only earlier files (callbacks anything); `scripts/check-scripts.js` catches syntax errors and clashing declarations (functions too), not load order.
 - `renderer/index.html`, `style.css`: Plain HTML/CSS.
   No framework or bundler.
@@ -101,7 +102,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   Settings-like dialogs (Room settings, Keyboard shortcuts, Your profile) are `.settings-dialog` (a sticky `.settings-head`) of `.set-section` cards styled without the dialog's class, so a section can move into another dialog (a combined user settings).
   Sliders there are `input.slider`, their fill set by `fillSlider` (people.js) wherever the value changes.
 - `server/worker.js`: Room server: a Worker routes `/room/<name>` to one Durable Object per room.
-  `/account/*` goes to `server/accounts.js` (optional accounts: see Accounts).
+  `/account/*` goes to `server/accounts.js` (optional accounts: see Accounts in [accounts.md](accounts.md)).
   Same messages as `host.js`.
   Members live in WebSocket attachments (hibernation: sleeps between messages, `ping` auto-answered with `pong`).
   Chat and password-lockout in the room's SQLite.
@@ -126,9 +127,10 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   the web e2e's `statusChecks` loads it at 390 px with GitHub and `/` answered through CDP `Fetch` (Live with nothing running, each section, API text as text, the quiet and cancelled runs hidden (no jobs call for the cancelled one), Deploying…, Publishing release…, Web is newer, the rate-limit message on a 403; `SHOTS`: `web-13-status-phone.png`, `web-13b-status-publishing-phone.png`).
 - `export-file.js`: The jam room's Export in main (no Electron; `export-file.test.js` in `npm test`): `checkAudio` (the page's format and channels at the trust boundary), `encode` (one `worker_threads` worker per file, so main's thread, which forwards pf-host's call PCM, never encodes: clamp to ±1, then `wavBytes` (44-byte header, 24-bit, or 16-bit with TPDF dither) or `renderer/mp3.js`;
   the worker is eval code (it can't read the asar), the buffers moved both ways, progress messages), `safeName`, `writeNew` (never overwrites: " (2)"), `dragTarget` (a region dragged out: its own uuid folder).
-  See Jam room.
+  See Jam room in [jam.md](jam.md).
 
-**Shared code:** helpers both the page and Node use are dual-format files in `renderer/` (`sdp.js`, `highlight.js`, `native-pick.js`, `keys.js` (keybinds' pure helpers, `keys.test.js`), `alerts.js` (`alertOf`, `badgeOf`: what a message does, see Notifications), `clock.js` (`clockOf`, `beatFrom`: see Playing together), `presets.js` (scenes and strip presets: what they keep,
+**Shared code:** helpers both the page and Node use are dual-format files in `renderer/` (`sdp.js`, `highlight.js`, `native-pick.js`, `keys.js` (keybinds' pure helpers, `keys.test.js`), `alerts.js` (`alertOf`, `badgeOf`: what a message does, see Notifications in [chat.md](chat.md)), `clock.js` (`clockOf`, `beatFrom`: see Playing together in [jam.md](jam.md)),
+`presets.js` (scenes and strip presets: what they keep,
 `sceneOf`/`presetOf`/`inputOf` (the checks), `recallScene`/`presetOnto`/`deviceFor` (the mapping); `presets.test.js`; server/accounts.js imports it too), `sync.js` (which settings follow an account: `SYNC_KEYS`, `isSynced`, `roomsUnion`, `syncHash`, and the secrets' encryption `isSecret`, `syncKey`, `sealValue`, `openValue`, `sealedOf`; `sync.test.js`;
 server/accounts.js imports it too: one copy), `smf.js` (`parseMid`/`writeMid`: our own Standard MIDI File reader and writer, from the public SMF 1.0 spec;
 `smf.test.js` builds its fixtures byte by byte), `jam-pass.js` (also the jam editing helpers `trimmed`, `clipEdit`, `editStep`, `stepSent`, `remapPart`, and the comp helpers `swipeComp`, `sourceAt`): plain scripts that set `module.exports` when it exists); server rules live in `rules.js` (both servers, native-host.js and jam-files.js; the page keeps its own copies, checked by `shared.test.js`).

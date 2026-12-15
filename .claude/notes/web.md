@@ -1,6 +1,6 @@
 # The web app, the room connection and the app shell
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Key rules (from CLAUDE.md)
 - **`renderer/` also runs in a plain browser** (the web app for phones): there `window.pingFloyd` is missing, `desktop` in app.js is false, `body.web` hides `.desktop-only` (Host, zoom, the share picker's thumbnails) and shows `.web-only`, Add app is left out, **Share screen** shows only where `getDisplayMedia` exists and the pointer is fine (computers, not phones;

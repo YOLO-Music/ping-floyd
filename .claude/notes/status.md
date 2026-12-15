@@ -1,6 +1,6 @@
 # Status
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Status (as of 2026-12-11)
 Verified on macOS (Apple Silicon), by measurement:
@@ -21,7 +21,7 @@ Verified on Windows 11 (x64), by measurement:
 - The packaged app (`dist/win-unpacked`) hosts a dev copy: chat, voice both ways, share, share without sound.
 - Zoom shortcuts step once each and persist across a restart; Ctrl+R no longer reloads; copy/paste works without the menu.
 
-Verified on Linux (Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta):
+Verified on Linux before the owner dropped Linux desktop (issue #236; Ubuntu 24.04 in Docker, arm64 native and x86_64 under Rosetta):
 - The AppImage installs and runs.
 - A Mac ↔ Linux call: chat both ways, voice both ways.
 - Linux → Mac screen share (1920×1080), Mac → Linux screen share.
@@ -40,16 +40,15 @@ GIFs verified (2026-12-12, Linux cloud session) against a fake KLIPY: server tes
 
 **Not verified yet:**
 - GIF search against the real KLIPY API (needs the `KLIPY_API_KEY` secret and a release), and real KLIPY/Giphy images loading in the desktop app and phones.
-- Camera with real hardware: a webcam on Mac/Windows/Linux, the mac camera prompt in the packaged app, Continuity Camera, and iPhone/Android front/back and Flip on real phones.
+- Camera with real hardware: a webcam on Mac/Windows, the mac camera prompt in the packaged app, Continuity Camera, and iPhone/Android front/back and Flip on real phones.
 - TURN (no key created yet), and rooms across two real home networks.
 - A real Cloudflare deploy during a call with seamless reconnect (the web e2e restarts `wrangler dev` mid-call; history.md once saw a deploy keep hibernated sockets, the owner's friends saw deploys drop calls).
-- A Windows ↔ Linux/Mac call (this PC had no Docker or WSL).
+- A Windows ↔ Mac call (this PC had no Docker or WSL).
 - Windows shared sound by ear, including the expected echo of friends' voices.
 - Mixer **Add app** with real sound: listing apps and starting a capture (Apple Music) work, also in the packaged app; system capture minus a process delivers steady 10 ms chunks. No app was playing during testing, so a single app's sound arriving was not seen.
 - The live-input sync delay (`liveDelay`) against a real cable measurement.
 - A call over real Tailscale between two homes.
 - The packaged Ping Floyd app's first launch since the call-start fix (it was waiting on a macOS mic permission click).
-- Linux on a real Wayland desktop (the PipeWire portal picker).
-- Self-update on Linux (AppImage), and clicking the mac Download button (it shows and its URL resolves: history.md, first real-Mac session).
+- Clicking the mac Download button (it shows and its URL resolves: history.md, first real-Mac session).
 - The mac in-app updater for an /Applications owned by an admin and a standard user. Verified on a real Mac (2026-12-14, Mac, the live feed): 0.2.39 → 0.2.40 staged ~9 s after launch, Restart to update relaunched in ~2 s, a plain quit swapped without relaunching, no quarantine, signature valid, mic permission kept (`granted`); the Dock icon after the swap not looked at.
 - The web app on real phones (iPhone Safari, Android Chrome), including voice with the screen locked, the home-screen install, and the iPhone loudspeaker fix (the owner heard friends only from the earpiece on iPhone Safari before it). Verified only in headless Chrome at 390×844 (2026-12-12): join, chat, voice with audio, mixer, leave, no page errors.

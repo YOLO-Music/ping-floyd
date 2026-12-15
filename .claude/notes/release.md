@@ -1,6 +1,6 @@
 # Updates, deploys, CI, builds, signing and releases
 
-Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read the map in CLAUDE.md for which notes cover which files.
+Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since split one sentence per line by `scripts/docs-wrap.js`. Read the map in CLAUDE.md for which notes cover which files.
 
 ## Architecture (from CLAUDE.md)
 - `.github/workflows/ci.yml`: Every PR and every push to main (but docs-only `.md` pushes; never a path filter on PRs: a filtered-out required check stays pending): `scripts/license-check.js` (every production dependency in both lockfiles has a permissive SPDX license: no GPL/LGPL/AGPL/SSPL/BUSL, a missing or unknown one fails; nothing installed, it reads the lockfiles' `license` fields;
@@ -50,7 +50,7 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`, text unchanged. Read 
   CI uploads `dist/latest*.yml` with the installers.
   Differential downloads always fall back to a full download (the old blockmap is in an older release).
   Verified on Windows (2026-12-12): a 0.2.1 build found, downloaded and sha512-verified 0.2.2 from a local feed that redirects like the room server.
-- **Deploys go out right away** (owner, 2026-12-14: "I don't care if anyone is in voice"): a `wrangler deploy` restarts every room; seamless reconnect (#144, see Reconnect) keeps calls up across it in apps that have it (older apps reload and redial).
+- **Deploys go out right away** (owner, 2026-12-14: "I don't care if anyone is in voice"): a `wrangler deploy` restarts every room; seamless reconnect (#144, see Reconnect in [web.md](web.md)) keeps calls up across it in apps that have it (older apps reload and redial).
   Release deploys pass `deploy_now: true`, and the Deploy workflow's manual run (`deploy.yml`, Run workflow) defaults `deploy_now` to true.
   Only a manual run with `deploy_now` off still waits for an empty voice channel (the "Wait until nobody is in voice" step, kept for that): `/busy` on the room server answers `{inVoice}` across all rooms: rooms note themselves in a registry Durable Object (`idFromName('registry!')`, not a valid room name) on each voice join, and `/busy` asks each noted room (`voiceCount` RPC),
   forgetting empty ones.
@@ -78,7 +78,7 @@ No Renovate (AGPL).
 ## Backlog / ideas discussed (from CLAUDE.md)
 - Releases: **`gh workflow run release.yml -f bump=patch`** (or Actions > Release > Run workflow; minor/major too) does it all, unattended: `.github/workflows/release.yml`'s `version` job checks out main with the write deploy key (`ssh-key: secrets.RELEASE_DEPLOY_KEY`, a secret of the `release` environment only, whose deployment branches are main only;
   the job takes that environment only for a button release, `environment: ${{ … && 'release' || '' }}`: an empty name is no environment, checked with a throwaway run; deploy keys are bypass actors of the "main protec" ruleset, id 29374731;
-  GitHub refuses the Actions app as a bypass actor on a personal repo), runs `npm version --ignore-scripts`, `node scripts/changelog.js` (the notes from `changes/` fragments: see Release notes; nothing to release fails here, before any push), commits "Release x.y.z" as github-actions[bot] and pushes it to main over SSH (a deploy key's push starts CI there;
+  GitHub refuses the Actions app as a bypass actor on a personal repo), runs `npm version --ignore-scripts`, `node scripts/changelog.js` (the notes from `changes/` fragments: see Release notes in [CLAUDE.md](../CLAUDE.md); nothing to release fails here, before any push), commits "Release x.y.z" as github-actions[bot] and pushes it to main over SSH (a deploy key's push starts CI there;
   if main moved meanwhile the push fails: run it again), then `build` (all installers, from `needs.version.outputs.sha`), `deploy` (`deploy.yml` with `deploy_now: true`: the server tests and `wrangler deploy`, secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`;
   it needs no tag: the web app's version stamp comes from package.json at that commit) and last `release` (the GitHub release and its `v<version>` tag, notes from CHANGELOG.md plus "Live on ping.shittydev.com and the desktop update feed since <UTC time>.").
   Release goes last so a published release is live everywhere: the owner watches the repo's releases (Watch > Custom > Releases) and GitHub's email is the "it's live" notification; a failed deploy publishes nothing (Actions emails the failure), and installed apps update (the room server's /update redirects to the latest release) only once the server is live.
