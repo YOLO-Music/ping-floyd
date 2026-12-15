@@ -487,7 +487,12 @@ async function nativeChecks(X, Y, xPid, dir) {
     await set('Input 1 monitor outputs', '0,1', () => part.native.rack.outputs.join() === '0,1');
     await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
     r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.powered') };
+    // Record a dry copy: off at first; on with amp None warns that a dry copy can't undo a modeler; an amp clears it (left on)
+    const warn = () => [...$('strips').querySelectorAll('.rack .dry-same')].map((p) => p.textContent).join();
+    r.dry = { off: [q('Input 1 record a dry copy')?.checked, part.native.rack.dry, warn()].join() };
+    q('Input 1 record a dry copy').click(); await until(() => part.native.rack.dry === true && warn(), 10000); r.dry.none = warn();
     await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
+    r.dry.amp = [q('Input 1 record a dry copy').checked, warn()].join();
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent, 10000); await until(() => fx.list || $('fx-error').textContent, 10000);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
@@ -525,6 +530,11 @@ async function nativeChecks(X, Y, xPid, dir) {
     JSON.stringify(rack)
   );
   check("native rack: amp None (hardware amp) leaves out TONE3000's steps", rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
+  check(
+    'native rack: Record a dry copy is off at first; on with amp None it warns (a modeler stays as it sounds), not with the amp',
+    rack.dry.off === 'false,false,' && /^No amp in this rack: .*a dry copy can't change it later/.test(rack.dry.none) && rack.dry.amp === 'true,',
+    JSON.stringify(rack.dry)
+  );
   check(
     'native rack: + opens the effects list (scanned in its own process), grouped by category, the Built-in group first (Reverb, Delay, EQ, Compressor: no VST3 needed)',
     rack.dialog && rack.groups.split(',')[0] === 'Built-in' && rack.builtins === 'Reverb/Ping Floyd,Delay/Ping Floyd,EQ/Ping Floyd,Compressor/Ping Floyd' && rack.name === 'Reverb',
@@ -608,12 +618,14 @@ async function nativeChecks(X, Y, xPid, dir) {
   killPf(xPid);
   const back = await X(`await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('strips').querySelector('.guitar-row .strip-error')?.textContent ?? '',
-      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
+      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), dry: rack.dry, chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
   check('backing track: back after the restart, paused, with its loop and volume', back.track === 'true,true,0.5', back.track);
   const gone = await X(`$('mixer').querySelector('[aria-label="Remove the backing track"]').click(); await until(() => !nativeState.track?.loaded, 3000);
     return { loaded: nativeState.track?.loaded, load: !!$('mixer').querySelector('[aria-label="Load a backing track"]') }`);
   check('backing track: Remove', gone.loaded === false && gone.load, JSON.stringify(gone));
   check('native guitar: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
+  const savedDry = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8')).dry;
+  check('native rack: Record a dry copy is saved with the strip (userData/racks) and on after the restart', back.dry === true && savedDry === true, JSON.stringify({ back: back.dry, savedDry }));
   if (rack.name) {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8'));
     check(
@@ -1335,6 +1347,12 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
     // a take with a pf-host part (pf-host on as it began, or pf-host's clock for a browser strip) still ends on it, saying so
     r.pfEnds = [{ host: true }, { clock: [] }].map((part) => { jam.rec = { state: 'recording', started: true, ...part }; gotJamEngine({ event: 'stopped' }); const out = [!!jam.rec, $('jam-status').textContent]; jamStatus(''); return out; });
+    // the interface unplugged (pf-host's closed: it punched the take out, take.done follows): says so, and again once the take is saved (#595)
+    jam.rec = { state: 'recording', started: true, host: true }; gotJamEngine({ event: 'closed' }); r.unplugged = [!!jam.rec, $('jam-status').textContent];
+    // a mixed take: the browser strips' takes land at closed, pf-host's at take.done while the first still upload (saveTake's lines)
+    let go1, go2; const web1 = { webDone: new Promise((y) => (go1 = y)) }, pf1 = { webDone: new Promise((y) => (go2 = y)) };
+    const a = landTakes(web1, []); jamStatus('Uploading your take…'); const b = landTakes(pf1, []); go1([]); await a; jamStatus(''); go2([]); await b;
+    r.unplugged.push($('jam-status').textContent, jam.landing, jam.said); jamStatus('');
     // then Play plays (a friend: nothing played after a take until a restart): the playhead moves and the song's output
     // has sound; again after its context's output failed (Chromium's error; closed here: a context that never plays again)
     const plays = async () => { seek(0); $('jam-play').click(); await wait(300); const a = new AnalyserNode(jam.ctx, { fftSize: 2048 }), d = new Float32Array(2048); jam.master.connect(a);
@@ -1375,12 +1393,17 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ take: web.take, dry: web.dry })
   );
   check(
-    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (pf-host on as it began, or its clock) still ends, saying the engine stopped",
+    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (pf-host on as it began, or its clock) still ends, saying the engine stopped; an unplugged interface (closed) is named, and still after the take is saved",
     web.idleQuit?.[0] === 'recording' &&
       !/engine stopped/.test(web.idleQuit[1]) &&
       web.length > 1.9 * 48000 &&
-      web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)),
-    JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds })
+      web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)) &&
+      web.unplugged?.[0] === false &&
+      /^Your interface stopped while you recorded/.test(web.unplugged[1]) &&
+      web.unplugged[2] === web.unplugged[1] &&
+      web.unplugged[3] === 0 &&
+      web.unplugged[4] === '',
+    JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds, unplugged: web.unplugged })
   );
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check(

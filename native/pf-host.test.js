@@ -148,6 +148,43 @@ const hz = (x) => {
   for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) n++;
   return Math.round((n * 48000) / x.length / 10) * 10;
 };
+// The dB a jam track's EQ gives at f Hz in Web Audio (renderer/rtc.js eqNodes): the W3C spec's biquad formulas at 48 kHz,
+// shelves with slope 1, the peak Q 1, the high-pass Q -3.0103 dB (Butterworth)
+function webEq({ low, mid, freq, high, hp }, f) {
+  const w = (2 * Math.PI * f) / 48000;
+  const mag = ([b0, b1, b2, a0, a1, a2]) => {
+    const h = (x0, x1, x2) => Math.hypot(x0 + x1 * Math.cos(w) + x2 * Math.cos(2 * w), x1 * Math.sin(w) + x2 * Math.sin(2 * w));
+    return h(b0, b1, b2) / h(a0, a1, a2);
+  };
+  const at = (f0) => [Math.cos((2 * Math.PI * f0) / 48000), Math.sin((2 * Math.PI * f0) / 48000)];
+  const shelf = (f0, g, s) => {
+    // s: 1 a low shelf, -1 a high shelf
+    const A = 10 ** (g / 40),
+      [c, sn] = at(f0),
+      k = 2 * Math.sqrt(A) * (sn / 2) * Math.SQRT2;
+    return [
+      A * (A + 1 - s * (A - 1) * c + k),
+      2 * s * A * (A - 1 - s * (A + 1) * c),
+      A * (A + 1 - s * (A - 1) * c - k),
+      A + 1 + s * (A - 1) * c + k,
+      -2 * s * (A - 1 + s * (A + 1) * c),
+      A + 1 + s * (A - 1) * c - k
+    ];
+  };
+  const peak = (f0, g) => {
+    const A = 10 ** (g / 40),
+      [c, sn] = at(f0),
+      a = sn / 2;
+    return [1 + a * A, -2 * c, 1 - a * A, 1 + a / A, -2 * c, 1 - a / A];
+  };
+  const highpass = (f0) => {
+    const [c, sn] = at(f0),
+      a = sn / (2 * 10 ** (-3.0103 / 20));
+    return [(1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a];
+  };
+  const bands = [shelf(120, low, 1), peak(freq, mid), shelf(6000, high, -1), ...(hp ? [highpass(hp)] : [])];
+  return 20 * Math.log10(bands.reduce((v, x) => v * mag(x), 1));
+}
 // a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
 function clickWav(file, rate, seconds, every) {
   const n = rate * seconds,
@@ -453,6 +490,20 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const t2 = await take({ file: f('take2.wav') }, 48000, 1200);
     assert.deepStrictEqual([one(t2).start, t2.latencySamples], [48000 - 512, 512]);
     assert.ok(takeClicks(t2).length >= 6 && takeClicks(t2).every(onA), `at 256: ${takeClicks(t2)}`);
+
+    // a MacBook's built-in mic and speakers (#534): CoreAudio's device latency, safety offset and stream latency as macOS
+    // reports them (the mic's ~50 ms stream latency at 48 kHz), on top of the buffer JUCE's figure alone would count; the
+    // loopback comes back after that real sum, and the take still lands exactly (Apple's formula: in 2518, out 862)
+    const mac = { in: { device: 13, safety: 36, stream: 2405 }, out: { device: 60, safety: 48, stream: 690 } };
+    const opened = await h.send('open', { type: 'null', buffer: 64, latency: mac });
+    assert.deepStrictEqual([opened.inLatency, opened.outLatency], [13 + 36 + 2405 + 64, 60 + 48 + 690 + 64], 'each side: device + safety + stream + buffer');
+    assert.strictEqual(opened.roundTripMs, (3380 * 1000) / 48000);
+    assert.match((await h.send('open', { type: 'null', latency: { in: { stream: 1.5 } } })).error, /0-12000/, 'whole samples only');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64, latency: mac })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+    const tm = await take({ file: f('take-mac.wav') }, 48000, 1200);
+    assert.deepStrictEqual([one(tm).start, tm.latencySamples], [48000 - 3380, 3380]);
+    assert.ok(takeClicks(tm).length >= 6 && takeClicks(tm).every(onA), `the mac's latencies: ${takeClicks(tm)}`);
     assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
     assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
 
@@ -737,6 +788,57 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('jam.load', { tracks: [] })).ok);
     await h.send('monitor', { on: false });
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  await t.test("jam room: a track's EQ sounds as the web app's (Web Audio's filters, within 0.5 dB), live through jam.mix; flat again is flat; bad ones refused", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-eq-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'tones.wav'),
+      HZ = [60, 300, 1000, 3000, 10000],
+      n = 96000;
+    // a mono 16-bit WAV of five sines, 0.06 each, for 2 s: whole cycles, so a 2 s loop is seamless
+    const b = Buffer.alloc(44 + n * 2);
+    wavHeader(n * 2, 1, 16, 48000).copy(b);
+    for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(0.06 * 32767 * HZ.reduce((v, f) => v + Math.sin((2 * Math.PI * f * i) / 48000), 0)), 44 + i * 2);
+    writeFileSync(file, b);
+    const EQ = { low: 6, mid: -6, freq: 3000, high: 4.5, hp: 80 };
+    const song = (eq) => ({ tracks: [{ ...(eq !== undefined && { eq }), clips: [{ file, start: 0 }] }] });
+    for (const bad of [{ ...EQ, low: 13 }, { ...EQ, freq: 20 }, { ...EQ, hp: 100 }, { ...EQ, mid: 'x' }, { low: 1 }, 'flat'])
+      assert.strictEqual((await h.send('jam.load', song(bad))).ok, false, `refused: ${JSON.stringify(bad)}`);
+    assert.ok((await h.send('jam.load', song())).ok && (await h.send('jam.loop', { start: 0, end: n })).ok);
+    assert.ok((await h.send('mix', { mute: true })).ok, 'the strip silent: the call carries only the track bus');
+    assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.play')).ok);
+    // each tone's level in dB (Goertzel over 0.5 s: whole cycles of each), past what was already on its way and the 20 ms glide
+    const levels = async () => {
+      await h.feed(300);
+      const x = side(await h.feed(500), 0).slice(0, 24000);
+      return HZ.map((f) => {
+        let re = 0,
+          im = 0;
+        x.forEach((v, i) => {
+          re += v * Math.cos((2 * Math.PI * f * i) / 48000);
+          im -= v * Math.sin((2 * Math.PI * f * i) / 48000);
+        });
+        return 20 * Math.log10(Math.hypot(re, im));
+      });
+    };
+    const flat = await levels();
+    assert.ok((await h.send('jam.mix', { track: 0, eq: EQ })).ok);
+    const shaped = (await levels()).map((v, k) => +(v - flat[k]).toFixed(2)),
+      want = HZ.map((f) => +webEq(EQ, f).toFixed(2));
+    t.diagnostic(`EQ at ${HZ} Hz: pf-host ${shaped} dB, Web Audio ${want} dB`);
+    assert.ok(
+      shaped.every((v, k) => Math.abs(v - want[k]) < 0.5),
+      `within 0.5 dB of Web Audio's: ${shaped} vs ${want}`
+    );
+    assert.ok((await h.send('jam.mix', { track: 0, eq: { low: 0, mid: 0, freq: 1000, high: 0, hp: 0 } })).ok);
+    const back = (await levels()).map((v, k) => v - flat[k]);
+    assert.ok(
+      back.every((v) => Math.abs(v) < 0.1),
+      `flat again: ${back}`
+    );
+    assert.ok((await h.send('jam.stop')).ok && (await h.send('jam.loop', {})).ok && (await h.send('jam.load', { tracks: [] })).ok);
+    assert.ok((await h.send('mix', { mute: false })).ok);
   });
 
   await t.test('jam room: arm never touches an existing file; adjust shifts placement exactly; a mono route still records stereo; bad commands refused', async () => {
@@ -1379,7 +1481,7 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
 });
 
-test('console: each take records its dry input beside it (#475): after the trim, before the rack, from the same sample, the same length', NATIVE, async (t) => {
+test('console: a take with dry on records its dry input beside it (#475): after the trim, before the rack, from the same sample, the same length; dry off: none', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1392,22 +1494,25 @@ test('console: each take records its dry input beside it (#475): after the trim,
       110
     ); // a float take's 110 Hz amplitude
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
-  // g: the EQ lifts its 110 Hz tone 6 dB; p and q: no rack (q records FLAC). All on input 1, trimmed -6 dB (0.05 -> 0.025)
-  assert.ok((await h.send('strips', { list: ['g', 'p', 'q'].map((id) => ({ id, inputs: [0] })) })).ok);
-  for (const strip of ['g', 'p', 'q']) assert.ok((await h.send('mix', { strip, trim: -6 })).ok);
+  // g: the EQ lifts its 110 Hz tone 6 dB; p and q: no rack (q records FLAC); n: the EQ, dry off. All on input 1, trimmed -6 dB (0.05 -> 0.025)
+  assert.ok((await h.send('strips', { list: ['g', 'p', 'q', 'n'].map((id) => ({ id, inputs: [0] })) })).ok);
+  for (const strip of ['g', 'p', 'q', 'n']) assert.ok((await h.send('mix', { strip, trim: -6 })).ok);
   const eq = await h.send('add', { strip: 'g', side: 'pre', index: 0, uid: 'builtin:eq' });
   assert.ok(eq.ok && (await h.send('setState', { strip: 'g', slot: eq.slot, state: Buffer.from(JSON.stringify({ mid: 6, freq: 110 })).toString('base64') })).ok);
+  assert.ok((await h.send('add', { strip: 'n', side: 'pre', index: 0, uid: 'builtin:eq' })).ok);
+  assert.strictEqual((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('z.wav'), dry: 1 }] })).ok, false, 'dry is true or false');
 
-  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('x.wav') }] })).ok && existsSync(f('x.dry.wav')));
-  assert.ok((await h.send('jam.arm', { file: null })).ok && !existsSync(f('x.wav')) && !existsSync(f('x.dry.wav')), 'disarmed: both empty files go');
-  writeFileSync(f('y.dry.wav'), 'mine');
-  assert.strictEqual((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('y.wav') }] })).ok, false, 'a file where the dry take goes: refused');
-  assert.ok(readFileSync(f('y.dry.wav'), 'utf8') === 'mine' && !existsSync(f('y.wav')), 'and untouched');
+  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('x.wav'), dry: true }] })).ok && existsSync(f('x-dry.wav')));
+  assert.ok((await h.send('jam.arm', { file: null })).ok && !existsSync(f('x.wav')) && !existsSync(f('x-dry.wav')), 'disarmed: both empty files go');
+  writeFileSync(f('y-dry.wav'), 'mine');
+  assert.strictEqual((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('y.wav'), dry: true }] })).ok, false, 'a file where the dry take goes: refused');
+  assert.ok(readFileSync(f('y-dry.wav'), 'utf8') === 'mine' && !existsSync(f('y.wav')), 'and untouched');
 
   const takes = [
-    { strip: 'g', file: f('g.wav') },
-    { strip: 'p', file: f('p.wav') },
-    { strip: 'q', file: f('q.flac') }
+    { strip: 'g', file: f('g.wav'), dry: true },
+    { strip: 'p', file: f('p.wav'), dry: true },
+    { strip: 'q', file: f('q.flac'), dry: true },
+    { strip: 'n', file: f('n.wav'), dry: false }
   ];
   assert.ok((await h.send('jam.arm', { takes })).ok);
   assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
@@ -1415,14 +1520,16 @@ test('console: each take records its dry input beside it (#475): after the trim,
   assert.ok((await h.send('jam.stop')).ok);
   const done = await h.event('take.done');
   assert.strictEqual(done.dry, undefined, 'the dry take only in takes');
+  const off = done.takes.pop();
+  assert.ok(off.strip === 'n' && off.dry === undefined && existsSync(f('n.wav')) && !existsSync(f('n-dry.wav')), 'dry off: no dry copy, even with a plug-in');
   for (const [i, k] of done.takes.entries())
     assert.deepStrictEqual(
       [k.dry.file, k.dry.latencySamples, k.dry.passes],
-      [takes[i].file.replace(/\.(\w+)$/, '.dry.$1'), k.latencySamples, k.passes],
+      [takes[i].file.replace(/\.(\w+)$/, '-dry.$1'), k.latencySamples, k.passes],
       `${k.strip}: beside its take, placed the same (the EQ adds no latency)`
     );
-  assert.ok(existsSync(f('q.dry.flac')) && !existsSync(f('q.dry.flac.wav')) && !existsSync(f('q.dry.part.flac')), 'a FLAC dry take finished at punch-out');
-  const [wet, dry, plain] = [readWav(f('g.wav')), readWav(f('g.dry.wav')), readWav(f('p.wav'))];
+  assert.ok(existsSync(f('q-dry.flac')) && !existsSync(f('q-dry.flac.wav')) && !existsSync(f('q-dry.part.flac')), 'a FLAC dry take finished at punch-out');
+  const [wet, dry, plain] = [readWav(f('g.wav')), readWav(f('g-dry.wav')), readWav(f('p.wav'))];
   assert.deepStrictEqual([dry.length, dry[0].length], [2, wet[0].length], 'stereo, the same length as the take');
   assert.ok(dry[0].length > 24000 && [0, 1].every((c) => dry[c].every((v, i) => v === plain[c][i])), "g's dry take is p's take (no rack), sample for sample: the same input from the same sample");
   const lift = 20 * Math.log10(tone(wet[0]) / tone(dry[0]));

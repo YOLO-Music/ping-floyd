@@ -43,11 +43,11 @@
 //   another app, it is closed: event {aux, lost: <name>, rate?: the new rate} (main reopens it once). A take of an aux strip is placed by that path (+ main output
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
 //   1 plays (a mic in the room), on its own clock 0.05% fast.
-// The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
+// The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, eq?, clips: [{file, start,
 //   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
-//   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac}] (or file for the
+//   mute?, solo?, stereo?, eq?} (eq {low, mid, high: dB, freq, hp}: the track's EQ, JamTrack); jam.arm {takes: [{strip?, file: .wav | .flac, dry?}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
-//   each also records <name>.dry.<ext> beside it: the strip's input after the trim, before the rack; none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
+//   dry: true also records <name>-dry.<ext> beside it: the strip's input after the trim, before the rack; none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
 //   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the take's samples; bytes: its biggest FLAC so far, of `encoded` samples); events
 //   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}],
 //   takes: [{strip, file, latencySamples, passes, dry: {file, latencySamples, passes}}]} (the first take's fields at the top, but dry): each
@@ -63,7 +63,9 @@
 //   process with a timeout, so a plug-in that crashes or hangs while scanned never takes down the engine or the call.
 // Device type "null" has no audio I/O: an internal clock, 4 inputs and 4 outputs (tests, CI). Inputs 1-2 are quiet test
 // tones (110 and 220 Hz); inputs 3-4 are outputs 1-2 coming back after the reported round trip (in + out latency, one
-// buffer each), like a player playing along exactly in time to what they hear.
+// buffer each), like a player playing along exactly in time to what they hear. With --test, open's latency {in?, out?:
+// {device?, safety?, stream?}} adds made-up CoreAudio latency terms (0-12000 samples) to each side: the loopback comes back
+// after them too, and pf-host's figure must count them.
 // Licence: AGPLv3 (see ../LICENSE.md): JUCE under its AGPLv3 option, the ASIO SDK under GPLv3.
 #define _CRT_SECURE_NO_WARNINGS // _open for NUL below
 #include <JuceHeader.h>
@@ -159,6 +161,26 @@ static File findPlugin()
 #endif
     return {};
 }
+
+// One direction of a device's latency by Apple's formula, in samples at toRate: the device's latency + its safety offset +
+// its first stream's latency (its own samples, at its rate) + the I/O buffer (already at toRate).
+static int fullLatency (int device, int safety, int stream, double rate, double toRate, int buffer)
+{
+    return (int) std::lround ((device + safety + stream) * toRate / rate) + buffer;
+}
+#if JUCE_MAC
+bool pfMacLatency (const char* name, bool input, int terms[3], double& rate); // pf-mac.cpp
+// That figure for a CoreAudio device by name (0: not found, or no streams that way). JUCE reads the four terms from the
+// private aggregate device it builds of the input and output devices, which isn't known to carry each device's own (a
+// MacBook mic's stream latency is ~50 ms), so pf-host takes the larger of the two (#534). A name JUCE numbered (two
+// devices alike: "Mic (2)") isn't found: JUCE's figure alone.
+static int macLatency (const String& name, bool input, int buffer, double toRate)
+{
+    int t[3];
+    double rate;
+    return pfMacLatency (name.toRawUTF8(), input, t, rate) ? fullLatency (t[0], t[1], t[2], rate, toRate, buffer) : 0;
+}
+#endif
 
 // A hosted plug-in in the rack. Owned by App; the audio thread only sees the chain of pointers (Engine::chain).
 struct Slot
@@ -359,12 +381,54 @@ struct JamClip
 
 struct JamTrack
 {
+    JamTrack()
+    {
+        eq.prepareToPlay (48000, 512); // here, on the message thread: every allocation of the EQ and the high-pass
+        *hp[0].coefficients = dsp::IIR::ArrayCoefficients<float>::makeHighPass (48000.0, 80.0f);
+        hp[1].coefficients = hp[0].coefficients;
+        for (auto& f : hp) f.reset();
+    }
     std::vector<std::unique_ptr<JamClip>> clips;
     std::atomic<float> gain { 1 }, pan { 0 };
     std::atomic<bool> mute { false }, solo { false }, stereo { true };
     std::atomic<unsigned> seq { 0 }; // odd while jam.mix stores the atomics above: the audio thread then keeps last block's (#572)
     float l = 1, r = 1; // the audio thread's gains in the last block (ramped to the new ones over a block)
+    // Its EQ (the page's track eq, the same as a browser strip's: rtc.js eqNodes): the built-in EQ (its bands glide 20 ms)
+    // after a Butterworth high-pass (off, 80 or 120 Hz), in place on its ring before the mix. jam.load / jam.mix set them
+    // (PfEq's parameters and hpHz are atomics). eqOn latches once a band leaves flat, so going flat glides, never steps.
+    PfEq eq;
+    dsp::IIR::Filter<float> hp[2];
+    std::atomic<int> hpHz { 0 };
+    std::atomic<bool> eqOn { false };
+    int hpNow = 0; // the audio thread's
+    void runEq (float* x, float* y, int n) // the audio thread: arithmetic only (the coefficients keep their size)
+    {
+        if (const int want = hpHz; want != hpNow)
+        {
+            if (want > 0 && hpNow == 0) for (auto& f : hp) f.reset(); // from off: no stale state (80 <-> 120 keeps it: no step)
+            hpNow = want;
+            if (want > 0) *hp[0].coefficients = dsp::IIR::ArrayCoefficients<float>::makeHighPass (48000.0, (float) want);
+        }
+        if (hpNow > 0)
+            for (int i = 0; i < n; ++i) { x[i] = hp[0].processSample (x[i]); y[i] = hp[1].processSample (y[i]); }
+        eq.run (x, y, n);
+    }
 };
+
+// A jam track's eq {low, mid, high: -12 to 12 dB, freq: 40 to 10000 Hz, hp: 0 (off), 80 or 120 Hz} (main sends it whole) onto it
+static String trackEq (JamTrack& t, const var& e)
+{
+    if (! e.isObject()) return "eq must be an object";
+    for (auto* k : { "low", "mid", "high" }) if (! num (e[k], -12, 12)) return "eq's bands are -12 to 12 dB";
+    if (! num (e["freq"], 40, 10000)) return "eq's freq is 40 to 10000 Hz";
+    const int hp = num (e["hp"], 0, 120, true) ? (int) e["hp"] : -1;
+    if (hp != 0 && hp != 80 && hp != 120) return "eq's hp is 0, 80 or 120";
+    const float low = e["low"], mid = e["mid"], high = e["high"];
+    *t.eq.low = low; *t.eq.mid = mid; *t.eq.high = high; *t.eq.freq = (float) e["freq"];
+    t.hpHz = hp;
+    if (low != 0 || mid != 0 || high != 0 || hp != 0) t.eqOn = true;
+    return {};
+}
 
 class Jam final : private Thread
 {
@@ -401,17 +465,17 @@ public:
     void seek (int64 pos) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); resetAt (pos); }
     void setLoop (int64 start, int64 end) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); loopStart = start; loopEnd = end; resetAt (countLeft > 0 ? countTo : playhead.load()); }
     void play() { if (playing) return; cue(); playing = true; }
-    // A take per strip: its processed stereo (after the rack, before the fader) to file, and beside it (dryPath) its dry
+    // A take per strip: its processed stereo (after the rack, before the fader) to file, and beside it (dryPath, if asked) its dry
     // stereo: the input after the trim, before the rack (mix mode re-amps it, #474), from the same sample.
-    struct Arm { Strip* strip; File file; bool dry = false; };
-    static File dryPath (const File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".dry" + f.getFileExtension()); }
+    struct Arm { Strip* strip; File file; bool dry = false, withDry = false; }; // withDry: also record its dry take
+    static File dryPath (const File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + "-dry" + f.getFileExtension()); }
     // adjust: signed samples added to the latency compensation (converters the driver doesn't count)
     String arm (std::vector<Arm> list, int adjust)
     {
         if (recording) return "recording";
         disarm();
         const size_t wet = list.size();
-        for (size_t i = 0; i < wet; ++i) list.push_back ({ list[i].strip, dryPath (list[i].file), true }); // after every wet one
+        for (size_t i = 0; i < wet; ++i) if (list[i].withDry) list.push_back ({ list[i].strip, dryPath (list[i].file), true }); // after every wet one
         Array<File> paths;
         for (auto& a : list)
         {
@@ -587,8 +651,13 @@ public:
                 const auto lr = balance (tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), tr.pan);
                 const auto [gl, gr] = (seq & 1) != 0 || tr.seq != seq ? std::array<float, 2> { tr.l, tr.r } : lr;
                 const bool mono = ! tr.stereo;
-                const auto* a = ring.getReadPointer ((int) (2 * t));
-                const auto* b = ring.getReadPointer ((int) (2 * t + 1));
+                auto* a = const_cast<float*> (ring.getReadPointer ((int) (2 * t))); // not getWritePointer: it writes isClear, which the streaming thread's copyFrom writes too
+                auto* b = const_cast<float*> (ring.getReadPointer ((int) (2 * t + 1)));
+                if (tr.eqOn) // in place: this read is the ring's last (finishedRead below)
+                {
+                    tr.runEq (a + s1, b + s1, n1);
+                    if (n2 > 0) tr.runEq (a + s2, b + s2, n2);
+                }
                 for (int i = 0; i < got; ++i)
                 {
                     const int j = i < n1 ? s1 + i : s2 + i - n1;
@@ -1066,8 +1135,9 @@ public:
     // and your ears but each strip's fader.
     void setMonitor (bool on) { monTarget = on ? 1.0f : 0.0f; }
     std::atomic<bool> trackSend { true }; // the track bus (backing track, jam song) in the call: its own Send
-    void setDeviceLatency (int samples) { deviceLatency = samples; } // the driver's input + output latency
-    int getDeviceLatency() const { return deviceLatency; }
+    void setLatency (int input, int output) { outLatency = output; deviceLatency = input + output; } // the driver's
+    int getDeviceLatency() const { return deviceLatency; } // input + output
+    int getOutputLatency() const { return outLatency; }
     int trackDelay() const { return trackDelayNow; }
     std::atomic<float> callPeak { 0 }, voicePeak { 0 }, monPeak { 0 }; // the buses' peaks (the monitor's before its clamp) since the last levels
 
@@ -1096,9 +1166,20 @@ public:
         for (auto* s : strips) for (auto* p : s->chain) p->plugin->releaseResources();
     }
 
+    String inName, outName; // the CoreAudio devices opened (App::open), for macLatency
     void audioDeviceAboutToStart (AudioIODevice* d) override
     {
-        deviceLatency = d->getInputLatencyInSamples() + d->getOutputLatencyInSamples(); // here, not in open: a driver reset (new buffer) changes it
+        // here, not in open: a driver reset (new buffer) changes it
+        int li = d->getInputLatencyInSamples(), lo = d->getOutputLatencyInSamples();
+#if JUCE_MAC
+        if (d->getTypeName() == "CoreAudio")
+        {
+            const int b = d->getCurrentBufferSizeSamples();
+            li = jmax (li, macLatency (inName, true, b, d->getCurrentSampleRate()));
+            lo = jmax (lo, macLatency (outName, false, b, d->getCurrentSampleRate()));
+        }
+#endif
+        setLatency (li, lo);
         prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
     }
     void audioDeviceStopped() override { release(); }
@@ -1278,21 +1359,23 @@ public:
     }
 
     // The null device: an internal clock calling the callback with 4 inputs (2 test tones, then outputs 1-2 back after
-    // two blocks: its reported in + out latency) and 4 outputs. Catches up in bursts after each sleep (Windows sleeps
-    // in ~1-16 ms steps); the call's 20 ms buffer evens that out.
-    void startClock (double r, int b)
+    // `back` samples: its real in + out latency, two blocks unless a test made up more) and 4 outputs, `out` of it the
+    // output's. Catches up in bursts after each sleep (Windows sleeps in ~1-16 ms steps); the call's 20 ms buffer evens that out.
+    void startClock (double r, int b, int back, int outDelay)
     {
         stopClock();
         prepare (r, b);
         clockRunning = true;
-        clock = std::thread ([this, r, b]
+        airBlock = outDelay;
+        clock = std::thread ([this, r, b, back]
         {
-            AudioBuffer<float> ins (NULL_CH, b), io (NULL_CH, b), lag1 (2, b), lag2 (2, b);
-            lag1.clear(); lag2.clear();
+            static constexpr int BACK = 1 << 17; // > the longest back (two 4096 blocks + 2 x 3 x 12000 made up)
+            AudioBuffer<float> ins (NULL_CH, b), io (NULL_CH, b), loop (2, BACK);
+            loop.clear();
             double phase = 0;
             const auto start = Time::getMillisecondCounterHiRes();
             int64 done = 0;
-            airBlock = b; airDone = 0;
+            airDone = 0;
             while (clockRunning)
             {
                 const auto due = (int64) ((Time::getMillisecondCounterHiRes() - start) * r / 1000.0);
@@ -1302,14 +1385,13 @@ public:
                     for (int c = 0; c < 2; ++c)
                     {
                         for (int i = 0; i < b; ++i) ins.setSample (c, i, 0.05f * (float) std::sin ((phase + i) * MathConstants<double>::twoPi * 110.0 * (c + 1) / r));
-                        ins.copyFrom (c + 2, 0, lag2, c, 0, b);
+                        for (int i = 0; i < b; ++i) ins.setSample (c + 2, i, loop.getSample (c, (int) ((done + i - back) & (BACK - 1)))); // cleared: silence before
                     }
                     phase = std::fmod (phase + b, r); // every tone is a whole number of Hz: periodic over 1 s
                     io.clear();
                     audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), NULL_CH, io.getArrayOfWritePointers(), NULL_CH, b, {});
                     toAir();
-                    std::swap (lag1, lag2);
-                    for (int c = 0; c < 2; ++c) lag1.copyFrom (c, 0, io, c, 0, b);
+                    for (int c = 0; c < 2; ++c) for (int i = 0; i < b; ++i) loop.setSample (c, (int) ((done + i) & (BACK - 1)), io.getSample (c, i));
                 }
                 if (done + b <= due) done = due; // fell more than 100 blocks behind (a stalled machine): skip ahead
                 Thread::sleep (1);
@@ -1319,8 +1401,8 @@ public:
     }
     void stopClock() { clockRunning = false; if (clock.joinable()) clock.join(); airDone = -1; }
 
-    // The null device's output 1 as a mic in the room hears it at its frame j: what a callback played, one block (its output
-    // latency) later. On the engine's thread (pumpNullAux): never waits; not played yet, or gone, is silence.
+    // The null device's output 1 as a mic in the room hears it at its frame j: what a callback played, its output latency
+    // (airBlock) later. On the engine's thread (pumpNullAux): never waits; not played yet, or gone, is silence.
     float heardAt (double j)
     {
         j -= airBlock;
@@ -1418,7 +1500,7 @@ private:
     static constexpr int MAX_DELAY = 9600, TRACK_MASK = 16383;
     AudioBuffer<float> trackRing { 2, TRACK_MASK + 1 };
     int tw = 0;
-    std::atomic<int> deviceLatency { 0 }, trackDelayNow { 0 };
+    std::atomic<int> deviceLatency { 0 }, outLatency { 0 }, trackDelayNow { 0 };
     std::thread clock;
     AudioBuffer<float> trackBuf { 2, 64 }, callBus { 2, 64 }, voiceBus { 2, 64 }, monBus { 2, 64 }, clickBuf { 1, 64 };
     MidiBuffer midi;
@@ -2040,6 +2122,7 @@ private:
         {
             auto* t = num (msg["track"], 0, Jam::MAX_TRACKS - 1, true) ? j.track ((int) msg["track"]) : nullptr;
             if (t == nullptr) return "no such track";
+            if (msg.hasProperty ("eq")) if (const auto err = trackEq (*t, msg["eq"]); err.isNotEmpty()) return err; // before seq: a refusal leaves it even
             ++t->seq; // odd: the audio thread holds last block's gains until every value below is stored
             if (msg.hasProperty ("gain")) t->gain = jlimit (0.0f, Jam::GAIN_MAX, (float) msg["gain"]);
             if (mixStall > 0) Thread::sleep (std::exchange (mixStall, 0)); // tests: a message thread descheduled mid-mix
@@ -2069,7 +2152,8 @@ private:
                 for (auto& a : arms) if (a.strip == st) return "one take per strip";
                 const auto file = t["file"].toString();
                 if (! File::isAbsolutePath (file)) return "takes need absolute paths";
-                arms.push_back ({ st, File (file) });
+                if (! t["dry"].isVoid() && ! t["dry"].isBool()) return "dry must be true or false";
+                arms.push_back ({ st, File (file), false, (bool) t["dry"] }); // the strip's Record a dry copy switch
             }
             return j.arm (arms, adjust.isVoid() ? 0 : (int) adjust);
         }
@@ -2114,6 +2198,7 @@ private:
                 t->pan = jlimit (-1.0f, 1.0f, (float) tv["pan"]);
                 t->mute = (bool) tv["mute"]; t->solo = (bool) tv["solo"];
                 t->stereo = ! tv.hasProperty ("stereo") || (bool) tv["stereo"];
+                if (tv.hasProperty ("eq")) if (const auto err = trackEq (*t, tv["eq"]); err.isNotEmpty()) return err;
                 const auto lr = balance (t->gain, t->pan);
                 t->l = lr[0]; t->r = lr[1]; // no ramp in the first block
                 const auto* cs = tv["clips"].getArray();
@@ -2174,8 +2259,27 @@ private:
         if (buffer < 16 || buffer > 4096) return "buffer must be 16-4096 frames";
         if (type == "null")
         {
-            engine->setDeviceLatency (2 * buffer);
-            engine->startClock (rate, buffer);
+            // tests: made-up latency terms per direction ({in, out}: {device, safety, stream}), a device whose JUCE figure
+            // (a buffer each way) misses them; inputs 3-4 come back after the real sum, placement uses pf-host's figure
+            const auto& lat = msg["latency"];
+            if (! lat.isVoid() && ! getCommandLineParameterArray().contains ("--test")) return "latency is for tests only";
+            int extra[2] {}, full[2] {};
+            for (int k = 0; k < 2; ++k)
+            {
+                const auto& v = lat[k == 0 ? "in" : "out"];
+                int t[3] {};
+                static const char* const terms[] { "device", "safety", "stream" };
+                for (int j = 0; j < 3; ++j)
+                    if (const auto& x = v[terms[j]]; ! x.isVoid())
+                    {
+                        if (! x.isInt() || (int) x < 0 || (int) x > 12000) return "latency terms are 0-12000 samples";
+                        t[j] = (int) x;
+                    }
+                extra[k] = t[0] + t[1] + t[2];
+                full[k] = fullLatency (t[0], t[1], t[2], 48000.0, 48000.0, buffer); // never under JUCE's buffer: terms are >= 0
+            }
+            engine->setLatency (full[0], full[1]);
+            engine->startClock (rate, buffer, 2 * buffer + extra[0] + extra[1], buffer + extra[1]);
             nullOpen = true; nullBuffer = buffer;
         }
         else if (type.startsWith ("Windows Audio"))
@@ -2220,6 +2324,7 @@ private:
             if (d == nullptr) return "no device open";
             if (d->getCurrentSampleRate() != 48000.0) { const auto r = d->getCurrentSampleRate(); devices.closeAudioDevice(); return "the device runs at " + String (r) + " Hz, not 48000"; }
             ownIn = setup.inputDeviceName; ownOut = setup.outputDeviceName; // to notice it unplugged (changeListenerCallback)
+            engine->inName = ownIn; engine->outName = ownOut; // before its audioDeviceAboutToStart
             devices.addAudioCallback (engine.get());
         }
         startTimer (50);
@@ -2284,6 +2389,9 @@ private:
                 a->names.add (names.indexOf (names[i]) != i || names.indexOf (names[i], false, i + 1) >= 0 ? names[i] + " (" + String (i + 1) + ")" : names[i]);
             a->block = a->device->getCurrentBufferSizeSamples();
             a->inLatency = a->device->getInputLatencyInSamples();
+#if JUCE_MAC
+            if (type == "CoreAudio") a->inLatency = jmax (a->inLatency, macLatency (name, true, a->block, a->rate));
+#endif
         }
         a->channels = jmax (1, a->names.size());
         a->ring.setSize (a->channels, Aux::RING);
@@ -2319,8 +2427,7 @@ private:
     int pathLatency (const Strip& s)
     {
         if (! aux || s.in0 < Engine::AUX_BASE) return engine->getDeviceLatency();
-        auto* d = device();
-        return (nullOpen ? nullBuffer : d ? d->getOutputLatencyInSamples() : 0) + auxLatency();
+        return engine->getOutputLatency() + auxLatency();
     }
 
     void closeDevice()
@@ -2363,7 +2470,7 @@ private:
         if (nullOpen)
         {
             for (int c = 1; c <= Engine::NULL_CH; ++c) { ins.add (c <= 2 ? "Test tone " + String (c) : "Loopback " + String (c - 2)); outs.add ("Out " + String (c)); }
-            return object ({ { "type", "null" }, { "name", "Null (test tone)" }, { "rate", 48000 }, { "buffer", nullBuffer }, { "inLatency", nullBuffer }, { "outLatency", nullBuffer },
+            return object ({ { "type", "null" }, { "name", "Null (test tone)" }, { "rate", 48000 }, { "buffer", nullBuffer }, { "inLatency", inLatency() }, { "outLatency", engine->getOutputLatency() },
                              { "bufferSizes", Array<var> { 64, 128, 256 } }, { "inputNames", ins }, { "outputNames", outs },
                              { "roundTripMs", latencyMs() } });
         }
@@ -2374,18 +2481,16 @@ private:
         for (auto& n : d->getOutputChannelNames()) outs.add (n);
         return object ({ { "type", d->getTypeName() }, { "name", d->getName() }, { "rate", d->getCurrentSampleRate() },
                          { "buffer", d->getCurrentBufferSizeSamples() }, { "bufferSizes", sizes }, { "inputNames", ins }, { "outputNames", outs },
-                         { "inLatency", d->getInputLatencyInSamples() }, { "outLatency", d->getOutputLatencyInSamples() },
+                         { "inLatency", inLatency() }, { "outLatency", engine->getOutputLatency() },
                          { "roundTripMs", latencyMs() } });
     }
 
     // What the driver reports for in + out plus every plug-in's own latency (not a cable measurement).
     double latencyMs()
     {
-        const int pl = strips[0]->latency(); // the first strip's
-        if (nullOpen) return (2 * nullBuffer + pl) * 1000.0 / 48000.0;
-        auto* d = device();
-        return d ? (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples() + pl) * 1000.0 / d->getCurrentSampleRate() : 0.0;
+        return nullOpen || device() ? (engine->getDeviceLatency() + strips[0]->latency()) * 1000.0 / 48000.0 : 0.0; // the first strip's plug-ins
     }
+    int inLatency() { return engine->getDeviceLatency() - engine->getOutputLatency(); }
 
     var stats()
     {
