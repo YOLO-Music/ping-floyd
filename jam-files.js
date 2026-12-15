@@ -6,7 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { driveUpload } = require('./drive-upload');
 const exportFile = require('./export-file');
-const { JAM, RIFF } = require('./rules');
+const { JAM, RIFF, audioOk } = require('./rules');
 // main.js's (setup): native-host.js's state and strand (no circular require), the app's window (a getter) and its pop-outs
 let native, strand, win, pops, EXPORT_TEST;
 
@@ -45,6 +45,7 @@ async function jamFiles(cmd, a, e) {
   if (cmd === 'put') { // a download, or an imported file to upload
     if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM.DRIVE_MAX) throw new Error('That file is too big.');
     const f = cached(a);
+    if (!audioOk(a.ext, a.bytes)) throw new Error(`That file isn't ${a.ext} audio.`); // the only way others' bytes reach pf-host
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
     await fs.promises.writeFile(`${f}.tmp`, a.bytes);
     return fs.promises.rename(`${f}.tmp`, f);
