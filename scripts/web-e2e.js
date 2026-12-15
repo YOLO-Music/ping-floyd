@@ -973,9 +973,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const mouse = (type, y, clickCount = 0) => B.cdp('Input.dispatchMouseEvent', { type, x: live.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount });
     await mouse('mousePressed', live.y, 2); await mouse('mouseReleased', live.y, 2); ks.push(await kread()); // double-click: centre
     await mouse('mousePressed', live.y, 1); await mouse('mouseMoved', live.y - 25); await mouse('mouseMoved', live.y - 50); await mouse('mouseReleased', live.y - 50, 1); ks.push(await kread()); // up 50 px: right
+    await B.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: live.x, y: live.y, deltaX: 0, deltaY: -100 }); ks.push(await kread()); // a notch up while focused: +5
+    await B.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: live.x, y: live.y, deltaX: 0, deltaY: 0 }); // no direction: nothing
+    await sleep(450); // the wheel's edit is sent once, after it stops
     const done = await B.run('return kd.done.join()');
-    check('jam: the pan dial answers arrows, Page keys, Home/End, a double-click (centre) and a drag, in t.pan and aria-valuenow',
-      ks.join(' ') === '5|5% right|5 -6|6% left|-6 19|19% right|19 -100|100% left|-100 100|100% right|100 0|Centre|0 70|70% right|70' && done.endsWith(',0,70'), ks.join(' ') + ' done=' + done);
+    check('jam: the pan dial answers arrows, Page keys, Home/End, a double-click (centre), a drag and a wheel notch, in t.pan and aria-valuenow',
+      ks.join(' ') === '5|5% right|5 -6|6% left|-6 19|19% right|19 -100|100% left|-100 100|100% right|100 0|Centre|0 70|70% right|70 75|75% right|75' && done.endsWith(',0,70,75'), ks.join(' ') + ' done=' + done);
     await B.run(`document.getElementById('knob-test').remove()`);
     await B.run(`document.body.classList.remove('web'); $('jam-settings').click()`); await sleep(300);
     await shot(B, 'web-10c-jam-desktop-controls-computer.png'); // the desktop-only parts shown (disabled here: this is the web app)
