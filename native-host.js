@@ -557,7 +557,7 @@ async function nativeRun(cmd, args = {}) {
 // A multi-strip take has one per armed strip (`takes`), each its own file, all from the same sample; the first one's
 // fields stay at the top as before.
 function takeDone(m) {
-  const { file, dry, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
+  const { file, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
   const done = takes.map((t) => {
     const name = path.basename(String(t.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
     if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', t.file);
@@ -754,4 +754,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun };
+module.exports = { native, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun };
