@@ -2330,6 +2330,16 @@ const siteUp = async () => {
           paused.closed,
         JSON.stringify({ jamA, paused })
       );
+      // #581: closing the song suspended its context, so the next Play waits on resume(). Play then Stop in that wait stops
+      // (the second press used to play it again), and a Play cut short by closing the song leaves nothing playing (no tick)
+      const quick = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
+      await jam.ctx.suspend(); const r = { suspended: jam.ctx.state }; /* as the close left it (openSong may resume it for a click) */ $('jam-play').click(); $('jam-play').click(); await wait(400); r.twice = [!!jam.playing, !!jam.starting, $('jam-play').getAttribute('aria-label')];
+      await jam.ctx.suspend(); $('jam-play').click(); $('jam-close').click(); await wait(400); r.closed = [!!jam.playing, !!jam.starting, $('jam-dialog').open]; return r`);
+      check(
+        "jam: Play then Stop while the song's audio starts stays stopped; closing the song then leaves nothing playing",
+        quick.suspended === 'suspended' && quick.twice.join() === 'false,false,Play' && quick.closed.join() === 'false,false,false',
+        JSON.stringify(quick)
+      );
       // markers (rules.js 'marker', through the room server; the web app only views them): drawn under the ruler at their
       // beat, junk refused; a click jumps there and its Share in chat posts a link that opens the song at that bar for ann
       const marks = await B.run(`if (!$('jam-dialog').open) openSong(jam.list.find((s) => s.name === 'Web jam').id);
