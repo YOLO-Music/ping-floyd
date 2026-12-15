@@ -1159,9 +1159,9 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         for (let i = 0; i < 60 && !(retry = document.querySelector('#jam-rows .jam-bounce.failed')); i++) await sleep(100);
         const failed = { renders: renders.length - 3, label: retry?.getAttribute('aria-label'), text: retry?.textContent };
         retry?.click();
-        for (let i = 0; i < 60 && (renders.length < 5 || now().stale || !now().blob); i++) await sleep(100);
-        await sleep(300);
-        const retried = { renders: renders.length - 3, v: now().v, fresh: !now().stale && !!now().blob, header: !!document.querySelector('#jam-rows .jam-bounce') };
+        const head = () => document.querySelector('#jam-rows .jam-bounce')?.textContent;
+        for (let i = 0; i < 60 && (renders.length < 5 || now().stale || !now().blob || head()); i++) await sleep(100);
+        const retried = { renders: renders.length - 3, v: now().v, fresh: !now().stale && !!now().blob, header: head() ?? '', state: [...jam.bounceState.values()].join() };
         return { ...first, during, failed, retried };
       } finally { delete window.pingFloyd; rtc.nativeOk = nat; }`),
     A.run(`let waited = '';
@@ -1183,7 +1183,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('jam MIDI bounce: an edit during a render drops that render and renders the newest notes, which land fresh; a failed render shows Retry on the track, which renders it again',
       bounced.during.renders === 2 && bounced.during.notes === '67,69' && bounced.during.v === 4 && bounced.during.fresh
         && bounced.failed.renders === 1 && bounced.failed.text === 'Retry bounce' && bounced.failed.label === 'Bounce failed: boom. Bounce Keys again'
-        && bounced.retried.renders === 2 && bounced.retried.v === 5 && bounced.retried.fresh && !bounced.retried.header, JSON.stringify(bounced));
+        && bounced.retried.renders === 2 && bounced.retried.v === 5 && bounced.retried.fresh && bounced.retried.header === '', JSON.stringify(bounced));
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',
       tl.ruler && tl.lazy && tl.zoom.more && tl.zoom.kept && tl.zoom.prevented && tl.slice && tl.resized === '5,11,10,true' && tl.drawn === '1,4,1,true' && tl.toggled === false
