@@ -39,6 +39,10 @@ document.addEventListener('touchend', (e) => {
 }, { passive: true });
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
 document.addEventListener('pointerdown', () => rtc.actx?.resume());
+// Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
+// instead (style.css .by-pointer); focus still lands on it
+document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
+document.addEventListener('keydown', () => document.documentElement.classList.remove('by-pointer'), true);
 
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
@@ -306,6 +310,7 @@ function handle(msg) {
       state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address, $('password').value);
+      signinHint(); // account.js: once, for a guest who used the app before
       delete sessionStorage.left;
       state.joined = true;
       state.drive = null;

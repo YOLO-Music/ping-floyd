@@ -280,7 +280,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     r.drawn = [...list.querySelectorAll('.ear-meter b')].some((b) => b.style.transform);
     mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
     $('mixer').close(); return r`);
-  check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Instr. off) silences X\'s guitar at its output and leaves the voice; off again restores it',
+  check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
     mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
   check('guitar track: the quick popover\'s Instrument fader and mute change only their guitar', mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
   check('My ears in the mixer\'s own window: X\'s strip with Voice and Instrument, meters drawn, its Instrument fader only their guitar', /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.4,true', JSON.stringify(mute));
@@ -556,6 +556,20 @@ async function multiChecks(X, Y, xPid) {
   await sends([false, false]); const none = await gained();
   check('guitar strips: both reach the other copy, and each strip\'s Send takes exactly it out (energy adds up; all off is silence)',
     only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005, JSON.stringify({ both, only1, only2, none }));
+  // the pan (pf-host's mix {pan}): strip 1 alone, hard left, reaches Y on the left of its guitar track only; centre, both
+  // sides alike. Y's left and right RMS (dB) of the received guitar stream, through a splitter
+  await sends([true, false]);
+  const sides = () => Y(`${WAIT} const g = [...state.media.values()].find((m) => m.guitar), c = new AudioContext(), sp = new ChannelSplitterNode(c, { numberOfOutputs: 2 });
+    const ms = c.createMediaStreamSource(g.stream); ms.connect(sp); const an = [0, 1].map((k) => { const a = new AnalyserNode(c, { fftSize: 2048 }); sp.connect(a, k); return a; });
+    const sum = [0, 0]; for (let n = 0; n < 20; n++) { await wait(50); an.forEach((a, k) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); for (const v of b) sum[k] += v * v; }); }
+    c.close(); return sum.map((s) => +(10 * Math.log10(s / 40960 || 1e-12)).toFixed(1))`);
+  await X(`${PRE} rtc.setPan(0, -1); renderMixer();`); await sleep(1000);
+  const left = await sides();
+  await X(`${PRE} rtc.setPan(0, 0); renderMixer();`); await sleep(1000);
+  const centre = await sides();
+  await sends([false, false]); // as the loopback strip below expects
+  check('guitar strips: a Low latency strip panned hard left reaches the other copy on the left only (pf-host\'s pan); centre, on both sides',
+    left[0] > -60 && left[1] < left[0] - 30 && Math.abs(centre[0] - centre[1]) < 1 && centre[0] > -60, JSON.stringify({ left, centre }));
   // the loopback strip: what the monitor outputs play, sent to Y
   const loop = await X(`${PRE} q('Add input to the mix').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack); await rtc.rebuilding;
     const c = rtc.inputs[2]; await set('Input 3 input channels', '2', () => rtc.part(c).native.rack.inputs.join() === '2'); rtc.setGain(2, fromDb(18));
@@ -1598,6 +1612,7 @@ if (require.main !== module) return;
     const A = await page(9401);
     let B = await page(9402);
     await sleep(1000);
+    for (const X of [A, B]) await X(`localStorage.signinHinted = '1'`); // the one-time sign-in hint (account.js) stays out of these checks
 
     await A(`$('name').value = 'alice'; $('password').value = 'pw'; $('host-btn').click();`);
     await sleep(800);
@@ -1641,6 +1656,12 @@ if (require.main !== module) return;
     check('the / button lists your commands with their help; picking one fills the message box',
       cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
 
+    // Sign in with Discord: main opens only Discord's authorize page in the browser (a test copy notes it instead)
+    const dcUrl = 'https://discord.com/oauth2/authorize?client_id=1&response_type=code&state=x';
+    const dcIpc = await A(`for (const u of ['https://evil.example/oauth2/authorize?x', 'https://discord.com.evil.example/oauth2/authorize?x', 'file:///etc/passwd', 42]) window.pingFloyd.openDiscord(u);
+      await new Promise((r) => setTimeout(r, 300)); const before = (await window.pingFloyd.alertTest()).discord ?? null;
+      window.pingFloyd.openDiscord('${dcUrl}'); await new Promise((r) => setTimeout(r, 300)); return { before, after: (await window.pingFloyd.alertTest()).discord }`);
+    check('Discord sign-in: main takes only https://discord.com/oauth2/authorize?…', dcIpc.before === null && dcIpc.after === dcUrl, JSON.stringify(dcIpc));
     // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
     const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
     await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it

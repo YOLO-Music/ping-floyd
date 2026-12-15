@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -388,19 +388,13 @@ function clickBuffer(ctx, freq) { // a short decaying sine
 }
 // A track's chain into `out` on any context (an OfflineAudioContext for export too), as pf-host mixes it: its gain (mono:
 // channelCount 1, the speakers down-mix (L + R) / 2, back on both sides), then pan as a balance (centre: unity both sides;
-// a StereoPannerNode is equal-power: a mono track 3 dB down) on a splitter, a gain per side and a merger
+// a StereoPannerNode is equal-power: a mono track 3 dB down): rtc.js's panNodes and balance, as the mixer's strips
 function trackChain(ctx, out) {
-  const gain = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 });
-  const wide = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 }); // a mono gain's one channel on both sides
-  const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }), merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
-  const l = new GainNode(ctx), r = new GainNode(ctx);
-  gain.connect(wide).connect(split);
-  split.connect(l, 0).connect(merge, 0, 0);
-  split.connect(r, 1).connect(merge, 0, 1);
+  const gain = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 }), { wide, l, r, merge, nodes } = panNodes(ctx);
+  gain.connect(wide);
   merge.connect(out);
-  return { gain, l, r, nodes: [gain, wide, split, l, r, merge] };
+  return { gain, l, r, nodes: [gain, ...nodes] };
 }
-const balance = (pan) => [Math.min(1, 1 - pan), Math.min(1, 1 + pan)]; // pf-host's
 // A clip's gain and fades (playable's numbers) from song sample `from` on, on a GainNode; song sample 0 is context time t0
 function clipGain(ctx, c, from, t0) {
   const g = new GainNode(ctx);

@@ -8,7 +8,7 @@ const path = require('path');
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson } = require('./native-host');
+const { native, strand, writeJson, presetRun } = require('./native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
@@ -34,4 +34,17 @@ test('writeJson: an unchanged value is not written again', (t) => {
   writeJson(f, { amp: 'b', pre: [] });
   assert.strictEqual(writes.mock.callCount(), 2);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { amp: 'b', pre: [] });
+});
+
+test('presetRun load: a page-given `__proto__` key reads nothing inherited (no rack written, Object.prototype untouched)', async () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  fs.mkdirSync(path.join(userData, 'presets'), { recursive: true });
+  fs.writeFileSync(path.join(userData, 'presets', `${id}.json`), JSON.stringify({ racks: { real: { pre: [] } } }));
+  fs.mkdirSync(path.join(userData, 'racks'), { recursive: true });
+  fs.writeFileSync(path.join(userData, 'racks', 'old.json'), JSON.stringify({ inputs: [0, 1] }));
+  const r = await presetRun({ do: 'load', id, map: [['__proto__', 'fresh1', 'old'], ['constructor', 'fresh2'], ['real', 'fresh3', 'old']] });
+  assert.deepStrictEqual(r, { loaded: ['fresh3'] });
+  assert.equal(Object.prototype.inputs, undefined);
+  assert.deepStrictEqual(['fresh1', 'fresh2'].map((k) => fs.existsSync(path.join(userData, 'racks', `${k}.json`))), [false, false]);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')), { pre: [], inputs: [0, 1] });
 });

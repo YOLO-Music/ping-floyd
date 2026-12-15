@@ -28,6 +28,9 @@ const SHOTS = process.env.SHOTS;
 // B, the computer, has a mouse: headless Chrome has no pointing device ((pointer: none), so Share hid itself; CDP's
 // setEmulatedMedia ignores pointer and hover), so its Chrome gets Blink's own settings: pointer fine (4), hover (2)
 const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2';
+// a fake Discord for Sign in with Discord (scripts/fake-discord.js): its authorize page approves at once
+const dcReady = require('./fake-discord.js')(P(8796));
+let dc;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const TINY_GIF = 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // 1×1
@@ -179,7 +182,9 @@ async function statusChecks(t) {
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
 const startWrangler = () => spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', PERSIST,
-  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`],
+  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`,
+  '--var', 'DISCORD_CLIENT_ID:dcid', '--var', 'DISCORD_CLIENT_SECRET:dsecret', '--var', `DISCORD_AUTH:http://127.0.0.1:${P(8796)}/oauth2/authorize`,
+  '--var', `DISCORD_API:http://127.0.0.1:${P(8796)}/api`, '--var', `DISCORD_REDIRECT:${SITE}/oauth/discord`],
   { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
 const stopWrangler = (w) => {
   if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(w.pid), '/t', '/f'], { stdio: 'ignore' });
@@ -189,6 +194,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
 
 (async () => {
   let wrangler = startWrangler();
+  dc = await dcReady;
   const procs = [];
   try {
     await siteUp();
@@ -208,6 +214,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await t.cdp('Page.navigate', { url: SITE });
     }
     await sleep(2000);
+    for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
     await shot(A, 'web-1-connect-phone.png');
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
@@ -1086,14 +1093,18 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // a big screen, its default 1200×760, its 720×420 minimum, and tall
     await B.run(`$('jam-settings-pop').hidePopover()`);
     const fits = {};
+    // the bar's left side (Play, Plays for, Record, its arms and reason) ends before the LCD starts
+    const LCD_CLEAR = `const leftOfLcd = () => Math.max(...[...document.querySelectorAll('.jam-tp-left > *, .jam-recbox > *')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect().right))
+      <= document.querySelector('.jam-lcd').getBoundingClientRect().left + 0.5;`;
     for (const [w, h, name] of [[1440, 900, 'web-10g-jam-bar-1440.png'], [1200, 760, 'web-10g-jam-bar-1200.png'], [720, 420, 'web-10g-jam-bar-720.png'], [1200, 1300, 'web-10h-jam-tall.png']]) {
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
-      fits[`${w}x${h}`] = await B.run(`const bar = document.querySelector('.jam-transport').getBoundingClientRect(), box = $('jam-tracks').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
+      fits[`${w}x${h}`] = await B.run(`${LCD_CLEAR} const bar = document.querySelector('.jam-transport').getBoundingClientRect(), box = $('jam-tracks').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
         const parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
         const rows = [...document.querySelectorAll('#jam-tracks > *')].filter((e) => e.checkVisibility()), last = rows.at(-1).getBoundingClientRect();
         // one row: every control inside the bar and on screen, all of them side by side (each overlaps every other's height)
         return { oneRow: parts.every((p) => p.top >= bar.top && p.bottom <= bar.bottom && p.left >= 0 && p.right <= innerWidth) && Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)),
+          apart: leftOfLcd(), // Record (and Plays for, the arms) never over the LCD: it once sat on TIME
           filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height),
           // each track header within its lane's height, its name whole (it once shared a row with M S R: "alice's tra…")
           heads: [...document.querySelectorAll('#jam-rows .jam-row')].every((r) => r.querySelector('.jam-head-cell').offsetHeight <= r.querySelector('.jam-lane').offsetHeight + 1),
@@ -1105,13 +1116,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await sleep(300);
     const arms = await B.run(`const was = $('jam-bar').textContent; $('jam-arms').append(...['R1', 'R2', 'R3'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t }))); $('jam-bar').textContent = 'count-in';
       const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
-      const r = { n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
+      ${LCD_CLEAR} const r = { apart: leftOfLcd(), n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
       $('jam-bar').textContent = was;
       $('jam-arms').replaceChildren(); return r`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(300);
-    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
-      Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.oneRow && arms.n >= 13, JSON.stringify({ fits, arms }));
+   check('jam control bar: one row (every control inside it, on screen, Record and its arms clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
+      Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 13, JSON.stringify({ fits, arms }));
     check('jam track headers: no taller than their lanes, each name whole (M S R beside the volume, not beside the name) at 1440, 1200, 720 and 1200×1300', Object.values(fits).every((f) => f.heads && f.names), JSON.stringify(fits));
     await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
@@ -1504,13 +1515,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|') + ($('strips').querySelector('.lamp.low') ? '|low latency' : '')`);
-    // My ears: a compact strip per friend in the call (bob), with the output and Instr. off; its Voice fader is bob's volume; its Deafen the call's
+    // My ears: a compact strip per friend in the call (bob), with the output and Mute instr.; its Voice fader is bob's volume; its Deafen the call's
     const earsMix = await A.run(`const s = [...$('ears-list').querySelectorAll('.ear-strip')], v = $('ears-list').querySelector('[aria-label="bob\\'s voice volume"]');
       const m = [...state.media.values()].find((x) => nameOf(x.peerId) === 'bob' && x.meter && !x.guitar), val = () => m.gain?.gain.value ?? m.el.volume;
       const r = { strips: s.map((x) => x.getAttribute('aria-label')).join(), output: !!$('output-device').closest('.ears'), instrOff: !!$('mixer-guitars-off').closest('.ears'), meters: ears.chans.length };
       v.value = 30; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 100; v.dispatchEvent(new Event('input')); r.back = val();
       $('ears-deafen').click(); r.deafen = [state.deafened, $('ears-deafen').getAttribute('aria-pressed'), val()].join(); $('ears-deafen').click(); r.undeafen = [state.deafened, val()].join(); return r`);
-    check('My ears in the mixer: bob\'s strip (Voice: his volume), the Output and Instr. off there, its Deafen the call\'s (it wins over his fader)',
+    check('My ears in the mixer: bob\'s strip (Voice: his volume), the Output and Mute instr. there, its Deafen the call\'s (it wins over his fader)',
       earsMix.strips === 'bob' && earsMix.output && earsMix.instrOff && earsMix.meters === 1 && Math.abs(earsMix.vol - 0.3) < 1e-6 && earsMix.back === 1 && earsMix.deafen === 'true,true,0' && earsMix.undeafen === 'false,1', JSON.stringify(earsMix));
     check('mixer has no Add app and no Low latency switch in the browser (no native engine)', !/Add app|Add guitar|low latency/.test(addApp), addApp);
     await shot(A, 'web-5-mixer.png');
@@ -1617,6 +1628,38 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red with the strip\'s line; 0 dB is direct again',
       trim.label === 'Input 1 trim: 0 dB' && trim.direct && trim.focus === 'Input 1 trim' && trim.meter && trim.agc && trim.saved === 6 && trim.mixed && Math.abs(trim.gain - 1.995) < 0.01 && trim.says === 'Trim+6 dB'
         && (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) && trim.clipLine && trim.red && trim.back && trim.unset === undefined, JSON.stringify(trim));
+    // the pan dial (every strip, right above the dB pill): a lone mic (a mono tone, as voice mode captures it) turned hard
+    // left by its keys leaves the direct path once let go, saved and read back as at launch (noiseSaved); a double-click
+    // centres it, direct again. Mixed (a second, muted input): centre is both sides alike, hard left the call bus's right
+    // side silent and the left as loud, centre again alike; the dials line up across the strips at 390 px
+    const pan = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), r = {};
+      const realOpen = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 330 }), td = new MediaStreamAudioDestinationNode(rtc.actx, { channelCount: 1 }); o.connect(td); o.start();
+      rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
+      const reopen = async () => { rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); await rtc.restartMic(); renderMixer(); await wait(200); };
+      const key = async (k) => { q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(400); /* a key's edit lands 300 ms after the last */ await rtc.rebuilding; await wait(200); };
+      const dbl = async () => { q('Input 1 pan').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
+      const lr = async () => { await wait(300); const sp = new ChannelSplitterNode(rtc.actx, { numberOfOutputs: 2 }); rtc.bus.out.connect(sp);
+        const an = [0, 1].map((c) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); sp.connect(a, c); return a; }); await wait(150);
+        const v = an.map((a) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); let s = 0; for (const x of b) s += x * x; return +(10 * Math.log10(s / 2048 || 1e-12)).toFixed(1); });
+        rtc.bus.out.disconnect(sp); return v; };
+      await reopen(); const d = q('Input 1 pan');
+      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inBody: !!d.closest('.strip-body') });
+      await key('Home');
+      Object.assign(r, { left: q('Input 1 pan').getAttribute('aria-valuetext'), shows: q('Input 1 pan').closest('.pan-zone').textContent, mixed: !rtc.micDirect, saved: JSON.parse(localStorage.inputs)[0].pan, launch: noiseSaved(JSON.parse(localStorage.inputs)[0]).pan, focus: document.activeElement?.getAttribute('aria-label') });
+      r.loneLR = await lr();
+      await dbl(); Object.assign(r, { centred: q('Input 1 pan').getAttribute('aria-valuetext'), back: rtc.micDirect, unset: JSON.parse(localStorage.inputs)[0].pan });
+      await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: true })); await reopen();
+      r.centre = await lr(); await key('Home'); r.hardLeft = await lr(); await dbl(); r.again = await lr();
+      const tops = (sel) => [...$('strips').querySelectorAll(\`:scope > .strip:not(.add) \${sel}\`)].map((e) => Math.round(e.getBoundingClientRect().top));
+      Object.assign(r, { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), inside: [...$('strips').querySelectorAll('.strip-pan')].every((k) => { const a = k.getBoundingClientRect(), b = k.closest('.strip').getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.height > 20; }) });
+      o.stop(); rtc.openInput = realOpen; await changeInputs(() => rtc.inputs.splice(1)); await reopen(); r.end = rtc.micDirect; return r`);
+    const alike = (x) => Math.abs(x[0] - x[1]) < 0.5 && x[0] > -40;
+    check('a strip\'s pan dial: in its fader zone, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again',
+      pan.direct && pan.role === 'slider' && pan.text === 'Centre' && pan.inBody && pan.left === '100% left' && /L100/.test(pan.shows) && pan.mixed && pan.saved === -1 && pan.launch === -1 && pan.focus === 'Input 1 pan'
+        && pan.loneLR[1] < -100 && pan.loneLR[0] > -40 && pan.centred === 'Centre' && pan.back && pan.unset === undefined && pan.end, JSON.stringify(pan));
+    check('a strip\'s pan on the call bus: a mono input at centre on both sides alike; hard left the right side silent, the left as loud (a balance); centre again alike; the dials, faders and lamps line up at 390 px',
+      alike(pan.centre) && pan.hardLeft[1] < -100 && Math.abs(pan.hardLeft[0] - pan.centre[0]) < 0.5 && alike(pan.again) && Math.abs(pan.again[0] - pan.centre[0]) < 0.5
+        && [pan.zones, pan.faders, pan.lamps].every((t) => t.length === 2 && t[0] === t[1]) && pan.inside, JSON.stringify(pan));
     // Protect from clipping: an offline render of the worklet in the browser's own Web Audio (+12 dBFS held at the
     // ceiling, no lag: the quiet part bit-exact, sample for sample); a mixed call bus has it, posting its gain reduction;
     // its lamp is on by default, saved when turned off and on
@@ -1644,8 +1687,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const yes = async () => { await wait(100); const open = $('confirm-dialog').open; if (open) $('confirm-yes').click(); return open; };
       localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
       const mic = state.devices.find((d) => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId)) ?? { deviceId: '', label: '' };
-      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: mic.deviceId, gain: 0.5, muted: false, send: false, name: 'Vox', color: 'teal', trim: 4, ns: 'off', gate: true, threshold: -42, agc: false },
-        { id: '', gain: 1.5, muted: true, name: 'Room' }));
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: mic.deviceId, gain: 0.5, muted: false, send: false, name: 'Vox', color: 'teal', trim: 4, pan: -0.6, ns: 'off', gate: true, threshold: -42, agc: false },
+        { id: '', gain: 1.5, muted: true, name: 'Room', pan: 0.25 }));
       const want = JSON.stringify(sceneInputs(rtc.inputs));
       $('scenes-open').click(); $('scene-name').value = 'Gig'; $('scene-save').click(); await until(() => /Saved/.test($('scenes-status').textContent));
       Object.assign(r, { open: $('scenes-dialog').open, saved: savedScenes().map((x) => x.name).join(), listed: $('scene-list').textContent.includes('Gig') });
@@ -1654,6 +1697,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       [...$('scene-list').querySelectorAll('button.preset')].find((b) => b.textContent.includes('Gig')).click();
       r.asked = await yes(); await until(() => /Loaded/.test($('scenes-status').textContent)); await rtc.rebuilding;
       rtc.restartMic = real;
+      r.dials = [q('Input 1 pan')?.getAttribute('aria-valuetext'), q('Input 2 pan')?.getAttribute('aria-valuetext')].join();
       Object.assign(r, { back: JSON.stringify(sceneInputs(rtc.inputs)) === want, now: JSON.stringify(sceneInputs(rtc.inputs)), want, protect: rtc.protect, builds, status: $('scenes-status').textContent, parts: rtc.mixParts.length });
       $('scenes-dialog').close(); renderMixer();
       q('Input 1 preset name').value = 'Vox chain'; q('Input 1 save as preset').click(); await until(() => savedPresets().length);
@@ -1672,8 +1716,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       Object.assign(r, { again, quiet: !$('confirm-dialog').open });
       $('scenes-dialog').close(); localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
       await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false })); return { ...r, micId: mic.deviceId }`);
-    check('scenes: saved from the master strip, everything changed, loaded back (asked once over an unsaved mix) in one rebuild, Protect too',
-      scn.open && scn.saved === 'Gig' && scn.listed && scn.asked && scn.back && scn.protect && scn.builds === 1 && scn.status === 'Loaded "Gig".' && scn.parts === 2, JSON.stringify(scn));
+    check('scenes: saved from the master strip, everything changed, loaded back (asked once over an unsaved mix) in one rebuild, Protect and the pans (on the dials) too',
+      scn.open && scn.saved === 'Gig' && scn.listed && scn.asked && scn.back && scn.protect && scn.builds === 1 && scn.status === 'Loaded "Gig".' && scn.parts === 2 && scn.dials === '60% left,25% right', JSON.stringify(scn));
     check('strip presets: input 1\'s settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)',
       scn.preset === 'Vox chain' && scn.offered === 'Load preset…|Vox chain' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox', JSON.stringify(scn));
     check('a scene with a missing device keeps it (the missing-device path), finds another by its name, leaves a Low latency strip out and says so; the mix builds; loaded twice at once: one load, not asked right after a load',
@@ -1697,10 +1741,33 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     Object.assign(sets, await A.run(`const pop = $('strips').querySelector('.strip-pop'), r = { closed: !pop.matches(':popover-open'), mixer: $('mixer').open, back: document.activeElement?.getAttribute('aria-label'),
       collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
+      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect(); r.peak = !!pr && pb.checkVisibility() && pr.right <= innerWidth;
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`));
     check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, its gate slider sets the live gate at once, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',
       !sets.was && sets.open && sets.expanded === 'true' && sets.focus === 'Input 1 noise suppression' && sets.onScreen && sets.seen && sets.remade && sets.kept && sets.keptFocus === 'Input 1 noise gate' && sets.threshold
-        && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.top === 0 && sets.low === -50 && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed, JSON.stringify(sets));
+        && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.top === 0 && sets.low === -50 && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed && sets.peak, JSON.stringify(sets));
+    // the DAW numbers (a computer, two inputs): a peak readout fed by the fake mic, a render keeps it, a click resets it, the 0 dB number sits on the 0 tick, short faders drop numbers that would touch, every strip's meter lines up
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    const dbn = await B.run(`$('mixer-btn').click(); const wait = (ms) => new Promise((r) => setTimeout(r, ms)); await wait(600);
+      await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false })); await wait(600);
+      const pk = () => $('strips').querySelector('[aria-label^="Input 1 peak"]'), num = (t) => (t.includes('∞') ? -Infinity : parseFloat(t.replace('−', '-')));
+      let seen = false; for (let i = 0; i < 60 && !seen; i++) { seen = num(pk().textContent) > -60; if (!seen) await wait(100); }
+      pk().focus(); const r = { seen, text: pk().textContent, label: pk().getAttribute('aria-label'), master: $('master-pk').textContent };
+      const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.hold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
+      const slot = $('strips').querySelector('.fader-slot'), fr = slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
+      const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
+      Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
+      const rows = [...$('strips').querySelectorAll('.strip[aria-label^=Input]')].map((st) => [st.querySelector('.peak'), st.querySelector('.strip-body')].map((b) => Math.round(b.getBoundingClientRect().top)).join());
+      r.aligned = rows.length === 2 && new Set(rows).size === 1;
+      return r`);
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 520, deviceScaleFactor: 1, mobile: false }); await sleep(500);
+    Object.assign(dbn, await B.run(`const v = [...$('strips').querySelector('.fader-slot').querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).map((s) => s.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      return { shortShown: v.length, shortApart: v.every((b, i) => !i || b.top - v[i - 1].top >= 10), shortZero: !!$('strips').querySelector('.fader-slot .zero')?.checkVisibility() }`));
+    await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
+    await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    check('mixer numbers: a peak readout shows the fake mic\'s level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick, numbers are decorative, the readout and meter line up across strips',
+      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
+    check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await B.run(`$('mixer-btn').click()`); await sleep(800);
@@ -1724,6 +1791,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       for (const [w, h, size] of [[640, 410, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
         await shot(B, `web-5g-mixer-window-${size}.png`);
+        if (size === 'min') { // the pan dials don't break fitFaders or the lamps: every strip's dial, fader and lamps level, the faders at least 80 px
+          const fit = await B.run(`const all = (sel) => [...$('strips').querySelectorAll(\`:scope > .strip:not(.add) \${sel}\`)], tops = (sel) => new Set(all(sel).map((e) => Math.round(e.getBoundingClientRect().top))).size;
+            return { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), fh: parseFloat(getComputedStyle($('mixer')).getPropertyValue('--fh')),
+              strips: all('').map((s) => [Math.round(s.clientHeight), s.scrollHeight, Math.round(s.querySelector('.lamps').getBoundingClientRect().top)].join('/')).join(' ') }`);
+          check('the mixer window at its minimum: the pan dials, faders and lamps line up on every strip, faders at least 80 px', fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh >= 80, JSON.stringify(fit));
+        }
       }
       await B.run(`$('mixer').close(); document.body.classList.remove('mixer-window'); for (const c of document.body.children) if ('was' in c.dataset) { c.style.display = c.dataset.was; delete c.dataset.was; }
         dockAt[0].insertBefore($('mixer'), dockAt[1]);`);
@@ -1829,14 +1902,64 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
         && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
     await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
+    // the message sound's choices: Uh-oh by default, Classic, a Custom file (on this device only, in IndexedDB)
+    const msnd = await B.run(`$('me-settings').click();
+      const r = { opts: [...$('us-snd-kind').options].map((x) => x.value + ':' + x.textContent).join(), def: $('us-snd-kind').value, stored: localStorage.msgSoundKind ?? null };
+      $('user-settings').close();
+      window.__st = { osc: 0, buf: 0 }; const so = OscillatorNode.prototype.start, sb = AudioBufferSourceNode.prototype.start; // what a cue starts
+      OscillatorNode.prototype.start = function (...a) { __st.osc++; return so.apply(this, a); };
+      AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };
+      window.__focus3 = document.hasFocus; document.hasFocus = () => false; pingAt = 0; delete localStorage[roomMuteKey() + ':general']; return r`);
+    await sleep(2500); // past the chat's burst limit
+    await A.run(`$('chat-input').value = '@everyone uh-oh please'; $('chat-form').requestSubmit();`);
+    for (let i = 0; i < 40 && !(await B.run(`return __st.osc`)); i++) await sleep(100);
+    Object.assign(msnd, await B.run(`const r = { msg: { ...__st } }; __st.osc = 0; __st.buf = 0;
+      $('us-snd-kind').value = 'classic'; $('us-snd-kind').dispatchEvent(new Event('change')); $('us-snd-play').click(); r.classic = { kind: localStorage.msgSoundKind, ...__st }; __st.osc = 0;
+      $('us-snd-kind').value = 'uhoh'; $('us-snd-kind').dispatchEvent(new Event('change')); $('us-snd-play').click(); r.uhoh = { kind: localStorage.msgSoundKind ?? null, ...__st };
+      document.hasFocus = __focus3; return r`));
+    check('message sound: the choices are Uh-oh, Classic, Custom file…; Uh-oh is the default; a message from the other tab plays it (2 syllables of 2 oscillators); Classic is 2 blips; the ▶ plays the choice',
+      msnd.opts === 'uhoh:Uh-oh,classic:Classic,custom:Custom file…' && msnd.def === 'uhoh' && msnd.stored === null && msnd.msg.osc === 4 && msnd.msg.buf === 0
+        && msnd.classic.kind === 'classic' && msnd.classic.osc === 2 && msnd.uhoh.kind === null && msnd.uhoh.osc === 4, JSON.stringify(msnd));
+    // Uh-oh rendered offline: under -12 dBFS, about 350 ms; saved for listening when UHOH_WAV names a file
+    const uh = await B.run(`const ctx = new OfflineAudioContext(1, 48000 * 0.6, 48000); uhoh(ctx, 0.05, ctx.destination);
+      const d = (await ctx.startRendering()).getChannelData(0); let peak = 0, last = 0;
+      for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; if (a > 0.002) last = i; }
+      const n = d.length, w = new DataView(new ArrayBuffer(44 + n * 2)); const s = (o, t) => [...t].forEach((c, i) => w.setUint8(o + i, c.charCodeAt(0)));
+      s(0, 'RIFF'); w.setUint32(4, 36 + n * 2, true); s(8, 'WAVEfmt '); w.setUint32(16, 16, true); w.setUint16(20, 1, true); w.setUint16(22, 1, true); w.setUint32(24, 48000, true); w.setUint32(28, 96000, true); w.setUint16(32, 2, true); w.setUint16(34, 16, true); s(36, 'data'); w.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.round(d[i] * 32767), true);
+      let bin = ''; const u = new Uint8Array(w.buffer); for (let i = 0; i < u.length; i++) bin += String.fromCharCode(u[i]);
+      return { peak, ms: last / 48 - 50, b64: btoa(bin) }`);
+    if (process.env.UHOH_WAV) fs.writeFileSync(process.env.UHOH_WAV, Buffer.from(uh.b64, 'base64'));
+    check('Uh-oh rendered offline: peak under -12 dBFS, about 350 ms', uh.peak > 0.05 && uh.peak < 0.251 && uh.ms > 280 && uh.ms < 420, `peak ${uh.peak} ms ${uh.ms}`);
+    // Custom: a file over 200 KB and one over 3 s are refused; a tiny WAV is kept in IndexedDB (not localStorage) and played
+    const cust = await B.run(`const wavOf = (sec, rate = 8000) => { const n = Math.round(sec * rate), b = new DataView(new ArrayBuffer(44 + n * 2)); const w = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+        w(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, 'data'); b.setUint32(40, n * 2, true);
+        for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.sin(i / 8) * 8000, true); return b.buffer; };
+      const give = async (buf, name) => { const dt = new DataTransfer(); dt.items.add(new File([buf], name, { type: 'audio/wav' })); $('us-snd-file').files = dt.files; $('us-snd-file').dispatchEvent(new Event('change')); await new Promise((r) => setTimeout(r, 800)); };
+      const r = {}; document.hasFocus = () => false;
+      await give(new ArrayBuffer(250 * 1024), 'big.wav'); r.big = { err: $('us-snd-err').textContent, kind: localStorage.msgSoundKind ?? null, has: !!(await soundGet()) };
+      await give(wavOf(4), 'long.wav'); r.long = { err: $('us-snd-err').textContent, kind: localStorage.msgSoundKind ?? null, has: !!(await soundGet()) };
+      await give(wavOf(0.3), 'tiny.wav'); const rec = await soundGet();
+      r.ok = { err: $('us-snd-err').textContent, kind: localStorage.msgSoundKind, name: rec?.name, bytes: rec?.bytes.byteLength, select: $('us-snd-kind').value, local: JSON.stringify(localStorage).includes('RIFF') };
+      __st.buf = 0; __st.osc = 0; $('us-snd-play').click(); await new Promise((r) => setTimeout(r, 300)); r.played = { ...__st }; document.hasFocus = __focus3; localStorage[roomMuteKey() + ':general'] = '0'; return r`);
+    check('custom sound: over 200 KB and over 3 s are refused with a message and keep the choice; a tiny WAV is stored in IndexedDB (never localStorage) and plays',
+      /200 KB/.test(cust.big.err) && cust.big.kind === null && !cust.big.has && /3 seconds/.test(cust.long.err) && cust.long.kind === null && !cust.long.has
+        && cust.ok.err === '' && cust.ok.kind === 'custom' && cust.ok.name === 'tiny.wav' && cust.ok.bytes === 44 + 4800 && cust.ok.select === 'custom' && !cust.ok.local
+        && cust.played.buf === 1 && cust.played.osc === 0, JSON.stringify(cust));
     // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
     // closes it and focus goes back to the button; the × closes it too
     const keyB = async (key, code, vk) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) }); };
     await B.run(`$('me-pic').focus()`); await keyB('Enter', 'Enter', 13); await sleep(300);
-    const dk = await B.run(`return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x') }`);
+    const dk = await B.run(`return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`);
     await keyB('Escape', 'Escape', 27); await sleep(200);
     Object.assign(dk, await B.run(`const r = { closed: !$('profile-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('profile-dialog').querySelector('.dialog-x').click(); r.x = !$('profile-dialog').open; return r`));
-    check('dialogs: Enter opens with focus on the ×, Escape closes and focus goes back to the opener, the × closes', dk.open && dk.first && dk.closed && dk.back === 'me-pic' && dk.x, JSON.stringify(dk));
+    // a real click opens it with focus on the × too, but no ring (that's for the keyboard)
+    const mePic = await B.run(`const b = $('me-pic').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
+    for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: mePic.x, y: mePic.y, button: 'left', clickCount: 1 });
+    await sleep(300);
+    Object.assign(dk, await B.run(`const r = { clicked: $('profile-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('profile-dialog').close(); return r`));
+    check('dialogs: Enter opens with focus on the × (its ring shown), Escape closes and focus goes back to the opener, the × closes; a click opens with focus on the × and no ring',
+      dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.clicked && !dk.clickRing, JSON.stringify(dk));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;
@@ -2004,6 +2127,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await waitFor(B, `return !$('app').hidden`);
     const again = await relaunch(B);
     check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
+    // the custom message sound survives the reload (IndexedDB) and plays; a synced custom with no file is Uh-oh
+    const custAgain = await B.run(`await new Promise((r) => setTimeout(r, 500)); const r = { kind: localStorage.msgSoundKind, has: soundHas, select: (paintSwitches(), $('us-snd-kind').value) };
+      window.__st = { osc: 0, buf: 0 }; const sb = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };
+      playCue('message'); await new Promise((r) => setTimeout(r, 800)); r.buf = __st.buf;
+      indexedDB.deleteDatabase('pf-sound'); soundHas = false; customBuf = null; r.fallback = msgSoundKind(localStorage.msgSoundKind, soundHas); delete localStorage.msgSoundKind; return r`);
+    check('custom message sound: still chosen and played after a reload; without the file it falls back to Uh-oh', custAgain.kind === 'custom' && custAgain.has && custAgain.select === 'custom' && custAgain.buf === 1 && custAgain.fallback === 'uhoh', JSON.stringify(custAgain));
     const forgot = await B.run(`const b = document.querySelector('#rail-rooms [aria-label="webtest2"]');
       b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const q = $('confirm-dialog').open && $('confirm-text').textContent; $('confirm-yes').click();
       return { q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
@@ -2046,11 +2175,66 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
       && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
       && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
+    // the one-time sign-in hint (account.js signinHint): a returning guest (a name saved before the page loaded) gets a
+    // corner card after the launch's auto-join, focus left alone; Not now ends it for good; a fresh profile never sees it
+    const hintBack = async (T, pre) => { await T.run(`${pre}; location.reload()`); await sleep(1500); return waitFor(T, `return document.readyState === 'complete' && !$('app').hidden && state.me && true`, 20000); };
+    const hintOf = (T) => T.run(`const h = $('signin-hint'), r = h.getBoundingClientRect(), tabs = document.querySelector('.tabs')?.getBoundingClientRect();
+      return { shown: !h.hidden && r.height > 0, label: h.getAttribute('aria-label'), focus: h.contains(document.activeElement), modal: !!document.querySelector('dialog[open]'),
+        inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, aboveTabs: !tabs?.height || r.bottom <= tabs.top + 1, tall: Math.min(...[...h.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height)) }`);
+    for (const [T, size] of [[B, 'computer'], [A, 'phone']]) {
+      await hintBack(T, `delete localStorage.signinHinted`);
+      const h = await hintOf(T);
+      check(`sign-in hint (${size}): a returning guest gets the card after joining, labelled, not modal, focus left alone, on screen${size === 'phone' ? ' above the tabs, 44 px buttons' : ''}`,
+        h.shown && h.label && !h.focus && !h.modal && h.inside && (size === 'computer' || (h.aboveTabs && h.tall >= 44)), JSON.stringify(h));
+      await shot(T, `web-14k-signin-hint-${size}.png`);
+    }
+    await A.run(`$('signin-hint-no').click()`);
+    await hintBack(A, '');
+    const hintGone = await A.run(`return { flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }`);
+    check('sign-in hint: Not now hides it for good (after a reload too)', hintGone.flag === '1' && !hintGone.shown, JSON.stringify(hintGone));
+    const hintGo = await B.run(`$('signin-hint-go').click(); const r = { open: $('account-dialog').open, flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }; $('account-dialog').close(); return r`);
+    check('sign-in hint: Sign in opens the account dialog and ends the hint', hintGo.open && hintGo.flag === '1' && !hintGo.shown, JSON.stringify(hintGo));
+    // a fresh profile (no name when the page loaded): the join screen's link is enough
+    const bWas = await B.run(`return { name: localStorage.name, room: localStorage.address }`);
+    await B.run(`sessionStorage.left = 1; delete localStorage.signinHinted; delete localStorage.name; location.reload()`); await sleep(2000);
+    await waitFor(B, `return document.readyState === 'complete' && !$('connect').classList.contains('joining') && true`, 15000);
+    await B.run(`$('name').value = ${JSON.stringify(bWas.name)}; $('address').value = ${JSON.stringify(bWas.room)}; $('password').value = savedRooms().find((r) => r.address === ${JSON.stringify(bWas.room)})?.password ?? 'pw'; $('connect-form').requestSubmit()`);
+    await waitFor(B, `return !$('app').hidden && state.me && true`, 15000);
+    const fresh = await B.run(`const r = { shown: !$('signin-hint').hidden, name: localStorage.name }; localStorage.signinHinted = '1'; return r`);
+    check('sign-in hint: never on a fresh profile (no saved name at launch)', !fresh.shown, JSON.stringify(fresh));
+    // the sign-in surfaces, both tabs guests here (SHOTS: web-14a–h; a computer, then a phone): the form with Continue with
+    // Discord first (the fake Discord is on), its fields and links, focus on the username; then each state
+    for (const [T, size, [inS, upS, codeS, waitS]] of [[B, 'computer', ['a', 'c', 'e', 'g']], [A, 'phone', ['b', 'd', 'f', 'h']]]) {
+      const form = await T.run(`openAccount(); for (let i = 0; i < 50 && !acct.discordOn; i++) await new Promise((r) => setTimeout(r, 100));
+        const d = $('account-dialog'), r = d.getBoundingClientRect(), vis = (id) => !$(id).hidden && $(id).getBoundingClientRect().height > 0;
+        const order = [...d.querySelectorAll('#acct-discord, .acct-or, #acct-user, #acct-pass, #acct-go')].map((e) => e.id || e.className);
+        return { title: $('account-title').textContent, discord: vis('acct-discord'), label: $('acct-discord').textContent.trim(), or: vis('acct-discord-box'),
+          note: getComputedStyle(d.querySelector('.acct-note')).display, focus: document.activeElement?.id, order: order.join(), width: Math.round(r.width), vw: innerWidth,
+          go: Math.round($('acct-go').getBoundingClientRect().height), dc: Math.round($('acct-discord').getBoundingClientRect().height), forgot: vis('acct-forgot'), passHint: vis('acct-pass-hint') }`);
+      check(`account dialog (${size}): one title, Continue with Discord first, then "or", labels over the fields, the full-width primary; focus on the username; Forgot as a link`,
+        form.title === 'Sign in to Ping Floyd' && form.discord && form.label === 'Continue with Discord' && form.note === 'none' && form.focus === 'acct-user'
+          && form.order === 'acct-discord,acct-or,acct-user,acct-pass,acct-go' && form.forgot && !form.passHint && form.go >= 44 && form.dc >= 44
+          && (size === 'phone' ? form.width === form.vw : form.width <= 400), JSON.stringify(form));
+      await shot(T, `web-14${inS}-signin-${size}.png`);
+      const up = await T.run(`$('acct-switch').click(); return { title: $('account-title').textContent, hint: $('acct-pass-hint').textContent, user: !$('acct-user-hint').hidden, link: $('acct-switch').textContent, focus: document.activeElement?.id }`);
+      check(`account dialog (${size}): Create an account switches the title, shows the rules under the fields, and "Sign in" to go back`,
+        up.title === 'Create your account' && /At least 10 characters/.test(up.hint) && up.user && up.link === 'Sign in' && up.focus === 'acct-user', JSON.stringify(up));
+      await shot(T, `web-14${upS}-signup-${size}.png`);
+      await T.run(`showRecovery('K7QF-M2XP-9HTR-WD4N-3BCE')`);
+      const code = await T.run(`return { title: $('account-title').textContent, mono: /mono/i.test(getComputedStyle($('acct-recovery')).fontFamily), warn: !!document.querySelector('.acct-warn'), focus: document.activeElement?.id }`);
+      check(`account dialog (${size}): the recovery code in a monospace block with its warning, Copy and I saved it (focused)`, code.title === 'Your recovery code' && code.mono && code.warn && code.focus === 'acct-saved', JSON.stringify(code));
+      await shot(T, `web-14${codeS}-recovery-${size}.png`);
+      await T.run(`$('acct-code-view').hidden = true; $('acct-recovery').textContent = ''; acct.flow = 'shot-only'; paintAccount()`); // the wait, as desktop shows it (no polling here)
+      const wait = await T.run(`return { title: $('account-title').textContent, card: !$('acct-wait').hidden && $('acct-form').hidden, spin: !!$('acct-wait').querySelector('.spinner') }`);
+      check(`account dialog (${size}): waiting for the browser is a calm card with a spinner and Cancel`, wait.title === 'Continue in your browser' && wait.card && wait.spin, JSON.stringify(wait));
+      await shot(T, `web-14${waitS}-discord-wait-${size}.png`);
+      await T.run(`$('acct-wait-cancel').click(); acct.mode = 'in'; paintAccount(); $('account-dialog').close()`);
+    }
     // optional accounts (account.js, server/accounts.js), the two tabs as two devices: A signs up from User settings (a
     // recovery code shown once), changes its name color and saves a room; B, a guest with rooms of its own, signs in from
     // the join screen and gets them (its own rooms kept); signed out again, B stays as it was and joins as a guest
     const up = await A.run(`const guest = !localStorage.account; $('me-settings').click(); $('us-sync').click();
-      $('acct-tab-new').click(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit();
+      $('acct-switch').click(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit();
       for (let i = 0; i < 100 && $('acct-code-view').hidden; i++) await new Promise((r) => setTimeout(r, 100));
       const r = { guest, code: $('acct-recovery').textContent, token: /^[\\w-]{43}$/.test(localStorage.account ?? ''),
         keys: Object.keys(localStorage).filter((k) => /account/i.test(k)).sort().join() };
@@ -2091,16 +2275,119 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       r.ask = $('confirm-text').textContent; $('confirm-dialog').querySelector('button[value="cancel"]').click(); await new Promise((r) => setTimeout(r, 200)); // keep them
       Object.assign(r, { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }); $('account-dialog').close(); return r`);
     check('account: the devices list (this one and the other), Sign out asks about the rooms and keys, and No keeps this device\'s settings',
-      devices.ask === 'Also remove your rooms, admin keys and jam key from this device?' && devices.rooms > 0 && devices.signedIn && /This device/.test(devices.rows) && /Last used/.test(devices.rows) && devices.out && devices.kept === 'teal' && devices.form, JSON.stringify(devices));
+      devices.ask?.startsWith('Also remove your rooms, admin keys and jam key from this device?') && devices.rooms > 0 && devices.signedIn && /This device/.test(devices.rows) && /Last used/.test(devices.rows) && devices.out && devices.kept === 'teal' && devices.form, JSON.stringify(devices));
+    // a sign-in whose settings call fails leaves the device signed out (signed in with no stamps, the next launch would
+    // push every local value over the account's)
+    const half = await B.run(`const f = window.fetch; window.fetch = (u, o) => (String(u).endsWith('/account/settings') ? Promise.reject(new TypeError('offline')) : f(u, o));
+      try {
+        openAccount(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit();
+        for (let i = 0; i < 100 && !$('acct-error').textContent; i++) await new Promise((r) => setTimeout(r, 100));
+      } finally { window.fetch = f; }
+      const r = { error: $('acct-error').textContent, account: !!localStorage.account, key: !!localStorage.accountKey, form: !$('acct-form').hidden, rooms: savedRooms().length };
+      $('account-dialog').close(); return r`);
+    check('account: a sign-in whose settings never come down leaves the device signed out, saying to sign in again',
+      /sign in again/.test(half.error) && !half.account && !half.key && half.form && half.rooms > 0, JSON.stringify(half));
     const guestJoin = await B.run(`const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (String(d).includes('"t":"join"')) window.lastJoin = JSON.parse(d); return s.call(this, d); };
       const me0 = state.me; $('password').value = 'pw'; connect('webtest'); for (let i = 0; i < 100 && !(window.lastJoin && state.me && state.me !== me0 && !$('app').hidden); i++) await new Promise((r) => setTimeout(r, 100));
       return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name, old: window.lastJoin?.ownerKeysOld }`);
     check('account: signed out, it joins as a guest, its older jam key in the join (what it made stays its own)', guestJoin.joined && !guestJoin.account && !!guestJoin.name && guestJoin.old?.[0] === guestB.key, JSON.stringify(guestJoin));
     // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
+    const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
     const outA = await A.run(`openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
       $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage.rooms; i++) await new Promise((r) => setTimeout(r, 100)); $('account-dialog').close();
       return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`);
     check('account: Sign out, yes: rooms, admin keys and the jam key go from this device, its profile stays', !outA.account && outA.rooms === null && outA.owner === null && outA.admin === 0 && outA.color === 'teal', JSON.stringify(outA));
+    // Sign in with Discord on the web (the fake Discord approves at once): A, a guest, goes to its authorize page and back to
+    // /oauth/discord, then /?discord=<flow>, and ends signed in as a new account, Discord-only: no sync key, so its rooms
+    // stay on this tab until a passphrase is typed (then they go up encrypted)
+    const nelly = { ...dc.user }; // the fake Discord's user for A
+    await A.run(`Object.assign(localStorage, ${'${JSON.stringify(aKeys)}'}); saveRoom('kept-here', 'pw-local')`); // a guest who is admin of rooms, only on this device
+    await A.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
+    const dIn = await waitFor(A, `return document.readyState === 'complete' && localStorage.account && $('account-dialog').open && acct.info
+      && { user: sessionStorage.accountUser, url: location.search, key: !!localStorage.accountKey, title: $('account-title').textContent, phrase: !$('acct-phrase-form').hidden,
+        dc: $('acct-dc-status').textContent, link: $('acct-link').textContent, unlink: $('acct-link').disabled, setPass: $('acct-pass-title').textContent, cur: $('acct-cur-row').hidden }`, 20000);
+    check('Discord: a guest\'s Continue with Discord goes through Discord and back, signed in as a new account (no ?discord left in the address)',
+      dIn?.user === 'nelly.nel' && dIn.url === '' && dIn.title === 'Account' && dc.asked.includes('GET /oauth2/authorize') && dc.asked.includes('POST /api/oauth2/token'), JSON.stringify({ dIn, asked: dc.asked }));
+    check('Discord-only account: Linked (Unlink off until a password), Set a password without a current one, and the passphrase offered (no sync key here)',
+      dIn && !dIn.key && dIn.phrase && /^Linked/.test(dIn.dc) && dIn.link === 'Unlink' && dIn.unlink && dIn.setPass === 'Set a password' && dIn.cur, JSON.stringify(dIn));
+    const keysOf = (T) => T.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
+    check('Discord: the guest\'s admin keys and rooms stay on the device after signing in', JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys) && Object.keys(aKeys).length > 0
+      && await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`), JSON.stringify(aKeys));
+    // signing out of a Discord-only account without a passphrase: nothing of this is in the account, so nothing is removed
+    await A.run(`$('acct-signout').click(); await new Promise((r) => setTimeout(r, 1500)); if ($('confirm-dialog').open) $('confirm-yes').click(); await new Promise((r) => setTimeout(r, 300))`);
+    const keptOut = { keys: await keysOf(A), account: await A.run('return !!localStorage.account'), room: await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`) };
+    check('Sign out (Discord-only, no passphrase): admin keys and rooms only on this device stay', !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys), JSON.stringify(keptOut));
+    await A.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
+    await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
+    check('Discord: signing in again finds the same account, keys still here', await A.run('return sessionStorage.accountUser') === 'nelly.nel' && JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys));
+    const aTok = await A.run('return localStorage.account');
+    const doc = async () => (await (await fetch(`${SITE}/account/settings`, { method: 'POST', body: JSON.stringify({ token: aTok, enc: 'v1' }) })).json()).settings ?? {};
+    await waitFor(A, `const s = JSON.parse(localStorage.accountSync ?? '{}'); return s.name && !Object.values(s).some((x) => x[2])`, 15000);
+    await sleep(4000); // a scan and a send: rooms would have gone by now
+    const heldBefore = await doc();
+    check('Discord-only, no passphrase: the settings sync, the rooms and keys stay on the device', !!heldBefore.name && !heldBefore.rooms && !Object.keys(heldBefore).some((k) => k.startsWith('adminKey:')), JSON.stringify(Object.keys(heldBefore)));
+    await A.run(`$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`);
+    await waitFor(A, `return localStorage.accountKey && $('acct-phrase-form').hidden`, 15000);
+    const heldAfter = await waitFor(A, `const s = JSON.parse(localStorage.accountSync ?? '{}'); return s.rooms && !s.rooms[2] && true`, 15000) && await doc();
+    check('Protect saved room passwords: the passphrase makes the key, and the rooms go up encrypted', /^\{"enc":"v1"/.test(heldAfter?.rooms?.v ?? '') && !JSON.stringify(heldAfter).includes("pw-local"), JSON.stringify(heldAfter?.rooms));
+    // User settings → Account on the phone (SHOTS web-14j): back in a room first
+    await A.run(`$('account-dialog').close(); $('password').value = 'pw'; connect('webtest')`);
+    await waitFor(A, `return !$('app').hidden && state.me`, 15000);
+    const usA = await A.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' }); return $('us-sync-status').textContent + ' | ' + $('us-sync').textContent`);
+    check('User settings → Account says who is signed in, with Manage', /Signed in as nelly\.nel/.test(usA) && /Manage$/.test(usA), usA);
+    check('a guest admin who signed in with Discord is still admin in the room', await A.run('return amAdmin()'));
+    await A.run(`$('us-sync').click(); for (let i = 0; i < 50 && !acct.info; i++) await new Promise((r) => setTimeout(r, 100))`); // Manage: the account dialog
+    await shot(A, 'web-14j-user-settings-account-phone.png');
+    await A.run(`$('account-dialog').close()`);
+
+    // Link and Unlink from the account dialog: B signs up (a password), links a Discord account another account has
+    // (refused), then its own, then unlinks
+    await B.run(`openAccount(); $('acct-switch').click(); $('acct-user').value = 'bob-acct'; $('acct-pass').value = 'bob password 1'; $('acct-form').requestSubmit();
+      for (let i = 0; i < 100 && $('acct-code-view').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-saved').click()`);
+    await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-discord-row').hidden`, 20000);
+    const linkB = async () => {
+      await B.run(`if (!$('account-dialog').open) openAccount(); for (let i = 0; i < 50 && !acct.info; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-link').click()`);
+      return waitFor(B, `return document.readyState === 'complete' && $('account-dialog').open && !acct.flow && acct.info && (acct.linkedAs || $('acct-dc-error').textContent)
+        && { status: $('acct-dc-status').textContent, error: $('acct-dc-error').textContent, link: $('acct-link').textContent, url: location.search, discord: acct.info.discord }`, 20000);
+    };
+    const taken = await linkB(); // the fake Discord's user is still A's
+    check('Link Discord: refused when another account has that Discord user', taken?.error === 'That Discord account is already linked to another Ping Floyd account.' && taken.link === 'Link Discord' && !taken.discord, JSON.stringify(taken));
+    dc.user = { id: '424242424242424242', username: 'Bobby' };
+    const linkedB = await linkB();
+    check('Link Discord: linked, its Discord name shown once, Unlink offered', linkedB?.status === 'Linked as Bobby' && linkedB.link === 'Unlink' && linkedB.discord && linkedB.url === '', JSON.stringify(linkedB));
+    const unlinked = await B.run(`$('acct-link').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100)); $('confirm-yes').click();
+      for (let i = 0; i < 50 && acct.info.discord; i++) await new Promise((r) => setTimeout(r, 100)); return { status: $('acct-dc-status').textContent, link: $('acct-link').textContent }`);
+    check('Unlink Discord (it has a password): Not linked, Link Discord again', /^Not linked/.test(unlinked.status) && unlinked.link === 'Link Discord', JSON.stringify(unlinked));
+    // User settings → Account at a computer's size (SHOTS web-14i)
+    await B.run(`$('account-dialog').close(); $('password').value = 'pw'; if ($('app').hidden) connect('webtest')`);
+    await waitFor(B, `return !$('app').hidden && state.me`, 15000);
+    await B.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' })`);
+    await B.run(`$('us-sync').click(); for (let i = 0; i < 50 && !acct.info; i++) await new Promise((r) => setTimeout(r, 100))`);
+    await shot(B, 'web-14i-user-settings-account-computer.png');
+    await B.run(`$('account-dialog').close()`);
+    const bKey = 'adminKey:wss://e2e.test/room/b-room';
+    await B.run(`localStorage['${bKey}'] = 'b-admin-key-1'`);
+    await waitFor(B, `return document.readyState === 'complete' && JSON.parse(localStorage.accountSync ?? '{}')['${bKey}'] && !JSON.parse(localStorage.accountSync)['${bKey}'][2] && true`, 15000);
+    const removed = await B.run(`openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
+      const ask = $('confirm-text').textContent; $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage['${bKey}']; i++) await new Promise((r) => setTimeout(r, 100));
+      return { ask, key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`);
+    check('Sign out, Remove them (password account): an admin key the account holds goes from the device', !removed.account && removed.key === null && /^Also remove/.test(removed.ask), JSON.stringify(removed));
+    await B.run(`openAccount(); acct.mode = 'in'; paintAccount(); $('acct-user').value = 'bob-acct'; $('acct-pass').value = 'bob password 1'; $('acct-form').requestSubmit()`);
+    await waitFor(B, `return document.readyState === 'complete' && localStorage.account && localStorage['${bKey}'] === 'b-admin-key-1' && true`, 20000);
+    check('… and signing in again brings it back', await B.run(`return localStorage['${bKey}']`) === 'b-admin-key-1');
+    // a fresh device: B signs out (Remove them), signs in with A's Discord, has none of A's keys until the passphrase
+    await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
+      $('confirm-yes').click(); await new Promise((r) => setTimeout(r, 500)); $('account-dialog').close()`);
+    const aWeb = Object.keys(aKeys).find((k) => k.endsWith('/room/webtest')) ?? Object.keys(aKeys)[0];
+    await B.run(`delete localStorage['${aWeb}']`); // as on a device that never had it
+    dc.user = nelly;
+    await B.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
+    await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
+    const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
+    check('a second device signed in with Discord: none of the account\'s secrets until the passphrase', before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
+    await B.run(`$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`);
+    await waitFor(B, `return document.readyState === 'complete' && localStorage['${aWeb}'] && true`, 20000);
+    check('… the passphrase brings the admin key from the first device', await B.run(`return localStorage['${aWeb}']`) === aKeys[aWeb], aWeb);
     await statusChecks(A);
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
@@ -2110,6 +2397,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     procs.forEach((p) => p.kill());
     klipy.close();
     instants.close();
+    dc?.server.close();
     stopWrangler(wrangler);
     await sleep(1500);
   }

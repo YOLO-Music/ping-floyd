@@ -363,7 +363,7 @@ function earChannel(id, name, kind) {
     fillSlider(slider);
     out.value = slider.ariaValueText = `${v}%`;
     setToggle(mute, p[k.mute], ['volume-x', `Unmute ${what}`], ['volume-2', `Mute ${what}`]);
-    // their instrument is also off with their voice's mute (Mute for me) and Instr. off: said, not hidden
+    // their instrument is also off with their voice's mute (Mute for me) and Mute instr.: said, not hidden
     node.classList.toggle('off', kind === 'instrument' && (p.muted || state.guitarsOff));
   };
   slider.oninput = () => setPerson(name, { [k.vol]: slider.value / 100, [k.mute]: false });

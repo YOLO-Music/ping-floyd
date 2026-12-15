@@ -10,12 +10,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // An input's saved fields (mixer.js) and their kinds: a number is a string's most characters, [lo, hi] a number range,
 // a list of strings the values allowed, true a boolean. Listen and Solo are never kept (Hear on speakers would feed back).
 const NS = ['off', 'standard', 'strong'];
-const INPUT = { id: 200, label: 200, app: 200, name: 24, color: 12, type: ['guitar'], key: 64, gain: [0, 8], channel: [0, 63], threshold: [-100, 0], trim: [-24, 24],
+const INPUT = { id: 200, label: 200, app: 200, name: 24, color: 12, type: ['guitar'], key: 64, gain: [0, 8], channel: [0, 63], threshold: [-100, 0], trim: [-24, 24], pan: [-1, 1],
   ns: NS, nsMusic: NS, muted: true, send: true, music: true, gate: true, agc: true, vocal: true };
 const NATIVE = { type: 40, device: 200, output: 200, buffer: [64, 256], shared: true };
-// A strip preset keeps the processing, never the source (device, app, channel, interface); gain, name and color only when asked
+// A strip preset keeps the processing, never the source (device, app, channel, interface); gain, pan, name and color only when asked
 const PROCESSING = ['type', 'vocal', 'music', 'trim', 'ns', 'nsMusic', 'gate', 'threshold', 'agc'];
-const LOOKS = ['gain', 'name', 'color'];
+const LOOKS = ['gain', 'pan', 'name', 'color']; // where it sits in the mix (fader, pan) goes with the looks: a Vocal preset doesn't move your guitar
 
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 function cleanFields(o, schema) {
@@ -76,7 +76,7 @@ function listUnion(remote, local, kind, gone = []) {
 const sceneInputs = (inputs) => inputs.slice(0, SCENE_INPUTS).map(inputOf).filter(Boolean);
 const mixSig = (inputs, protect) => JSON.stringify([sceneInputs(inputs).map(({ key, ...x }) => x), !!protect]);
 // A strip preset from a live input: its processing (a Low latency one's rack key too), and its looks (fader, name,
-// color) when asked
+// color, and its pan) when asked
 function presetStrip(s, looks) {
   const out = Object.fromEntries(Object.entries(s).filter(([k]) => PROCESSING.includes(k) || (looks && LOOKS.includes(k))));
   if (s.type && s.key) out.key = s.key;

@@ -73,17 +73,22 @@ async function previewOf(file) {
     bmp = await createImageBitmap(file);
     for (const [max, q] of [[800, 0.75], [800, 0.55], [600, 0.55], [400, 0.5]]) {
       const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
-      const c = el('canvas', { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
-      const g = c.getContext('2d');
-      g.fillStyle = '#2b2d31'; // JPEG has no transparency
-      g.fillRect(0, 0, c.width, c.height);
-      g.drawImage(bmp, 0, 0, c.width, c.height);
-      const image = c.toDataURL('image/jpeg', q);
-      if (image.length <= 100000) return { image, w: c.width, h: c.height };
+      const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+      const image = jpegOf(bmp, w, h, q);
+      if (image.length <= 100000) return { image, w, h };
     }
   } catch {} // a picture this browser can't read (e.g. HEIC): just the file
   finally { bmp?.close(); } // a big photo is hundreds of MB decoded
   return {};
+}
+// A JPEG data URL of a picture (or its `crop` [x, y, w, h]) drawn at w × h (also profile pictures: people.js)
+function jpegOf(bmp, w, h, q, crop = [0, 0, bmp.width, bmp.height]) {
+  const c = el('canvas', { width: w, height: h });
+  const g = c.getContext('2d');
+  g.fillStyle = '#2b2d31'; // JPEG has no transparency
+  g.fillRect(0, 0, w, h);
+  g.drawImage(bmp, ...crop, 0, 0, w, h);
+  return c.toDataURL('image/jpeg', q);
 }
 
 // A file in chat as a card, like Discord's attachment: its icon, name and size, then Download (not on your own: friends

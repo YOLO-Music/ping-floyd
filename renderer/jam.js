@@ -61,7 +61,8 @@ const barOf = (pos) => Math.floor(pos / bar()) + 1;
 const loopRange = () => ({ start: Math.round((jam.loop.from - 1) * bar()), end: Math.round((jam.loop.to - 1) * bar()) });
 const punchRange = () => ({ start: Math.round(jam.punch.from * beat()), end: Math.round(jam.punch.to * beat()) });
 const httpBase = () => urlFor(state.address).replace(/^ws/, 'http'); // wss://…/room/x -> https://…/room/x; ws://ip:7777 -> http://ip:7777
-const jamStatus = (text) => { $('jam-status').textContent = text; };
+const JAM_INFO = /…$|^(Saved “|Saved \d|Shared bar|Ready:|Bars |Importing |Exporting )|moved to place/; // progress and done: said in grey
+const jamStatus = (text) => { $('jam-status').textContent = text; $('jam-status').classList.toggle('info', JAM_INFO.test(text)); };
 // The record locks (rules.js jamChange): the roster's rec is the song a member records in, recTracks the tracks their
 // take lands on (none: an older app, whose lock holds the whole song). Their tracks' takes, the song's tempo and meter
 // and its deletion wait for the take; the rest stays open.
@@ -103,8 +104,8 @@ function renderJams() {
       el('span', { className: 'jam-song-name', textContent: `♫ ${s.name}` }));
     const here = recs.filter((m) => m.rec === s.id).map((m) => (m.id === state.me ? 'You' : m.name));
     if (here.length) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${here.join(' and ')} ${here.length > 1 || here[0] === 'You' ? 'are' : 'is'} recording` }));
-    const talk = unread.get(`jam:${s.id}`)?.n; // its chat (chat.js song chat)
-    if (talk) b.append(el('span', { className: 'jam-chat-dot', title: `${talk} new message${talk > 1 ? 's' : ''} in its chat` }));
+    // its chat (chat.js song chat); no count: the list isn't rebuilt per message (paintUnread)
+    if (unread.has(`jam:${s.id}`)) b.append(el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' }));
     b.append(el('span', { className: 'jam-count', textContent: String(s.trackCount) }), el('span', { className: 'jam-count-long', textContent: `${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` }));
     b.dataset.id = s.id;
     b.classList.toggle('unread', (seen[s.id] ?? 0) < s.changed);

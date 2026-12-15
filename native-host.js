@@ -42,7 +42,7 @@ const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
 // rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
 // aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
-// (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo, trim (dB) }.
+// (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo, trim (dB), pan (-1..1) }.
 // plugins: { plugins: [{ name, vendor, category, file, uid, bundle, inst, cid }], bad: [bundle], inst: true (a scan that
 // listed instruments too) }
 const RACK_KEY = /^[\w-]{1,64}$/;
@@ -325,7 +325,7 @@ async function presetRun(a) {
     const keys = presetKeys(a.keys, 0);
     if (!keys?.length) throw new Error('No Low latency strips to save.');
     await pollStates()?.catch(() => {});
-    const racks = {};
+    const racks = Object.create(null); // a page-given key (`__proto__` passes RACK_KEY) stays a plain key
     for (const k of keys) { const r = stripOf(k)?.rack ?? await readRack(k); if (r && typeof r === 'object') racks[k] = r; }
     await writeJsonAsync(f, { racks });
     return { saved: Object.keys(racks) };
@@ -338,7 +338,7 @@ async function presetRun(a) {
     const racks = JSON.parse(await fs.promises.readFile(f, 'utf8')).racks ?? {};
     const loaded = [];
     for (const [from, to, route] of map) {
-      const r = racks[from];
+      const r = Object.hasOwn(racks, from) ? racks[from] : null; // never an inherited one (`__proto__`)
       if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
       const old = route && (stripOf(route)?.rack ?? await readRack(route));
       if (Array.isArray(old?.inputs)) r.inputs = old.inputs; // a strip preset keeps the strip's own channels
@@ -475,7 +475,7 @@ async function nativeRun(cmd, args = {}) {
     native.trackSend = args.send;
     return native.strips.length ? nativeCmd('mix', { strip: 'track', send: args.send }) : {}; // none yet: stripsSet sends it
   }
-  // A strip's fader (dB), Send (the app's Mute too: off), Listen (monitor) and Solo
+  // A strip's fader (dB), Send (the app's Mute too: off), Listen (monitor), Solo, trim and pan
   if (cmd === 'mix') {
     const st = stripOf(String(args.key)), m = {};
     if (!st) throw new Error('No such interface strip.');
@@ -486,6 +486,10 @@ async function nativeRun(cmd, args = {}) {
     if (args.trim !== undefined) { // the input trim, before the rack
       if (!Number.isFinite(args.trim)) throw new Error('A trim is a number of dB.');
       m.trim = Math.min(24, Math.max(-24, args.trim));
+    }
+    if (args.pan !== undefined) { // after the fader, to the call and the monitor: -1 left … 1 right (a balance)
+      if (!Number.isFinite(args.pan)) throw new Error('A pan is a number from -1 to 1.');
+      m.pan = Math.min(1, Math.max(-1, args.pan));
     }
     for (const k of ['send', 'monitor', 'solo']) if (typeof args[k] === 'boolean') m[k] = args[k];
     st.mix = { ...st.mix, ...m };
@@ -557,7 +561,7 @@ async function nativeRun(cmd, args = {}) {
 // A multi-strip take has one per armed strip (`takes`), each its own file, all from the same sample; the first one's
 // fields stay at the top as before.
 function takeDone(m) {
-  const { file, dry, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
+  const { file, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
   const done = takes.map((t) => {
     const name = path.basename(String(t.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
     if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', t.file);
@@ -812,4 +816,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson };
+module.exports = { native, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun };

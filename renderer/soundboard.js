@@ -14,13 +14,51 @@ function playCue(kind, ctx) {
   }
   const t = ctx.currentTime + 0.03;
   if (kind === 'beth') fanfare(ctx, t);
-  else if (kind === 'message') [[0, 880], [0.08, 1320]].forEach(([at, freq]) => blip(ctx, t + at, freq)); // a soft two-note ping
+  else if (kind === 'message') msgCue(ctx, t);
   else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
   else {
     thump(ctx, t, { freq: 75, drop: 0.6, decay: 0.32, band: 260, gain: 0.7 }); // the door hits the frame
     thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
   }
 }
+// The message sound by the saved choice (msg-sound.js): Uh-oh, Classic's soft two-note ping, or the person's own file
+let customBuf = null, soundHas = false; // the decoded file; whether this device has one
+function msgCue(ctx, t) {
+  const kind = msgSoundKind(localStorage.msgSoundKind, soundHas);
+  if (kind === 'classic') [[0, 880], [0.08, 1320]].forEach(([at, freq]) => blip(ctx, t + at, freq));
+  else if (kind === 'custom') customCue(ctx, t);
+  else uhoh(ctx, t);
+}
+function playBuf(ctx, t) {
+  const g = new GainNode(ctx, { gain: 0.5 });
+  g.connect(ctx.destination);
+  const s = new AudioBufferSourceNode(ctx, { buffer: customBuf });
+  s.connect(g);
+  s.start(t);
+}
+async function customCue(ctx, t) {
+  if (!customBuf) await loadCustom(ctx);
+  if (customBuf) playBuf(ctx, Math.max(t, ctx.currentTime)); else uhoh(ctx, ctx.currentTime + 0.03); // a file that won't decode: Uh-oh
+}
+// The custom sound lives in IndexedDB on this device only ({name, bytes}); never localStorage (size), never synced or sent
+const soundDb = () => new Promise((ok, no) => { const r = indexedDB.open('pf-sound', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+async function soundGet() {
+  try {
+    const db = await soundDb();
+    return await new Promise((ok) => { const q = db.transaction('kv').objectStore('kv').get('msg'); q.onsuccess = () => ok(q.result); q.onerror = () => ok(undefined); }).finally(() => db.close());
+  } catch { return undefined; }
+}
+async function soundPut(rec) {
+  const db = await soundDb();
+  await new Promise((ok, no) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(rec, 'msg'); tx.oncomplete = ok; tx.onerror = () => no(tx.error); }).finally(() => db.close());
+}
+async function loadCustom(ctx) {
+  const rec = await soundGet();
+  try { customBuf = rec ? await ctx.decodeAudioData(rec.bytes.slice(0)) : null; } catch { customBuf = null; }
+  return rec;
+}
+soundGet().then((rec) => { soundHas = !!rec; if (rec?.name) $('us-snd-note').textContent = `Using ${String(rec.name).slice(0, 80)}. It stays on this device only.`; if (typeof paintSwitches === 'function') paintSwitches(); });
+
 // A sine with a 5 ms attack and a quick decay (the message sound: chat.js raise)
 function blip(ctx, t, freq) {
   const g = new GainNode(ctx, { gain: 0 });

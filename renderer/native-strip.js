@@ -241,7 +241,7 @@ function nativeRow(input, i, ms) {
 }
 
 // A vocal with no amp goes to friends on your voice track (main.js busOf), not the guitar track
-const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Instr. off) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
+const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Mute instr.) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
 
 // The strip that shows the interface's settings (its buffer, output, monitor pair): the one whose device pf-host opens
 // (rtc.mainNative), not the first by place, so a reorder moves neither the settings nor the device
@@ -354,9 +354,14 @@ function playsForPick(sel) {
   const opts = [['me', 'Just me', 'Only you hear the song'],
     ['call', 'Into the call', rtc.nativeUsers ? 'Friends hear your copy through the call, delayed by your interface\'s round trip (a few ms), in line with your playing' : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']];
-  sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
-    disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
-  sel.value = rtc.playsFor;
+  // rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
+  const sig = JSON.stringify(opts);
+  if (sel.dataset.opts !== sig) {
+    sel.dataset.opts = sig;
+    sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
+      disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
+  }
+  if (sel.value !== rtc.playsFor) sel.value = rtc.playsFor;
   sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
   sel.onchange = () => { setPlaysFor(sel.value); };
   return sel;
