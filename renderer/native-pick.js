@@ -253,7 +253,7 @@ function clickDelay(samples, from, clicks, max = 24000) {
 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({ named: { get: () => named }, asioFor: { get: () => asioFor }, outputMatch: { get: () => outputMatch }, DAWS: { get: () => DAWS } }).forEach(
-  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
 export {
   INTERFACE,

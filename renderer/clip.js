@@ -284,6 +284,6 @@ async function clipRiff() {
 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({ clip: { get: () => clip }, clipOn: { get: () => clipOn }, clipThat: { get: () => clipThat }, clipOff: { get: () => clipOff } }).forEach(
-  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
 export { clip, clipAgain, clipSync, clipMade };

@@ -86,5 +86,5 @@ Object.entries({
     // @ts-expect-error: the e2e stubs this function
     set: (v) => (muteOn = v)
   }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { muteOn, roomUnread, pingsOf, badgeOf, LEVELS, alertOf, searchFilters };

@@ -130,6 +130,6 @@ function saveIcs(e) {
 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({ remind: { get: () => remind }, scheduled: { get: () => scheduled, set: (v) => (scheduled = v) }, reminded: { get: () => reminded } }).forEach(
-  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
 export { gotEvents, eventAsked };

@@ -865,7 +865,7 @@ Object.entries({
   rackDo: { get: () => rackDo },
   firstGuitar: { get: () => firstGuitar },
   drag: { get: () => drag, set: (v) => (drag = v) }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   nativeState,
   guitarSaved,

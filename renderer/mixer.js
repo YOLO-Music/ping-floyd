@@ -1370,7 +1370,7 @@ Object.entries({
   nextMeters: { get: () => nextMeters },
   fitFaders: { get: () => fitFaders },
   STRIP_COLORS: { get: () => STRIP_COLORS }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   renderMixer,
   changeInputs,

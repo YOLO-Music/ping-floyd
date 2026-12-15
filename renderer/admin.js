@@ -345,5 +345,5 @@ Object.entries({
   },
   notice: { get: () => notice },
   suggestions: { get: () => suggestions }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { notice, renderAdmin, passwordNotice, ask, runCommand, hideSuggest, amAdmin, showSuggest, personMember, typeCommand };

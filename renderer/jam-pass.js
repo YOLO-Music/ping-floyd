@@ -302,7 +302,7 @@ Object.entries({
   filesOf: { get: () => filesOf },
   takePlace: { get: () => takePlace },
   levelAt: { get: () => levelAt }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   filesOf,
   bounceDue,

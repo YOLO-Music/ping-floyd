@@ -1494,7 +1494,7 @@ Object.entries({
   dropPlace: { get: () => dropPlace },
   importMid: { get: () => importMid },
   closeSong: { get: () => closeSong }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   jam,
   openSong,

@@ -355,5 +355,5 @@ Object.entries({
   startRiff: { get: () => startRiff },
   stopRiff: { get: () => stopRiff },
   sendRiff: { get: () => sendRiff }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { riff, audioFile, riffPlayer, AUDIO_FILE, riffNow, audioOf, RIFF_SECONDS, makeRiff };

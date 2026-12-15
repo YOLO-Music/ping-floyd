@@ -411,5 +411,5 @@ Object.entries({
   ringtone: { get: () => ringtone },
   soundHas: { get: () => soundHas, set: (v) => (soundHas = v) },
   customBuf: { get: () => customBuf, set: (v) => (customBuf = v) }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { playCue, bethParty, gotSounds, renderBoard, gotSound, stateCue, soundHas, set$cueCtx, cueCtx, soundPut, set$customBuf, set$soundHas, cueRest, stopSounds };

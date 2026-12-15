@@ -164,7 +164,7 @@ function presetOnto(input, preset, newKey) {
 }
 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({ sceneInputs: { get: () => sceneInputs } }).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+Object.entries({ sceneInputs: { get: () => sceneInputs } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   scenesFrom,
   presetsFrom,

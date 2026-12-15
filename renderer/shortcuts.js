@@ -380,5 +380,5 @@ Object.entries({
   recording: { get: () => recording, set: (v) => (recording = v) },
   openSwitcher: { get: () => openSwitcher },
   renderSwitcher: { get: () => renderSwitcher }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { appKeys, pttUp };

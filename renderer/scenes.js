@@ -281,6 +281,6 @@ $('scene-name').onkeydown = (e) => {
 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({ scene: { get: () => scene }, savedScenes: { get: () => savedScenes }, savedPresets: { get: () => savedPresets }, loadScene: { get: () => loadScene } }).forEach(
-  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
 export { presetSettings };

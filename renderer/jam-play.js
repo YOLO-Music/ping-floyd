@@ -754,7 +754,7 @@ Object.entries({
     // @ts-expect-error: the e2e stubs this function
     set: (v) => (tick = v)
   }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   armedStrips,
   routeOf,

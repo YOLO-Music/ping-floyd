@@ -1490,5 +1490,5 @@ Object.entries({
   darker: { get: () => darker },
   fitted: { get: () => fitted },
   paintRuler: { get: () => paintRuler }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { panText, openMenu, commitNudge, editFlush, set$editFlush, menu, editPop, markPop, renderSong, watchView, paintSel, editDone, headW, recOn, followHead, toggle, paintLock };

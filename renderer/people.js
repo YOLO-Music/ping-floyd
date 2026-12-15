@@ -762,7 +762,7 @@ Object.entries({
   myProfile: { get: () => myProfile },
   fromSettings: { get: () => fromSettings },
   restyleNames: { get: () => restyleNames }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   showMyName,
   paintOwnAvatar,

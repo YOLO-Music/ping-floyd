@@ -230,5 +230,5 @@ Object.entries({
   gotPlay: { get: () => gotPlay },
   endTogether: { get: () => endTogether },
   setPlaysFor: { get: () => setPlaysFor }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { syncClock, gotTime, gotClick, gotPlay, together, roomNow, setPlaysFor, voiceChanged, playForEveryone, endTogether, ctxAt, followSong };

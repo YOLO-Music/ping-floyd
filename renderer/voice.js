@@ -1264,7 +1264,7 @@ Object.entries({
   showCall: { get: () => showCall },
   watched: { get: () => watched },
   flipCamera: { get: () => flipCamera }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   renderVoiceChannels,
   joinVoice,

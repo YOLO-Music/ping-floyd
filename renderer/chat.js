@@ -2034,7 +2034,7 @@ Object.entries({
   isMuted: { get: () => isMuted },
   paintSwitches: { get: () => paintSwitches },
   openChannel: { get: () => openChannel }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   sendFailed,
   chatNotice,

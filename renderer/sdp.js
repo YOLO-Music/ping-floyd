@@ -62,6 +62,6 @@ const qualityText = ({ ms, loss, jitter }) => `${ms} ms · ${(loss * 100).toFixe
 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({ MAC: { get: () => MAC }, qualityOf: { get: () => qualityOf }, mungeOpus: { get: () => mungeOpus } }).forEach(
-  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
 export { mungeOpus, micRate, QUALITY, lossOf, MAC, qualityText, qualityOf, struggling };

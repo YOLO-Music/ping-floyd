@@ -422,5 +422,5 @@ Object.entries({
   fileCard: { get: () => fileCard },
   FILE_TAG: { get: () => FILE_TAG },
   dropping: { get: () => dropping }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { fileSignal, FILE_TAG, fileCard, sharedFiles, unBidi, FILE_LINE, downloadFile, jpegOf };

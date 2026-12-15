@@ -257,4 +257,4 @@ Object.entries({
   limited: { get: () => limited, set: (v) => (limited = v) },
   refresh: { get: () => refresh },
   cap: { get: () => cap, set: (v) => (cap = v) }
-}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
