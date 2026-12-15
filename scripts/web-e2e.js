@@ -58,7 +58,7 @@ if (!process.env.E2E_SHARD) {
           console.log(line);
         }
       });
-      p.on('exit', (code) => { if (code && !r.fails && ![...seen.values()].some((l) => l.startsWith('FAIL'))) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code})`); r.fails++; } done({ ...r, s: Math.round((Date.now() - t0) / 1000) }); });
+      p.on('exit', (code) => { if ((code !== 0 || !r.checks) && !r.fails && !seen.get(i)?.startsWith('FAIL')) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code})`); r.fails++; } done({ ...r, s: Math.round((Date.now() - t0) / 1000) }); });
     }))).then((rs) => {
       const bad = [...seen.values()].filter((l) => l.startsWith('FAIL')), fails = rs.reduce((x, r) => x + r.fails, 0) + bad.length;
       console.log(bad[0] ?? 'PASS  no page errors  ');
@@ -152,7 +152,7 @@ async function tab(port) {
   throw new Error(`chrome on ${port} did not start`);
 }
 const shot = async (t, name) => {
-  if (!SHOTS) return;
+  if (!SHOTS || quiet) return; // a muted replay saves nothing
   await sleep(250); // past the appear animations (200 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
@@ -239,11 +239,11 @@ const stopWrangler = (w) => {
 const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) return true; } catch {} await sleep(500); } return false; };
 
 (async () => {
-  let wrangler = startWrangler();
+  let wrangler = startWrangler(), st = '';
   dc = await dcReady;
   const procs = [];
   try {
-    await siteUp();
+    if (!(await siteUp())) throw new Error('wrangler dev did not come up');
     for (const port of [P(9511), P(9512)]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
@@ -724,7 +724,7 @@ if (mine('call')) { quiet = false;
     await sleep(1500);
     const eGap = await B.run(BIN);
     wrangler = startWrangler();
-    await siteUp();
+    if (!(await siteUp())) throw new Error('wrangler dev did not come back up');
     const backBoth = `return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0`;
     await waitFor(A, backBoth, 60000); await waitFor(B, backBoth, 60000);
     const back = {};
@@ -2483,7 +2483,8 @@ if (mine('status')) { quiet = false;
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
-    check('run', false, e.message); if (process.env.E2E_DEBUG) console.log(e.stack);
+    quiet = false; check('run', false, e.message); // a replay that threw is no muted pass
+    if (process.env.E2E_DEBUG) console.log(e.stack);
   } finally {
     procs.forEach((p) => p.kill());
     klipy.close();

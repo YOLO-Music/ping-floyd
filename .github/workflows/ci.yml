@@ -122,7 +122,7 @@ jobs:
       - run: npm ci && cd server && npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1 # Chrome only
-      - name: Web e2e (3 shards at once: each its own wrangler dev and Chrome pair)
+      - name: Web e2e (3 shards at once, each its own wrangler dev and Chrome pair)
         shell: bash # -o pipefail: tee keeps the run's exit code
         env:
           SHOTS: ${{ runner.temp }}/shots

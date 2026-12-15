@@ -61,7 +61,7 @@ jobs:
           done
           export PF_TEST_PLUGINS="$(IFS=:; echo "${p[*]}")" PF_EDITOR_TEST=1 PF_EDITOR_SHOT="$RUNNER_TEMP/shots/tone3000-editor.png"
           echo "PF_TEST_PLUGINS=$PF_TEST_PLUGINS"
-          PF_PART=plugins node --test --test-reporter=spec native-monitor/pf-host.test.js
+          node --test --test-reporter=spec native-monitor/pf-host.test.js
       # Gatekeeper: would a quarantined plug-in (one a browser downloaded) still load in pf-host? (fx-install's aren't)
       - name: A quarantined plug-in in pf-host (information only)
         continue-on-error: true
@@ -69,7 +69,7 @@ jobs:
           q="$RUNNER_TEMP/quarantined" && mkdir -p "$q" && ditto ~/Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3 "$q/DragonflyHallReverb.vst3"
           find "$q" -exec xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" {} +
           xattr -l "$q/DragonflyHallReverb.vst3"
-          PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=plugins node --test --test-reporter=spec native-monitor/pf-host.test.js
+          PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native-monitor/pf-host.test.js
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
         run: |
