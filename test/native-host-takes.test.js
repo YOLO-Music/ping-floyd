@@ -105,7 +105,36 @@ test('takeDone: a dry copy (Record a dry copy) reaches the page as the browser t
   assert.equal('dry' in m.takes[1], false);
   const offered = (await pending()).map((t) => t.take);
   assert.ok(offered.includes('d1') && !offered.some((t) => t.endsWith('-dry')), `the dry file is no take of its own: ${offered}`);
-  for (const f of ['d1.flac', 'd2.flac', 'd1-dry.wav']) fs.rmSync(path.join(takes, f));
+  // kept (uploaded): the take becomes its blob, its dry copy userData/dry/<take>.<ext> (#512), off the pending list
+  await handlers['jam-file']({}, 'keep', { take: 'd1', blob: 'blob-d1', ext: 'flac' });
+  assert.ok(fs.existsSync(path.join(dir, 'dry', 'd1.wav')) && !fs.existsSync(path.join(takes, 'd1-dry.wav')), 'the dry copy kept in dry/');
+  assert.deepEqual(await handlers['jam-file']({}, 'dry', { keys: ['d1', 'd2'] }), ['d1']);
+  fs.rmSync(path.join(takes, 'd2.flac'));
+  native.takes.clear();
+});
+
+test("strand: a crashed take's dry copy is rescued as the take is (its .flac.wav kept, its .part.flac gone), and goes with a forgotten take", () => {
+  native.takes.clear();
+  put('e1.flac.wav', 9000);
+  put('e1-dry.flac.wav', 9000);
+  put('e1-dry.part.flac');
+  strand('e1');
+  assert.equal(native.takes.get('e1')?.crashed, true);
+  assert.deepEqual(
+    ['e1-dry.wav', 'e1-dry.flac.wav', 'e1-dry.part.flac'].map((f) => fs.existsSync(path.join(takes, f))),
+    [true, false, false]
+  );
+  put('e2.wav', 44); // armed, never recorded: forgotten
+  put('e2-dry.flac.wav', 44);
+  put('e2-dry.part.flac');
+  strand('e2');
+  assert.equal(native.takes.has('e2'), false);
+  assert.deepEqual(
+    ['e2-dry.wav', 'e2-dry.flac.wav', 'e2-dry.part.flac'].map((f) => fs.existsSync(path.join(takes, f))),
+    [false, false, false]
+  );
+  for (const f of ['e1.wav', 'e1-dry.wav']) fs.rmSync(path.join(takes, f));
+  native.takes.clear();
 });
 
 test('strand: a take cut short is kept as crashed; its half-written FLAC is cleared; a take with no file is forgotten', async () => {

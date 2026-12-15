@@ -817,12 +817,14 @@ function takeDone(m) {
 // recorded: under 4 KB; a FLAC is kept at any size: ~20 s of silence fits in 4 KB): forgotten. Never throws: nativeExit calls it before it restarts pf-host.
 const TAKE_EMPTY = 4096;
 function strand(take) {
-  const flac = takeFile(take),
-    wav = takeFile(take, 'wav');
-  try {
-    fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true });
-  } catch {} // pf-host's FLAC cut short: the .flac.wav beside it is the take
-  if (fs.existsSync(`${flac}.wav`)) wavFallback(`${flac}.wav`, wav);
+  for (const name of [take, `${take}-dry`]) {
+    // the take and its dry copy (Record a dry copy): pf-host's FLAC cut short, the .flac.wav beside it is the file
+    const flac = takeFile(name);
+    try {
+      fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true });
+    } catch {}
+    if (fs.existsSync(`${flac}.wav`)) wavFallback(`${flac}.wav`, takeFile(name, 'wav'));
+  }
   for (const ext of ['flac', 'wav']) {
     let size;
     try {
