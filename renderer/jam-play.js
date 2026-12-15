@@ -10,7 +10,7 @@ function nowPos() {
   if (engPlaying()) {
     let p = jam.eng.pos + ((performance.now() - jam.eng.at) * RATE) / 1000;
     const l = jam.eng.loop;
-    if (l && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start));
+    if (l && jam.eng.pos < l.end && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start)); // pf-host wraps only from before the loop's end: past it, it plays on
     return p;
   }
   if (engHas() && !jam.playing) return jam.eng.pos;
@@ -180,9 +180,11 @@ function frame() {
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 function paintHead() {
   const pos = Math.max(0, nowPos());
-  $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
-  $('jam-time').textContent = jamClock(pos / RATE);
-  $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+  // a transform only: a custom property here was inherited by every lane, a whole-timeline restyle each frame (style.css .jam-ph)
+  $('jam-ph').style.transform = $('jam-ph-top').style.transform = `translateX(${px(pos)}px)`;
+  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; }; // the same text again still lays out
+  set('jam-time', jamClock(pos / RATE));
+  set('jam-bar', (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`);
 }
 // A take mutes you in a voice channel (owner: friends shouldn't hear it; in the song's jam voice they do, live) the way the
 // master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear
@@ -476,5 +478,5 @@ function tick() {
       }
     }
   }
-  if (jam.loop.on && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in
+  if (jam.loop.on && !jam.rec && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in (not in a take: a punch past the loop plays on, as in pf-host)
 }
