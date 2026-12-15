@@ -7,13 +7,14 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js scripts/changelog.test.js scripts/check-e2e.test.js status.test.js native-monitor/pf-host.test.js",
+    "test": "node --test --test-force-exit host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js scripts/changelog.test.js scripts/check-e2e.test.js scripts/resources.test.js status.test.js native-monitor/pf-host.test.js",
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
     "shots": "node scripts/shots.js",
     "latency": "node scripts/latency.js",
     "perf": "node scripts/perf.js",
+    "resources": "node scripts/resources.js",
     "monitor-latency": "node scripts/monitor-latency.js",
     "native:build": "node -e \"require('child_process').execSync(process.platform === 'win32' ? 'native-monitor\\\\engine\\\\build.cmd' : 'native-monitor/engine/build.sh', { stdio: 'inherit' })\""
   },
