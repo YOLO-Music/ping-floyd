@@ -75,7 +75,7 @@ function trayMenu() {
       ...(process.platform === 'darwin'
         ? [
             { label: 'Show in menu bar', type: /** @type {const} */ ('checkbox'), checked: true, click: () => setImmediate(placeApp, { noMenuBar: true }) }, // back on: User settings > App. Next tick: not while its own menu runs
-            { label: 'Hide Dock icon', type: /** @type {const} */ ('checkbox'), checked: !!prefs.noDock, click: (i) => setImmediate(placeApp, { noDock: i.checked }) }
+            { label: 'Show Dock icon', type: /** @type {const} */ ('checkbox'), checked: !prefs.noDock, click: (i) => setImmediate(placeApp, { noDock: !i.checked }) }
           ]
         : []),
       { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
@@ -157,7 +157,7 @@ function placeApp(changes) {
   } else if (!tray) createTray();
   if (prefs.noDock && tray) app.dock?.hide();
   else if (app.dock && !app.dock.isVisible()) app.dock.show();
-  setBadge(alerts); // the title of a new item; trayMenu's Hide Dock icon
+  setBadge(alerts); // the title of a new item; trayMenu's Show Dock icon
   trayMenu();
 }
 // ---------- unread badge and attention (the page's alerts.js decides what counts): Windows' taskbar overlay (the page

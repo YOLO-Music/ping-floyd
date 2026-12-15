@@ -616,12 +616,12 @@ $('rename-input').onblur = () => endRename(true);
 // User settings > App, mac: the menu bar item and the Dock icon (main.js placeApp; the Dock icon hides only with the item on)
 const paintMenuBar = (m) => {
   setPressed($('us-menubar'), !m.noMenuBar);
-  setPressed($('us-nodock'), m.noDock);
-  $('us-nodock').disabled = m.noMenuBar;
+  setPressed($('us-dock'), !m.noDock);
+  $('us-dock').disabled = m.noMenuBar; // the Dock icon stays while there's no menu bar item
 };
 const menuBar = (changes) => window.pingFloyd?.menuBar?.(changes).then(paintMenuBar);
 $('us-menubar').onclick = () => menuBar({ noMenuBar: $('us-menubar').getAttribute('aria-pressed') === 'true', noDock: false });
-$('us-nodock').onclick = () => menuBar({ noMenuBar: false, noDock: $('us-nodock').getAttribute('aria-pressed') !== 'true' });
+$('us-dock').onclick = () => menuBar({ noMenuBar: false, noDock: $('us-dock').getAttribute('aria-pressed') === 'true' });
 $('me-settings').onclick = () => {
   paintSwitches();
   menuBar();
