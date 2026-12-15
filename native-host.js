@@ -5,10 +5,11 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { JAM } = require('./rules');
+const { JAM, jamInt, jamNum } = require('./rules');
 const fxInstall = require('./fx-install');
+const { fileError } = require('./export-file');
 const { WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
-const { cached, takeFile, jamInt, jamNum, jamBool } = require('./jam-files');
+const { cached, takeFile, jamBool } = require('./jam-files');
 
 // ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
 // pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
@@ -52,8 +53,9 @@ const pluginsFile = () => path.join(app.getPath('userData'), 'plugins.json');
 // file -> the JSON writeJson last put there: every rebuild saves each rack (rackView), almost always unchanged, and a
 // sync write on main's thread (it forwards pf-host's PCM) for nothing. Anything else that writes or deletes one forgets it.
 const written = new Map();
+const jsonOf = (value) => JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v)); // a rack's slots are pf-host's, never saved
 function writeJson(f, value) { // never a half-written file
-  const text = JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v));
+  const text = jsonOf(value);
   if (written.get(f) === text) return;
   written.delete(f); // a failed write below leaves it unknown
   fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -84,27 +86,40 @@ function pluginsSave(p) {
   try { writeJson(pluginsFile(), p); } catch (e) { console.warn('plugins', e.message); }
 }
 
+// A child's output a line at a time (pf-host's JSON lines); a UTF-8 character split across two chunks stays whole
+function lines(stream, onLine) {
+  let text = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (d) => {
+    text += d;
+    for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) onLine(text.slice(0, i));
+  });
+}
+// pf-host left <name>.flac.wav when its FLAC conversion failed: renamed to `to` (its .wav name) so the extension says what it
+// is. 'wav' for such a file, else 'flac'.
+function wavFallback(file, to) {
+  if (!String(file).endsWith('.flac.wav')) return 'flac';
+  try { fs.renameSync(file, to); } catch (e) { console.warn('jam: wav rename', e.message); }
+  return 'wav';
+}
+
 // pf-host --scan lists the VST3 effects in the standard folders, a line per file before it reads it. A file it crashes
 // or hangs on (30 s) is left out from then on and the scan starts again without it.
 function scanOnce(skip) {
   return new Promise((resolve) => {
     const p = spawn(NATIVE_EXE, ['--scan', ...skip.flatMap((f) => ['--skip', f])], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     const found = [];
-    let current = null, done = false, text = '', timer;
+    let current = null, done = false, timer;
     const hang = () => { clearTimeout(timer); timer = setTimeout(() => p.kill(), 30000); };
     hang();
-    p.stdout.setEncoding('utf8');
-    p.stdout.on('data', (d) => {
-      text += d;
-      for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) {
-        let m;
-        try { m = JSON.parse(text.slice(0, i)); } catch { continue; }
-        if (m?.scanning) current = m.scanning;
-        if (m?.plugin) found.push({ ...m.plugin, bundle: current });
-        if (m?.done) done = true;
-      }
-      hang();
+    lines(p.stdout, (line) => {
+      let m;
+      try { m = JSON.parse(line); } catch { return; }
+      if (m?.scanning) current = m.scanning;
+      if (m?.plugin) found.push({ ...m.plugin, bundle: current });
+      if (m?.done) done = true;
     });
+    p.stdout.on('data', hang); // after the lines above, as before
     p.on('error', () => resolve({ done: false }));
     p.on('close', () => { clearTimeout(timer); resolve({ done, found, current }); }); // not 'exit': it can come before stdout's last chunk (its done)
   });
@@ -252,7 +267,7 @@ function nativeStart() {
     proc.once('exit', () => reject(new Error('The guitar engine didn\'t start.'))); // e.g. a missing DLL: no caller waits forever
   });
   native.ready.catch(() => {});
-  let rest = Buffer.alloc(0), text = '';
+  let rest = Buffer.alloc(0);
   proc.stdout.on('data', (d) => {
     const all = rest.length ? Buffer.concat([rest, d]) : d;
     const n = all.length - (all.length % 16); // whole frames of both buses only (4 float32)
@@ -268,11 +283,7 @@ function nativeStart() {
       for (const port of ports) port.postMessage(chunk);
     }
   });
-  proc.stdio[3].setEncoding('utf8'); // a UTF-8 character split across two chunks stays whole
-  proc.stdio[3].on('data', (d) => {
-    text += d;
-    for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) nativeLine(text.slice(0, i));
-  });
+  lines(proc.stdio[3], nativeLine);
   proc.stdin.on('error', () => {}); // it died: 'exit' handles that
   proc.on('error', (e) => nativeExit(proc, e.code)); // a failed spawn (antivirus, EACCES) has no 'exit': the next use spawns again
   proc.on('exit', (code) => nativeExit(proc, code));
@@ -312,7 +323,7 @@ const presetKeys = (a, n) => (Array.isArray(a) && a.length <= 16 && a.every((k) 
 async function writeJsonAsync(f, value) { // never a half-written file, off main's thread's way
   written.delete(f);
   await fs.promises.mkdir(path.dirname(f), { recursive: true });
-  const text = JSON.stringify(value, (k, v) => (k === 'slot' ? undefined : v));
+  const text = jsonOf(value);
   if (text.length > PRESET_MAX) throw new Error('Too big to save (plug-in states over 16 MB).');
   await fs.promises.writeFile(`${f}.tmp`, text);
   await fs.promises.rename(`${f}.tmp`, f);
@@ -565,7 +576,7 @@ function takeDone(m) {
   const done = takes.map((t) => {
     const name = path.basename(String(t.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
     if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', t.file);
-    if (name.endsWith('.flac.wav')) try { fs.renameSync(t.file, takeFile(take, 'wav')); } catch (e) { console.warn('jam: take rename', e.message); }
+    wavFallback(t.file, takeFile(take, 'wav'));
     let size = 0;
     try { size = fs.statSync(takeFile(take, ext)).size; } catch {}
     const one = { dropped: rest.dropped, underruns: rest.underruns, latencySamples: t.latencySamples, passes: t.passes, take, ext, size, key: keyOf(t.strip) };
@@ -581,7 +592,7 @@ const TAKE_EMPTY = 4096;
 function strand(take) {
   const flac = takeFile(take), wav = takeFile(take, 'wav');
   try { fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true }); } catch {} // pf-host's FLAC cut short: the .flac.wav beside it is the take
-  try { if (fs.existsSync(`${flac}.wav`)) fs.renameSync(`${flac}.wav`, wav); } catch (e) { console.warn('jam: take rename', e.message); }
+  if (fs.existsSync(`${flac}.wav`)) wavFallback(`${flac}.wav`, wav);
   for (const ext of ['flac', 'wav']) {
     let size;
     try { size = fs.statSync(takeFile(take, ext)).size; } catch { continue; } // none
@@ -593,11 +604,7 @@ function strand(take) {
 // A render pf-host finished: the page gets its render id and the file's extension, not its path (r-<render>.flac, or
 // .flac.wav when pf-host couldn't convert it: renamed r-<render>.wav)
 function renderDone({ file, ...m }) {
-  let ext = 'flac';
-  if (String(file).endsWith('.flac.wav')) {
-    ext = 'wav';
-    try { fs.renameSync(file, cached({ blob: `r-${m.render}`, ext })); } catch (e) { console.warn('jam: render rename', e.message); }
-  }
+  const ext = wavFallback(file, cached({ blob: `r-${m.render}`, ext: 'wav' }));
   let size = 0; // for the upload ticket: the page needn't read the file
   try { size = fs.statSync(cached({ blob: `r-${m.render}`, ext })).size; } catch {}
   return { ...m, ext, size };
@@ -606,22 +613,22 @@ function renderDone({ file, ...m }) {
 async function jamRun(cmd, a) {
   const HOUR = JAM.RATE * 3600;
   if (['play', 'stop', 'state'].includes(cmd)) return nativeCmd(`jam.${cmd}`);
-  if (cmd === 'seek') return nativeCmd('jam.seek', { pos: jamInt(a.pos, 0, HOUR, 0) });
+  if (cmd === 'seek') return nativeCmd('jam.seek', { pos: jamInt(a.pos, 0, HOUR) ?? 0 });
   if (cmd === 'loop') { // {start, end}, or {} for off
     if (a.end === undefined) return nativeCmd('jam.loop', {});
-    return nativeCmd('jam.loop', { start: jamInt(a.start, 0, HOUR, 0), end: jamInt(a.end, 0, HOUR, 0) });
+    return nativeCmd('jam.loop', { start: jamInt(a.start, 0, HOUR) ?? 0, end: jamInt(a.end, 0, HOUR) ?? 0 });
   }
   if (cmd === 'record') {
     if (jamBool(a.on) && native.rendering?.apart) stopApart(native.rendering); // a take comes first, as pf-host stops its own
     return nativeCmd('jam.record', { on: jamBool(a.on) });
   }
   if (cmd === 'tempo') { // the metronome: on the monitor only, never in the call or the take
-    return nativeCmd('jam.tempo', { bpm: jamNum(a.bpm, 20, 300, 120), beats: jamInt(a.beats, 1, 12, 4), click: jamBool(a.click), level: jamNum(a.level, 0, 1, 0.5), countIn: jamInt(a.countIn, 0, 2, 0) });
+    return nativeCmd('jam.tempo', { bpm: jamNum(a.bpm, 20, 300) ?? 120, beats: jamInt(a.beats, 1, 12) ?? 4, click: jamBool(a.click), level: jamNum(a.level, 0, 1) ?? 0.5, countIn: jamInt(a.countIn, 0, 2) ?? 0 });
   }
   if (cmd === 'mix') {
-    const m = { track: jamInt(a.track, 0, 15, -1) };
-    if (a.gain !== undefined) m.gain = jamNum(a.gain, 0, 2, 1);
-    if (a.pan !== undefined) m.pan = jamNum(a.pan, -1, 1, 0);
+    const m = { track: jamInt(a.track, 0, 15) ?? -1 };
+    if (a.gain !== undefined) m.gain = jamNum(a.gain, 0, 2) ?? 1;
+    if (a.pan !== undefined) m.pan = jamNum(a.pan, -1, 1) ?? 0;
     for (const k of ['mute', 'solo', 'stereo']) if (typeof a[k] === 'boolean') m[k] = a[k];
     return nativeCmd('jam.mix', m);
   }
@@ -629,12 +636,12 @@ async function jamRun(cmd, a) {
     const tracks = Array.isArray(a.tracks) ? a.tracks : [];
     if (tracks.length > JAM.TRACKS || tracks.reduce((n, t) => n + (t?.clips?.length ?? 0), 0) > JAM.SEGMENTS) throw new Error('Too many tracks or clips.');
     return nativeCmd('jam.load', { tracks: tracks.map((t) => ({
-      gain: jamNum(t.gain, 0, 2, 1), pan: jamNum(t.pan, -1, 1, 0), mute: jamBool(t.mute), solo: jamBool(t.solo), stereo: t.stereo !== false,
+      gain: jamNum(t.gain, 0, 2) ?? 1, pan: jamNum(t.pan, -1, 1) ?? 0, mute: jamBool(t.mute), solo: jamBool(t.solo), stereo: t.stereo !== false,
       clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
         const file = cached(c);
         if (!fs.existsSync(file)) throw new Error('A clip isn\'t downloaded yet.');
-        const length = jamInt(c.length, 1, HOUR, 1), fadeIn = Math.min(jamInt(c.fadeIn, 0, HOUR, 0), length); // fades: whole samples, within the clip
-        return { file, start: jamInt(c.start, 0, HOUR, 0), in: jamInt(c.in, 0, HOUR, 0), length, gain: jamNum(c.gain, 0, 4, 1), fadeIn, fadeOut: Math.min(jamInt(c.fadeOut, 0, HOUR, 0), length - fadeIn) };
+        const length = jamInt(c.length, 1, HOUR) ?? 1, fadeIn = Math.min(jamInt(c.fadeIn, 0, HOUR) ?? 0, length); // fades: whole samples, within the clip
+        return { file, start: jamInt(c.start, 0, HOUR) ?? 0, in: jamInt(c.in, 0, HOUR) ?? 0, length, gain: jamNum(c.gain, 0, 4) ?? 1, fadeIn, fadeOut: Math.min(jamInt(c.fadeOut, 0, HOUR) ?? 0, length - fadeIn) };
       }),
     })) });
   }
@@ -647,7 +654,7 @@ async function jamRun(cmd, a) {
     const takes = keys.map((key) => ({ key, strip: stripFor(key).id, take: crypto.randomUUID() }));
     await fs.promises.mkdir(path.dirname(takeFile(takes[0].take)), { recursive: true });
     // adjust: the "Recording offset" (converter delay the driver doesn't report), in samples
-    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take) })), adjust: jamInt(a.adjust, -48000, 48000, 0) });
+    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take) })), adjust: jamInt(a.adjust, -48000, 48000) ?? 0 });
     for (const t of takes) native.takes.set(t.take, null); // armed: recording until take.done
     return { ...reply, take: takes[0].take, takes: takes.map(({ key, take }) => ({ key, take })) };
   }
@@ -668,8 +675,8 @@ async function jamRun(cmd, a) {
     if (native.rendering) throw new Error('a render is running'); // no await between this and the claim; before the rm: it could take the running one's file
     const r = native.rendering = { render: a.render, plugin, file, apart: !!plugin }; // if pf-host dies now, the plug-in did it
     for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
-    const args = { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR, 1),
-      pre: jamInt(a.pre, 0, 2 * JAM.RATE, JAM.RATE / 2), tail: jamInt(a.tail, 0, 10 * JAM.RATE, 10 * JAM.RATE), sound, rt: jamBool(a.rt) };
+    const args = { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR) ?? 1,
+      pre: jamInt(a.pre, 0, 2 * JAM.RATE) ?? JAM.RATE / 2, tail: jamInt(a.tail, 0, 10 * JAM.RATE) ?? 10 * JAM.RATE, sound, rt: jamBool(a.rt) };
     if (r.stopped) { native.rendering = null; throw new Error('stopped'); } // stopped while the old files went
     if (plugin) return renderApart(r, args);
     try { return await nativeCmd('render', args); } catch (e) { native.rendering = null; throw e; }
@@ -689,7 +696,7 @@ async function jamRun(cmd, a) {
 // instrument, as a crash of the engine would).
 function renderApart(r, args) {
   const proc = r.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'ignore', 'inherit', 'pipe'], windowsHide: true });
-  let text = '', ended = false;
+  let ended = false;
   const end = () => { // it quits once its stdin closes; one that doesn't is killed
     ended = true;
     if (native.rendering === r) native.rendering = null;
@@ -700,21 +707,17 @@ function renderApart(r, args) {
     const timer = setTimeout(() => { r.hung = true; proc.kill(); }, 120000); // a big sampler loads slowly
     proc.once('error', (e) => { clearTimeout(timer); end(); reject(e); });
     proc.stdin.on('error', () => {}); // it may be gone already
-    proc.stdio[3].setEncoding('utf8');
-    proc.stdio[3].on('data', (d) => {
-      text += d;
-      for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) {
-        let m;
-        try { m = JSON.parse(text.slice(0, i)); } catch {}
-        if (!m || typeof m !== 'object') { console.log('pf-host (render):', text.slice(0, i)); continue; }
-        if (m.event === 'ready') proc.stdin.write(`${JSON.stringify({ ...args, id: 1, cmd: 'render' })}\n`);
-        else if (m.id === 1) { clearTimeout(timer); if (m.ok) resolve(m); else { end(); reject(new Error(m.error)); } }
-        else if (m.event === 'render') nativeSend({ ...m, render: r.render });
-        else if (m.event === 'render.error') { end(); nativeSend({ ...m, render: r.render }); }
-        else if (m.event === 'render.done') { // its id and file are main's, never what a plug-in in it may have written
-          end();
-          nativeSend(renderDone({ ...m, render: r.render, file: String(m.file).endsWith('.flac.wav') ? `${r.file}.wav` : r.file }));
-        }
+    lines(proc.stdio[3], (line) => {
+      let m;
+      try { m = JSON.parse(line); } catch {}
+      if (!m || typeof m !== 'object') return console.log('pf-host (render):', line);
+      if (m.event === 'ready') proc.stdin.write(`${JSON.stringify({ ...args, id: 1, cmd: 'render' })}\n`);
+      else if (m.id === 1) { clearTimeout(timer); if (m.ok) resolve(m); else { end(); reject(new Error(m.error)); } }
+      else if (m.event === 'render') nativeSend({ ...m, render: r.render });
+      else if (m.event === 'render.error') { end(); nativeSend({ ...m, render: r.render }); }
+      else if (m.event === 'render.done') { // its id and file are main's, never what a plug-in in it may have written
+        end();
+        nativeSend(renderDone({ ...m, render: r.render, file: String(m.file).endsWith('.flac.wav') ? `${r.file}.wav` : r.file }));
       }
     });
     proc.once('exit', () => {
@@ -801,6 +804,7 @@ function nativeStop() {
   if (native.rendering?.apart) stopApart(native.rendering);
 }
 
+const NO_ENGINE = 'The native guitar engine isn\'t in this build.';
 function ipc() {
   ipcMain.handle('native-available', () => !!NATIVE_EXE);
   // a port for a pf-host call bus (0: the guitar track's, 1: the voice's), straight into the page's worklet like Add app's; outlives pf-host restarts
@@ -812,16 +816,17 @@ function ipc() {
     port1.start();
     e.sender.postMessage('pcm-port', String(key), [port2]);
   });
-  ipcMain.handle('native-call', (e, cmd, args) => {
-    if (!NATIVE_EXE) throw new Error('The native guitar engine isn\'t in this build.');
+  ipcMain.handle('native-call', async (e, cmd, args) => {
+    if (!NATIVE_EXE) throw new Error(NO_ENGINE);
     native.owner = e.sender; // events and PCM go to this window
-    if (cmd === 'preset') return presetRun(args && typeof args === 'object' ? args : {}); // files only: no pf-host
-    return nativeRun(String(cmd), args && typeof args === 'object' ? args : {});
+    const a = args && typeof args === 'object' ? args : {};
+    // preset: files only, no pf-host. Errors as jam-file's: the page never sees a path (a userData file's)
+    return (cmd === 'preset' ? presetRun(a) : nativeRun(String(cmd), a)).catch((err) => { throw fileError(err); });
   });
   // Install free effects (fx-install.js: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page
   let fxBusy = null;
   ipcMain.handle('fx-install', (e) => {
-    if (!NATIVE_EXE) throw new Error('The native guitar engine isn\'t in this build.');
+    if (!NATIVE_EXE) throw new Error(NO_ENGINE);
     return fxBusy ??= fxInstall.install({ fetch: (u, o) => net.fetch(u, o), progress: (text) => e.sender.send('fx-progress', text) }).finally(() => { fxBusy = null; });
   });
 }

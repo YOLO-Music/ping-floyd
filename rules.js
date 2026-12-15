@@ -145,7 +145,35 @@ const LIMITS = {
   // shortcut: in memory, so a room that sleeps between searches forgets it; store it in `fails` like accounts' rations
   // if KLIPY's quota is ever hit
   roomSearch: { n: 60, ms: 3600000, error: 'This room has searched a lot this hour. Try again later.' },
+  // per address: GIF and sound searches (room server; each may be a KLIPY or MyInstants call), soundboard edits (room
+  // server: each a write), board sounds played; profile pictures and profiles (each a write on the room server, a
+  // broadcast of up to 40 KB on both), dropped without a word
+  gifs: { n: 10, ms: 60000, error: 'Slow down a little: too many GIF searches this minute.' },
+  sounds: { n: 10, ms: 60000, error: 'Slow down a little: too many sound searches this minute.' },
+  board: { n: 5, ms: 10000, error: 'Slow down: too many soundboard changes at once.' },
+  sound: { n: 1, ms: 2000, error: 'Wait a moment between sounds.' },
+  avatar: { n: 1, ms: 2000, error: 'too many' },
+  profile: { n: 1, ms: 2000, error: 'too many' }, // a member's first is free (its join wrote too), so housemates joining together both show
 };
+// Both servers: a socket message's most (bigger closes the socket), how long a socket may wait before joining, the newest
+// resume secrets kept, wrong passwords before a lockout and its length
+const MESSAGE_MAX = 256 * 1024;
+const JOIN_WAIT_MS = 10000;
+const RESUMES = 500;
+const LOCKOUT = { tries: 5, ms: 60000 };
+// Who a request comes from, for lockouts, bans and every per-address limit: the address, or for a global IPv6 address
+// (2000::/3) its /64 network. One home or phone line gets a whole /64 (2^64 addresses), so locking out single IPv6
+// addresses would allow endless guesses. Node reports IPv4 on a dual-stack socket as ::ffff:1.2.3.4: that is the IPv4
+// address (else every IPv4 friend would share one /64). Other IPv6 (Tailscale's fd7a:115c:a1e0::/48 ULA, link-local,
+// loopback) is per address: one network there is many people, each with an address of their own.
+function lockoutKey(ip) {
+  ip = String(ip).toLowerCase().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+  if (!ip.includes(':') || (parseInt(ip, 16) & 0xe000) !== 0x2000) return ip; // NaN (a leading ::) & … is 0: not global
+  const [head, tail] = ip.split('::');
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return `${groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':')}::/64`;
+}
 // Past this many keys a limited() map drops its stalest (the expired first), so a flood of addresses can't grow it for ever.
 // shortcut: past LIMIT_KEYS live keys the stalest lose their count; fine while a room sees far fewer addresses.
 const LIMIT_KEYS = 5000;
@@ -198,7 +226,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
+module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -257,12 +285,14 @@ Object.assign(module.exports, { soundOf, boardChange, parseSounds, searchSounds 
 // "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
 // The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.
 const TYPING_GAP = 2000;
+LIMITS.typing = { n: 1, ms: TYPING_GAP, error: 'too many' }; // per member, dropped without a word
 const isTyping = (msg, channels) => msg.t === 'typing' && channels.includes(msg.channel);
 
 // Message search ({ t: 'search', q }): the query to look for, or null (too short). Answered with
 // { t: 'search', q, results: [searchHit, ...] } (newest first, at most SEARCH_MAX) or { t: 'search', q, error }.
 const SEARCH_MAX = 50;
 const SEARCH_PER_MINUTE = 10; // per address, on the room server: each search reads rows
+LIMITS.search = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // chat search
 const searchQuery = (q) => { const s = String(q ?? '').trim().slice(0, 100); return s.length >= 2 ? s : null; };
 const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts }); // no picture: results stay small
 
@@ -821,7 +851,7 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
