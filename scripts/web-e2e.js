@@ -639,10 +639,13 @@ const siteUp = async () => {
       $('chat-input').value = 'refused check'; $('chat-form').requestSubmit(); const f = $('messages').lastElementChild;
       handle({ t: 'notice', text: 'Slow down: too many messages at once.', nonce: JSON.parse(held.shift()).nonce });
       r.failed = f.classList.contains('failed') && f.querySelector('.send-failed')?.textContent; r.box = $('chat-input').value; r.said = $('chat-said').textContent;
+      $('chat-input').value = 'late check'; $('chat-form').requestSubmit(); const late = $('messages').lastElementChild, frame = held.shift(); /* failed, then its copy comes anyway */
+      handle({ t: 'notice', text: 'Slow down: too many messages at once.', nonce: JSON.parse(frame).nonce }); $('chat-input').value = ''; real.call(ws, frame);
+      await until(() => !late.isConnected, 5000); r.late = copies('late check') === 1 && !$('messages').lastElementChild.classList.contains('failed');
       ws.send = real; f.querySelector('.send-retry').click(); await until(() => state.history.general.some((m) => m.text === 'refused check'), 5000); await wait(100);
       r.retried = !f.isConnected && !$('chat-input').value && copies('refused check') === 1 && !$('messages').lastElementChild.classList.contains('pending'); return r`);
       check(
-        'chat: your message shows at once as pending (no tools yet), the room copy replaces it (one copy); a refusal marks it Not sent with Retry (the text back in the box), Retry sends it once; said once',
+        'chat: your message shows at once as pending (no tools yet), the room copy replaces it (one copy); a refusal marks it Not sent with Retry (the text back in the box), Retry sends it once; a copy that comes after it failed still replaces it; said once',
         pend.pending &&
           pend.text === 'pending check' &&
           !pend.tools &&
@@ -652,7 +655,8 @@ const siteUp = async () => {
           pend.failed === 'Not sent. Retry' &&
           pend.box === 'refused check' &&
           pend.said === 'Your message was not sent.' &&
-          pend.retried,
+          pend.retried &&
+          pend.late,
         JSON.stringify(pend)
       );
       // reduced motion: no animations (the message tools fade in otherwise: no rise, a sweep down the chat twitched)

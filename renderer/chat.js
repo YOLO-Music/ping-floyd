@@ -452,27 +452,27 @@ function sendChat(msg) {
   pending.set(nonce, { li, msg, timer: setTimeout(() => sendFailed(nonce), 10000) });
   send({ ...msg, nonce });
 }
-// The room's copy came: the pending one goes (its copy is drawn in its place). True when it was ours.
-function settle(nonce) {
+// The room's copy came (even after it was marked failed: a slow network): the pending one goes, this one is drawn
+// in its place. True when it was ours.
+function gotEcho(nonce) {
   const p = pending.get(nonce);
-  if (!p) return null;
+  if (!p) return false;
   clearTimeout(p.timer);
   pending.delete(nonce);
-  return p;
-}
-function gotEcho(nonce) {
-  const p = settle(nonce);
-  p?.li.remove();
-  return !!p;
+  p.li.remove();
+  return true;
 }
 function sendFailed(nonce) {
-  const p = settle(nonce);
-  if (!p) return;
+  const p = pending.get(nonce);
+  if (!p || p.failed) return;
+  p.failed = true; // kept: a late copy still replaces it
+  clearTimeout(p.timer);
   p.li.classList.replace('pending', 'failed');
   const retry = el('button', { type: 'button', className: 'btn-ghost send-retry', textContent: 'Retry' });
   retry.onclick = () => {
     if (!online()) return notice('Reconnecting to the room… Retry once it is back.');
     if ($('chat-input').value === p.msg.text) $('chat-input').value = ''; // a refusal put it back in the box: sent from here instead
+    pending.delete(nonce);
     p.li.remove();
     sendChat(p.msg);
   };
