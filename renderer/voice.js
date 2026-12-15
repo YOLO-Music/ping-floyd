@@ -59,7 +59,10 @@ function paintHand(badge, n) { // n: their place in the raise order (0: hand dow
   if (n !== '0') { setIcon(badge, 'hand', `Hand raised${n ? ` (${n})` : ''}`); if (n) badge.append(n); }
 }
 const ownHand = () => state.members.find((m) => m.id === state.me)?.hand;
-$('hand-btn').onclick = () => send({ t: 'hand', up: !ownHand() });
+$('hand-btn').onclick = () => { // only talking after the raise lowers it
+  talk = { from: performance.now(), last: performance.now() };
+  send({ t: 'hand', up: !ownHand() });
+};
 let talk = { from: 0, last: 0 };
 function handTalk() { // your speaking light came on (watchLevel): a stretch of ~2 s with gaps under 1 s lowers your hand
   const now = performance.now();
