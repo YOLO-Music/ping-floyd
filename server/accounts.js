@@ -88,6 +88,12 @@ const CHECK = {
     ? JSON.stringify(a.map(({ address, password }) => ({ address, password }))) : undefined)),
   ownerKey: (v) => ownerKeyOf(v) ?? undefined,
   notify: only(/^[a-z]{1,12}$/),
+  notifyToast: only(/^off$/),
+  notifyBadge: only(/^off$/),
+  notifyFlash: only(/^off$/),
+  soundJoin: only(/^off$/),
+  soundBoard: only(/^off$/),
+  songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
   jamAlerts: only(/^off$/),
   dnd: only(/^1$/),
@@ -99,6 +105,8 @@ const CHECK = {
   stripPresets: (v) => json(v, PRESETS_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(presetsFrom(v)) : undefined)),
   presetsGone: (v) => json(v, 4096, (a) => (Array.isArray(a) ? JSON.stringify(goneFrom(v)) : undefined)), // deleted ones' ids
   'adminKey:': only(/^[\w-]{8,64}$/),
+  'notifyRoom:': only(/^(all|mentions|none)$/),
+  'mute:': only(/^\d{1,15}$/), // when it ends (ms since 1970), or 0: until turned back on
   'notify:': (v) => json(v, 2048, (o) => (isObj(o) && Object.entries(o).every(([k, l]) => k.length <= 40 && ['all', 'mentions', 'none'].includes(l)) ? v : undefined)),
 };
 // The secrets (sync.js isSecret) come encrypted by the app: only their envelope and size can be checked here, never what's

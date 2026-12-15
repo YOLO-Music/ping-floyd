@@ -40,7 +40,7 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
   wave.setAttribute('aria-valuemin', 0);
   const time = el('span', { className: 'riff-time' });
   const box = el('div', { className: 'riff' }, play, wave, time);
-  let audio = null, loading = null, icon = '';
+  let audio = null, loading = null, icon = '', colors = null; // colors: --played, --unplayed, read once per play
   peaks ??= riffUrls.get(key)?.peaks;
   const dur = () => (Number.isFinite(audio?.duration) ? audio.duration : length);
   const paint = () => {
@@ -53,12 +53,14 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
     wave.setAttribute('aria-valuetext', `${clock(at)} of ${clock(dur())}`);
     const w = Math.round((wave.clientWidth || 200) * devicePixelRatio), h = Math.round(32 * devicePixelRatio);
     if (wave.width !== w || wave.height !== h) Object.assign(wave, { width: w, height: h });
-    const g = wave.getContext('2d'), css = getComputedStyle(box), p = peaks?.length ? peaks : [0];
+    const css = !colors && getComputedStyle(box), [played, unplayed] = colors ?? ['--played', '--unplayed'].map((v) => css.getPropertyValue(v));
+    if (!colors && box.isConnected) colors = [played, unplayed];
+    const g = wave.getContext('2d'), p = peaks?.length ? peaks : [0];
     g.clearRect(0, 0, w, h);
     const top = Math.max(0.1, ...p); // a quiet riff still shows its shape; silence stays flat
     const bar = w / p.length;
     p.forEach((v, i) => {
-      g.fillStyle = (i + 0.5) / p.length <= at / d ? css.getPropertyValue('--played') : css.getPropertyValue('--unplayed');
+      g.fillStyle = (i + 0.5) / p.length <= at / d ? played : unplayed;
       const bh = Math.max(devicePixelRatio, (v / top) * h);
       g.fillRect(i * bar, (h - bh) / 2, Math.max(1, bar - devicePixelRatio), bh);
     });
@@ -78,7 +80,8 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
       }
       audio?.pause();
       audio = new Audio(riffUrls.get(key).url);
-      audio.onplay = audio.onpause = audio.onended = audio.onseeked = frames;
+      audio.onpause = audio.onended = audio.onseeked = frames;
+      audio.onplay = () => { colors = null; frames(); }; // a theme or a move to another window since: read again
       await new Promise((r) => { audio.onloadedmetadata = audio.onerror = r; });
       paint();
       return audio;

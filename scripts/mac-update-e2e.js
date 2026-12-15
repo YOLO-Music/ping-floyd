@@ -3,7 +3,11 @@
 // installed copy at it (PF_UPDATE_FEED; muted, PF_NATIVE_NULL; the relaunch keeps --mute-audio, which also means the
 // null device). Checks: it downloads and stages, Restart to update swaps and relaunches into the new version, with no
 // quarantine and a valid signature; a staged app corrupted before the swap is rolled back to the old one.
+// First, the certificate check (stage's -R=, `certs`): two throwaway certificates from scripts/mac-sign-cert.sh (a fake
+// gh catches its output: never the real secret) in a temp keychain; a small app signed with the first takes an update
+// signed with it and refuses an ad-hoc one and one signed with the second.
 // Usage: node scripts/mac-update-e2e.js <old .dmg> <folder with latest-mac.yml and the new dmg>
+//        node scripts/mac-update-e2e.js (the certificate check only: ~30 s, no build needed)
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -11,14 +15,16 @@ const path = require('path');
 const http = require('http');
 const WebSocket = require('ws');
 
+const mac = require('../mac-update');
+
 const [oldDmg, feedDir] = process.argv.slice(2);
-const next = fs.readFileSync(path.join(feedDir, 'latest-mac.yml'), 'utf8').match(/^version: (\S+)/m)[1];
+const next = feedDir && fs.readFileSync(path.join(feedDir, 'latest-mac.yml'), 'utf8').match(/^version: (\S+)/m)[1];
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-update-e2e-')));
 const apps = path.join(tmp, 'Applications'), APP = path.join(apps, 'Ping Floyd.app');
 const EXE = path.join(APP, 'Contents', 'MacOS', 'Ping Floyd'), STAGED = path.join(apps, '.pf-update', 'Ping Floyd.app');
 const PORT = 9361;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const sh = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const sh = (cmd, args, env) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000, env }); // as mac-update.js's run
 const ok = (cmd, args) => { try { sh(cmd, args); return true; } catch { return false; } };
 const plistVersion = () => sh('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', path.join(APP, 'Contents', 'Info.plist')]).trim();
 const quarantined = (p) => /com\.apple\.quarantine/.test(sh('xattr', ['-lr', p]));
@@ -101,7 +107,77 @@ async function updateOnce(feed, data, spoil) {
   return page(240);
 }
 
+// A tiny app (stage checks the signature, the version and an executable pf-host) in a dmg, signed by identity ('-': ad-hoc)
+function bundle(dir, version, identity, kc) {
+  const app = path.join(dir, 'Ping Floyd.app'), c = path.join(app, 'Contents');
+  fs.mkdirSync(path.join(c, 'MacOS'), { recursive: true });
+  fs.mkdirSync(path.join(c, 'Resources'));
+  fs.writeFileSync(path.join(c, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>app.pingfloyd.desktop</string>
+<key>CFBundleExecutable</key><string>x</string><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`);
+  fs.copyFileSync('/usr/bin/true', path.join(c, 'MacOS', 'x'));
+  fs.copyFileSync('/usr/bin/true', path.join(c, 'Resources', 'pf-host'));
+  sh('codesign', ['--force', '--deep', '-s', identity, ...(identity === '-' ? [] : ['--keychain', kc]), app]);
+  return app;
+}
+
+async function certs() {
+  const dir = path.join(tmp, 'certs'), kc = path.join(dir, 'e2e.keychain-db'), bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  // gh's stand-in: keeps what the script would upload, and checks it targets the mac-signing environment
+  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\n[ "$1 $2 $4 $5" = "secret set --env mac-signing" ] || exit 1\ncat > "$PF_GH_OUT/$3"\n', { mode: 0o755 });
+  const list = () => [...sh('security', ['list-keychains', '-d', 'user']).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const before = list();
+  sh('security', ['create-keychain', '-p', 'e2e', kc]);
+  try {
+    sh('security', ['set-keychain-settings', kc]); // no auto-lock
+    sh('security', ['unlock-keychain', '-p', 'e2e', kc]);
+    sh('security', ['list-keychains', '-d', 'user', '-s', kc, ...before]); // codesign finds the key through the search list
+    const ids = ['A', 'B'].map((n) => {
+      const out = path.join(dir, n);
+      fs.mkdirSync(out);
+      const sha1 = sh('sh', [path.join(__dirname, 'mac-sign-cert.sh'), `PF e2e ${n}`], { ...process.env, PATH: `${bin}:${process.env.PATH}`, PF_GH_OUT: out })
+        .match(/^Certificate SHA-1 \(the identity codesign uses\): ([0-9A-F]{40})\n$/)?.[1]; // and nothing else
+      const p12 = path.join(out, 'sign.p12'); // security picks the format by extension
+      fs.writeFileSync(p12, Buffer.from(fs.readFileSync(path.join(out, 'MAC_SIGN_P12'), 'utf8'), 'base64'));
+      sh('security', ['import', p12, '-k', kc, '-P', fs.readFileSync(path.join(out, 'MAC_SIGN_PASSWORD'), 'utf8'), '-T', '/usr/bin/codesign']);
+      return sha1;
+    });
+    check('mac-sign-cert.sh: two certificates, only SHA-1s on stdout', ids.every(Boolean) && ids[0] !== ids[1], ids.join(' '));
+    sh('security', ['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', 'e2e', kc]); // no prompt
+    const installed = (identity, n) => bundle(path.join(dir, `installed-${n}`, 'Applications'), '1.0.0', identity, kc);
+    const update = async (app, identity, n) => {
+      const src = path.join(dir, `src-${n}`), dmg = path.join(dir, `${n}.dmg`);
+      bundle(src, '2.0.0', identity, kc);
+      sh('hdiutil', ['create', '-quiet', '-srcfolder', src, '-volname', 'PF', '-format', 'UDZO', dmg]);
+      const bytes = fs.readFileSync(dmg);
+      const feed = { version: '2.0.0', size: bytes.length, sha512: require('crypto').createHash('sha512').update(bytes).digest('base64') };
+      return mac.prepare({ fetch: async () => new Response(bytes), url: 'x', feed, work: path.join(dir, `work-${n}`), app, progress: () => {} })
+        .then(() => true, (e) => e.message);
+    };
+    const signed = installed(ids[0], 'A');
+    check('the app signed with A has its certificate requirement', /certificate leaf = H"/.test(await mac.signer(signed)));
+    check('A takes an update signed with A', (await update(signed, ids[0], 'sameA')) === true);
+    check('the staged update is in place', fs.existsSync(mac.paths(signed).next));
+    const adhoc = await update(signed, '-', 'adhoc');
+    check('A refuses an ad-hoc update', adhoc !== true, adhoc);
+    const other = await update(signed, ids[1], 'B');
+    check('A refuses an update signed with B', other !== true, other);
+    check('a refused update leaves no staging', !fs.existsSync(mac.paths(signed).dir));
+    check('an ad-hoc app takes the first certificate-signed update', (await update(installed('-', 'adhoc'), ids[0], 'fromAdhoc')) === true);
+  } finally {
+    sh('security', ['list-keychains', '-d', 'user', '-s', ...before]);
+    sh('security', ['delete-keychain', kc]);
+  }
+}
+
 (async () => {
+  if (!oldDmg) { // the certificate check alone
+    try { await certs(); } catch (e) { check('no errors', false, e.stack); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
+    process.exit(failed ? 1 : 0);
+  }
   const server = http.createServer((req, res) => {
     if (req.url.startsWith('/update/')) return res.writeHead(302, { location: `/files/${req.url.slice(8)}` }).end(); // like the room server
     const f = path.join(feedDir, path.basename(decodeURIComponent(req.url)));
@@ -112,6 +188,7 @@ async function updateOnce(feed, data, spoil) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const feed = `http://127.0.0.1:${server.address().port}/update`;
   try {
+    await certs();
     install();
     const old = plistVersion();
     console.log(`old ${old}, new ${next}, feed ${feed}`);
