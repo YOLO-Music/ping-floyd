@@ -1413,7 +1413,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const realOpen = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 330 }), td = new MediaStreamAudioDestinationNode(rtc.actx, { channelCount: 1 }); o.connect(td); o.start();
       rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
       const reopen = async () => { rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); await rtc.restartMic(); renderMixer(); await wait(200); };
-      const key = async (k) => { q('Input 1 pan').dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
+      const key = async (k) => { q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
       const dbl = async () => { q('Input 1 pan').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
       const lr = async () => { await wait(300); const sp = new ChannelSplitterNode(rtc.actx, { numberOfOutputs: 2 }); rtc.bus.out.connect(sp);
         const an = [0, 1].map((c) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); sp.connect(a, c); return a; }); await wait(150);
