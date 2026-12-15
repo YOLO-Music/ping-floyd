@@ -78,6 +78,18 @@ const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat,
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 const DAY = 864e5;
+// The free plan's ~100k Durable Object rows written a day are the whole account's (#523): one address sends at most
+// ADDR_WRITES messages that write a UTC day in each room (spend: a join or resume is one, a wrong password WRONG_COST), and
+// makes at most ROOMS_MADE rooms in a room's lifetime (the quota object's made), so it costs at most ~5 x 1000 x ~3 rows a
+// day. A friend sends a few hundred; one address can never use up anyone else's.
+const ADDR_WRITES = 1000;
+const WRONG_COST = 10;
+const ROOMS_MADE = 5;
+const WRITES_FULL = 'Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.';
+// messages that may write, each one of the sender's budget; not a kick or ban (an admin can always remove someone, and
+// each needs a join, which counts), nor opening a song (a read)
+const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin']);
+const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban']);
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
@@ -410,6 +422,27 @@ export class Room extends DurableObject {
     const salt = await this.ctx.storage.get('peekSalt');
     return sha(salt ? `peek:${hash}:${salt}` : `peek:${hash}`);
   }
+  // An address's daily write budget in this room (ADDR_WRITES a UTC day; WRITES_DAY_MS: tests). Each socket counts its
+  // own in its attachment (w), which survives the room going to sleep (a quiet minute must not reset it) and costs no
+  // write; a socket that closes or leaves the roster adds its count to the stored 'writes' (fold). Why not, or counts cost.
+  day() {
+    return Math.floor(Date.now() / (Number(this.env.WRITES_DAY_MS) || DAY));
+  }
+  spend(ws, me, cost = 1) {
+    const day = this.day(),
+      today = (w) => (w?.day === day ? w.n : 0),
+      kept: any = this.ctx.storage.kv.get('writes');
+    const n = (kept?.day === day ? (kept.by[me.ip] ?? 0) : 0) + this.ctx.getWebSockets(me.ip).reduce((s, x) => s + today(x.deserializeAttachment()?.w), 0);
+    if (n >= (Number(this.env.ADDR_WRITES) || ADDR_WRITES)) return WRITES_FULL;
+    me.w = { day, n: today(me.w) + cost };
+    ws.serializeAttachment(me);
+  }
+  fold({ ip, w }) {
+    if (w?.day !== this.day()) return;
+    const kept: any = this.ctx.storage.kv.get('writes'),
+      by = kept?.day === w.day ? kept.by : {};
+    this.ctx.storage.kv.put('writes', { day: w.day, by: { ...by, [ip]: (by[ip] ?? 0) + w.n } });
+  }
   sql(query: string, ...args): any[] {
     return this.ctx.storage.sql.exec(query, ...args).toArray();
   }
@@ -462,6 +495,10 @@ export class Room extends DurableObject {
     if (!msg || typeof msg !== 'object') return;
     const me = ws.deserializeAttachment();
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
+    if (WRITES.has(msg.t as string) && !(typeof msg.do === 'string' && FREE.has(`${msg.t}:${msg.do}`))) {
+      const error = this.spend(ws, me);
+      if (error) return this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) });
+    }
 
     if (isChat(msg, await this.chats(msg.channel))) {
       // per address: friends never hit it; a script would use up the free plan's daily writes
@@ -475,6 +512,7 @@ export class Room extends DurableObject {
       if (voice === undefined) return;
       const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
+      const note = voice && !me.voice && me.room && !this.spend(ws, me); // the registry write counts; past the budget voice still works, unnoted
       // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere; a
       // reconnecting app's own when nobody else is there yet (a restarted room forgot it). A jam voice's song playing for
       // everyone too, so a latecomer joins it in step.
@@ -486,7 +524,7 @@ export class Room extends DurableObject {
       this.send(ws, click ?? { t: 'click' });
       if (play) this.send(ws, play);
       this.pushRoster(undefined, !voice && me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
-      if (voice && !me.voice && me.room) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
+      if (note) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
     } else if (msg.t === 'mic') {
       // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
       const mic = micOf(msg);
@@ -835,6 +873,8 @@ export class Room extends DurableObject {
     const resuming = await this.resumeOk(msg.resume);
     const joins = !resuming && limited((this.joinTimes ??= new Map()), me.ip, { ...LIMITS.join, n: Number(this.env.JOIN_LIMIT) || LIMITS.join.n });
     if (joins) return this.reject(ws, joins);
+    const full = this.spend(ws, me); // every join writes (its resume, the alarm; a wrong password its lockout row)
+    if (full) return this.reject(ws, full);
     const password = str(msg.password);
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
@@ -842,10 +882,17 @@ export class Room extends DurableObject {
     if (!stored) {
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
-      await this.ctx.storage.put({ password: (stored = hash), made: now }); // made: TURN logins wait a day (or a second member)
-      key = await this.newAdmin(); // whoever makes the room is its admin
+      // loopback is only ever a local test: Cloudflare always sends the caller's address
+      const many = /^(127\.|::1$|local$)/.test(me.ip) ? null : await quota(this.env).made(me.ip);
+      if (many) return this.reject(ws, many);
+      // read again: another first join may have made the room while we asked
+      if (!(stored = await this.ctx.storage.get('password'))) {
+        await this.ctx.storage.put({ password: (stored = hash), made: now }); // made: TURN logins wait a day (or a second member)
+        key = await this.newAdmin(); // whoever makes the room is its admin
+      }
     }
     if (!open && hash !== stored) {
+      this.spend(ws, me, WRONG_COST - 1);
       const n = fail.n + 1,
         out = n >= LOCKOUT.tries; // LOCKOUT.tries, then LOCKOUT.ms out
       // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
@@ -862,6 +909,7 @@ export class Room extends DurableObject {
     const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
     if (clash?.error) return this.reject(ws, clash.error);
     if (clash?.ghost) {
+      this.fold(clash.ghost);
       clash.ghost.ws.serializeAttachment({ ip: clash.ghost.ip }); // out of the roster now; its close cleans nothing up
       try {
         clash.ghost.ws.close(1000, 'replaced');
@@ -970,6 +1018,7 @@ export class Room extends DurableObject {
     let was: any = {};
     for (const m of this.members().filter((x) => x.id === r.id)) {
       was = m;
+      this.fold(m);
       m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
       try {
         m.ws.close(1000, 'resumed');
@@ -1354,6 +1403,7 @@ export class Room extends DurableObject {
       case 'kick':
       case 'ban':
         if (msg.do === 'ban') this.sql('INSERT OR IGNORE INTO bans VALUES (?)', them.ip);
+        this.fold(them);
         tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
         this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
         this.reject(tws, `${me.name} removed you from the room.`);
@@ -1457,7 +1507,9 @@ export class Room extends DurableObject {
     try {
       ws.close(1000);
     } catch {} // answer the close, or the app waits ~10 s for it before reconnecting
-    const { id } = ws.deserializeAttachment() ?? {};
+    const me = ws.deserializeAttachment() ?? {},
+      { id } = me;
+    this.fold(me);
     if (!id) return;
     this.signalTimes?.delete(id);
     this.sql('DELETE FROM pics WHERE id = ?', id);
@@ -1522,6 +1574,18 @@ export class Room extends DurableObject {
     if (today.bytes + size > (Number(env.JAM_ADDR_DAY) || JAM.ADDR_DAY)) return 'Your connection has uploaded a lot of audio today: try again tomorrow.';
     if (total + size > (Number(env.JAM_ACCOUNT_MAX) || ACCOUNT_MAX)) return SERVER_FULL;
     await this.ctx.storage.put({ [`held:${ticket}`]: { room, size, until, ip }, [`addr:${ip}`]: { ...today, bytes: today.bytes + size } });
+    return null;
+  }
+  // On the quota object only: may this address make another room? ROOMS_MADE in a room's lifetime (IDLE_MS, from its
+  // first), so it can't pile up rooms, each with its own budget. `made:<ip>` = { until, n }.
+  // shortcut: `made:` rows are never pruned, like `addr:`; prune them if strangers ever pile them up.
+  made(ip) {
+    const now = Date.now(),
+      kv = this.ctx.storage.kv,
+      m: any = kv.get(`made:${ip}`),
+      cur = m?.until > now ? m : { until: now + IDLE_MS, n: 0 };
+    if (cur.n >= (Number(this.env.ROOMS_MADE) || ROOMS_MADE)) return 'Too many new rooms from your address lately. Join one you have, or try again in a few weeks.';
+    kv.put(`made:${ip}`, { ...cur, n: cur.n + 1 });
     return null;
   }
   async settle(room, used, ticket) {
