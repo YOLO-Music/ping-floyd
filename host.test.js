@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('./host');
-const { mungeOpus, QUALITY, micRate, struggling } = require('./renderer/sdp');
+const { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
@@ -305,6 +305,14 @@ test('audio quality: the rates per choice, and "losing packets" only when sustai
   assert.equal(struggling([lossy, lossy, lossy, lossy]), false); // not yet 10 s
   assert.equal(struggling([ok, lossy, lossy, lossy, lossy, lossy]), true);
   assert.equal(struggling([lossy, lossy, lossy, lossy, ok]), false); // a good poll ends it
+  // a friend's connection bars: the worst of delay, loss and jitter
+  const good = { ms: 45, loss: 0.004, jitter: 3 };
+  assert.deepEqual([good, { ...good, ms: 90 }, { ...good, loss: 0.02 }, { ...good, jitter: 12 }, { ...good, ms: 200 }, { ...good, loss: 0.08 }, { ...good, jitter: 40 }].map(qualityOf), [3, 2, 2, 2, 1, 1, 1]);
+  assert.equal(qualityText(good), '45 ms · 0.4% loss · 3 ms jitter');
+  // loss over the window: the change in the totals, not the totals; none expected (first poll) or fewer lost reads 0
+  assert.equal(lossOf({ lost: 100, got: 5000 }, { lost: 102, got: 5098 }), 0.02);
+  assert.equal(lossOf({ lost: 3, got: 10 }, { lost: 3, got: 10 }), 0);
+  assert.equal(lossOf({ lost: 5, got: 10 }, { lost: 4, got: 110 }), 0);
 });
 
 // main's PCM port, handed to the worklet as rtc.pcmInto does: chunks go to its onmessage

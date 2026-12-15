@@ -223,6 +223,14 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .voice-members li.tappable { cursor: pointer; border-radius: var(--r-1); }
 .voice-members li.tappable:hover { background: var(--bg-3); }
 .voice-members .latency, .ptile .latency { margin-left: 6px; font-size: 11px; color: var(--muted); }
+/* a friend's connection (voice.js paintBars): three rising bars, lit green (good), the first two amber, or the first red */
+.bars { flex: none; display: inline-flex; align-items: flex-end; gap: 1px; height: 10px; margin-left: 4px; }
+.bars i { width: 3px; height: 40%; border-radius: 1px; background: var(--line-2); }
+.bars i:nth-child(2) { height: 70%; }
+.bars i:nth-child(3) { height: 100%; }
+.bars[data-q="3"] i { background: var(--led-green); }
+.bars[data-q="2"] i:nth-child(-n+2) { background: var(--led-amber); }
+.bars[data-q="1"] i:first-child { background: var(--led-red); }
 .muted-badge, .mic-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
 :is(.muted-badge, .mic-badge) .icon { width: 14px; height: 14px; }
 .mic-badge { color: var(--danger-text); } /* their own Mute or Deafen (voice.js paintMic); muted-badge is "muted for you" */

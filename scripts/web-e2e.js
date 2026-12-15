@@ -968,6 +968,11 @@ if (mine('call')) { quiet = false;
       delete p.pc.connectionState; rtc.onPeerState(p.id, p.pc.connectionState); return { on, off: look() }`);
     check('call states: a friend not connected yet is dimmed with "Connecting…" and the status line says Connecting… in amber; connected, both clear',
       conn.on.tile && conn.on.row && conn.on.status === 'Connecting…' && conn.on.amber && conn.on.label === '"Connecting…"' && !conn.off.tile && !conn.off.row && conn.off.status === 'Voice connected', JSON.stringify(conn));
+    // connection bars (sdp.js qualityOf) from the latency poll: on a friend's tile and row, the numbers in the tooltip; none on yours
+    const bars = await waitFor(B, `const id = state.members.find((m) => m.name === 'ann')?.id, t = voiceTiles.get(id), r = voiceRows.get(id);
+      return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`, 10000);
+    check('connection bars: a friend\'s tile and row show 1–3 bars with delay, loss and jitter; none on your own',
+      bars && /^[123]$/.test(bars.q) && /^Connection (good|so-so|bad): \d+ ms · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) && bars.row && bars.own, JSON.stringify(bars));
     // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
     const micOf = (sel) => `const x = [...document.querySelectorAll('${sel}')].find((e) => /bob/.test(e.textContent))?.querySelector('.mic-badge'); return x && (x.hidden ? 'none' : x.ariaLabel)`;
     const micAnn = (want) => waitFor(A, `const t = (() => { ${micOf('#call-grid .ptile')} })(), r = (() => { ${micOf('#voice-members li')} })(); return t === '${want}' && r === '${want}' && t`, 5000);
