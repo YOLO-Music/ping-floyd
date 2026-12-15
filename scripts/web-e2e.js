@@ -737,13 +737,13 @@ if (mine('rooms')) { check.quiet = false;
 
     // Scheduled jams: B schedules one in the dialog (markup in the title stays text), A (admin) sees it and says Going, B's
     // .ics has it in UTC with the title escaped; one 10 min + 2 s away reminds B (going) and not A; B deletes its own
-    const evB = await B.run(`${W} $('events-btn').click(); await wait(100); const empty = !$('events-empty').hidden;
+    const evB = await B.run(`$('events-btn').click(); await wait(100); const empty = !$('events-empty').hidden;
       $('event-title').value = 'Thursday, <b>jam</b>'; $('event-voice').value = 'lounge'; const picked = $('event-when').value; $('event-form').requestSubmit();
       for (let i = 0; i < 50 && !$('events-list').children.length; i++) await wait(100);
       return { empty, picked, open: $('events-dialog').open, text: $('events-list').textContent, bold: !!$('events-list').querySelector('b'), title: $('event-title').value }`);
     await shot(B, 'web-15-scheduled-jams-computer.png');
     await waitFor(A, 'return scheduled.length === 1');
-    const evA = await A.run(`${W} $('events-btn').click(); await wait(100); const li = $('events-list').firstElementChild, going = li.querySelector('[aria-pressed]');
+    const evA = await A.run(`$('events-btn').click(); await wait(100); const li = $('events-list').firstElementChild, going = li.querySelector('[aria-pressed]');
       const r = { text: li.textContent, was: going.getAttribute('aria-pressed'), del: !!li.querySelector('.danger') }; going.click(); return r`);
     await shot(A, 'web-15b-scheduled-jams-phone.png');
     const goingB = await waitFor(B, `return $('events-list').textContent.includes('Going: bob, ann') && $('events-list').querySelector('[aria-pressed]').getAttribute('aria-pressed')`);
@@ -760,7 +760,7 @@ if (mine('rooms')) { check.quiet = false;
     await B.run(`send({ t: 'event', do: 'add', title: 'Soon', when: Date.now() + 10 * 60e3 + 1500 })`);
     const reminded = await waitFor(B, `return [...document.querySelectorAll('#messages .notice')].map((li) => li.textContent).find((t) => t.startsWith('Soon starts'))`, 8000);
     const notA = await A.run(`return [...document.querySelectorAll('#messages .notice')].some((li) => li.textContent.startsWith('Soon starts'))`);
-    const left = await B.run(`${W} for (const li of [...$('events-list').children]) { li.querySelector('.danger').click(); await wait(100); $('confirm-yes').click(); await wait(400); }
+    const left = await B.run(`for (const li of [...$('events-list').children]) { li.querySelector('.danger').click(); await wait(100); $('confirm-yes').click(); await wait(400); }
       $('events-dialog').close(); return scheduled.length`);
     const leftA = await waitFor(A, `$('events-dialog').close(); return scheduled.length === 0 && 'none'`);
     check('scheduled jams: a reminder 10 minutes before for those going (not the others); the maker deletes them for everyone',
