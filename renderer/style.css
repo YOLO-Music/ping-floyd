@@ -339,7 +339,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-row :is(button, select) { flex: none; }
 .us-row select { width: auto; max-width: 50%; padding: 6px 8px; } /* Audio quality's options are long: it took the row and squeezed its label to a word a line */
 .us-pick { display: flex; align-items: center; gap: 8px; flex: none; }
-.us-pick .btn-icon { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; } /* the select's height */
+.us-pick .btn-icon { align-self: stretch; width: auto; height: auto; aspect-ratio: 1; padding: 0; display: grid; place-items: center; } /* the select's height */
 .us-row .version { margin-left: 4px; }
 /* Do Not Disturb as a switch (chat.js paints the button's moon and label; aria-pressed is the state): red while on */
 .us-dnd, .us-dnd:hover:not(:disabled) { position: relative; width: 40px; height: 24px; border-radius: var(--r-pill); background: var(--secondary); }
