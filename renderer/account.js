@@ -267,14 +267,14 @@ function forgetAccount() {
 
 // A signed identity for a room (#541): proves the account to that room's origin only, never sending the session token
 // there. Kept per origin until 5 minutes before it runs out (sessionStorage: a room switch reloads the page, so one a
-// device an hour, not one a join); at most 1 s, else the join goes on as a guest.
-async function identityFor(url) {
+// device an hour, not one a join); at most 1 s (wait), else the join goes on as a guest. fresh: a new one, not the kept.
+async function identityFor(url, wait = 1000, fresh = false) {
   const aud = new URL(url).origin;
   const ids = storedJson('accountIds', {}, sessionStorage),
     had = ids[aud];
   if (!localStorage.account) return;
-  if (had?.exp - Date.now() > 300000) return had.identity;
-  const out = await Promise.race([accountCall('identity', { aud }), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
+  if (!fresh && had?.exp - Date.now() > 300000) return had.identity;
+  const out = await Promise.race([accountCall('identity', { aud }), new Promise((r) => setTimeout(r, wait))]).catch(() => null);
   if (out?.identity) sessionStorage.accountIds = JSON.stringify({ ...ids, [aud]: out });
   return out?.identity;
 }
@@ -409,6 +409,13 @@ $('acct-wait-form').onsubmit = async (e) => {
     busy(go, false);
   }
 };
+// Desktop: the browser's page opened pingfloyd://discord?proof=… (main.js checks it): only a sign-in waiting here uses it,
+// with this app's own flow id, exactly as if the code were typed (same 3 tries and expiry)
+window.pingFloyd?.onDiscordProof?.((proof) => {
+  if (!acct.flow || $('acct-wait-go').getAttribute('aria-busy') === 'true') return;
+  $('acct-wait-code').value = proof;
+  $('acct-wait-form').requestSubmit();
+});
 // Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
 async function discordDone(out) {
   if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up
@@ -677,9 +684,10 @@ $('account-dialog').addEventListener('close', () => {
 
 async function listDevices() {
   try {
-    const { devices, pass, discord } = await accountCall('devices');
+    const { devices, pass, discord, access } = await accountCall('devices');
     acct.info = { pass, discord }; // how this account signs in: the Discord row, Set a password, the passphrase
     paintAccount();
+    paintAccess(access);
     $('acct-devices').replaceChildren(
       ...devices.map((d) => {
         const when = d.current ? 'This device' : `Last used ${new Date(d.last).toLocaleDateString()}`;
@@ -701,6 +709,35 @@ async function listDevices() {
     $('acct-in-error').textContent = err.message;
   }
 }
+// Server access (a private server, server/accounts.ts): shown only to allowed people. The secret's names are built in;
+// the ones added here can be removed by any allowed person.
+function paintAccess(access) {
+  $('acct-access').hidden = !access;
+  if (!access) return;
+  const row = (name, note, ...button) => el('li', { className: 'us-row' }, el('span', {}, name, el('small', { textContent: note })), ...button);
+  $('acct-access-list').replaceChildren(
+    ...access.builtIn.map((name) => row(name, 'Built in')),
+    ...access.added.map(({ name, by }) => {
+      const remove = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Remove' });
+      remove.setAttribute('aria-label', `Remove ${name}`);
+      remove.onclick = () => changeAccess({ remove: name });
+      return row(name, by ? `Added by ${by}` : 'Added in the app', remove);
+    })
+  );
+}
+async function changeAccess(body) {
+  $('acct-access-error').textContent = '';
+  try {
+    paintAccess(await accountCall('access', body));
+    return true;
+  } catch (err) {
+    $('acct-access-error').textContent = err.message;
+  }
+}
+$('acct-access').onsubmit = async (e) => {
+  e.preventDefault();
+  if (await changeAccess({ add: $('acct-access-name').value })) $('acct-access-name').value = '';
+};
 // A sign-out you ask for (a 401 just forgets the token: forgetAccount): the settings stay, and you choose whether this
 // device keeps the secrets that came with the account too (a borrowed computer, say)
 // Remove them takes only what the account holds (encrypted, the same value: the next sign-in brings it back); what only
