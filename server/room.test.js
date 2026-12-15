@@ -342,25 +342,52 @@ test('chat is rate limited per address', async () => {
   a.ws.close();
 });
 
-test('a room nobody joins for its idle time is deleted (chat and password)', async () => {
+test('a room nobody joins for its idle time is deleted (chat and password), even with a stranger\'s socket that never joined; such sockets go after JOIN_WAIT_MS; old fails rows are swept, lockouts kept', async () => {
   const idle = await unstable_dev('worker.js', {
-    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { ROOM_IDLE_MS: '1000' },
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { ROOM_IDLE_MS: '1000', JOIN_WAIT_MS: '500', SWEEP_ODDS: '1', FAILS_KEEP_MS: '1' }, // every wrong password sweeps
     experimental: { disableExperimentalWarning: true },
   });
+  const { port } = idle;
+  const opened = (c) => new Promise((r) => c.ws.once('open', r));
   try {
-    const a = client('old', { port: idle.port });
+    const a = client('old', { port });
     await a.join('alice', 'pw');
     await a.next('welcome');
     a.send({ t: 'chat', channel: 'general', text: 'remember me' });
     await a.next('chat');
+    const lurker = client('old', { ip: '198.51.100.7', port }); // never joins
+    await opened(lurker);
     a.ws.close();
     await sleep(3000);
-    const b = client('old', { port: idle.port });
+    await lurker.closed; // closed with the room, not keeping it
+    const b = client('old', { port });
     await b.join('bob', 'another'); // a new room again: the first join picks the password
     const wb = await b.next('welcome');
     assert.deepEqual(wb.history.general, []);
     assert.ok(wb.key);
     b.ws.close();
+
+    // a socket that hasn't joined within JOIN_WAIT_MS is closed when its address opens another
+    const s1 = client('wait', { ip: '198.51.100.8', port });
+    await opened(s1);
+    await sleep(700);
+    const s2 = client('wait', { ip: '198.51.100.8', port });
+    await s1.closed;
+    s2.ws.close();
+
+    const owner = client('sweep', { port });
+    await owner.join('owner', 'right');
+    await owner.next('welcome');
+    const tryJoin = async (ip, password) => { const c = client('sweep', { ip, port }); await c.join('m', password); const m = await Promise.race([c.next('error'), c.next('welcome')]); c.ws.close(); return m.msg ?? 'welcome'; };
+    for (let i = 0; i < 4; i++) assert.equal(await tryJoin('203.0.113.1', 'wrong'), 'Wrong password');
+    for (let i = 0; i < 5; i++) assert.equal(await tryJoin('203.0.113.3', 'wrong'), 'Wrong password'); // locked out now
+    await sleep(10);
+    assert.equal(await tryJoin('203.0.113.2', 'wrong'), 'Wrong password'); // its sweep forgets .1's 4 tries, untouched for > 1 ms
+    assert.equal(await tryJoin('203.0.113.1', 'wrong'), 'Wrong password'); // a 1st try again, not a 5th
+    assert.equal(await tryJoin('203.0.113.1', 'right'), 'welcome');
+    assert.match(await tryJoin('203.0.113.3', 'right'), /Too many wrong passwords/); // a lockout isn't swept
+    owner.ws.close();
   } finally {
     await idle.stop();
   }
@@ -391,6 +418,73 @@ test('5 wrong passwords lock that address out for a minute, even with the right 
   await c.join('mallory', 'right');
   assert.match((await c.next('error')).msg, /Too many wrong passwords/);
   owner.ws.close();
+});
+
+test('joins: 10 a minute per address and room (the 11th refused like a lockout), never a member\'s seamless reconnect', async () => {
+  const { LIMITS } = require('../rules.js');
+  const ip = '198.51.100.20';
+  const keep = client('joins', { ip });
+  await keep.join('keep', 'pw');
+  const wk = await keep.next('welcome');
+  for (let i = 1; i < 10; i++) { const c = client('joins', { ip }); await c.join(`p${i}`, 'pw'); await c.next('welcome'); c.ws.close(); }
+  const over = client('joins', { ip });
+  await over.join('p10', 'pw');
+  assert.equal((await over.next('error')).msg, LIMITS.join.error);
+  await over.closed;
+  const other = client('joins', { ip: '198.51.100.21' }); // another address has its own count
+  await other.join('other', 'pw');
+  await other.next('welcome');
+  const back2 = client('joins', { ip }); // keep's reconnect from the same address: its resume secret passes
+  back2.send({ t: 'join', name: 'keep', password: 'pw', resume: { id: wk.id, secret: wk.resume } });
+  const w = await back2.next('welcome');
+  assert.equal(w.id, wk.id);
+  assert.equal(w.resumed, true);
+  other.ws.close(); back2.ws.close();
+});
+
+test('sockets: at most 16 per address wait without joining (429 past that); members\' sockets and other addresses don\'t count', async () => {
+  const url = `ws://127.0.0.1:${worker.port}/room/sockets`;
+  const open = (ip) => new Promise((res) => {
+    const ws = new WS(url, { headers: { 'CF-Connecting-IP': ip } });
+    ws.on('open', () => res(ws));
+    ws.on('unexpected-response', (req, r) => res(r.statusCode));
+    ws.on('error', () => {});
+  });
+  const m = client('sockets', { ip: '198.51.100.30' }); // a member from that address first
+  await m.join('member', 'pw');
+  await m.next('welcome');
+  const waiting = [];
+  for (let i = 0; i < 16; i++) waiting.push(await open('198.51.100.30'));
+  assert.ok(waiting.every((w) => typeof w === 'object'));
+  assert.equal(await open('198.51.100.30'), 429);
+  const elsewhere = await open('198.51.100.31');
+  assert.equal(typeof elsewhere, 'object');
+  waiting[0].close();
+  await sleep(200);
+  const again = await open('198.51.100.30'); // one fewer waiting: room again
+  assert.equal(typeof again, 'object');
+  [...waiting, elsewhere, again].forEach((w) => w.close?.());
+  m.ws.close();
+});
+
+test('chat search: per address, and at most LIMITS.roomSearch an hour per room', async () => {
+  const { LIMITS, SEARCH_PER_MINUTE } = require('../rules.js');
+  const members = [];
+  for (let i = 0; members.length * SEARCH_PER_MINUTE < LIMITS.roomSearch.n + 1; i++) {
+    const c = client('searchy', { ip: `198.51.100.${40 + i}` });
+    await c.join(`s${i}`, 'pw');
+    await c.next('welcome');
+    members.push(c);
+  }
+  let n = 0, refused;
+  for (const c of members) for (let i = 0; i < SEARCH_PER_MINUTE && !refused; i++) {
+    c.send({ t: 'search', q: 'hello' });
+    const r = await c.next('search');
+    if (r.error) refused = r.error; else n++;
+  }
+  assert.equal(n, LIMITS.roomSearch.n);
+  assert.equal(refused, LIMITS.roomSearch.error);
+  members.forEach((c) => c.ws.close());
 });
 
 test('oversized and junk messages are dropped without taking the room down', async () => {
