@@ -149,6 +149,7 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   const now = Date.now();
   const set = {
     name: { v: 'Dee', t: now }, profile: { v: JSON.stringify({ color: 'teal', font: 'mono', about: 'hi', evil: '<b>' }), t: now },
+    statusText: { v: '🎸 back at 9', t: now },
     rooms: { v: JSON.stringify([{ address: 'band', password: 'pw', extra: 1 }]), t: now }, 'adminKey:wss://ping.shittydev.com/room/band': { v: 'abc-123-def', t: now },
     'notify:wss://ping.shittydev.com/room/band': { v: '{"general":"all"}', t: now }, dnd: { v: '1', t: now },
     msgSoundKind: { v: 'custom', t: now }, notifyToast: { v: 'off', t: now }, soundJoin: { v: 'off', t: now }, songLevel: { v: 'none', t: now }, 'notifyRoom:wss://ping.shittydev.com/room/band': { v: 'mentions', t: now },
@@ -160,7 +161,7 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   };
   const out = await call('settings', { token, set }, ip);
   assert.equal(out.status, 200);
-  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['adminKey:wss://ping.shittydev.com/room/band', 'dnd', 'msgSoundKind', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general', 'name', 'notify:wss://ping.shittydev.com/room/band', 'notifyRoom:wss://ping.shittydev.com/room/band', 'notifyToast', 'people', 'profile', 'rooms', 'soundJoin', 'songLevel'].sort());
+  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['adminKey:wss://ping.shittydev.com/room/band', 'dnd', 'msgSoundKind', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general', 'name', 'notify:wss://ping.shittydev.com/room/band', 'notifyRoom:wss://ping.shittydev.com/room/band', 'notifyToast', 'people', 'profile', 'rooms', 'soundJoin', 'songLevel', 'statusText'].sort());
   assert.deepStrictEqual(out.skipped.sort(), ['chatFont', 'inputs', 'jamOffset:x', 'msgSound', 'mute:wss://x/room/y', 'notifyBadge', 'notifyRoom:wss://x/room/y', 'pic', 'pttKey', 'songLevel2', 'zoom']);
   assert.deepStrictEqual(JSON.parse(out.settings.profile.v), { color: 'teal', font: 'mono', about: 'hi' }); // only what profileOf keeps
   assert.deepStrictEqual(JSON.parse(out.settings.rooms.v), [{ address: 'band', password: 'pw' }]);
@@ -211,6 +212,22 @@ test('settings: mixer scenes and strip presets are cleaned by renderer/presets.j
   assert.equal(JSON.parse(junk.settings.scenes.v).length, 1, 'the good one stays');
   const gone = await call('settings', { token, set: { presetsGone: { v: JSON.stringify([id, '../x', id, 5]), t: t + 2 } } }, ip);
   assert.deepStrictEqual(JSON.parse(gone.settings.presetsGone.v), [id], 'deleted ids: uuids only, once');
+});
+
+test('settings: the Saved list is refs and short snippets, up to 50; junk is left out', async () => {
+  const ip = '10.0.5.10', t = Date.now();
+  const { token } = await call('signup', { user: 'saver', password: 'saver password' }, ip);
+  const row = (id) => ({ room: 'wss://ping.shittydev.com/room/band', channel: 'general', id, ts: 1, name: 'alice', snippet: 'try this voicing', remindAt: 5 });
+  const ok = await call('settings', { token, set: { saved: { v: JSON.stringify([row(1), row(2)]), t } } }, ip);
+  assert.equal(JSON.parse(ok.settings.saved.v).length, 2);
+  const bad = (x) => JSON.stringify(x);
+  const junk = await call('settings', { token, set: { saved: { v: bad(Array.from({ length: 51 }, (_, i) => row(i + 1))), t: t + 1 } } }, ip);
+  assert.deepStrictEqual(junk.skipped, ['saved'], 'over 50');
+  for (const [i, v] of [[{ ...row(1), snippet: 'x'.repeat(81) }], [{ ...row(1), id: 'a' }], [{ ...row(1), channel: 'c'.repeat(41) }], ['x'], {}].entries()) {
+    const r = await call('settings', { token, set: { saved: { v: bad(v), t: t + 2 + i } } }, ip);
+    assert.deepStrictEqual(r.skipped, ['saved'], bad(v));
+  }
+  assert.equal(JSON.parse((await call('settings', { token, set: {} }, ip)).settings.saved.v).length, 2, 'the good list stays');
 });
 
 test('encrypted secrets: the server keeps only ciphertext; an older app\'s plaintext is still accepted and it never gets ciphertext; junk envelopes refused', async () => {
@@ -497,23 +514,26 @@ test('Discord: no secrets configured: off, and the callback is a clean "not set 
   } finally { await bare.stop(); }
 });
 
-test('row writes are rationed: 10 sign-ins an hour per address; 50 new accounts a day in all ("busy today")', async () => {
+test('row writes are rationed: 10 sign-ins an hour per address; 5 new accounts a day per address, 200 in all ("busy today")', async () => {
   const ip = '10.0.9.1';
   await call('signup', { user: 'gus', password: 'gus password' }, ip);
   for (let i = 0; i < 9; i++) assert.equal((await call('login', { user: 'gus', password: 'gus password' }, ip)).status, 200, String(i));
   const eleventh = await call('login', { user: 'gus', password: 'gus password' }, ip);
   assert.deepStrictEqual([eleventh.status, eleventh.error], [429, 'Too many sign-ins from here. Try again in an hour.']);
   assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.2')).status, 200);
-  // new accounts in all, across addresses (5 an hour each): this file's earlier tests made some; the 51st is refused
-  let made = 0, refused;
-  for (let a = 0; a < 20 && !refused; a++) {
-    for (let i = 0; i < 5 && !refused; i++) {
-      const r = await call('signup', { user: `many${a}x${i}`, password: 'many password' }, `10.1.${a}.1`);
-      if (r.status === 200) made++; else refused = r;
-    }
-  }
-  assert.deepStrictEqual([refused?.status, refused?.error], [429, 'Sign-up is busy today. Try again tomorrow.']);
-  assert.ok(made > 20 && made < 50, String(made));
+  // one address: 5 new accounts, then the day's ration says so (before the hourly one)
+  for (let i = 0; i < 5; i++) assert.equal((await call('signup', { user: `day${i}`, password: 'day password' }, '10.0.9.5')).status, 200, String(i));
+  const sixth = await call('signup', { user: 'day5', password: 'day password' }, '10.0.9.5');
+  assert.deepStrictEqual([sixth.status, sixth.error], [429, 'Too many new accounts from here today. Try again tomorrow.']);
+  assert.equal((await call('signup', { user: 'day5', password: 'day password' }, '10.0.9.6')).status, 200); // another address
+  // in all (SIGNUPS_ALL makes it 3 here, of 200), across addresses
+  const small = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { SIGNUPS_ALL: '3' }, experimental: { disableExperimentalWarning: true } });
+  try {
+    const at = async (user, ip) => { const res = await fetch(`http://127.0.0.1:${small.port}/account/signup`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify({ user, password: 'many password' }) }); return { status: res.status, ...(await res.json()) }; };
+    for (let i = 0; i < 3; i++) assert.equal((await at(`many${i}`, `10.1.${i}.1`)).status, 200, String(i));
+    const refused = await at('many3', '10.1.3.1');
+    assert.deepStrictEqual([refused.status, refused.error], [429, 'Sign-up is busy today. Try again tomorrow.']);
+  } finally { await small.stop(); }
   assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.3')).status, 200); // sign-in goes on
 });
 

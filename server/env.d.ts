@@ -16,6 +16,7 @@ declare namespace Cloudflare {
     DISCORD_CLIENT_SECRET?: string;
     // vars: tests and fakes point these elsewhere or shrink the limits
     ACCOUNTS_TEST?: string;
+    BUSY_CACHE_MS?: string;
     CHAT_KEEP?: string;
     DISCORD_API?: string;
     DISCORD_AUTH?: string;
@@ -24,15 +25,22 @@ declare namespace Cloudflare {
     FAILS_KEEP_MS?: string;
     GOOGLE_API?: string;
     GOOGLE_TOKEN?: string;
+    JAM_ACCOUNT_MAX?: string;
+    JAM_ADDR_DAY?: string;
+    JAM_ADDR_HELD?: string;
+    JAM_DRIVE_MAX?: string;
     JAM_DRIVE_TICKET_MS?: string;
     JAM_ROOM_MAX?: string;
     JOIN_WAIT_MS?: string;
     KLIPY_API?: string;
     MYINSTANTS?: string;
+    PREVIEW_API?: string;
     ROOM_IDLE_MS?: string;
+    SIGNUPS_ALL?: string;
     SWEEP_ODDS?: string;
     SYNC_WRITES_ACCOUNT?: string;
     SYNC_WRITES_ALL?: string;
+    TURN_API?: string;
   }
 }
 

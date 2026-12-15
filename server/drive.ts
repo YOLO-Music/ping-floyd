@@ -163,7 +163,7 @@ async function call(room, make, again = true) {
 // Google's last answer carries the file's id) or { error }. Then check what arrived with verifyUpload. The size is
 // checked by the caller (rules.js jamChange). ticket: the room's upload ticket, kept on the file, so a refused report
 // trashes only the reporter's own upload (verifyUpload, deleteFile).
-export async function startUpload(room, { name, size, type = 'application/octet-stream', ticket }) {
+export async function startUpload(room, { name, size, type = 'application/octet-stream', ticket = undefined }) {
   const r = await call(room, (folder) => ['/upload/drive/v3/files?uploadType=resumable', { method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': String(type).slice(0, 100), 'X-Upload-Content-Length': String(size) },
     body: JSON.stringify({ name: String(name ?? 'take').slice(0, 100), parents: [folder], appProperties: { room: room.ctx.id.toString(), ...(ticket && { ticket }) } }) }]);
@@ -189,6 +189,23 @@ export async function verifyUpload(room, id, size, ticket) {
   if (f.trashed || !inRoom(f, r.folder) || f.appProperties?.room !== room.ctx.id.toString() || Number(f.size) !== size
     || (f.appProperties?.ticket && f.appProperties.ticket !== ticket)) return { error: 'That upload is not the file announced.' };
   return { id, size, md5: f.md5Checksum }; // md5: a move compares it with the stored take (jamUploaded)
+}
+// A verified file's first n bytes (one ranged read; never more held, should Google send the whole file): bytes or { error }
+export async function fileStart(room, id, n) {
+  const r = await call(room, () => [`/drive/v3/files/${id}?alt=media`, { headers: { Range: `bytes=0-${n - 1}` } }]);
+  if (r.error) return r;
+  const out = new Uint8Array(n), reader = r.res.body?.getReader();
+  let got = 0;
+  try {
+    while (reader && got < n) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const k = Math.min(value.length, n - got);
+      out.set(value.subarray(0, k), got);
+      got += k;
+    }
+  } catch { return { error: BUSY }; } finally { reader?.cancel().catch(() => {}); }
+  return out.subarray(0, got);
 }
 // A take or track deleted in the room: its file goes to the Drive's trash (the admin can restore it for 30 days).
 // One already gone or trashed is fine; a file outside the room's folder is refused (a metadata read), unless the id is

@@ -19,7 +19,7 @@ name = "ROOMS"
 class_name = "Room"
 
 [[durable_objects.bindings]]
-name = "ACCOUNTS" # optional accounts (accounts.js): one object, idFromName('accounts')
+name = "ACCOUNTS" # optional accounts (accounts.ts): one object, idFromName('accounts')
 class_name = "Accounts"
 
 [[migrations]]

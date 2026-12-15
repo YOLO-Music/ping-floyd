@@ -1,0 +1,15 @@
+{
+  // The page's classic scripts share one global scope, and tsc treats files without imports or exports the same way,
+  // so every page script is in this program. types/renderer.d.ts adds the dual-format files' names and the worklet scope.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "moduleDetection": "legacy",
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": [],
+    "skipLibCheck": false, // types/renderer.d.ts is ours: check it (no node_modules types here)
+  },
+  // status.js is its own page (its `$` and `el` would clash with app.js's); the AudioWorklet modules are
+  // tsconfig.worklet.json's (clip-ring.js is both a page script and a worklet: here and there)
+  "include": ["renderer/*.js", "types/renderer.d.ts"],
+  "exclude": ["renderer/status.js", "renderer/protect.js", "renderer/app-audio.js", "renderer/noise-gate.js", "renderer/jam-rec.js", "renderer/riff-rec.js"]
+}

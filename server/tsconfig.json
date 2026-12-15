@@ -8,10 +8,10 @@
     "types": [], // workers-types comes in through env.d.ts, so its overrides there win
     // Not strict yet: strict with noImplicitAny off is ~20 errors away, full strict ~330 (every untyped parameter).
     "strict": false,
-    "allowJs": true, // ../renderer/sync.js and presets.js: their types come from the JS (../rules.d.ts for rules.js)
-    "checkJs": false,
+    // No allowJs: what the server imports from ../rules.js and ../renderer/*.js is untyped (any). TypeScript can't read
+    // rules.js's Object.assign(module.exports, …) exports anyway; strict would need a .d.ts for them.
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "../rules.d.ts"]
+  "include": ["*.ts"]
 }

@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS } = require('./rules');
+const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND } = require('./rules');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -12,6 +12,8 @@ const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // th
 test('renderer scripts compile together in index.html order', () => {
   require('./scripts/check-scripts');
 });
+// icons, ids and the documented script order (scripts/check-scripts.js)
+for (const [name, check] of Object.entries(require('./scripts/check-scripts').checks)) test(`renderer names: ${name}`, check);
 
 test("jam.js's limits match rules.js JAM", () => {
   const jam = src('jam.js');
@@ -36,6 +38,10 @@ test("riff.js's length and peak count are rules.js's RIFF", () => {
   assert.equal(value(riff, /\bRIFF_PEAKS = (\d+)/), RIFF.PEAKS);
 });
 
+test("files.js's cap on a file kept in the room's Drive is rules.js's FILE_KEEP_MAX", () => {
+  assert.equal(value(src('files.js'), /\bKEEP_MAX = ([^;]+);/), FILE_KEEP_MAX);
+});
+
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
   assert.equal(require('./renderer/jam-pass').PIECES, JAM.SEGMENTS);
   const cpp = fs.readFileSync(path.join(__dirname, 'native-monitor/engine/pf-host.cpp'), 'utf8');
@@ -46,6 +52,7 @@ test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's
 test("people.js's name colors and fonts are rules.js's keys, chat.js's reactions rules.js's list", () => {
   const people = src('people.js');
   assert.deepStrictEqual(value(src('chat.js'), /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);
+  assert.equal(value(src('chat.js'), /\bSEND = (\d+)/), SEND); // a join's history size: under it the channel's start shows
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });
@@ -68,4 +75,68 @@ test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's rang
   const steps = vm.runInNewContext(`${src('mixer.js').match(/\bDAW_STEPS = (\(\(mac\) => \{[\s\S]*?\n\}\))\(DRIVER/)[1]}(false)`);
   const names = DAWS.map(([name]) => name);
   for (const k of Object.keys(steps)) assert.ok(names.includes(k), `${k} is in DAWS`);
+});
+
+test("every emoji in the picker's list (renderer/emoji.js) is one the servers take as a reaction, and the quick picks are in it", () => {
+  const { reactionOk } = require('./rules');
+  const all = require('./renderer/emoji').flatMap(([, list]) => list.split('|').map((s) => s.split(' ')[0]));
+  assert.ok(all.length > 1500, `${all.length}`);
+  assert.deepStrictEqual(all.filter((e) => !reactionOk(e)), []);
+  assert.deepStrictEqual(REACTIONS.filter((e) => !all.includes(e)), []);
+});
+
+test("admin.js's cap on a room emoji's picture is rules.js's", () => {
+  assert.equal(value(src('admin.js'), /\bEMOJI_PIC_MAX = (\d+)/), require('./rules').EMOJI_PIC_MAX);
+});
+
+test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activities); statusOf keeps only valid parts", () => {
+  const { DAW_NAMES, STATUS_MAX, statusOf } = require('./rules');
+  assert.deepStrictEqual(DAW_NAMES, require('./renderer/native-pick').DAWS.map(([name]) => name));
+  assert.equal(src('index.html').match(/id="us-status" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
+  assert.deepStrictEqual(statusOf({ status: ' 🎸 tracking\nvocals‮ ', presence: 'idle', activity: 'Reaper' }), { status: '🎸 tracking vocals', presence: 'idle', activity: 'Reaper' });
+  assert.deepStrictEqual(statusOf({ status: 5, presence: 'invisible', activity: 'chrome.exe' }), {}); // junk: left out
+  assert.deepStrictEqual([statusOf(null), statusOf('x'), statusOf({ status: '   ' })], [{}, {}, {}]);
+  assert.equal([...statusOf({ status: '𝄞'.repeat(200) }).status].length, STATUS_MAX); // capped by characters
+});
+
+// Read by script, so a message or IPC channel added on one side only fails here instead of doing nothing at run time.
+const file = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+const names = (text, re) => new Set([...text.matchAll(re)].map((m) => m[1]));
+const minus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
+
+test('both room servers handle the same socket messages, but for the declared differences', () => {
+  const kinds = (f) => names(file(f), /msg\.t [!=]== '(\w+)'/g); // the message types each one's switch takes
+  const dos = (f) => names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g); // admin and jam requests
+  const host = kinds('host.js'), worker = kinds('server/worker.ts');
+  assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
+  // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded')
+  assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive'] });
+  assert.deepStrictEqual({ host: minus(dos('host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('host.js')) }, { host: [], worker: ['uploaded'] });
+});
+
+test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
+  const preload = file('preload.js'), main = ['main.js', 'native-host.js', 'jam-files.js'].map(file).join('\n');
+  const asks = names(preload, /(?:\bcall|ipcRenderer\.(?:invoke|send))\('([\w-]+)'/g);
+  const handled = names(main, /\b(?:ipcMain|ipc)\.(?:handle|on)\('([\w-]+)'/g);
+  const heard = names(preload, /ipcRenderer\.on\('([\w-]+)'/g);
+  const sent = names(main, /\.(?:send|postMessage)\('([\w-]+)'/g);
+  assert.ok(asks.size > 20 && sent.size > 4, 'the patterns still find the channels');
+  assert.deepStrictEqual({ unhandled: minus(asks, handled), unused: minus(handled, asks) }, { unhandled: [], unused: [] });
+  assert.deepStrictEqual({ unheard: minus(sent, heard), neverSent: minus(heard, sent) }, { unheard: [], neverSent: [] });
+});
+
+test("main.js's UPDATES is package.json's build.publish.url (electron-builder drops `build` from the packed copy)", () => {
+  assert.equal(value(file('main.js'), /\bUPDATES = ('[^']*')/), require('./package.json').build.publish.url);
+});
+
+test("direction overrides (U+202A–202E, U+2066–2069) leave names (both servers' nameFrom) and files.js's file names alike", () => {
+  const { nameFrom } = require('./rules');
+  const unBidi = value(src('files.js'), /\bconst unBidi = (\(s\) => [^\n]+);/);
+  assert.equal(nameFrom('ann‮gpj.exe'), 'ann gpj.exe');
+  assert.equal(unBidi('photo‮gpj.exe'), 'photogpj.exe');
+  for (let c = 0x2000; c <= 0x206f; c++) { // the same characters go in both
+    const s = `a${String.fromCodePoint(c)}b`;
+    assert.equal(unBidi(s) !== s, nameFrom(s) !== s, c.toString(16));
+  }
+  assert.equal(unBidi('‪‫‬‭‮⁦⁧⁨⁩'), '');
 });

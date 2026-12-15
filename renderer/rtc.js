@@ -50,11 +50,13 @@ const rtc = {
   // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
   // Cloudflare STUN + TURN when it has TURN set up, for networks that block direct paths.
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }], // two providers, if one is down
-  sendSignal: () => {},        // (to, data) set by app.js
+  sendSignal: /** @type {(to: string, data: any) => any} */ (() => {}),        // (to, data) set by app.js
   onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)
+  onPeerState: () => {},       // (peerId, connectionState): the call tiles' Connecting…
   onShareEnded: () => {},      // ()
+  onWatchers: () => {},        // () a friend started or stopped watching our share (peer.watching)
   onCameraEnded: () => {},     // ()
   peers: new Map(),
   mic: null,
@@ -114,6 +116,7 @@ const rtc = {
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
     if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); this.loadProtect(); } // Protect's module early: the first mix needn't wait for it
+    else if (this.asleep) { this.asleep = false; this.actx.resume(); } // stopMic suspended it: whatever uses it wakes it
     return this.actx;
   },
   // The "Play friends through" device (mixer.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
@@ -494,6 +497,9 @@ const rtc = {
     [this.bus, this.gbus].forEach((b) => this.dropBus(b));
     this.mic = this.bus = this.nat = this.gbus = this.guitar = null;
     this.mixParts = [];
+    // nothing holds the mix (voice, the mixer's Listen, a song, a riff; a clip buffer only runs in voice): the engine stops
+    // too, else it renders silence all day and keeps the output device open; audio() wakes it
+    if (this.actx) { this.asleep = true; this.actx.suspend(); }
   },
 
   setMicOn(on) { this.micOn = on; this.applyMicOn(); },
@@ -558,6 +564,7 @@ const rtc = {
       stream.onremovetrack = () => { if (!stream.getTracks().length) this.onRemoteStreamEnded(id, stream); };
     };
     pc.onconnectionstatechange = () => {
+      this.onPeerState(id, pc.connectionState);
       if (pc.connectionState === 'connected') { clearTimeout(peer.watchdog); this.tune(peer); }
       if (pc.connectionState === 'failed') pc.restartIce();
     };
@@ -601,8 +608,14 @@ const rtc = {
     return true;
   },
 
-  async handleSignal(from, { description, candidate, reset, label }) {
+  async handleSignal(from, { description, candidate, reset, label, watch }) {
     if (reset) return this.closePeer(from);
+    // a friend watching our share or not (voice.js's Watch): tune turns our share's senders on or off for them
+    if (typeof watch === 'boolean') {
+      const p = this.peers.get(from);
+      if (p) { p.watching = watch; this.tune(p); this.onWatchers(); }
+      return;
+    }
     // may arrive before we have a peer for them (they start the call): keep it by stream id
     if (label) return typeof label.stream === 'string' && ['camera', 'guitar'].includes(label.kind) && this.remoteKinds.set(label.stream, label.kind);
     let peer = this.peers.get(from);
@@ -652,6 +665,9 @@ const rtc = {
         // Measured: other modes start at ~417x269 from the low initial bandwidth estimate and climb back very slowly.
         params.degradationPreference = 'maintain-resolution';
       }
+      // a friend not watching gets none of the share, its sound too (no renegotiation). Undefined (an older app that never
+      // says, or before its {watch: false} arrives) still gets it.
+      if (peer.shareSenders.includes(sender)) enc.active = peer.watching !== false;
       sender.setParameters(params).catch((e) => console.warn('setParameters', e));
     }
   },
@@ -671,6 +687,10 @@ const rtc = {
     // packets lost to this friend (struggling() in sdp.js): the last 5 polls; muted, nothing goes out (the last report's
     // loss is stale), so the poll is skipped, not cleared (push-to-talk mutes between presses)
     if (this.micOn) peer.up = [...(peer.up ?? []), { lost }].slice(-5);
+    if (mic) { // their packets lost over the last ~4 s (3 polls) and their jitter: the connection bars (sdp.js qualityOf)
+      peer.inbound = [...(peer.inbound ?? []), { lost: mic.packetsLost ?? 0, got: mic.packetsReceived ?? 0 }].slice(-3);
+      peer.quality = { loss: lossOf(peer.inbound[0], peer.inbound.at(-1)), jitter: (mic.jitter ?? 0) * 1000 };
+    }
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };
     peer.jb = { delay: mic.jitterBufferDelay, count: mic.jitterBufferEmittedCount };
@@ -721,6 +741,7 @@ const rtc = {
     for (const peer of this.peers.values()) {
       stopSenders(peer.pc, peer.shareSenders);
       peer.shareSenders = [];
+      delete peer.watching; // the next share's tile says again (voice.js addTile)
     }
     this.share.stream.getTracks().forEach((t) => t.stop());
     this.share.stopSound?.();
