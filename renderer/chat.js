@@ -13,6 +13,7 @@ function renderChannels() {
     if (c in drafts) b.title = 'You have an unsent draft here';
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
+    b.oncontextmenu = (e) => { e.preventDefault(); channelMenu(c, b); }; // also Shift+F10, and a long press on a phone
     li.append(b);
     return li;
   }));
@@ -420,10 +421,32 @@ function countUnread(c, m) {
   if (mentionsMe(m)) u.mentions++;
   unread.set(c, u);
 }
+// Mark as read / unread: seen[c] is a time, so unread is everything after it. A channel marked unread while open stays so until you leave it.
+let kept = null;
+function markChannelSeen(c, ts) {
+  seen[c] = ts;
+  localStorage[seenKey()] = JSON.stringify(seen);
+  recount(c);
+  renderChannels();
+  paintUnread();
+}
+function markRead(c) {
+  const held = kept === c;
+  if (held) kept = null;
+  markChannelSeen(c, Math.max(seen[c] ?? 0, newest(c)));
+  if (held) renderMessages(); // its New line goes
+}
+function markUnread(m) {
+  if (!state.channels.includes(m.channel) || m.ts <= 1) return;
+  kept = m.channel;
+  markChannelSeen(m.channel, m.ts - 1);
+  if (m.channel === state.channel) renderMessages(); // its New line moves here
+}
 function chatShown() { // the open channel counts as seen while it's on screen
   songChatShown(); // and an open song's chat
   paintTyping();
-  if (!state.joined || !chatInView()) return;
+  if (kept && kept !== state.channel) kept = null;
+  if (!state.joined || !chatInView() || kept) return;
   seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
   localStorage[seenKey()] = JSON.stringify(seen);
   if (unread.delete(state.channel)) { renderChannels(); paintUnread(); }
@@ -541,10 +564,21 @@ function setMute(key, ms) { // ms undefined: unmute
   paintNotify(); if (!$('jam-chat').hidden) paintNotify($('jam-chat-bell'), songChannel());
   renderChannels(); renderRail(); paintUnread();
 }
+const muteGroup = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
+  : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
+// a text channel's right-click menu: Mark as read, its notification level, a mute for it
+function channelMenu(c, anchor) {
+  openMenu(anchor, [['Mark as read', () => markRead(c)], ['Notifications', null],
+    ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, () => {
+      levels[c] = v;
+      localStorage[levelsKey()] = JSON.stringify(levels);
+      paintNotify(); paintUnread(); renderChannels();
+    }, undefined, levelOf(c) === v]),
+    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`)]);
+}
 function bellMenu(c, anchor) {
   const chanKey = `${roomMuteKey()}:${c}`, roomKey = roomMuteKey(), rk = `notifyRoom:${urlFor(state.address)}`;
-  const group = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
-    : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
+  const group = muteGroup;
   openMenu(anchor, [
     [`Notify me about ${chatName(c)}`, null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
     ...group(chatName(c), chanKey),
@@ -713,7 +747,7 @@ function messageTools(li, m) {
     ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
-    ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link')]),
+    ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
     ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
     ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
@@ -747,6 +781,12 @@ function longPress(list) { // the channel's list, and a song chat's
   for (const t of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
 }
 longPress($('messages'));
+// Alt + click on a message marks the channel unread from it (the tool below does it on touch screens)
+$('messages').addEventListener('click', (e) => {
+  const li = e.altKey && !state.dm && !e.target.closest('button, a') && e.target.closest('li[data-id]');
+  const m = li && state.history[state.channel]?.find((x) => x.id === Number(li.dataset.id));
+  if (m) { e.preventDefault(); markUnread(m); }
+});
 
 // A message's link, pf:<channel>/<id> (room-relative: the same room's app opens it, in any channel it can show). Pasted into a
 // message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
