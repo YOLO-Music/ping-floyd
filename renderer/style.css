@@ -213,7 +213,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .head-flask { display: inline-flex; margin-left: 4px; color: var(--led-amber); }
 .head-flask .icon { width: 14px; height: 14px; }
 .voice-members li { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 26px; color: var(--muted); font-size: 14px; }
-.voice-members .avatar.mini { width: 24px; font-size: 12px; transition: box-shadow .1s; }
+.voice-members .avatar.mini { width: 24px; font-size: 12px; }
 .voice-members li.speaking { color: var(--text); }
 .voice-members li.speaking .avatar { box-shadow: 0 0 0 2px var(--green); } /* a ring, like the call tiles: no layout shift */
 /* your own mix: click a name for their volume (#person-dialog) */
@@ -247,10 +247,14 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .call.sharing .ptile { width: auto; height: var(--strip); }
 .call.sharing .ptile figcaption { font-size: var(--fs-xs); left: 4px; bottom: 4px; max-width: calc(100% - 8px); padding: 1px 5px; }
 .call.sharing .ptile .latency { display: none; } /* room for the name in a small tile */
-.ptile { position: relative; margin: 0; width: 100%; aspect-ratio: var(--ar); border-radius: var(--r-3); background: color-mix(in srgb, var(--tc, transparent) 12%, var(--bg-2)); overflow: hidden; display: grid; place-items: center; outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .1s; }
-.ptile.speaking { outline: 3px solid var(--green); }
+.ptile { position: relative; margin: 0; width: 100%; aspect-ratio: var(--ar); border-radius: var(--r-3); background: color-mix(in srgb, var(--tc, transparent) 12%, var(--bg-2)); overflow: hidden; display: grid; place-items: center; }
+/* the speaking ring and the hover wash: opacity only (the compositor), never filter, outline or box-shadow on a live tile */
+.ptile::before, .ptile::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; pointer-events: none; opacity: 0; will-change: opacity; }
+.ptile::after { box-shadow: inset 0 0 0 3px var(--green); transition: opacity 200ms var(--ease); }
+.ptile.speaking::after { opacity: 1; transition-duration: 80ms; }
 .ptile.tappable { cursor: pointer; }
-.ptile.tappable:hover { filter: brightness(1.08); }
+.ptile::before { background: rgb(255 255 255 / .04); transition: opacity var(--t-1) var(--ease); }
+.ptile.tappable:hover::before { opacity: 1; }
 .ptile .avatar { width: 30%; max-width: 72px; min-width: 40px; }
 .avatar { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--color, var(--accent)); color: #fff; font-weight: 700; font-size: 22px; }
 .avatar { overflow: hidden; padding: 0; }

@@ -1664,18 +1664,20 @@ if (mine('guitar')) { quiet = false;
     await A.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.old]); delete p.old; }); oldOsc.stop()`);
     await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = rtc.nat = null; rtc.trackSend = false`);
     // your own speaking light (watchLevel on rtc.micMeter(): one analyser per sent track) from a steady tone as the mic (the fake
-    // mic's short beeps fall between its 10 ms reads), on the direct path and on a 2-input mix: on, then off within ~300 ms of Mute
+    // mic's short beeps fall between its 10 ms reads), on the direct path and on a 2-input mix: on, then off within ~300 ms of Mute;
+    // the tile's ring (its class, toggled without a renderVoice) with it; silence keeps it on ~300 ms (no flicker between words)
     const speak = await B.run(`${W} const real = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 440 }), td = rtc.actx.createMediaStreamDestination(); o.connect(td); o.start();
       rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
-      const lit = async (want) => { const t0 = performance.now(); for (let k = 0; k < 300; k++) { if (state.speaking.has(state.me) === want) return Math.round(performance.now() - t0); await wait(10); } return null; };
+      const lit = async (want) => { const t0 = performance.now(); for (let k = 0; k < 300; k++) { if (state.speaking.has(state.me) === want && voiceTiles.get(state.me)?.tile.classList.contains('speaking') === want) return Math.round(performance.now() - t0); await wait(10); } return null; };
       const round = async () => { const r = { direct: rtc.micDirect, on: await lit(true) }; toggleMute(); r.off = await lit(false); toggleMute(); r.back = await lit(true); return r; };
       const ends = () => rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); // an ended track is reopened (a rebuild keeps live devices)
       ends(); await changeInputs(() => {}); const r = { direct: await round() };
       await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false })); r.mix = await round();
+      o.disconnect(); r.quiet = await lit(false); o.connect(td);
       await changeInputs(() => rtc.inputs.pop()); rtc.openInput = real; ends(); await changeInputs(() => {}); o.stop(); r.after = rtc.micDirect; return r`);
     const lights = (x) => x && x.on != null && x.off != null && x.off <= 300 && x.back != null;
-    check('your speaking light: on from your mic and off within ~300 ms of Mute, on the direct path and on a 2-input mix',
-      speak.direct.direct && lights(speak.direct) && !speak.mix.direct && lights(speak.mix) && speak.after, JSON.stringify(speak));
+    check('your speaking light: on from your mic and off within ~300 ms of Mute, on the direct path and on a 2-input mix; the tile ring with it; held ~300 ms through silence',
+      speak.direct.direct && lights(speak.direct) && !speak.mix.direct && lights(speak.mix) && speak.after && speak.quiet >= 200 && speak.quiet <= 800, JSON.stringify(speak));
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
