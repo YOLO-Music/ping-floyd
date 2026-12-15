@@ -212,6 +212,7 @@ function placeVoice() {
   // title is back, wherever the button went (the me row, the status), index.html's longer ones kept (dataset.title, setIcon's too)
   for (const b of document.querySelectorAll('.call-btn[aria-label]')) {
     if (b.title) b.dataset.title = b.title;
+    b.dataset.tip ||= b.ariaLabel; // the dock's tooltip (setIcon and setToggle keep it)
     if (b.closest('.call-dock')) b.removeAttribute('title'); else b.title = b.dataset.title ?? b.ariaLabel;
   }
   showCall();

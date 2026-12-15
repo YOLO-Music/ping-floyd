@@ -737,7 +737,7 @@ function iconOf(name) {
 }
 function setIcon(btn, name, label) {
   btn.replaceChildren(iconOf(name));
-  btn.dataset.title = label; // placeVoice puts it back out of the dock
+  btn.dataset.title = btn.dataset.tip = label; // placeVoice puts the title back out of the dock; tip: the dock's tooltip (style.css)
   if (!btn.closest('.call-dock')) btn.title = label; // the dock has its own tooltips (placeVoice)
   btn.setAttribute('aria-label', label);
   return btn;
@@ -746,7 +746,8 @@ function setIcon(btn, name, label) {
 function setToggle(btn, on, [onIcon, onTitle], [offIcon, offTitle], label = offTitle) {
   setPressed(btn, on);
   setIcon(btn, on ? onIcon : offIcon, label);
-  btn.title = on ? onTitle : offTitle;
+  btn.dataset.title = btn.dataset.tip = on ? onTitle : offTitle; // what a click does, the dock's tooltip too
+  if (!btn.closest('.call-dock')) btn.title = btn.dataset.title;
 }
 // your own Mute: a jam take's end no longer undoes it
 function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }

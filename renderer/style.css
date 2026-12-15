@@ -436,7 +436,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .call-dock #leave-btn { margin-left: 11px; } /* apart from the toggles, like Discord */
 /* the dock's tooltips: its label, after 300 ms (placeVoice drops the native title there; the dock's font-size is 0) */
 .call-dock .call-btn { position: relative; }
-.call-dock .call-btn::after { content: attr(aria-label); position: absolute; bottom: calc(100% + 8px); left: 50%; translate: -50% 4px; padding: 4px 8px; border-radius: var(--r-2); background: var(--panel); box-shadow: var(--e-2); color: var(--text); font-size: var(--fs-sm); font-weight: 400; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--t-2) var(--ease), translate var(--t-2) var(--ease); }
+.call-dock .call-btn::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; translate: -50% 4px; padding: 4px 8px; border-radius: var(--r-2); background: var(--panel); box-shadow: var(--e-2); color: var(--text); font-size: var(--fs-sm); font-weight: 400; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--t-2) var(--ease), translate var(--t-2) var(--ease); }
 .call-dock .call-btn:is(:hover, :focus-visible)::after { opacity: 1; translate: -50% 0; transition-delay: 300ms; }
 .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
 /* on a raised button (the dock, the phone bar, the panel's row), muted must not read as disabled */

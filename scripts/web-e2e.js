@@ -2573,7 +2573,7 @@ if (mine('late')) { quiet = false;
     check('dialogs: Enter opens with focus on the × (its ring shown), Escape closes and focus goes back to the opener, the × closes; a click opens with focus on the × and no ring',
       dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.clicked && !dk.clickRing, JSON.stringify(dk));
     // the Online list by keyboard: Tab from its heading reaches a member (a button in the row), Enter opens their card
-    await B.run(`const h = $('members-title'); h.tabIndex = -1; h.focus()`);
+    await B.run(`setView('chat'); const h = $('members-title'); h.tabIndex = -1; h.focus()`); // the call view has no member list
     const tabbed = [];
     for (let i = 0; i < 3 && !tabbed.includes('ann'); i++) { await keyB('Tab', 'Tab', 9); tabbed.push(await B.run(`return document.activeElement.closest('#members li')?.querySelector('.member-name').textContent ?? document.activeElement.id`)); }
     await keyB('Enter', 'Enter', 13); await sleep(300);
@@ -2583,7 +2583,7 @@ if (mine('late')) { quiet = false;
     const edge = await B.run(`const li = [...$('members').children].find((x) => x.querySelector('.member-name').textContent === 'ann'), r = li.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 }`);
     for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: edge.x, y: edge.y, button: 'left', clickCount: 1 });
     await sleep(300);
-    const edgeCard = await B.run(`const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); return r`);
+    const edgeCard = await B.run(`const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); setView('call'); return r`);
     check('mouse: a click at a member row\'s right edge (past its tags) opens their card', edgeCard.open && edgeCard.name === 'ann', JSON.stringify({ edge, ...edgeCard }));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };

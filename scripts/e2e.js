@@ -1917,7 +1917,7 @@ async function runShard(k, n) {
         const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
         const slider = () => $('ears-chans').querySelector('[aria-label="alice\\'s voice volume"]');
         const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
-        r.ownHidden &&= !own.querySelector('button'); row.querySelector('button').click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
+        r.ownHidden &&= !own.querySelector('.row-btn'); // (its LIVE pill is a button, hidden) row.querySelector('button').click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
         slider().value = 50; slider().dispatchEvent(new Event('input'));
         renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('ears-pop').open;
         r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
