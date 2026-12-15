@@ -1975,7 +1975,8 @@ if (mine('late')) { quiet = false;
     const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const vis = (id) => $(id).checkVisibility();
       const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash') && !vis('us-jam'),
-        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === 'true'), song: $('us-song').value };
+        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled)), song: $('us-song').value,
+        blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
       $('us-toast').scrollIntoView(); return r`);
     await shot(B, 'web-4c-notifications-computer.png');
     await B.run(`$('user-settings').close()`);
@@ -1991,8 +1992,8 @@ if (mine('late')) { quiet = false;
       $('me-settings').click(); $('us-snd-msg').click(); const off = $('us-snd-msg').getAttribute('aria-pressed') + localStorage.msgSound;
       ping('off'); const after = __cues.length; $('us-snd-msg').click(); $('user-settings').close();
       return { on, off, after, back: localStorage.msgSound ?? null }`);
-    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed; Message sound off plays no cue, on again does',
-      nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
+    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed (Desktop notifications off and disabled while blocked); Message sound off plays no cue, on again does',
+      nset.rows && nset.desktopOnly && nset.labels && nset.blocked && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
     const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
       const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general'));
       const pick = (t) => { $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
