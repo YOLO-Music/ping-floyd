@@ -86,7 +86,8 @@ jobs:
           xattr -l "$q/DragonflyHallReverb.vst3"
           PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native/pf-host.test.js
       # allowDebugSwitches: these test builds start with --remote-debugging-port (the update e2e drives them over CDP);
-      # a shipped app quits on it (desktop/main.js, #567). Not for release.yml.
+      # a shipped app quits on it (desktop/main.js, #567). Not for release.yml, and so the uploaded dmgs are test builds:
+      # don't keep one as your everyday app.
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
         run: |
