@@ -1841,6 +1841,30 @@ async function jamChecks(A, B, hostDir) {
     dropped.own === retake.lanes && dropped.lanes === retake.n && dropped.files === 1 && dropped.playing !== retake.blob && !dropped.onHost,
     JSON.stringify(dropped)
   );
+  // a plain take (no loop) recorded from the folder's middle past its end joins it as the top take, the folder spanning both
+  // (Logic's): the old take plays up to where the new one starts, the new one from there; deleting it puts the folder back
+  const over =
+    await A(`const clip = () => jam.song.tracks[1].clips[0], was = clip(), n = was.lanes.length, tracks = jam.song.tracks.length, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
+    const R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${jam.song.tracks[1].id}"] .jam-tog.r\`);
+    if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
+    seek(was.start + Math.round(was.length / 2)); R().click(); $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400);
+    $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); R().click();
+    const c = clip(), l = c.lanes.at(-1), blobs = [...new Set(c.lanes.map((x) => x.blob))];
+    const r = { tracks: jam.song.tracks.length - tracks, clips: jam.song.tracks[1].clips.length, lanes: c.lanes.length - n, own: l.blob !== was.blob, start: c.start === was.start,
+      union: c.start + c.length === l.start + l.length && l.start + l.length > was.start + was.length, inside: l.start > was.start,
+      comp: JSON.stringify(c.comp) === JSON.stringify([{ lane: was.lane, from: 0 }, { lane: n, from: l.start - c.start }]) };
+    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.find(([id]) => id === jam.song.tracks[1].id)?.[1] ?? []).map((p) => p.blob))].sort().join();
+    r.engine = await until(() => loaded() === blobs.slice().sort().join(), 10000);
+    if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await until(() => row().querySelector('.jam-take')); }
+    r.top = row().querySelector('.jam-take')?.dataset.lane === String(n); // newest on top
+    row().querySelector('.jam-take[data-lane="' + n + '"] .jam-take-del').click(); $('confirm-yes').click(); await until(() => clip().lanes.length === n, 5000);
+    r.back = [clip().start, clip().length, clip().blob, clip().comp ?? null].join() === [was.start, was.length, was.blob, was.comp ?? null].join();
+    $('jam-loop').click(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); seek(0); return r`);
+  check(
+    'jam take folder: a plain take recorded from its middle past its end joins it as the top take (no new clip or track), the folder spanning both, the old take playing up to the new one; deleting it puts the folder back',
+    over.tracks === 0 && over.clips === 1 && over.lanes === 1 && over.own && over.start && over.union && over.inside && over.comp && over.engine && over.top && over.back,
+    JSON.stringify(over)
+  );
   // a tempo change moves the loop's bars in pf-host (and the click with them)
   const tempo = await A(`$('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
     await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));
