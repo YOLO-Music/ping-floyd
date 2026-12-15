@@ -319,7 +319,8 @@ function handle(msg) {
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.history = msg.history;
-      state.mine = msg.mine && new Set(msg.mine); // ids of our own messages, from any visit (chat.js); an older server sends none
+      // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
+      state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
