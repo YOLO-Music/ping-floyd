@@ -1,0 +1,1 @@
+- Contributors: the pull request checklist now asks for the e2e group that covers your change; the full end-to-end suites run in CI.
