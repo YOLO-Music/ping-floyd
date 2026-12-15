@@ -317,7 +317,7 @@ function handle(msg) {
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
       return notice(msg.text);
-    case 'peek': return keepPeek(msg.peek); // the password changed (the old key ended)
+    case 'peek': return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
       state.channels = msg.channels;
       for (const c of msg.channels) state.history[c] ??= [];
@@ -336,7 +336,6 @@ function handle(msg) {
       $('reconnecting').hidden = true;
       state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
-      keepPeek(msg.peek); // its rail dot elsewhere (peekRooms)
       saveRoom(state.address, $('password').value);
       signinHint(); // account.js: once, for a guest who used the app before
       delete sessionStorage.left;
