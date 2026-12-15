@@ -560,6 +560,7 @@ function nativeCmd(cmd, args = {}) {
 // The page's commands, checked here (it never picks a plug-in file). Opening the same device again, or loading the
 // plug-in again, answers from what is already running: a mix rebuild must not reopen the interface.
 async function nativeRun(cmd, args = {}) {
+  const fresh = !native.proc;
   await nativeStart();
   const slot = Number(args.slot);
   // what the page may open: the null device in tests, else the platform's own (ASIO, CoreAudio) and, on Windows, any
@@ -568,7 +569,10 @@ async function nativeRun(cmd, args = {}) {
     const { types } = await nativeCmd('list');
     return NATIVE_TEST ? types.filter((t) => t.type === 'null') : nativeTypes(types, NATIVE_TYPE);
   };
-  if (cmd === 'list') return listTypes();
+  if (cmd === 'list') {
+    if (fresh) native.idle = IDLE_TICKS - 1; // started only to list (a mixer with browser strips): quits at the first idle tick (5 s), not 30 s
+    return listTypes();
+  }
   if (cmd === 'open') {
     // only what list offers (renderer/native-pick.js); CoreAudio and Windows audio: a device with no outputs (a mic) plays
     // you back on another device (output); WASAPI: shared when exclusive mode would take a device the browser uses
@@ -577,6 +581,7 @@ async function nativeRun(cmd, args = {}) {
     if (native.opened?.key === key) return native.opened.reply; // a rebuild: no rescan of the devices
     if (open.output !== undefined || open.type === 'WASAPI') checkNames(open, await listTypes());
     native.open = open; // a crash restart opens it the same way (WASAPI: exclusive first again)
+    native.idle = 0; // in use now: a close gets the whole 30 s, even right after a list's start
     native.opened = null;
     // the aux device becomes the interface: not opened twice
     if (native.aux?.device === open.device) {
