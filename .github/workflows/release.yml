@@ -1,13 +1,13 @@
 # Builds the installers on Windows and macOS runners and publishes a GitHub Release when:
-# - you click "Run workflow" (Actions -> Release) on main with patch/minor/major, or run
-#   `gh workflow run release.yml -f bump=patch`: the usual way. It bumps package.json, writes the release notes
-#   (scripts/changelog.js: `## Unreleased` plus the changes/*.md fragments, which it deletes), commits "Release x.y.z"
-#   and pushes it to main with the RELEASE_DEPLOY_KEY deploy key (a bypass actor of the "main protec" ruleset), then
-#   builds and releases that commit. With no fragments and an empty Unreleased section it fails and pushes nothing.
-#   If build, deploy or release fails after the push, use "Re-run failed jobs" on that run. Never click the button
-#   again: it would bump to the next version on top of the pushed one.
+# - a release PR (the usual way: the org has deploy keys off, so nothing pushes to main). In a worktree:
+#   `npm version <patch|minor|major> --no-git-tag-version --ignore-scripts`, then `node scripts/changelog.js <version>`
+#   (`## Unreleased` plus the changes/*.md fragments, which it deletes; with none it fails), a PR titled
+#   "Release x.y.z", then `gh pr merge N --auto`. Its merge push is the trigger below, then build and release.
+#   If build, deploy or release fails after the merge, use "Re-run failed jobs" on that run.
+# - you click "Run workflow" (Actions -> Release) with patch/minor/major: needs org deploy keys (RELEASE_DEPLOY_KEY,
+#   a bypass actor of the "main protec" ruleset); currently off, so it can not push.
 # - a push to main changes package.json's version (from the commit before it) to one with no v<version> tag yet (the
-#   release creates the tag): a merged PR that ran `npm version patch --no-git-tag-version` and
+#   release creates the tag): a merged release PR that ran `npm version patch --no-git-tag-version` and
 #   `node scripts/changelog.js`, or
 # - a v* tag is pushed.
 # Other pushes to main skip the build, the button's own "Release x.y.z" push too (the run that pushed it releases it).
@@ -126,7 +126,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # Electron's and electron-builder's downloads (the Electron zips, NSIS, the AppImage tools), keyed by their versions
+      # Electron's and electron-builder's downloads (the Electron zips, NSIS), keyed by their versions
       - id: electron
         shell: bash
         run: echo "v=$(node -p "const p = require('./package-lock.json').packages; p['node_modules/electron'].version + '-' + p['node_modules/electron-builder'].version")" >> "$GITHUB_OUTPUT"
@@ -141,16 +141,20 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: electron-${{ runner.os }}-${{ steps.electron.outputs.v }}
       - run: npm ci
-      # the native guitar engine (extraResources in package.json); Linux has none
-      - if: runner.os != 'Linux'
-        uses: ./.github/actions/pf-host
-      - run: npm test # includes pf-host's protocol tests on its null device where it was built
+      # the native guitar engine (extraResources in package.json)
+      - uses: ./.github/actions/pf-host
+      # macOS runs no timing suite here (a busy GitHub Mac fails tests that passed on the change: 0.4.1): the full pf-host
+      # suite runs in native-mac.yml and in CI. Its smoke check follows "pf-host is built"; rerun-unacquired.yml keys on its name.
+      - if: runner.os != 'macOS'
+        run: npm test # includes pf-host's protocol tests on its null device where it was built
         env: { PF_NATIVE_REQUIRED: "${{ runner.os != 'Linux' && '1' || '' }}" } # built there: a missing pf-host fails, never skips
       # electron-builder only warns about a missing extraResources file, so check: never ship without the engine
       - name: pf-host is built
-        if: runner.os != 'Linux'
         shell: bash
-        run: ls -l native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: ls -l native/engine/build/out/pf-host_artefacts/Release/pf-host${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: pf-host smoke
+        if: runner.os == 'macOS'
+        run: node scripts/smoke-pf-host.js
       # The mac app is signed with the self-signed certificate in MAC_SIGN_P12 (scripts/mac-sign-cert.sh made it): one
       # designated requirement for every build, so macOS keeps the mic/camera/screen permissions across updates.
       # electron-builder imports it from CSC_LINK into a temp keychain and scripts/mac-sign.js (build.mac.sign) signs with
@@ -223,7 +227,7 @@ jobs:
           # this version's section of CHANGELOG.md (## <version>), then the install line
           awk -v v="## ${TAG#v}" '$0 == v || index($0, v " ") == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md || true
           [ -s notes.md ] || echo "::warning::No '## ${TAG#v}' section in CHANGELOG.md; the release notes are just the install line."
-          printf '\nInstallers for Windows and Mac (Apple Silicon and Intel). Install steps are in the README.\n' >> notes.md
+          printf '\nInstallers for Windows and Mac (Apple Silicon and Intel); on Linux or a phone, use the web app. Install steps are in the README.\n' >> notes.md
           printf '\nLive on ping.shittydev.com and the desktop update feed since %s.\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" >> notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."

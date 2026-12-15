@@ -12,8 +12,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { startHost } = require('../host');
-const { wavHeader } = require('../export-file');
+const { startHost } = require('../desktop/host');
+const { wavHeader } = require('../desktop/export-file');
 const { launch, stop, page, sleep, connected } = require('./e2e');
 const { ports } = require('./e2e-lib');
 
@@ -49,7 +49,9 @@ const INBOUND = `let r; for (const p of rtc.peers.values()) (await p.pc.getStats
 
 // 0.5 s of 48 kHz mono 16-bit: a 20 ms 1 kHz burst, then silence. Chromium's fake mic loops it.
 function burstsWav(file) {
-  const rate = 48000, n = rate / 2, data = Buffer.alloc(n * 2);
+  const rate = 48000,
+    n = rate / 2,
+    data = Buffer.alloc(n * 2);
   for (let i = 0; i < rate * 0.02; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 1000 * i) / rate) * 0.8 * 32767), i * 2);
   fs.writeFileSync(file, Buffer.concat([wavHeader(data.length, 1, 16, rate), data]));
 }
@@ -63,7 +65,8 @@ function burstsWav(file) {
   // macOS: the sandboxed audio service can't read the WAV, so the fake mic is silent ("0/0 bursts") without this
   const mac = process.platform === 'darwin' ? ['--disable-features=AudioServiceSandbox'] : [];
   const args = [`--use-file-for-fake-audio-capture=${path.join(dir, 'bursts.wav')}`, ...mac, ...process.argv.slice(2)];
-  const loss = Number(process.env.LOSS) || 0, jitter = Number(process.env.JITTER) || 0;
+  const loss = Number(process.env.LOSS) || 0,
+    jitter = Number(process.env.JITTER) || 0;
   if (loss || jitter) console.log(`A sends with ${loss}% loss, up to ${jitter} ms jitter`);
   try {
     // each mode in a fresh call, so one mode's history (the jitter buffer adapts slowly) doesn't color the next
@@ -79,9 +82,11 @@ function burstsWav(file) {
   async function call(mode) {
     const procs = [launch(PA, args), launch(PB, args)];
     try {
-      const A = await page(PA), B = await page(PB);
+      const A = await page(PA),
+        B = await page(PB);
       await sleep(1000);
-      if (loss || jitter) { // before the call starts: only A's connection, its audio senders pipe their frames through here
+      if (loss || jitter) {
+        // before the call starts: only A's connection, its audio senders pipe their frames through here
         await A(`const RTC = RTCPeerConnection; window.RTCPeerConnection = function (c) {
           const pc = new RTC({ ...c, encodedInsertableStreams: true }), add = pc.addTrack.bind(pc);
           pc.addTrack = (...a) => { const s = add(...a); const { readable, writable } = s.createEncodedStreams(); const w = writable.getWriter(); let last = 0;
@@ -93,13 +98,17 @@ function burstsWav(file) {
             return s; };
           return pc; };`);
       }
-      for (const [X, name] of [[A, 'alice'], [B, 'bob']]) {
+      for (const [X, name] of [
+        [A, 'alice'],
+        [B, 'bob']
+      ]) {
         await X(`$('name').value = '${name}'; $('password').value = 'pw'; $('address').value = 'ws://127.0.0.1:${port}'; $('connect-form').requestSubmit();`);
         const ok = await X(`await until(() => $('voice-channel'), 5000); return !!$('voice-channel') || $('connect-error').textContent`);
         if (ok !== true) throw new Error(`${name} could not join: ${ok}`);
         if (mode === 'music') await X(`$('stereo').click()`);
       }
-      A(`$('voice-channel').click()`); B(`$('voice-channel').click()`);
+      A(`$('voice-channel').click()`);
+      B(`$('voice-channel').click()`);
       if ((await connected(A)) !== 'connected') throw new Error('voice did not connect');
       // Same clock? Each page's timeOrigin + now against Date.now(); the two offsets should match.
       const skew = `let s = 0; for (let i = 0; i < 200; i++) { const d = Date.now(); s += d - (performance.timeOrigin + performance.now()); await wait(1); } return s / 200;`;
@@ -112,13 +121,21 @@ function burstsWav(file) {
         await B(DETECT(`[...state.media.values()].find((x) => x.el && nameOf(x.peerId) === 'alice').stream`));
         await A(via === 'mix' ? `${DETECT('mix.stream')} ${BURSTS}` : DETECT('rtc.mic'));
         await sleep(WINDOW + 300);
-        const sent = await A(`return got`), heard = await B(`return got`), after = await B(INBOUND);
+        const sent = await A(`return got`),
+          heard = await B(`return got`),
+          after = await B(INBOUND);
         const est = await B(`return state.latency.get(state.members.find((m) => m.name === 'alice').id)`);
-        const d = sent.map((s) => heard.find((h) => h - s > 0 && h - s < 400) - s).filter((x) => !Number.isNaN(x)).sort((a, b) => a - b);
-        const n = after.n - before.n, avg = (k) => ((after[k] - before[k]) / n) * 1000;
-        console.log(`${mode} ${via}: one-way ${d[d.length >> 1]?.toFixed(1)} ms (min ${d[0]?.toFixed(1)}, max ${d.at(-1)?.toFixed(1)}, ${d.length}/${sent.length} bursts);`
-          + ` app estimate ${est} ms; jitter buffer ${avg('jb').toFixed(1)} ms (target ${avg('target').toFixed(1)});`
-          + ` concealed ${((after.concealed - before.concealed) / (after.total - before.total) * 100).toFixed(2)}%; clock skew ${clock.toFixed(2)} ms`);
+        const d = sent
+          .map((s) => heard.find((h) => h - s > 0 && h - s < 400) - s)
+          .filter((x) => !Number.isNaN(x))
+          .sort((a, b) => a - b);
+        const n = after.n - before.n,
+          avg = (k) => ((after[k] - before[k]) / n) * 1000;
+        console.log(
+          `${mode} ${via}: one-way ${d[d.length >> 1]?.toFixed(1)} ms (min ${d[0]?.toFixed(1)}, max ${d.at(-1)?.toFixed(1)}, ${d.length}/${sent.length} bursts);` +
+            ` app estimate ${est} ms; jitter buffer ${avg('jb').toFixed(1)} ms (target ${avg('target').toFixed(1)});` +
+            ` concealed ${(((after.concealed - before.concealed) / (after.total - before.total)) * 100).toFixed(2)}%; clock skew ${clock.toFixed(2)} ms`
+        );
       }
     } finally {
       await Promise.all(procs.map(stop));

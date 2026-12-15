@@ -9,14 +9,32 @@ const electron = require('electron'); // path to the Electron binary
 const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, ports, runShards } = require('./e2e-lib');
 
 const ROOT = path.join(__dirname, '..');
+// Where native-host.js looks for pf-host when unpackaged. A build left in the folder's old name by the repo layout move
+// (#231: a pull keeps the ignored build there) isn't found: say so instead of a bare skip.
+const OLD_BUILD = path.join(ROOT, 'native-monitor', 'engine', 'build');
+const notBuilt = (what) =>
+  `SKIP  ${what} (pf-host isn't built at native/engine/build: npm run native:build${
+    fs.existsSync(path.join(ROOT, 'native', 'engine')) && fs.existsSync(OLD_BUILD) ? `; the build in ${path.relative(ROOT, OLD_BUILD)} is the old place: delete it first` : ''
+  })`;
 // PF_PORT_OFFSET=<n> shifts every port (unset: a free offset, e2e-lib.js; the copies read it too: a test copy hosts on 7777 + n)
 const [, PA, PB] = ports('e2e');
 
 function launch(port, extraArgs = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-'));
-  const proc = spawn(electron, [ROOT, `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
-    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio',
-    '--disable-backgrounding-occluded-windows', ...extraArgs], { stdio: 'ignore' });
+  const proc = spawn(
+    electron,
+    [
+      ROOT,
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${dir}`,
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      '--mute-audio',
+      '--disable-backgrounding-occluded-windows',
+      ...extraArgs
+    ],
+    { stdio: 'ignore' }
+  );
   proc.dir = dir;
   return proc;
 }
@@ -24,11 +42,19 @@ function launch(port, extraArgs = []) {
 // Deletes a temporary folder and never fails the run: Windows holds a profile a while after Electron's main process
 // exits (its GPU and renderer children), and that EPERM once failed shards whose checks had all passed
 function cleanup(dir) {
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`info  left ${dir} (${e.code ?? e.message})`); }
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (e) {
+    console.log(`info  left ${dir} (${e.code ?? e.message})`);
+  }
 }
 // Quit a launched copy and delete its temporary profile (wait for exit: Windows won't delete files in use).
 async function stop(proc) {
-  if (proc.exitCode === null && proc.signalCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); }); // a copy killed by a signal already exited
+  if (proc.exitCode === null && proc.signalCode === null)
+    await new Promise((r) => {
+      proc.once('exit', r);
+      proc.kill();
+    }); // a copy killed by a signal already exited
   cleanup(proc.dir);
 }
 
@@ -40,14 +66,18 @@ async function page(port, tries = 60) {
         // rewrite the host so this also works through a forwarded port (e.g. a Docker container)
         const c = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`), true);
         const run = c.evaluate;
-        run.shot = async (file) => { // SHOTS=<folder> saves screenshots
+        run.shot = async (file) => {
+          // SHOTS=<folder> saves screenshots
           if (!process.env.SHOTS) return;
           fs.writeFileSync(path.join(process.env.SHOTS, file), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
         };
         run.cdp = async (method, params = {}) => (await c.send(method, params)).result;
-        run.key = async (key, code = key, keyCode = 0, modifiers = 0) => { // a real key press (Enter, Escape: untrusted events don't close dialogs); modifiers: CDP's (Shift 8)
-          await c.send('Page.bringToFront'); await c.send('Emulation.setFocusEmulationEnabled', { enabled: true }); // keys and focus without the OS focus
-          for (const type of ['keyDown', 'keyUp']) { // keyDown with Enter's text: a button activates on it
+        run.key = async (key, code = key, keyCode = 0, modifiers = 0) => {
+          // a real key press (Enter, Escape: untrusted events don't close dialogs); modifiers: CDP's (Shift 8)
+          await c.send('Page.bringToFront');
+          await c.send('Emulation.setFocusEmulationEnabled', { enabled: true }); // keys and focus without the OS focus
+          for (const type of ['keyDown', 'keyUp']) {
+            // keyDown with Enter's text: a button activates on it
             await c.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: keyCode, modifiers, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) });
           }
         };
@@ -67,9 +97,19 @@ const shot = (run, file) => run.shot(file);
 const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`;
 // the energy X has received on every audio track (the voice and the guitar's own); gainedOn(X)(ms): how much it grows in ms
 const energyOf = async (X) => (await X(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0);
-const gainedOn = (X) => async (ms = 1500) => { const e0 = await energyOf(X); await sleep(ms); return (await energyOf(X)) - e0; };
+const gainedOn =
+  (X) =>
+  async (ms = 1500) => {
+    const e0 = await energyOf(X);
+    await sleep(ms);
+    return (await energyOf(X)) - e0;
+  };
 // X's calls connected (polled, at most ms): the last STATE read
-const connected = async (X, ms = 15000) => { let st; for (const t = Date.now(); (st = await X(STATE)) !== 'connected' && Date.now() - t < ms;) await sleep(100); return st; };
+const connected = async (X, ms = 15000) => {
+  let st;
+  for (const t = Date.now(); (st = await X(STATE)) !== 'connected' && Date.now() - t < ms;) await sleep(100);
+  return st;
+};
 // A rebuild keeps the devices it has open (getMic): ended, they are opened again, through a patched rtc.openInput
 const REOPEN = 'rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop()));';
 
@@ -87,8 +127,11 @@ async function voiceChecks(X) {
     $('mixer').showModal(); await fillDevices(); ${REOPEN} await rtc.restartMic(); renderMixer(); const r = { stereo: rtc.stereo, select: !!$('strips').querySelector('[aria-label="Input 1 channel"]') };
     ${input1('channel', '1')} { ${LR} r.in2 = lr; } ${input1('channel', '0')} { ${LR} r.in1 = lr; } ${input1('channel', 'both')} { ${LR} r.both = lr; }
     rtc.openInput = realOpen; ${REOPEN} await rtc.restartMic(); c.close(); return r`);
-  check('music mode: a Voice input picks In 1 (centred) or In 2 (silent here); both stays stereo', voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80
-    && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10, JSON.stringify(voice));
+  check(
+    'music mode: a Voice input picks In 1 (centred) or In 2 (silent here); both stays stereo',
+    voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80 && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10,
+    JSON.stringify(voice)
+  );
   // an unplugged voice mic falls back to the default and keeps its id; on another port it's found by its saved name
   const missing = await X(`rtc.inputs.push({ id: 'unplugged-mic', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
     const r = { voice: [rtc.part(v).stream?.getAudioTracks()[0].readyState, v.id] };
@@ -110,18 +153,42 @@ async function keyChecks(X) {
     r.set = await pf.keys({ mute: 'Alt+F13', deafen: null }); await pf.keys(undefined, 'deafen'); await wait(300); r.noDeafen = state.deafened === d;
     r.refused = await pf.keys({ mute: 'Shift+M', deafen: null }).then(() => 'taken', (e) => e.message);
     r.reset = await pf.keys({ mute: null, deafen: null }); return r`);
-  check('global hotkeys: none by default (opt-in); Ctrl/⌘ + Shift + M and D set and registered, a press (main\'s handler) toggles Mute and Deafen through the tray\'s path; rebinding and None work, Shift + M alone is refused',
-    hot.start.keys.mute === null && hot.start.keys.deafen === null && hot.none && hot.on.status.mute === '' && hot.on.status.deafen === '' && hot.muted && hot.back && hot.deaf && hot.undeaf
-      && hot.set.keys.mute === 'Alt+F13' && hot.set.keys.deafen === null && hot.noDeafen && /Ctrl, Alt or ⌘/.test(hot.refused) && hot.reset.keys.mute === null, JSON.stringify(hot));
+  check(
+    "global hotkeys: none by default (opt-in); Ctrl/⌘ + Shift + M and D set and registered, a press (main's handler) toggles Mute and Deafen through the tray's path; rebinding and None work, Shift + M alone is refused",
+    hot.start.keys.mute === null &&
+      hot.start.keys.deafen === null &&
+      hot.none &&
+      hot.on.status.mute === '' &&
+      hot.on.status.deafen === '' &&
+      hot.muted &&
+      hot.back &&
+      hot.deaf &&
+      hot.undeaf &&
+      hot.set.keys.mute === 'Alt+F13' &&
+      hot.set.keys.deafen === null &&
+      hot.noDeafen &&
+      /Ctrl, Alt or ⌘/.test(hot.refused) &&
+      hot.reset.keys.mute === null,
+    JSON.stringify(hot)
+  );
 
   const view = await X(`return document.body.dataset.view`);
-  await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2); await sleep(300); // ⌘ : Ctrl
+  await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2);
+  await sleep(300); // ⌘ : Ctrl
   const sw = await X(`const r = { open: $('switcher').open, focus: document.activeElement?.id }; $('switcher-input').value = 'rand'; $('switcher-input').dispatchEvent(new Event('input'));
     r.first = $('switcher-list').firstElementChild?.querySelector('strong').textContent; return r`);
-  await X.key('Enter', 'Enter', 13); await sleep(400);
-  Object.assign(sw, await X(`const r = { closed: !$('switcher').open, title: $('channel-title').textContent, view: document.body.dataset.view };
-    $('channels').querySelector('.channel').click(); setView(${JSON.stringify(view)}); return r`));
-  check('Ctrl/⌘ + K opens the quick switcher; "rand" + Enter shows #random', sw.open && sw.focus === 'switcher-input' && sw.first === 'random' && sw.closed && sw.title === '# random' && sw.view === 'chat', JSON.stringify(sw));
+  await X.key('Enter', 'Enter', 13);
+  await sleep(400);
+  Object.assign(
+    sw,
+    await X(`const r = { closed: !$('switcher').open, title: $('channel-title').textContent, view: document.body.dataset.view };
+    $('channels').querySelector('.channel').click(); setView(${JSON.stringify(view)}); return r`)
+  );
+  check(
+    'Ctrl/⌘ + K opens the quick switcher; "rand" + Enter shows #random',
+    sw.open && sw.focus === 'switcher-input' && sw.first === 'random' && sw.closed && sw.title === '# random' && sw.view === 'chat',
+    JSON.stringify(sw)
+  );
 
   const ptt = await X(`const key = (d, type) => d.dispatchEvent(new KeyboardEvent(type, { key: 'F9', code: 'F9', bubbles: true }));
     const was = state.muted; localStorage.pttKey = 'F9'; if (!state.muted) $('mute-btn').click(); const r = {};
@@ -129,7 +196,11 @@ async function keyChecks(X) {
     $('mixer-btn').click(); await until(() => mixWin && $('mixer').open);
     key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer').close();
     delete localStorage.pttKey; key(document, 'keydown'); r.off = state.muted; if (state.muted !== was) $('mute-btn').click(); return r`);
-  check('push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer\'s window; no key, nothing', ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off, JSON.stringify(ptt));
+  check(
+    "push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer's window; no key, nothing",
+    ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off,
+    JSON.stringify(ptt)
+  );
 
   const pedalR = await X(`const input = { name: 'Test pedal', onmidimessage: null }, fake = { inputs: new Map([['p1', input]]), onstatechange: null };
     const real = navigator.requestMIDIAccess, was = state.muted; midi = null; navigator.requestMIDIAccess = async () => fake;
@@ -142,9 +213,20 @@ async function keyChecks(X) {
     if (!state.muted) $('mute-btn').click(); send(0x90, 60, 100); r.held = !state.muted;
     document.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', code: 'KeyA', bubbles: true })); r.keyupKeeps = !state.muted; send(0x80, 60, 0); r.released = state.muted;
     if (state.muted !== was) $('mute-btn').click(); $('keys-dialog').close(); navigator.requestMIDIAccess = real; midi = null; delete localStorage.midi; pedal = { binds: {} }; return r`);
-  check('MIDI pedal (a fake MIDIAccess): its device listed and opened; Learn takes CC 64 for Mute and a note for push-to-talk; the CC toggles Mute on press only, the note holds talk until note off (a key-up elsewhere doesn\'t end it)',
-    pedalR.devices === ',Test pedal' && pedalR.listening && pedalR.learned === 'c0:64' && pedalR.toggled && pedalR.upStays && pedalR.back && pedalR.ptt === 'n0:60'
-      && pedalR.held && pedalR.keyupKeeps && pedalR.released, JSON.stringify(pedalR));
+  check(
+    "MIDI pedal (a fake MIDIAccess): its device listed and opened; Learn takes CC 64 for Mute and a note for push-to-talk; the CC toggles Mute on press only, the note holds talk until note off (a key-up elsewhere doesn't end it)",
+    pedalR.devices === ',Test pedal' &&
+      pedalR.listening &&
+      pedalR.learned === 'c0:64' &&
+      pedalR.toggled &&
+      pedalR.upStays &&
+      pedalR.back &&
+      pedalR.ptt === 'n0:60' &&
+      pedalR.held &&
+      pedalR.keyupKeeps &&
+      pedalR.released,
+    JSON.stringify(pedalR)
+  );
 }
 
 // The native guitar engine (native-host.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
@@ -154,31 +236,57 @@ async function keyChecks(X) {
 // survives pf-host being killed, and closes the device when it goes. xPid: X's Electron.
 async function nativeChecks(X, Y, xPid, dir) {
   const ok = await X('return rtc.nativeOk');
-  if (!ok) return console.log('SKIP  native guitar engine (pf-host not built: npm run native:build)');
+  if (!ok) return console.log(notBuilt('native guitar engine'));
   const without = await X(`$('mixer').showModal(); await fillDevices(); rtc.nativeOk = false; renderMixer();
     const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), low: !!$('mixer').querySelector('[aria-label="Input 1 low latency"]') };
     rtc.nativeOk = true; renderMixer(); r.withTiles = [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|');
     r.withLow = $('mixer').querySelector('[aria-label="Input 1 low latency"]')?.getAttribute('aria-pressed');
     r.voiceFirst = [lowLatencyFirst('Microphone (Realtek(R) Audio)'), lowLatencyFirst('MacBook Pro Microphone'), lowLatencyFirst('Headset Microphone (Jabra)'), lowLatencyFirst('Analogue 1 + 2 (Focusrite USB Audio)'), lowLatencyFirst('Quad Cortex (1+2) (Quad Cortex)')].join(); return r`);
-  check('one kind of strip: Add input and Add app only; the Low latency switch shows only with the native engine (pf-host); an interface\'s input starts On, a mic you talk into Off',
-    without.tiles === '+Add input|♪Add app' && !without.low && without.withTiles === '+Add input|♪Add app' && without.withLow === 'false' && without.voiceFirst === 'false,false,false,true,true', JSON.stringify(without));
+  check(
+    "one kind of strip: Add input and Add app only; the Low latency switch shows only with the native engine (pf-host); an interface's input starts On, a mic you talk into Off",
+    without.tiles === '+Add input|♪Add app' && !without.low && without.withTiles === '+Add input|♪Add app' && without.withLow === 'false' && without.voiceFirst === 'false,false,false,true,true',
+    JSON.stringify(without)
+  );
   // the ? beside it explains it in plain words, by keyboard: Enter opens it with the focus inside, Escape closes it back onto the ?
   await X.key('Shift', 'ShiftLeft', 16); // focus emulation on before focus()
   const reach = await X(`const b = document.querySelector('#mixer [aria-label="Input 1: what is Low latency?"]'); b.focus(); return document.activeElement === b`);
-  await X.key('Enter', 'Enter', 13); await sleep(300);
-  const help = await X(`const d = $('ll-help'); return { open: d.open, focus: d.contains(document.activeElement), text: d.textContent.replace(/\\s+/g, ' ').trim(), wide: d.getBoundingClientRect().width }`);
-  if (help.open) await X.key('Escape', 'Escape', 27); else await X(`$('ll-help').close()`); // never Escape the mixer itself
+  await X.key('Enter', 'Enter', 13);
+  await sleep(300);
+  const help = await X(
+    `const d = $('ll-help'); return { open: d.open, focus: d.contains(document.activeElement), text: d.textContent.replace(/\\s+/g, ' ').trim(), wide: d.getBoundingClientRect().width }`
+  );
+  if (help.open) await X.key('Escape', 'Escape', 27);
+  else await X(`$('ll-help').close()`); // never Escape the mixer itself
   await sleep(300);
   const closed = await X(`return { open: $('ll-help').open, back: document.activeElement?.getAttribute('aria-label'), mixer: $('mixer').open }`);
-  check('Low latency: "What is Low latency?" opens a dialog by keyboard (On, Off, the tip), Escape closes it back on the button',
-    reach && help.open && help.focus && closed.mixer && /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) && help.wide <= 440 && !closed.open && closed.back === 'Input 1: what is Low latency?', JSON.stringify({ reach, help, closed }));
+  check(
+    'Low latency: "What is Low latency?" opens a dialog by keyboard (On, Off, the tip), Escape closes it back on the button',
+    reach &&
+      help.open &&
+      help.focus &&
+      closed.mixer &&
+      /On: you hear yourself almost instantly.*Off: best for talking.*Tip: use On for instruments/.test(help.text) &&
+      help.wide <= 440 &&
+      !closed.open &&
+      closed.back === 'Input 1: what is Low latency?',
+    JSON.stringify({ reach, help, closed })
+  );
   const named = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="Input 1 \${l}"]\`), r = { placeholder: q('name').placeholder };
     q('name').value = ' Vocals '; q('name').dispatchEvent(new Event('input')); q('color').value = 'teal'; q('color').dispatchEvent(new Event('change'));
     Object.assign(r, { saved: JSON.parse(localStorage.inputs)[0], color: $('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color'), row: $('strips').querySelector('.strip-pop .pop-title').textContent });
     q('name').value = ''; q('name').dispatchEvent(new Event('input')); q('color').value = ''; q('color').dispatchEvent(new Event('change'));
     r.cleared = JSON.parse(localStorage.inputs)[0]; return r`);
-  check('each strip has a name (its source\'s until typed) and a color, saved with the input',
-    named.placeholder && named.saved.name === 'Vocals' && named.saved.color === 'teal' && named.color === '#2dbdb6' && named.row === 'Input 1: Vocals' && !('name' in named.cleared) && !('color' in named.cleared), JSON.stringify(named));
+  check(
+    "each strip has a name (its source's until typed) and a color, saved with the input",
+    named.placeholder &&
+      named.saved.name === 'Vocals' &&
+      named.saved.color === 'teal' &&
+      named.color === '#2dbdb6' &&
+      named.row === 'Input 1: Vocals' &&
+      !('name' in named.cleared) &&
+      !('color' in named.cleared),
+    JSON.stringify(named)
+  );
   // what pf-host sends into the mix: its PCM worklet node, straight onto the bus (rtc.nat; guitar parts have no nodes)
   const METER = `await rtc.rebuilding; await wait(600); const a = new AnalyserNode(rtc.actx, { fftSize: 512 }), b = new Float32Array(512); let s = 0; rtc.nat.node.connect(a);
     for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } rtc.nat.node.disconnect(a); const rms = 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9);`;
@@ -199,15 +307,36 @@ async function nativeChecks(X, Y, xPid, dir) {
         ...['Quad Cortex (1+2) (Quad Cortex)', 'Analogue 1 + 2 (Focusrite USB Audio)'].map((l) => asioFor(l, ['ASIO Stadium', 'Focusrite Thunderbolt ASIO', 'Focusrite USB ASIO', 'Voicemeeter Virtual ASIO', 'NeuralDSP Quad Cortex'].map((name) => ({ name }))))].map((d) => d.name).join('|') });
     const devices = nativeState.devices; nativeState.devices = []; renderMixer(); r.noAsio = $('strips').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
     return r`);
-  check('native guitar: Low latency on runs the strip native at once (no engine choice), unmuted; no separate Add guitar; a muted one says so',
-    on.guitarMuted === false && !on.engine && !on.second && on.pressed === 'true' && /^Muted: friends can't hear this input/.test(on.mutedLine), JSON.stringify(on));
-  check('native guitar: the null device streams its tone through pf-host into the mix; latency readout and the engine it runs on; Open TONE3000 or the install link; Listen says where; none of the in-app amp controls',
-    on.device === 'Null (test tone)' && on.buffer === '64' && on.rms > -40 && !on.error && /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency) && on.path === 'Running on Null (test).'
-      && (on.open || on.get) && /on your interface's outputs/.test(on.hear) && !on.inApp.length, JSON.stringify(on));
-  check('native guitar: no device listed says what\'s needed (Windows: no special driver, ASIO is best)', process.platform === 'win32'
-    ? /Low latency needs an audio device: none is listed\..*ASIO driver is best/.test(on.noAsio) : /Low latency needs an audio device: none is listed\..*Audio MIDI Setup/.test(on.noAsio), on.noAsio);
-  check('native guitar: the ASIO driver matching the interface\'s Windows name (most brand words, USB breaks a tie), else one matching another input, else the first',
-    on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium|NeuralDSP Quad Cortex|Focusrite USB ASIO', on.asio);
+  check(
+    'native guitar: Low latency on runs the strip native at once (no engine choice), unmuted; no separate Add guitar; a muted one says so',
+    on.guitarMuted === false && !on.engine && !on.second && on.pressed === 'true' && /^Muted: friends can't hear this input/.test(on.mutedLine),
+    JSON.stringify(on)
+  );
+  check(
+    'native guitar: the null device streams its tone through pf-host into the mix; latency readout and the engine it runs on; Open TONE3000 or the install link; Listen says where; none of the in-app amp controls',
+    on.device === 'Null (test tone)' &&
+      on.buffer === '64' &&
+      on.rms > -40 &&
+      !on.error &&
+      /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency) &&
+      on.path === 'Running on Null (test).' &&
+      (on.open || on.get) &&
+      /on your interface's outputs/.test(on.hear) &&
+      !on.inApp.length,
+    JSON.stringify(on)
+  );
+  check(
+    "native guitar: no device listed says what's needed (Windows: no special driver, ASIO is best)",
+    process.platform === 'win32'
+      ? /Low latency needs an audio device: none is listed\..*ASIO driver is best/.test(on.noAsio)
+      : /Low latency needs an audio device: none is listed\..*Audio MIDI Setup/.test(on.noAsio),
+    on.noAsio
+  );
+  check(
+    "native guitar: the ASIO driver matching the interface's Windows name (most brand words, USB breaks a tie), else one matching another input, else the first",
+    on.asio === 'Focusrite USB ASIO|Focusrite USB ASIO|ASIO Stadium|NeuralDSP Quad Cortex|Focusrite USB ASIO',
+    on.asio
+  );
   // DAW / Music with the interface open in pf-host: a Low latency strip on its loopback pair (the null device's "Loopback 1" + "Loopback 2"), Hear off
   const loop = await X(`const d = $('add-dialog'); $('strips').querySelector('[aria-label="Add input to the mix"]').click();
     const b = d.querySelector('[data-preset="daw"]'), r = { uses: b?.querySelector('small')?.textContent }; b?.click();
@@ -215,9 +344,20 @@ async function nativeChecks(X, Y, xPid, dir) {
     const x = rtc.inputs.at(-1), rack = rtc.part(x)?.native?.rack;
     Object.assign(r, { help: $('daw-help').open, type: x.type, listen: !!x.listen, names: rack ? rack.inputs.map((c) => rack.inputNames[c]).join('|') : null, hear: $('daw-hear').textContent });
     $('daw-help').close(); $('strips').querySelector(\`[aria-label="Remove input \${rtc.inputs.length}"]\`).click(); await wait(100); await rtc.rebuilding; r.left = rtc.inputs.length; return r`);
-  check('DAW / Music with the interface open in pf-host: a Low latency strip on its loopback pair, Hear off (the interface plays it), the help says why',
-    loop.uses === "Uses Null (test tone)'s loopback" && loop.help && loop.type === 'guitar' && !loop.listen && loop.names === 'Loopback 1|Loopback 2' && /^Hear is off: your interface already plays your DAW/.test(loop.hear) && loop.left === 1, JSON.stringify(loop));
-  const e0 = await energy(); await sleep(1500); const sent = (await energy()) - e0;
+  check(
+    'DAW / Music with the interface open in pf-host: a Low latency strip on its loopback pair, Hear off (the interface plays it), the help says why',
+    loop.uses === "Uses Null (test tone)'s loopback" &&
+      loop.help &&
+      loop.type === 'guitar' &&
+      !loop.listen &&
+      loop.names === 'Loopback 1|Loopback 2' &&
+      /^Hear is off: your interface already plays your DAW/.test(loop.hear) &&
+      loop.left === 1,
+    JSON.stringify(loop)
+  );
+  const e0 = await energy();
+  await sleep(1500);
+  const sent = (await energy()) - e0;
   check('native guitar: friends receive it', sent > 0.005, `energy +${sent.toFixed(4)}`);
   // the guitar's own track: pf-host's PCM on rtc.gbus, its own sender per peer (labelled 'guitar' first), added once:
   // rebuilds don't renegotiate. Y plays it apart from X's voice, with its own volume and mute, and Mute friends' instruments.
@@ -227,18 +367,28 @@ async function nativeChecks(X, Y, xPid, dir) {
     rtc.sendSignal = (to, d) => { if (d.description?.type === 'offer') offers++; return send(to, d); };
     await rtc.restartMic(); await rtc.restartMic(); await wait(1000); rtc.sendSignal = send;
     return { guitar: !!rtc.guitar, live: live(), offers, same: [...rtc.peers.values()].every((p, k) => p.guitarSender === senders[k] && p.guitarSender.track === rtc.guitar.getAudioTracks()[0]), ownBus: !!rtc.gbus && rtc.gbus !== rtc.bus }`);
-  check('guitar track: X sends pf-host\'s PCM on its own sender, live to every peer; two rebuilds keep it with no new offer (renegotiated once)',
-    sending.guitar && /^live(,live)*$/.test(sending.live) && sending.offers === 0 && sending.same && sending.ownBus, JSON.stringify(sending));
+  check(
+    "guitar track: X sends pf-host's PCM on its own sender, live to every peer; two rebuilds keep it with no new offer (renegotiated once)",
+    sending.guitar && /^live(,live)*$/.test(sending.live) && sending.offers === 0 && sending.same && sending.ownBus,
+    JSON.stringify(sending)
+  );
   const STREAMS = `const all = [...state.media.values()], g = all.filter((m) => m.guitar), x = g[0]?.peerId, v = all.filter((m) => m.peerId === x && !m.guitar && !m.camera && !m.tile);
     const e = {}; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e[r.trackIdentifier] = r.totalAudioEnergy; });
     const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, silent = (m) => m.el.muted || m.el.volume === 0;`;
-  const heard = () => Y(`await until(() => [...state.media.values()].some((m) => m.guitar), 5000); ${STREAMS}
+  const heard = () =>
+    Y(`await until(() => [...state.media.values()].some((m) => m.guitar), 5000); ${STREAMS}
     return { guitars: g.length, kind: rtc.remoteKinds.get(g[0]?.stream.id), el: g[0]?.el?.tagName, tile: !!g[0]?.tile || [...document.querySelectorAll('#stage video, #call-grid video')].some((el) => el.srcObject === g[0]?.stream),
       voices: v.length, guitar: en(g[0]), voice: en(v[0]) }`);
-  const h0 = await heard(); await sleep(1500); const h1 = await heard();
-  const gotG = h1.guitar - h0.guitar, gotV = h1.voice - h0.voice;
-  check('guitar track: Y gets one guitar stream from X (labelled guitar, an <audio>, never a tile), X\'s voice a separate stream',
-    h1.guitars === 1 && h1.kind === 'guitar' && h1.el === 'AUDIO' && !h1.tile && h1.voices === 1, JSON.stringify(h1));
+  const h0 = await heard();
+  await sleep(1500);
+  const h1 = await heard();
+  const gotG = h1.guitar - h0.guitar,
+    gotV = h1.voice - h0.voice;
+  check(
+    "guitar track: Y gets one guitar stream from X (labelled guitar, an <audio>, never a tile), X's voice a separate stream",
+    h1.guitars === 1 && h1.kind === 'guitar' && h1.el === 'AUDIO' && !h1.tile && h1.voices === 1,
+    JSON.stringify(h1)
+  );
   check('guitar track: the guitar arrives on it, none in the voice stream', gotG > 0.005 && gotV < 0.005, `guitar +${gotG.toFixed(4)}, voice +${gotV.toFixed(4)}`);
   const mute = await Y(`${STREAMS} const el = g[0], vel = v[0], vol = vel.el.volume, b = $('mixer-guitars-off'), same = () => !vel.el.muted && vel.el.volume === vol, r = {};
     b.click(); r.off = [state.guitarsOff, b.getAttribute('aria-pressed'), silent(el), same(), localStorage.guitarsOff].join();
@@ -253,14 +403,27 @@ async function nativeChecks(X, Y, xPid, dir) {
     for (let i = 0; i < 30 && !r.drawn; i++) { r.drawn = [...list.querySelectorAll('.ear-strip .meter b')].some((b) => b.style.transform); if (!r.drawn) await new Promise((ok) => setTimeout(ok, 100)); } // the mixer window's first frames can be late under load
     if (mv) { mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input')); } // none: the check fails, not the run
     $('mixer-tab-inputs').click(); $('mixer').close(); return r`);
-  check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
-    mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
-  check('guitar track: the quick popover\'s Instrument fader and mute change only their guitar', mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
-  check('My ears in the mixer\'s own window: X\'s strip with Voice and Instrument, meters drawn, its Instrument fader only their guitar', /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.4,true', JSON.stringify(mute));
+  check(
+    "guitar track: Y's Mute friends' instruments (the mixer's Mute instr.) silences X's guitar at its output and leaves the voice; off again restores it",
+    mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true',
+    JSON.stringify(mute)
+  );
+  check(
+    "guitar track: the quick popover's Instrument fader and mute change only their guitar",
+    mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1',
+    JSON.stringify(mute)
+  );
+  check(
+    "My ears in the mixer's own window: X's strip with Voice and Instrument, meters drawn, its Instrument fader only their guitar",
+    /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.4,true',
+    JSON.stringify(mute)
+  );
   const gOff = await X(`const b = $('strips').querySelector('[aria-label="Input 1 to call"]'); b.click(); await rtc.rebuilding; await wait(500); return { send: rtc.inputs[0].send }`);
-  const q0 = await heard(); await sleep(1500); const q1 = await heard();
+  const q0 = await heard();
+  await sleep(1500);
+  const q1 = await heard();
   await X(`$('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`);
-  check('guitar track: the guitar strip\'s Send off puts nothing on it (pf-host sends nothing)', gOff.send === false && q1.guitar - q0.guitar < 0.0005, `guitar +${(q1.guitar - q0.guitar).toFixed(4)}`);
+  check("guitar track: the guitar strip's Send off puts nothing on it (pf-host sends nothing)", gOff.send === false && q1.guitar - q0.guitar < 0.0005, `guitar +${(q1.guitar - q0.guitar).toFixed(4)}`);
   await vocalChecks(X, heard);
   // pf-host's PCM goes main → MessagePort → worklet, not through the page's main thread: X's UI stalls leave no gap at Y
   // zeroed after the handler has drained any 'dry' queued before (the strip's start)
@@ -269,16 +432,20 @@ async function nativeChecks(X, Y, xPid, dir) {
     await wait(1500); const n = window.dry; window.dry = 0; return n`);
   const s0 = await energy();
   await X(`for (let k = 0; k < 5; k++) { const end = performance.now() + 200; while (performance.now() < end); await wait(100); }`); // 5 × 200 ms busy
-  const stalled = (await energy()) - s0, dry = await X('return window.dry');
+  const stalled = (await energy()) - s0,
+    dry = await X('return window.dry');
   // A path through the page's thread runs dry once per stall (200 ms ≫ its 20 ms buffer: 5+, energy ~⅓), as a test harness
   // that forwards the chunks there showed; the port into the worklet showed as many dries with and without stalls (0–2 per
   // 1.5 s on a loaded machine). So fewer dries than stalls, with the energy held, passes.
-  check('native guitar: 200 ms stalls of the page\'s main thread leave no gap for friends (fewer worklet dries than stalls; energy at Y holds)',
-    dry < 5 && stalled > sent * 0.8, `dry ${dry} in the stalls, ${idle} in 1.5 s idle; energy +${stalled.toFixed(4)} in ≥1.5 s of stalls vs +${sent.toFixed(4)} in 1.5 s`);
+  check(
+    "native guitar: 200 ms stalls of the page's main thread leave no gap for friends (fewer worklet dries than stalls; energy at Y holds)",
+    dry < 5 && stalled > sent * 0.8,
+    `dry ${dry} in the stalls, ${idle} in 1.5 s idle; energy +${stalled.toFixed(4)} in ≥1.5 s of stalls vs +${sent.toFixed(4)} in 1.5 s`
+  );
   const LISTEN = `$('strips').querySelector('section[aria-label="Input 1"] .lamp.listen')`;
   const hear = await X(`${LISTEN}.click(); await wait(200); const r = { listen: rtc.inputs[0].listen, pressed: ${LISTEN}.getAttribute('aria-pressed') };
     ${LISTEN}.click(); return r`);
-  check('native guitar: the strip\'s Listen toggles Hear yourself (monitoring on the interface)', hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
+  check("native guitar: the strip's Listen toggles Hear yourself (monitoring on the interface)", hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
   const rack = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done, 10000); };
     const r = { strip: [...$('strips').querySelectorAll('.inserts .ins-label')].map((b) => b.textContent).join(), empty: $('strips').querySelector('.fx-empty')?.textContent,
@@ -316,18 +483,38 @@ async function nativeChecks(X, Y, xPid, dir) {
     await dragTo('Add an effect before the amp', () => part.native.rack.pre.length); r.dragged += '/' + [part.native.rack.pre.length, part.native.rack.post.length].join();
     popOpen = null; $('strips').querySelector('.strip-pop.open')?.hidePopover(); // the Rack slot opened it: closed, so the next render doesn't take focus into it
     return r`);
-  check('native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver\'s names',
-    rack.strip === 'PRE,AMP,POST' && /^Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you've installed\. Get free effectsInstall free effects /.test(rack.empty)
-      && rack.free === 'github.com,github.com,www.airwindows.com,surge-synth-team.org,tal-software.com,valhalladsp.com,kilohearts.com'
-      && rack.ins === '0|1|2|3|0,1|2,3' && rack.outs === '0,1|2,3' && rack.route === '2,3/2,3', JSON.stringify(rack));
-  check('native rack: amp None (hardware amp) leaves out TONE3000\'s steps', rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
-  check('native rack: + opens the effects list (scanned in its own process), grouped by category, the Built-in group first (Reverb, Delay, EQ, Compressor: no VST3 needed)',
-    rack.dialog && rack.groups.split(',')[0] === 'Built-in' && rack.builtins === 'Reverb/Ping Floyd,Delay/Ping Floyd,EQ/Ping Floyd,Compressor/Ping Floyd' && rack.name === 'Reverb', JSON.stringify(rack));
+  check(
+    "native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver's names",
+    rack.strip === 'PRE,AMP,POST' &&
+      /^Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you've installed\. Get free effectsInstall free effects /.test(rack.empty) &&
+      rack.free === 'github.com,github.com,www.airwindows.com,surge-synth-team.org,tal-software.com,valhalladsp.com,kilohearts.com' &&
+      rack.ins === '0|1|2|3|0,1|2,3' &&
+      rack.outs === '0,1|2,3' &&
+      rack.route === '2,3/2,3',
+    JSON.stringify(rack)
+  );
+  check("native rack: amp None (hardware amp) leaves out TONE3000's steps", rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
+  check(
+    'native rack: + opens the effects list (scanned in its own process), grouped by category, the Built-in group first (Reverb, Delay, EQ, Compressor: no VST3 needed)',
+    rack.dialog && rack.groups.split(',')[0] === 'Built-in' && rack.builtins === 'Reverb/Ping Floyd,Delay/Ping Floyd,EQ/Ping Floyd,Compressor/Ping Floyd' && rack.name === 'Reverb',
+    JSON.stringify(rack)
+  );
   if (rack.name) {
-    check('native rack: search, add after the amp, insert slot by keyboard (its LED, its name opens it, its menu: replace, up, down, to PRE, remove), bypass, move across the amp by menu and by dragging; the strip\'s Rack slot counts it and opens the chain',
-      /No effect matches/.test(rack.nothing) && rack.closed && rack.post === rack.name && !rack.empty2 && rack.slot === 'Input 1 rack: TONE3000, 1 effect'
-        && rack.chip === `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} down (off)|Move ${rack.name} to PRE|Remove ${rack.name}`
-        && rack.bypass === 'true,true,false' && rack.menu === `true,Replace ${rack.name}` && rack.moved === '1,0' && rack.dragged === '0,1/1,0', JSON.stringify(rack));
+    check(
+      "native rack: search, add after the amp, insert slot by keyboard (its LED, its name opens it, its menu: replace, up, down, to PRE, remove), bypass, move across the amp by menu and by dragging; the strip's Rack slot counts it and opens the chain",
+      /No effect matches/.test(rack.nothing) &&
+        rack.closed &&
+        rack.post === rack.name &&
+        !rack.empty2 &&
+        rack.slot === 'Input 1 rack: TONE3000, 1 effect' &&
+        rack.chip ===
+          `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} down (off)|Move ${rack.name} to PRE|Remove ${rack.name}` &&
+        rack.bypass === 'true,true,false' &&
+        rack.menu === `true,Replace ${rack.name}` &&
+        rack.moved === '1,0' &&
+        rack.dragged === '0,1/1,0',
+      JSON.stringify(rack)
+    );
   } else console.log('SKIP  native rack effects (no effects list)');
   const track = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done, 10000); };
@@ -355,11 +542,30 @@ async function nativeChecks(X, Y, xPid, dir) {
     r.saved = 'trackSend' in localStorage || Object.keys(localStorage).some((k) => /plays/i.test(k));
     rtc.inputs.push({ app: 'notepad', gain: 1 }); renderMixer(); r.appHint = $('strips').textContent.includes('Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.'); rtc.inputs.pop(); renderMixer();
     return r`);
-  check('backing track: no HEAR select; the track plays on your monitor with Hear off; the empty row', !track.hearSelect && track.monitorHearOff === 'false,true' && track.empty === '+ Backing track' && track.emptyFor === 'me', JSON.stringify(track));
-  check('Song strip: Plays for Just me by default; Into the call (a Low latency input is on) sends the track, Just me stops it; nothing saved', track.options === 'me,call,all' && !track.saved, JSON.stringify(track));
-  check('backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; Into the call shows "In sync (+N ms)"; the Hear yourself hint; the App strip hint',
-    track.row === 6 && track.name === path.basename(process.env.PF_TEST_TRACK) && track.listenHint && track.playing === 'true,Backing track play' && /^In sync \(\+2\.7 ms\)$/.test(track.sync)
-      && /^0:0\d \/ 0:06$/.test(track.time) && track.loop === 'true' && track.seeked && track.volume === 0.5 && track.appHint, JSON.stringify(track));
+  check(
+    'backing track: no HEAR select; the track plays on your monitor with Hear off; the empty row',
+    !track.hearSelect && track.monitorHearOff === 'false,true' && track.empty === '+ Backing track' && track.emptyFor === 'me',
+    JSON.stringify(track)
+  );
+  check(
+    'Song strip: Plays for Just me by default; Into the call (a Low latency input is on) sends the track, Just me stops it; nothing saved',
+    track.options === 'me,call,all' && !track.saved,
+    JSON.stringify(track)
+  );
+  check(
+    'backing track: loaded by main (never a path from the page), play/pause, position, loop, volume, remove; Into the call shows "In sync (+N ms)"; the Hear yourself hint; the App strip hint',
+    track.row === 6 &&
+      track.name === path.basename(process.env.PF_TEST_TRACK) &&
+      track.listenHint &&
+      track.playing === 'true,Backing track play' &&
+      /^In sync \(\+2\.7 ms\)$/.test(track.sync) &&
+      /^0:0\d \/ 0:06$/.test(track.time) &&
+      track.loop === 'true' &&
+      track.seeked &&
+      track.volume === 0.5 &&
+      track.appHint,
+    JSON.stringify(track)
+  );
   const key = await X('return rtc.inputs[0].key');
   if (on.open) {
     const file = path.join(dir, 'racks', `${key}.json`);
@@ -379,8 +585,11 @@ async function nativeChecks(X, Y, xPid, dir) {
   check('native guitar: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
   if (rack.name) {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8'));
-    check('native rack: the effect (the built-in Reverb) comes back after the restart (bypassed, before the amp) and is saved for the strip',
-      back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && saved.pre[0].uid === 'builtin:reverb' && !('slot' in saved.pre[0]), JSON.stringify({ back, saved: saved.pre }));
+    check(
+      'native rack: the effect (the built-in Reverb) comes back after the restart (bypassed, before the amp) and is saved for the strip',
+      back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && saved.pre[0].uid === 'builtin:reverb' && !('slot' in saved.pre[0]),
+      JSON.stringify({ back, saved: saved.pre })
+    );
     // a scene with this Low latency strip (scenes.js): its rack (the effect, bypassed, with its state, and the amp's) copied
     // into userData/presets/<id>.json; the effect removed, then the scene loaded: a new strip key whose rack has the
     // effect back from that copy, the old key's rack file gone; the load asks first (a Low latency strip: its plug-in
@@ -398,10 +607,28 @@ async function nativeChecks(X, Y, xPid, dir) {
       await until(() => /Loaded/.test($('scenes-status').textContent), 10000); await rtc.rebuilding; await until(() => rtc.part(rtc.inputs[0])?.native?.rack?.pre.length, 10000);
       const r = { id, key0, key: rtc.inputs[0].key, removed, refused, asked, pre: rtc.part(rtc.inputs[0])?.native?.rack?.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), status: $('scenes-status').textContent };
       $('scenes-dialog').close(); localStorage.scenes = '[]'; return r`);
-    const blob = (() => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'presets', `${scene.id}.json`), 'utf8')).racks[scene.key0]; } catch { return null; } })();
-    check('scene: a Low latency strip\'s rack and plug-in states saved in userData/presets, and loaded back onto a new strip key (the effect, bypassed, again), asked first; main refuses a bad id, key or a live strip',
-      scene.refused === 'refused,refused,refused' && /effects/.test(scene.asked) && blob?.pre?.[0]?.uid === saved.pre[0].uid && typeof blob.pre[0].state === 'string' && typeof blob.amp === 'string' && scene.removed === 0 && scene.key && scene.key !== scene.key0
-        && scene.pre === `${rack.name}:true` && fs.existsSync(path.join(dir, 'racks', `${scene.key}.json`)) && !fs.existsSync(path.join(dir, 'racks', `${scene.key0}.json`)), JSON.stringify({ scene, blob: !!blob }));
+    const blob = (() => {
+      try {
+        return JSON.parse(fs.readFileSync(path.join(dir, 'presets', `${scene.id}.json`), 'utf8')).racks[scene.key0];
+      } catch {
+        return null;
+      }
+    })();
+    check(
+      "scene: a Low latency strip's rack and plug-in states saved in userData/presets, and loaded back onto a new strip key (the effect, bypassed, again), asked first; main refuses a bad id, key or a live strip",
+      scene.refused === 'refused,refused,refused' &&
+        /effects/.test(scene.asked) &&
+        blob?.pre?.[0]?.uid === saved.pre[0].uid &&
+        typeof blob.pre[0].state === 'string' &&
+        typeof blob.amp === 'string' &&
+        scene.removed === 0 &&
+        scene.key &&
+        scene.key !== scene.key0 &&
+        scene.pre === `${rack.name}:true` &&
+        fs.existsSync(path.join(dir, 'racks', `${scene.key}.json`)) &&
+        !fs.existsSync(path.join(dir, 'racks', `${scene.key0}.json`)),
+      JSON.stringify({ scene, blob: !!blob })
+    );
   }
   await multiChecks(X, Y, xPid);
   const off = await X(`const q = (l) => $('strips').querySelector(\`[aria-label="Input 1 \${l}"]\`);
@@ -410,8 +637,11 @@ async function nativeChecks(X, Y, xPid, dir) {
     const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') };
     r.guitar = [...rtc.peers.values()].map((p) => [!!p.guitarSender, p.guitarSender?.track?.enabled, p.guitarSender?.getParameters().encodings[0]?.active].join()); $('mixer').close(); return r`);
   check('native guitar: Voice again closes the device', off.users === 0 && off.stats.open === false, JSON.stringify({ users: off.users, open: off.stats.open }));
-  check('native guitar: with no Low latency strip left the guitar track stays (no renegotiation) but sends nothing (disabled, its encoding inactive)',
-    off.guitar.length > 0 && off.guitar.every((g) => g === 'true,false,false'), JSON.stringify(off.guitar));
+  check(
+    'native guitar: with no Low latency strip left the guitar track stays (no renegotiation) but sends nothing (disabled, its encoding inactive)',
+    off.guitar.length > 0 && off.guitar.every((g) => g === 'true,false,false'),
+    JSON.stringify(off.guitar)
+  );
 }
 
 // Several guitar strips on X's one interface (the null device: In 1-2 test tones of 110 and 220 Hz, In 3-4 outputs 1-2
@@ -437,16 +667,29 @@ async function vocalChecks(X, heard) {
     rtc.setGain(1, fromDb(18)); renderMixer(); await wait(1500); // the null aux's tones are quiet (−26 dBFS)
     for (let k = 0; k < 75; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.steer - 1.0005) < 3e-4) break; } // the steer's slow part settling (not one ratio reading: its fast part swings with the fill)
     return r`);
-  check('vocal strip: Add input\'s Vocal is Low latency with amp None, saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface',
-    v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.options.includes('Other input: Null aux (test tones)'), JSON.stringify(v));
-  check('vocal strip: an Other input opens pf-host\'s aux device beside the interface (its own channels from 0), drift-corrected with (almost) no underruns',
-    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.steer - 1.0005) < 3e-4, JSON.stringify(v));
+  check(
+    "vocal strip: Add input's Vocal is Low latency with amp None, saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface",
+    v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.options.includes('Other input: Null aux (test tones)'),
+    JSON.stringify(v)
+  );
+  check(
+    "vocal strip: an Other input opens pf-host's aux device beside the interface (its own channels from 0), drift-corrected with (almost) no underruns",
+    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.steer - 1.0005) < 3e-4,
+    JSON.stringify(v)
+  );
   const h1 = await heard();
   const SEND1 = `$('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`;
-  await X(SEND1); const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);
+  await X(SEND1);
+  const h2 = await heard();
+  await sleep(1500);
+  const h3 = await heard();
+  await X(SEND1);
   const got = { voice: h1.voice - h0.voice, offGuitar: h3.guitar - h2.guitar, offVoice: h3.voice - h2.voice, voices: h3.voices, guitars: h3.guitars };
-  check('vocal strip: Y hears it on X\'s voice stream; with the guitar\'s Send off the guitar track is quiet and the voice still carries the vocal',
-    got.voice > 0.001 && got.offGuitar < 0.0005 && got.offVoice > 0.001 && got.voices === 1 && got.guitars === 1, JSON.stringify(got));
+  check(
+    "vocal strip: Y hears it on X's voice stream; with the guitar's Send off the guitar track is quiet and the voice still carries the vocal",
+    got.voice > 0.001 && got.offGuitar < 0.0005 && got.offVoice > 0.001 && got.voices === 1 && got.guitars === 1,
+    JSON.stringify(got)
+  );
   const amp = await X(`${PRE} const rack = () => rtc.part(rtc.inputs[1])?.native?.rack;
     const hint = () => /not on the guitar track/.test(q('Input 2 settings')?.textContent ?? ''); // the strip's popover (rebuilt on render)
     await set('Input 2 amp', 'on', () => rack()?.voice === false && !hint()); const r = { on: rack()?.voice, hint: hint() };
@@ -459,22 +702,31 @@ async function vocalChecks(X, heard) {
 
 // X's pf-host, killed (native-host.js restarts it)
 function killPf(xPid) {
-  if (process.platform === 'win32') require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
-    `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);
+  if (process.platform === 'win32')
+    require('child_process').execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
+    ]);
   else require('child_process').execFileSync('pkill', ['-KILL', '-P', String(xPid), '-x', 'pf-host']);
 }
 async function multiChecks(X, Y, xPid) {
   const mac = await X(`const err = await window.pingFloyd.native.call('open', { type: 'null', device: 'Null (test tone)', output: 'Nope' }).then(() => '', (e) => e.message);
     const outs = ['MacBook Pro Speakers', 'External Headphones', 'BlackHole 2ch'];
     return { err, users: rtc.nativeUsers, speakers: outputMatch('Default - MacBook Pro Speakers (Built-in)', outs), phones: outputMatch('Default - External Headphones (Built-in)', outs), none: outputMatch('', outs) }`);
-  check('an input-only device (a Mac mic) plays back on another: main checks the output against the engine\'s list; the default is the system output',
-    /No output device Nope/.test(mac.err) && mac.speakers === 'MacBook Pro Speakers' && mac.phones === 'External Headphones' && mac.none === 'MacBook Pro Speakers', JSON.stringify(mac));
-  const energy = () => energyOf(Y), gained = gainedOn(Y);
+  check(
+    "an input-only device (a Mac mic) plays back on another: main checks the output against the engine's list; the default is the system output",
+    /No output device Nope/.test(mac.err) && mac.speakers === 'MacBook Pro Speakers' && mac.phones === 'External Headphones' && mac.none === 'MacBook Pro Speakers',
+    JSON.stringify(mac)
+  );
+  const energy = () => energyOf(Y),
+    gained = gainedOn(Y);
   const PRE = `
     const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done, 10000); };`;
   // Send per strip, as the lamps set it: [strip 1, strip 2, ...]
-  const sends = (on) => X(`${PRE} for (const [k, v] of ${JSON.stringify(on)}.entries()) { const b = q(\`Input \${k + 1} to call\`);
+  const sends = (on) =>
+    X(`${PRE} for (const [k, v] of ${JSON.stringify(on)}.entries()) { const b = q(\`Input \${k + 1} to call\`);
     if ((b.getAttribute('aria-pressed') === 'true') !== v) { b.click(); await rtc.rebuilding; } } await wait(400);`);
   // no unused mic left but the interface: Add input is another Low latency input of it, on the next free input (In 2)
   const two = await X(`${PRE} const devices = state.devices; state.devices = devices.filter((d) => d.kind !== 'audioinput' || d.deviceId === 'default'); renderMixer();
@@ -487,17 +739,34 @@ async function multiChecks(X, Y, xPid) {
     return { added, types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
       natives: rtc.mixParts.filter((p) => p.native).length, outs: [a, b].map((x) => rtc.part(x).native.rack.outputs?.join()), levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: [a, b].map((x) => meters.find((m) => m.level === rtc.part(x).level)?.level().peak).filter((p) => p !== undefined),
       glimit: rtc.gbus?.limit instanceof AudioWorkletNode, tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('strips').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
-  check('guitar strips: with no unused mic but the interface, Add input is Low latency on In 2, on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
-    two.added.type === 'guitar' && two.added.channel === 1 && two.types === 'guitar,guitar' && two.same && two.pcm === 1 && two.natives === 2 && two.tracks === 1 && /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts), JSON.stringify(two));
-  check('guitar strips: each strip\'s meter is pf-host\'s levels (post-fader peak)', two.levels.every((p) => p > -60) && two.meters.length === 2 && two.meters.every((p) => p > -60), JSON.stringify(two));
+  check(
+    'guitar strips: with no unused mic but the interface, Add input is Low latency on In 2, on the same interface, one PCM part, the backing track only on the first, a plug-in count per strip',
+    two.added.type === 'guitar' &&
+      two.added.channel === 1 &&
+      two.types === 'guitar,guitar' &&
+      two.same &&
+      two.pcm === 1 &&
+      two.natives === 2 &&
+      two.tracks === 1 &&
+      /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts),
+    JSON.stringify(two)
+  );
+  check(
+    "guitar strips: each strip's meter is pf-host's levels (post-fader peak)",
+    two.levels.every((p) => p > -60) && two.meters.length === 2 && two.meters.every((p) => p > -60),
+    JSON.stringify(two)
+  );
   check('guitar strips: a new strip takes the running monitor outputs (adding one never moves Hear on)', two.outs[0] === two.outs[1], JSON.stringify(two.outs));
   check('Protect from clipping is on the guitar bus too', two.glimit, JSON.stringify(two));
   // the trim on a Low latency strip: pf-host's input gain before the rack (its post-fader peak up 6 dB, its raw input peak
   // as it was); its slot in the strip's rack
   const trimmed = await X(`${PRE} const [a] = rtc.inputs, peak = async () => { await wait(400); return { ...nativeState.levels?.[a.key] }; }; const before = await peak();
     rtc.setTrim(0, 6); const after = await peak(); rtc.setTrim(0, 0); renderMixer(); return { before, after, slot: !!q('Input 1 trim: 0 dB') }`);
-  check('guitar strips: Trim is pf-host\'s input gain (post-fader +6 dB, the input\'s own peak unchanged), its slot on the strip',
-    Math.abs(trimmed.after.peak - trimmed.before.peak - 6) < 1 && Math.abs(trimmed.after.in - trimmed.before.in) < 1 && trimmed.slot, JSON.stringify(trimmed));
+  check(
+    "guitar strips: Trim is pf-host's input gain (post-fader +6 dB, the input's own peak unchanged), its slot on the strip",
+    Math.abs(trimmed.after.peak - trimmed.before.peak - 6) < 1 && Math.abs(trimmed.after.in - trimmed.before.in) < 1 && trimmed.slot,
+    JSON.stringify(trimmed)
+  );
   // reordered (moveInput: the grip's and the keys' path): the two Low latency strips swap places with no rebuild; each keeps
   // its pf-host strip (rack, input channel, monitor pair: by its key), and so after a rebuild, and the interface's settings
   // stay on the strip that opened it (firstGuitar = rtc.mainNative); then back
@@ -507,8 +776,11 @@ async function multiChecks(X, Y, xPid) {
     const r = { order: rtc.inputs[0] === b && rtc.inputs[1] === a, builds, parts: rtc.mixParts === parts, ch: [q('Input 1 input channels')?.value, q('Input 2 input channels')?.value].join(), first: firstGuitar(a) && !firstGuitar(b) };
     await swapMic(() => rtc.restartMic()); renderMixer(); r.after = [rack(a), rack(b)].join() === racks && firstGuitar(a) && rtc.mainNative(rtc.inputs) === a.native;
     moveInput(a, 0); await swapMic(() => rtc.restartMic()); renderMixer(); r.back = rtc.inputs[0] === a && [rack(a), rack(b)].join() === racks; return r`);
-  check('guitar strips reordered: no rebuild, the parts stay; each keeps its rack, input channel and monitor pair, after a rebuild too, the interface\'s settings stay on the first, and back',
-    order.order && order.builds === 0 && order.parts && order.ch === '1,0' && order.first && order.after && order.back, JSON.stringify(order));
+  check(
+    "guitar strips reordered: no rebuild, the parts stay; each keeps its rack, input channel and monitor pair, after a rebuild too, the interface's settings stay on the first, and back",
+    order.order && order.builds === 0 && order.parts && order.ch === '1,0' && order.first && order.after && order.back,
+    JSON.stringify(order)
+  );
   // privacy through a crash: strip 1 sent but at -100 dB (the PCM part stays open), strip 2 at +18 with Send off; pf-host
   // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
   await X(`${PRE} rtc.setGain(0, 0); rtc.setTrim(1, 6); renderMixer(); await wait(300);`); // strip 2 also trimmed +6 dB: its trim must come back after the restart
@@ -516,35 +788,57 @@ async function multiChecks(X, Y, xPid) {
   const quiet0 = await energy();
   killPf(xPid);
   await sleep(4000);
-  const crash = { leak: (await energy()) - quiet0, ...(await X(`await wait(400); const l = nativeState.levels?.[rtc.inputs[1].key]; return { natives: rtc.mixParts.filter((p) => p.native).length, note: nativeState.note, gainIn: l && +(l.peak - l.in).toFixed(1) }`)) };
-  check('guitar strips: through a pf-host restart a strip with Send off stays out of the call (new strips are private until their mix sends them)',
-    crash.leak < 0.0005 && crash.natives === 2, JSON.stringify(crash));
-  check('guitar strips: a strip\'s trim comes back after a pf-host restart (post-fader minus its input = fader + trim, 18 + 6 dB)', Math.abs(crash.gainIn - 24) <= 1, JSON.stringify(crash));
+  const crash = {
+    leak: (await energy()) - quiet0,
+    ...(await X(
+      `await wait(400); const l = nativeState.levels?.[rtc.inputs[1].key]; return { natives: rtc.mixParts.filter((p) => p.native).length, note: nativeState.note, gainIn: l && +(l.peak - l.in).toFixed(1) }`
+    ))
+  };
+  check(
+    'guitar strips: through a pf-host restart a strip with Send off stays out of the call (new strips are private until their mix sends them)',
+    crash.leak < 0.0005 && crash.natives === 2,
+    JSON.stringify(crash)
+  );
+  check("guitar strips: a strip's trim comes back after a pf-host restart (post-fader minus its input = fader + trim, 18 + 6 dB)", Math.abs(crash.gainIn - 24) <= 1, JSON.stringify(crash));
   await X(`${PRE} rtc.setTrim(1, 0); renderMixer();`);
   await X(`${PRE} rtc.setGain(0, fromDb(18)); renderMixer(); await wait(300);`);
-  await sends([true, true]); await sleep(1000);
+  await sends([true, true]);
+  await sleep(1000);
   const both = await gained();
-  await sends([false, true]); const only2 = await gained();
-  await sends([true, false]); const only1 = await gained();
-  await sends([false, false]); const none = await gained();
-  check('guitar strips: both reach the other copy, and each strip\'s Send takes exactly it out (energy adds up; all off is silence)',
-    only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005, JSON.stringify({ both, only1, only2, none }));
+  await sends([false, true]);
+  const only2 = await gained();
+  await sends([true, false]);
+  const only1 = await gained();
+  await sends([false, false]);
+  const none = await gained();
+  check(
+    "guitar strips: both reach the other copy, and each strip's Send takes exactly it out (energy adds up; all off is silence)",
+    only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005,
+    JSON.stringify({ both, only1, only2, none })
+  );
   // the pan (pf-host's mix {pan}): strip 1 alone, hard left, reaches Y on the left of its guitar track only; centre, both
   // sides alike. Y's left and right RMS (dB) of the received guitar stream, through a splitter
   await sends([true, false]);
-  const sides = () => Y(`const g = [...state.media.values()].find((m) => m.guitar), c = new AudioContext(), sp = new ChannelSplitterNode(c, { numberOfOutputs: 2 });
+  const sides = () =>
+    Y(`const g = [...state.media.values()].find((m) => m.guitar), c = new AudioContext(), sp = new ChannelSplitterNode(c, { numberOfOutputs: 2 });
     const ms = c.createMediaStreamSource(g.stream); ms.connect(sp); const an = [0, 1].map((k) => { const a = new AnalyserNode(c, { fftSize: 2048 }); sp.connect(a, k); return a; });
     const sum = [0, 0]; for (let n = 0; n < 20; n++) { await wait(50); an.forEach((a, k) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); for (const v of b) sum[k] += v * v; }); }
     c.close(); return sum.map((s) => +(10 * Math.log10(s / 40960 || 1e-12)).toFixed(1))`);
-  await X(`${PRE} rtc.setPan(0, -1); renderMixer();`); await sleep(1000);
+  await X(`${PRE} rtc.setPan(0, -1); renderMixer();`);
+  await sleep(1000);
   const left = await sides();
-  await X(`${PRE} rtc.setPan(0, 0); renderMixer();`); await sleep(1000);
+  await X(`${PRE} rtc.setPan(0, 0); renderMixer();`);
+  await sleep(1000);
   const centre = await sides();
   await sends([false, false]); // as the loopback strip below expects
-  check('guitar strips: a Low latency strip panned hard left reaches the other copy on the left only (pf-host\'s pan); centre, on both sides',
-    left[0] > -60 && left[1] < left[0] - 30 && Math.abs(centre[0] - centre[1]) < 1 && centre[0] > -60, JSON.stringify({ left, centre }));
+  check(
+    "guitar strips: a Low latency strip panned hard left reaches the other copy on the left only (pf-host's pan); centre, on both sides",
+    left[0] > -60 && left[1] < left[0] - 30 && Math.abs(centre[0] - centre[1]) < 1 && centre[0] > -60,
+    JSON.stringify({ left, centre })
+  );
   // the loopback strip: what the monitor outputs play, sent to Y
-  const loop = await X(`${PRE} q('Add input to the mix').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack, 10000); await rtc.rebuilding;
+  const loop =
+    await X(`${PRE} q('Add input to the mix').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack, 10000); await rtc.rebuilding;
     const c = rtc.inputs[2]; await set('Input 3 input channels', '2', () => rtc.part(c).native.rack.inputs.join() === '2'); rtc.setGain(2, fromDb(18));
     const b = q('Input 3 to call'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(400);
     return { sends: rtc.inputs.map((x) => x.send !== false).join() }`);
@@ -555,9 +849,11 @@ async function multiChecks(X, Y, xPid) {
   const heard = await gained();
   await X(`$('strips').querySelector('section[aria-label="Input 2"] .lamp.listen').click(); await wait(500);`);
   const after = await gained();
-  check('guitar strips: Listen is per strip (pf-host\'s monitor: only that strip, heard through the loopback), and none listening is silence',
+  check(
+    "guitar strips: Listen is per strip (pf-host's monitor: only that strip, heard through the loopback), and none listening is silence",
     loop.sends === 'false,false,true' && listen.listen === 'false,true,false' && listen.monitor === 'false,true,false' && quiet < 0.0005 && heard > 0.002 && after < 0.0005,
-    JSON.stringify({ loop, quiet, listen, heard, after }));
+    JSON.stringify({ loop, quiet, listen, heard, after })
+  );
   const back = await X(`${PRE} for (const n of [3, 2]) { q(\`Remove input \${n}\`).click(); await rtc.rebuilding; }
     const b = q('Input 1 to call'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(300);
     return { inputs: rtc.inputs.length, natives: rtc.mixParts.filter((p) => p.native).length }`);
@@ -573,41 +869,76 @@ async function multiChecks(X, Y, xPid) {
 // a frame, SNR > 30 dB against the WAV), stems with an empty track added (one file: the empty one is skipped); main
 // refuses channels of two lengths.
 async function exportChecks(A) {
-  const dir = process.env.PF_EXPORT_DIR, n = 48000 * 4;
-  const ex = (what, format, norm = false) => A(`
+  const dir = process.env.PF_EXPORT_DIR,
+    n = 48000 * 4;
+  const ex = (what, format, norm = false) =>
+    A(`
     $('jam-export').click(); const pop = $('jam-export-pop').matches(':popover-open');
     $('jam-export-what').value = '${what}'; $('jam-export-range').value = 'song'; $('jam-export-format').value = '${format}'; $('jam-export-norm').checked = ${norm}; $('jam-export-go').click();
     await until(() => /Saved|failed|Nothing/.test($('jam-status').textContent), 20000); const r = { pop, status: $('jam-status').textContent, closed: !$('jam-export-pop').matches(':popover-open') }; jamStatus(''); return r`);
-  const wavOf = (file) => { // 24-bit PCM: header fields and the left channel
-    const b = fs.readFileSync(path.join(dir, file)), ch = b.readUInt16LE(22), frames = b.readUInt32LE(40) / (ch * 3);
+  const wavOf = (file) => {
+    // 24-bit PCM: header fields and the left channel
+    const b = fs.readFileSync(path.join(dir, file)),
+      ch = b.readUInt16LE(22),
+      frames = b.readUInt32LE(40) / (ch * 3);
     return { ch, rate: b.readUInt32LE(24), bits: b.readUInt16LE(34), frames, left: Float32Array.from({ length: frames }, (_, i) => b.readIntLE(44 + i * ch * 3, 3) / (2 ** 23 - 1)) };
   };
-  const wav = await ex('mix', 'wav24'), w = fs.existsSync(path.join(dir, 'E2E song.wav')) && wavOf('E2E song.wav');
+  const wav = await ex('mix', 'wav24'),
+    w = fs.existsSync(path.join(dir, 'E2E song.wav')) && wavOf('E2E song.wav');
   const peak = w ? w.left.reduce((m, v) => Math.max(m, Math.abs(v)), 0) : 0;
-  check('jam export: the mixdown as WAV 24 (the popover, then "Saved"): 2 channels at 48 kHz, the song\'s length ±1 frame, a signal',
+  check(
+    'jam export: the mixdown as WAV 24 (the popover, then "Saved"): 2 channels at 48 kHz, the song\'s length ±1 frame, a signal',
     wav.pop && wav.closed && /^Saved “E2E song\.wav”/.test(wav.status) && w.ch === 2 && w.rate === 48000 && w.bits === 24 && Math.abs(w.frames - n) <= 1 && peak > 0.2 && peak < 1,
-    JSON.stringify({ wav, frames: w.frames, peak }));
-  const mp3 = await ex('mix', 'mp3-192'), file = path.join(dir, 'E2E song.mp3');
-  const dec = fs.existsSync(file) && await A(`const bytes = Uint8Array.from(atob('${fs.readFileSync(file).toString('base64')}'), (c) => c.charCodeAt(0));
-    const buf = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(bytes.buffer); return { rate: buf.sampleRate, left: Array.from(buf.getChannelData(0)) }`);
+    JSON.stringify({ wav, frames: w.frames, peak })
+  );
+  const mp3 = await ex('mix', 'mp3-192'),
+    file = path.join(dir, 'E2E song.mp3');
+  const dec =
+    fs.existsSync(file) &&
+    (await A(`const bytes = Uint8Array.from(atob('${fs.readFileSync(file).toString('base64')}'), (c) => c.charCodeAt(0));
+    const buf = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(bytes.buffer); return { rate: buf.sampleRate, left: Array.from(buf.getChannelData(0)) }`));
   let snr = 0;
-  if (dec && w) { let s = 0, e = 0; for (let i = 0; i < n; i++) { s += w.left[i] ** 2; e += (dec.left[i + 1057] - w.left[i]) ** 2; } snr = 10 * Math.log10(s / e); }
+  if (dec && w) {
+    let s = 0,
+      e = 0;
+    for (let i = 0; i < n; i++) {
+      s += w.left[i] ** 2;
+      e += (dec.left[i + 1057] - w.left[i]) ** 2;
+    }
+    snr = 10 * Math.log10(s / e);
+  }
   const tail = dec ? dec.left.length - 1057 - n : -1;
-  check('jam export: MP3 192 decodes in Chromium, the song\'s length within a frame (past the decoder delay), SNR > 30 dB against the WAV',
-    /^Saved “E2E song\.mp3”/.test(mp3.status) && dec.rate === 48000 && tail >= 0 && tail < 1152 && snr > 30, JSON.stringify({ mp3, tail, snr: snr.toFixed(1) }));
+  check(
+    "jam export: MP3 192 decodes in Chromium, the song's length within a frame (past the decoder delay), SNR > 30 dB against the WAV",
+    /^Saved “E2E song\.mp3”/.test(mp3.status) && dec.rate === 48000 && tail >= 0 && tail < 1152 && snr > 30,
+    JSON.stringify({ mp3, tail, snr: snr.toFixed(1) })
+  );
   const stems = await A(`
     $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
   const st = await ex('stems', 'wav16');
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[1].id }); await until(() => jam.song.tracks.length <= 1)`);
-  const files = fs.readdirSync(dir).sort(), stem = files.includes('E2E song - Backing.wav') && fs.readFileSync(path.join(dir, 'E2E song - Backing.wav'));
-  check('jam export: stems, a file per track with audio (the empty track has none), 16-bit',
-    stems === 2 && /^Saved “E2E song - Backing\.wav”/.test(st.status) && JSON.stringify(files) === JSON.stringify(['E2E song - Backing.wav', 'E2E song.mp3', 'E2E song.wav']) && stem.readUInt16LE(34) === 16 && Math.abs(stem.readUInt32LE(40) / 4 - n) <= 1,
-    JSON.stringify({ stems, st, files }));
-  const norm = await ex('mix', 'wav24', true), nw = fs.existsSync(path.join(dir, 'E2E song (2).wav')) && wavOf('E2E song (2).wav');
+  const files = fs.readdirSync(dir).sort(),
+    stem = files.includes('E2E song - Backing.wav') && fs.readFileSync(path.join(dir, 'E2E song - Backing.wav'));
+  check(
+    'jam export: stems, a file per track with audio (the empty track has none), 16-bit',
+    stems === 2 &&
+      /^Saved “E2E song - Backing\.wav”/.test(st.status) &&
+      JSON.stringify(files) === JSON.stringify(['E2E song - Backing.wav', 'E2E song.mp3', 'E2E song.wav']) &&
+      stem.readUInt16LE(34) === 16 &&
+      Math.abs(stem.readUInt32LE(40) / 4 - n) <= 1,
+    JSON.stringify({ stems, st, files })
+  );
+  const norm = await ex('mix', 'wav24', true),
+    nw = fs.existsSync(path.join(dir, 'E2E song (2).wav')) && wavOf('E2E song (2).wav');
   const npeak = nw ? nw.left.reduce((m, v) => Math.max(m, Math.abs(v)), 0) : 0;
-  check('jam export: Normalize to −1 dBFS (a new file beside the first): its peak at −1 dBFS within 0.01 dB',
-    /^Saved “E2E song \(2\)\.wav”/.test(norm.status) && Math.abs(20 * Math.log10(npeak) + 1) < 0.01, JSON.stringify({ norm, npeak }));
-  const bad = await A(`try { await window.pingFloyd.jamFile('export', { name: 'x', format: 'wav24', channels: [new Float32Array(3), new Float32Array(4)] }); return 'accepted'; } catch (e) { return e.message; }`);
+  check(
+    'jam export: Normalize to −1 dBFS (a new file beside the first): its peak at −1 dBFS within 0.01 dB',
+    /^Saved “E2E song \(2\)\.wav”/.test(norm.status) && Math.abs(20 * Math.log10(npeak) + 1) < 0.01,
+    JSON.stringify({ norm, npeak })
+  );
+  const bad = await A(
+    `try { await window.pingFloyd.jamFile('export', { name: 'x', format: 'wav24', channels: [new Float32Array(3), new Float32Array(4)] }); return 'accepted'; } catch (e) { return e.message; }`
+  );
   check('jam export: main refuses channels of two lengths', /channels differ/.test(bad), bad);
 }
 
@@ -632,12 +963,33 @@ async function riffChecks(A, B) {
     riffNow.pause();
     const buf = await new OfflineAudioContext(1, 1, 48000).decodeAudioData((await fetchBlob(m.riff)).buffer);
     return { text: m.text, shown: li.querySelector('p')?.textContent ?? null, playing, duration: riffNow.duration, decoded: buf.length / 48000, channels: buf.numberOfChannels, riff: { ...m.riff, peaks: m.riff.peaks.length } }`);
-  check('riff: 2 s recorded from the mix (the bar says so), Stop makes an MP3 preview in main, the mix hold is released, Send posts it',
-    rec.started && rec.pressed === 'true' && /^Recording for #/.test(rec.state) && rec.bytes > 1000 && rec.length > 1.8 && rec.length < 2.6 && rec.peaks === 100 && rec.preview && !rec.held && rec.sent && rec.hidden,
-    JSON.stringify(rec));
-  check('riff: B sees its player (the text "🎸 Riff (0:02)" is for older apps), plays it, and its audio decodes to the riff\'s length',
-    seen && /^🎸 Riff \(0:0[23]\)$/.test(seen.text) && seen.shown === null && seen.playing && seen.riff.ext === 'mp3' && seen.riff.peaks === 100
-      && Math.abs(seen.decoded - rec.length) < 0.1 && Math.abs(seen.duration - rec.length) < 0.1, JSON.stringify(seen));
+  check(
+    'riff: 2 s recorded from the mix (the bar says so), Stop makes an MP3 preview in main, the mix hold is released, Send posts it',
+    rec.started &&
+      rec.pressed === 'true' &&
+      /^Recording for #/.test(rec.state) &&
+      rec.bytes > 1000 &&
+      rec.length > 1.8 &&
+      rec.length < 2.6 &&
+      rec.peaks === 100 &&
+      rec.preview &&
+      !rec.held &&
+      rec.sent &&
+      rec.hidden,
+    JSON.stringify(rec)
+  );
+  check(
+    'riff: B sees its player (the text "🎸 Riff (0:02)" is for older apps), plays it, and its audio decodes to the riff\'s length',
+    seen &&
+      /^🎸 Riff \(0:0[23]\)$/.test(seen.text) &&
+      seen.shown === null &&
+      seen.playing &&
+      seen.riff.ext === 'mp3' &&
+      seen.riff.peaks === 100 &&
+      Math.abs(seen.decoded - rec.length) < 0.1 &&
+      Math.abs(seen.duration - rec.length) < 0.1,
+    JSON.stringify(seen)
+  );
 }
 
 // Drag and drop (synthetic events: a real drag from Explorer/Finder or out to them is by hand). A WAV dropped on the
@@ -675,15 +1027,33 @@ async function dropChecks(A, hostDir) {
     r.refused = await window.pingFloyd.jamFile('drag', { id: 'nope' }).then(() => 'accepted', (e) => e.message);
     send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t0.id, clip: c.id }); send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t1.id });
     await until(() => jam.song.tracks.length === 1 && jam.song.tracks[0].clips.length === 1); r.cleaned = jam.song.tracks.length === 1; return r`);
-  const dir = path.join(hostDir, 'jam-drag'), at = (id, name) => path.join(dir, String(id), name);
-  const plainFile = at(r.plain?.id, r.plain?.name), wavFile = at(r.wav?.id, 'E2E song - Backing - bar 1.wav');
+  const dir = path.join(hostDir, 'jam-drag'),
+    at = (id, name) => path.join(dir, String(id), name);
+  const plainFile = at(r.plain?.id, r.plain?.name),
+    wavFile = at(r.wav?.id, 'E2E song - Backing - bar 1.wav');
   const plainOk = r.plain?.name === 'E2E song - Backing - bar 1.wav' && r.plain.size === 44 + 48000 * 2 && fs.existsSync(plainFile) && fs.statSync(plainFile).size === r.plain.size;
-  const w = fs.existsSync(wavFile) && fs.readFileSync(wavFile), wavOk = !!w && w.readUInt16LE(22) === 2 && w.readUInt16LE(34) === 24 && w.readUInt32LE(40) === r.impLength * 6;
-  check('jam drop: a WAV dropped on a lane lands on that track at the nearest beat (2.3 → 2, Snap) with a ghost while dragging; below the tracks a new track; a text file and a picture only say so (nothing in chat)',
-    r.lane.ghost && r.lane.cancelled && r.onTrack?.join() === '2,48000' && r.below.ghost && r.newTrack?.join() === 'Below,4' && /WAV, AIFF, FLAC, Ogg, MP3 or MIDI only/.test(r.text) && /Pictures go in chat/.test(r.pic)
-      && r.chatAfter === r.chat && r.sharedAfter === r.shared && r.ghostGone && r.cleaned, JSON.stringify(r));
-  check('jam drag out: main makes the file first (the untouched drop\'s grip: a copy of its cached file, not imported again when let go over the song; the edited import: a WAV 24 of its window), and refuses an unknown id',
-    plainOk && wavOk && r.plainClip[0] === true && /own region/.test(r.own) && r.clipsAfterOwn === 2 && /gone/.test(r.refused), JSON.stringify({ plain: r.plain, wav: r.wav, plainOk, wavOk, plainClip: r.plainClip, own: r.own, clipsAfterOwn: r.clipsAfterOwn, refused: r.refused }));
+  const w = fs.existsSync(wavFile) && fs.readFileSync(wavFile),
+    wavOk = !!w && w.readUInt16LE(22) === 2 && w.readUInt16LE(34) === 24 && w.readUInt32LE(40) === r.impLength * 6;
+  check(
+    'jam drop: a WAV dropped on a lane lands on that track at the nearest beat (2.3 → 2, Snap) with a ghost while dragging; below the tracks a new track; a text file and a picture only say so (nothing in chat)',
+    r.lane.ghost &&
+      r.lane.cancelled &&
+      r.onTrack?.join() === '2,48000' &&
+      r.below.ghost &&
+      r.newTrack?.join() === 'Below,4' &&
+      /WAV, AIFF, FLAC, Ogg, MP3 or MIDI only/.test(r.text) &&
+      /Pictures go in chat/.test(r.pic) &&
+      r.chatAfter === r.chat &&
+      r.sharedAfter === r.shared &&
+      r.ghostGone &&
+      r.cleaned,
+    JSON.stringify(r)
+  );
+  check(
+    "jam drag out: main makes the file first (the untouched drop's grip: a copy of its cached file, not imported again when let go over the song; the edited import: a WAV 24 of its window), and refuses an unknown id",
+    plainOk && wavOk && r.plainClip[0] === true && /own region/.test(r.own) && r.clipsAfterOwn === 2 && /gone/.test(r.refused),
+    JSON.stringify({ plain: r.plain, wav: r.wav, plainOk, wavOk, plainClip: r.plainClip, own: r.own, clipsAfterOwn: r.clipsAfterOwn, refused: r.refused })
+  );
 }
 
 // MIDI files (synthetic DragEvents, as dropChecks): a .mid below the tracks makes an instrument track per part (channel
@@ -727,15 +1097,30 @@ async function midiChecks(A, hostDir) {
     await until(() => jam.song.tracks.length === n0); r.cleaned = jam.song.tracks.length === n0; return r`);
   const file = r.mid && path.join(hostDir, 'jam-drag', String(r.mid.id), r.mid.name);
   const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
-  check('jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file\'s name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)',
-    r.menu === 'Audio track,Keys (instrument),Bass (instrument),Pad (instrument),Drums (instrument)' && r.made === 'Kit,drums,Groove,keys,4,4,true,true' && /2 new instrument tracks/.test(r.status)
-      && r.onLane === '6,2' && r.drawn && r.cleaned, JSON.stringify(r));
-  check('jam MIDI drag out: a region\'s grip makes a .mid (main checks it is one) that reads back as its notes on channel 10',
-    /\.mid$/.test(r.mid?.name ?? '') && back && JSON.stringify(back.parts.map((p) => [p.channel, p.notes])) === JSON.stringify([[9, [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100]]]) && /isn't a MIDI file/.test(r.refused),
-    JSON.stringify({ mid: r.mid, back: back && back.parts, refused: r.refused }));
+  check(
+    "jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file's name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)",
+    r.menu === 'Audio track,Keys (instrument),Bass (instrument),Pad (instrument),Drums (instrument)' &&
+      r.made === 'Kit,drums,Groove,keys,4,4,true,true' &&
+      /2 new instrument tracks/.test(r.status) &&
+      r.onLane === '6,2' &&
+      r.drawn &&
+      r.cleaned,
+    JSON.stringify(r)
+  );
+  check(
+    "jam MIDI drag out: a region's grip makes a .mid (main checks it is one) that reads back as its notes on channel 10",
+    /\.mid$/.test(r.mid?.name ?? '') &&
+      back &&
+      JSON.stringify(back.parts.map((p) => [p.channel, p.notes])) === JSON.stringify([[9, [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100]]]) &&
+      /isn't a MIDI file/.test(r.refused),
+    JSON.stringify({ mid: r.mid, back: back && back.parts, refused: r.refused })
+  );
   if (r.bounced !== undefined) {
-    check('jam MIDI bounce: the dropped parts render in pf-host (null device) and upload as their regions\' audio, so the drums sound where their region is (energy) and not before it; no bounce left running or failed',
-      r.bounced && r.energy > 0.05 && r.before === 0 && r.idle, JSON.stringify({ bounced: r.bounced, energy: r.energy, before: r.before, idle: r.idle }));
+    check(
+      "jam MIDI bounce: the dropped parts render in pf-host (null device) and upload as their regions' audio, so the drums sound where their region is (energy) and not before it; no bounce left running or failed",
+      r.bounced && r.energy > 0.05 && r.before === 0 && r.idle,
+      JSON.stringify({ bounced: r.bounced, energy: r.energy, before: r.before, idle: r.idle })
+    );
   }
 }
 
@@ -751,8 +1136,11 @@ async function jamChecks(A, B, hostDir) {
     await until(() => jam.peaks.has(jam.song.tracks[0]?.clips[0]?.blob));
     const c = jam.song.tracks[0]?.clips[0];
     return { open: $('jam-dialog').open, track: jam.song.tracks[0]?.name, clip: c && [c.ext, c.start, c.in, c.length], cached: !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length, rec: $('jam-rec').disabled, how: $('jam-how').textContent }`);
-  check('jam: + makes a song and opens it; rename, BPM 100, a WAV imported as a track (and kept in the local cache); Record takes any input (the voice mic, from the browser)',
-    made.open && made.track === 'Backing' && made.clip?.join() === `wav,0,0,${48000 * 4}` && made.cached === 1 && !made.rec && /your input onto a new track/.test(made.how), JSON.stringify(made));
+  check(
+    'jam: + makes a song and opens it; rename, BPM 100, a WAV imported as a track (and kept in the local cache); Record takes any input (the voice mic, from the browser)',
+    made.open && made.track === 'Backing' && made.clip?.join() === `wav,0,0,${48000 * 4}` && made.cached === 1 && !made.rec && /your input onto a new track/.test(made.how),
+    JSON.stringify(made)
+  );
   // the timeline's mouse: dragging the take a beat right moves it a beat for everyone (Snap) and selects it; ⋯'s "Move to the
   // playhead" (at 0) puts it back; the chip's swatches set the track's color for everyone
   const edited = await A(`const c0 = () => jam.song.tracks[0].clips[0], old = c0().start, box = document.querySelector('#jam-rows .jam-clip'), q = box.getBoundingClientRect();
@@ -764,8 +1152,11 @@ async function jamChecks(A, B, hostDir) {
     await until(() => c0().start === 0); r.back = c0().start;
     document.querySelector('#jam-rows .jam-chip').click(); r.swatches = document.querySelectorAll('.jam-menu .jam-swatch').length; document.querySelectorAll('.jam-menu .jam-swatch')[3].click();
     await until(() => jam.song.tracks[0].color === 3); r.color = jam.song.tracks[0].color; r.painted = document.querySelector('#jam-rows .jam-row').style.getPropertyValue('--c') === JAM_COLORS[3]; return r`);
-  check('jam: dragging a take a beat right moves it a beat for everyone and selects it; "Move to the playhead" puts it back; the chip sets the track color (12 swatches)',
-    edited.moved === edited.old + Math.round(edited.beat) && edited.sel && edited.back === 0 && edited.swatches === 12 && edited.color === 3 && edited.painted, JSON.stringify(edited));
+  check(
+    'jam: dragging a take a beat right moves it a beat for everyone and selects it; "Move to the playhead" puts it back; the chip sets the track color (12 swatches)',
+    edited.moved === edited.old + Math.round(edited.beat) && edited.sel && edited.back === 0 && edited.swatches === 12 && edited.color === 3 && edited.painted,
+    JSON.stringify(edited)
+  );
   // markers (through host.js): M adds one at the playhead's beat, a drag moves it a beat, a click jumps there and its
   // popover renames it; Delete on it deletes it (not the selected take)
   const marked = await A(`seek(2 * beat()); $('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true }));
@@ -778,8 +1169,11 @@ async function jamChecks(A, B, hostDir) {
     await until(() => jam.song.markers[0].name === 'Solo'); r.named = jam.song.markers[0].name; r.label = document.querySelector('#jam-markers .jam-marker').textContent;
     const takes = jam.song.tracks[0].clips.length; document.querySelector('#jam-markers .jam-marker').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
     await until(() => !jam.song.markers.length); Object.assign(r, { gone: !jam.song.markers.length, takes: jam.song.tracks[0].clips.length === takes, asked: $('confirm-dialog').open }); return r`);
-  check('jam markers: M adds one at the playhead (bar 1 beat 3), a drag moves it a beat, a click jumps there, its popover renames it; Delete on it deletes only it',
-    marked.added === '[[2,"Marker 1"]]' && marked.moved === 3 && marked.pos && marked.named === 'Solo' && marked.label === 'Solo' && marked.gone && marked.takes && !marked.asked, JSON.stringify(marked));
+  check(
+    'jam markers: M adds one at the playhead (bar 1 beat 3), a drag moves it a beat, a click jumps there, its popover renames it; Delete on it deletes only it',
+    marked.added === '[[2,"Marker 1"]]' && marked.moved === 3 && marked.pos && marked.named === 'Solo' && marked.label === 'Solo' && marked.gone && marked.takes && !marked.asked,
+    JSON.stringify(marked)
+  );
   // editing, one edit per drag (on release): the end trimmed a beat, the fade-in handle, Gain… at −6 dB, S splits at the
   // playhead, Ctrl/⌘ + Z joins it back, Ctrl/⌘ + Shift + Z splits again; four more undos put the take back as imported
   const edits = await A(`const all = () => jam.song.tracks[0].clips, c0 = () => all()[0], b = beat(), mod = /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
@@ -798,9 +1192,18 @@ async function jamChecks(A, B, hostDir) {
     key('z', { ...mod, shiftKey: true }); await until(() => all().length === 2); r.redone = all().length;
     for (let n = 0; n < 4; n++) { const was = JSON.stringify(all()); key('z', mod); await until(() => JSON.stringify(all()) !== was); }
     const c = c0(); r.back = [all().length, c.start, c.length, c.gain ?? 1, c.fadeIn ?? 0].join(); seek(0); return r`);
-  check('jam editing: the end trimmed a beat, a fade-in dragged, gain −6 dB (shown on the region), S splits at the playhead, undo joins, redo splits, undo all the way back',
-    edits.trimmed === edits.length0 - edits.beat && edits.fadeIn > 0 && Math.abs(edits.gain - 0.5) < 0.01 && /−6\.0 dB/.test(edits.label)
-      && edits.split === `0,${2 * edits.beat};${2 * edits.beat},${edits.trimmed - 2 * edits.beat}` && edits.joined === edits.trimmed && edits.redone === 2 && edits.back === `1,0,${edits.length0},1,0`, JSON.stringify(edits));
+  check(
+    'jam editing: the end trimmed a beat, a fade-in dragged, gain −6 dB (shown on the region), S splits at the playhead, undo joins, redo splits, undo all the way back',
+    edits.trimmed === edits.length0 - edits.beat &&
+      edits.fadeIn > 0 &&
+      Math.abs(edits.gain - 0.5) < 0.01 &&
+      /−6\.0 dB/.test(edits.label) &&
+      edits.split === `0,${2 * edits.beat};${2 * edits.beat},${edits.trimmed - 2 * edits.beat}` &&
+      edits.joined === edits.trimmed &&
+      edits.redone === 2 &&
+      edits.back === `1,0,${edits.length0},1,0`,
+    JSON.stringify(edits)
+  );
   const seen = await B(`await until(() => jam.list.some((s) => s.name === 'E2E song' && s.trackCount === 1)); const b = document.querySelector('#jams .jam-song');
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
@@ -812,15 +1215,21 @@ async function jamChecks(A, B, hostDir) {
     const r = { text: document.querySelector('.jam-clip-err')?.textContent, label: document.querySelector('.jam-clip').getAttribute('aria-label'), retry: !!document.querySelector('.jam-retry') };
     jam.key = key; document.querySelector('.jam-retry')?.click(); await until(() => jam.peaks.has(c.blob) && !document.querySelector('.jam-clip-err, .jam-retry'));
     r.back = jam.peaks.has(c.blob) && !document.querySelector('.jam-clip-err, .jam-retry'); return r`);
-  check('jam: a take that fails to download says "Couldn\'t load: <why>" on the clip (and its label), and Retry loads it',
-    /^Couldn't load: Join the room first/.test(failed.text) && /Couldn't load: Join the room first/.test(failed.label) && failed.retry && failed.back, JSON.stringify(failed));
+  check(
+    'jam: a take that fails to download says "Couldn\'t load: <why>" on the clip (and its label), and Retry loads it',
+    /^Couldn't load: Join the room first/.test(failed.text) && /Couldn't load: Join the room first/.test(failed.label) && failed.retry && failed.back,
+    JSON.stringify(failed)
+  );
   // Move to Google Drive: only with a linked Drive (the app's own hosting has none: it refuses)
   const move = await A(`const r = { before: $('jam-move').hidden }; handle({ t: 'drive', linked: true }); // the room's status repaints the button
     r.shown = !$('jam-move').hidden; r.label = $('jam-move-go').textContent; $('jam-move-go').click();
     await until(() => !jam.moving && /Link a Google Drive/.test($('jam-status').textContent)); r.status = $('jam-status').textContent; r.after = $('jam-move-go').textContent;
     handle({ t: 'drive', linked: false }); r.hidden = $('jam-move').hidden; jamStatus(''); return r`);
-  check('jam: "Move 1 take to Google Drive" shows only with a linked Drive; the app\'s own hosting (no Drive) refuses the move',
-    move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
+  check(
+    'jam: "Move 1 take to Google Drive" shows only with a linked Drive; the app\'s own hosting (no Drive) refuses the move',
+    move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden,
+    JSON.stringify(move)
+  );
   await exportChecks(A);
   await dropChecks(A, hostDir);
   await midiChecks(A, hostDir);
@@ -850,12 +1259,16 @@ async function jamChecks(A, B, hostDir) {
     await until(() => $('jam-bar').textContent === 'count-in', 1000); r.counting = $('jam-bar').textContent; r.held = rtc.holds.has('rec'); // the bar's text follows on a frame
     // a room switch mid-take only asks to stop the take (no reload): the take records on and lands below
     switchRoom('elsewhere', ''); r.switchAsk = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); r.stillRec = jam.rec?.state === 'recording';
+    // pf-host's idle quit (its 'stopped') mid-take: this take has no pf-host part, so it records on (#465)
+    gotJamEngine({ event: 'stopped' }); r.idleQuit = [jam.rec?.state, $('jam-status').textContent];
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
     $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
+    // a take with a pf-host part (its strips' takes, or pf-host's clock for a browser strip) still ends on it, saying so
+    r.pfEnds = [{ takes: [{ key: 'k', take: 'none' }] }, { clock: [] }].map((part) => { jam.rec = { state: 'recording', ...part }; gotJamEngine({ event: 'stopped' }); const out = [!!jam.rec, $('jam-status').textContent]; jamStatus(''); return out; });
     // then Play plays (a friend: nothing played after a take until a restart): the playhead moves and the song's output
     // has sound; again after its context's output failed (Chromium's error; closed here: a context that never plays again)
     const plays = async () => { seek(0); $('jam-play').click(); await wait(300); const a = new AnalyserNode(jam.ctx, { fftSize: 2048 }), d = new Float32Array(2048); jam.master.connect(a);
@@ -866,33 +1279,73 @@ async function jamChecks(A, B, hostDir) {
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
   const want = web.at + 24000 - web.lat;
-  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
-    web.armed === 'Click' && /^Stop recording\?/.test(web.switchAsk) && web.stillRec && /placed from what the browser reports/.test(web.how) && web.counting === 'count-in' && web.held && web.ext === 'wav' && web.by === 'alice'
-      && Math.abs(web.start - (web.at - web.lat)) <= 48 && web.length > 1.9 * 48000 && web.length < 2.6 * 48000 && web.peak?.[1] >= 0 && web.clickAt - want >= -480 && web.clickAt - want <= 1920
-      && web.failed === "The song's output stopped: press Stop, then Play." && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
+  check(
+    'jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
+    web.armed === 'Click' &&
+      /^Stop recording\?/.test(web.switchAsk) &&
+      web.stillRec &&
+      /placed from what the browser reports/.test(web.how) &&
+      web.counting === 'count-in' &&
+      web.held &&
+      web.ext === 'wav' &&
+      web.by === 'alice' &&
+      Math.abs(web.start - (web.at - web.lat)) <= 48 &&
+      web.length > 1.9 * 48000 &&
+      web.length < 2.6 * 48000 &&
+      web.peak?.[1] >= 0 &&
+      web.clickAt - want >= -480 &&
+      web.clickAt - want <= 1920 &&
+      web.failed === "The song's output stopped: press Stop, then Play." &&
+      web.status === '' &&
+      web.lock === '' &&
+      !web.rec &&
+      !web.after &&
+      webSeen.tracks,
+    JSON.stringify({ ...web, want })
+  );
+  check(
+    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (its takes, or its clock) still ends, saying the engine stopped",
+    web.idleQuit?.[0] === 'recording' &&
+      !/engine stopped/.test(web.idleQuit[1]) &&
+      web.length > 1.9 * 48000 &&
+      web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)),
+    JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds })
+  );
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
-  check('jam: after the browser take, Play plays (the playhead moves, the song has sound); after the song\'s output fails (its context\'s error), Play plays on a new one',
-    played(web.plays ?? []) && played(web.replays ?? []), JSON.stringify({ plays: web.plays, replays: web.replays }));
-  check('jam: an armed strip without Low latency says so in amber by the arms (never blocking), its R outlined amber with the same words; disarmed, its warning goes',
-    /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[0]) && web.warn.slice(1).every(Boolean)
-      && !/Click/.test(web.unwarn[0]) && !web.unwarn[1], JSON.stringify({ warn: web.warn, unwarn: web.unwarn }));
+  check(
+    "jam: after the browser take, Play plays (the playhead moves, the song has sound); after the song's output fails (its context's error), Play plays on a new one",
+    played(web.plays ?? []) && played(web.replays ?? []),
+    JSON.stringify({ plays: web.plays, replays: web.replays })
+  );
+  check(
+    'jam: an armed strip without Low latency says so in amber by the arms (never blocking), its R outlined amber with the same words; disarmed, its warning goes',
+    /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[0]) &&
+      web.warn.slice(1).every(Boolean) &&
+      !/Click/.test(web.unwarn[0]) &&
+      !web.unwarn[1],
+    JSON.stringify({ warn: web.warn, unwarn: web.unwarn })
+  );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${web.tracks} - 1)`); // the later checks count tracks
   // a lone fake mic (sent direct: the take records a clone of its track, enabled while the take mutes it in voice) records
   // ~3 s; halfway its gate goes on (threshold −100 dB: always open), so the mix is rebuilt and the take follows the new part
   // (retapRec): both halves of the take have the mic's beeps (RMS over −60 dBFS)
   const lone = await A(`const n = jam.song.tracks.length; jam.arms.clear(); paintTransport(); seek(bar());
     const r = { inputs: rtc.inputs.length, direct: rtc.micDirect };
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const at = jam.rec.at;
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const rec = jam.rec, at = rec?.at;
     await until(() => nowPos() > at + 1.5 * 48000, 8000); const was = rtc.part(rtc.inputs[0]);
     Object.assign(rtc.inputs[0], { gate: true, threshold: -100 }); await rtc.restartMic(); r.rebuilt = rtc.part(rtc.inputs[0]) !== was;
     await until(() => nowPos() > at + 3 * 48000, 8000);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    // Stop only our own take: one already ended (pf-host's idle 'stopped' ends it, #437) must not have Record start another
+    r.own = !!rec && jam.rec === rec; if (r.own) $('jam-rec').click(); await until(() => !jam.rec && jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0).subarray(c.in, c.in + c.length);
     const rms = (x) => Math.round(10 * Math.log10(x.reduce((s, v) => s + v * v, 0) / x.length + 1e-12));
     Object.assign(r, { length: c?.length, halves: d ? [rms(d.subarray(0, d.length >> 1)), rms(d.subarray(d.length >> 1))] : null, status: $('jam-status').textContent, tracks: jam.song.tracks.length });
     rtc.inputs[0].gate = false; delete rtc.inputs[0].threshold; await rtc.restartMic(); seek(0); paintTransport(); return r`);
-  check('jam: a lone mic (sent direct) records from the browser, and a rebuild mid-take (its gate on) keeps recording: both halves have sound',
-    lone.inputs === 1 && lone.direct && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && lone.status === '', JSON.stringify(lone));
+  check(
+    'jam: a lone mic (sent direct) records from the browser, and a rebuild mid-take (its gate on) keeps recording: both halves have sound',
+    lone.inputs === 1 && lone.direct && lone.own && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && lone.status === '',
+    JSON.stringify(lone)
+  );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${lone.tracks} - 1)`); // the later checks count tracks
   // Measure (⚙): an input whose other end isn't listed says to set the offset by hand; a made-up cable (its other end a real
   // output, renamed) plays its clicks, and with its input silent (a test copy is muted anyway) says none came back, keeping the offset
@@ -909,18 +1362,24 @@ async function jamChecks(A, B, hostDir) {
       Object.assign(r, { back: said(), kept: localStorage[key], free: !$('jam-measure').disabled });
     }
     rtc.openInput = keep.open; state.devices = keep.devices; Object.assign(rtc.inputs[0], { id: keep.id, label: keep.label }); delete localStorage[key]; return r`);
-  check('jam: Measure says to set the offset by hand when the input\'s other end isn\'t listed; listed, it plays its clicks and, none coming back, says so and keeps the offset',
-    /has no other end listed as an output, so it can't be measured: set the offset by hand/.test(measure.none)
-      && (!measure.outs || (measure.busy && /^No click came back on CABLE Output/.test(measure.back) && measure.kept === '7' && measure.free)), JSON.stringify(measure));
-  if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
+  check(
+    "jam: Measure says to set the offset by hand when the input's other end isn't listed; listed, it plays its clicks and, none coming back, says so and keeps the offset",
+    /has no other end listed as an output, so it can't be measured: set the offset by hand/.test(measure.none) &&
+      (!measure.outs || (measure.busy && /^No click came back on CABLE Output/.test(measure.back) && measure.kept === '7' && measure.free)),
+    JSON.stringify(measure)
+  );
+  if (!(await A('return rtc.nativeOk'))) return console.log(notBuilt('jam recording'));
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
   const guitar = await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Input 1 low latency"]').click();
     await rtc.rebuilding; $('mixer').close(); await until(() => !$('jam-rec').disabled);
     $('jam-play').click(); await until(() => jam.eng?.playing && nowPos() > 48000 * 0.5); const r = { users: rtc.nativeUsers, loaded: jam.eng?.loaded === jam.song.id, pos: Math.round(nowPos()), label: $('jam-play').getAttribute('aria-label') };
-    $('jam-play').click(); await until(() => !jam.eng.playing); r.stopped = !jam.eng.playing; r.how = $('jam-how').textContent; return r`);
-  check('jam: with a Guitar strip the song plays through pf-host (its track bus: the interface and the call), and Record is on',
-    guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how), JSON.stringify(guitar));
+    $('jam-play').click(); await until(() => !jam.eng?.playing); r.stopped = !jam.eng?.playing; r.how = $('jam-how').textContent; return r`);
+  check(
+    'jam: with a Guitar strip the song plays through pf-host (its track bus: the interface and the call), and Record is on',
+    guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how),
+    JSON.stringify(guitar)
+  );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });
     await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);
@@ -929,16 +1388,22 @@ async function jamChecks(A, B, hostDir) {
     $('jam-rec').click(); await until(() => !jam.rec && !jam.uploading.size, 20000);
     openSong(back); await until(() => jam.song?.id === back && !$('jam-rec').disabled); r.back = jam.song?.id === back; // back before the delete: deleting the open song closes it, and reopening it adds a jam hold the out-of-voice checks below don't expect
     send({ t: 'jam', do: 'delsong', song: id }); r.gone = await until(() => !jam.list.some((s) => s.id === id)); r.open = $('jam-dialog').open; return r`);
-  check('jam: a never-played song sought to bar 2 records from bar 2 (not from pf-host\'s last song\'s playhead)',
-    !fresh.loaded && fresh.lcd === '2.1' && fresh.at === fresh.bar && fresh.back && fresh.gone && fresh.open, JSON.stringify(fresh));
+  check(
+    "jam: a never-played song sought to bar 2 records from bar 2 (not from pf-host's last song's playhead)",
+    !fresh.loaded && fresh.lcd === '2.1' && fresh.at === fresh.bar && fresh.back && fresh.gone && fresh.open,
+    JSON.stringify(fresh)
+  );
   // main's trust boundary: the page names files only by blob or take id and a known extension, uploads only to Google's
   // upload API, and pf-host loads only files that are in the cache
   const trust = await A(`const no = async (f) => { try { await f(); return 'accepted'; } catch (e) { return e.message; } }, up = '..' + String.fromCharCode(92) + '..' + String.fromCharCode(92) + 'x';
     return { up: await no(() => window.pingFloyd.jamFile('get', { blob: up, ext: 'flac' })), ext: await no(() => window.pingFloyd.jamFile('get', { blob: 'a', ext: 'exe' })),
       drive: await no(() => window.pingFloyd.jamFile('drive', { url: 'https://evil/x', blob: 'a', ext: 'flac' })),
       load: await no(() => window.pingFloyd.native.call('jam.load', { tracks: [{ clips: [{ blob: 'nope', ext: 'flac' }] }] })) }`);
-  check('jam: main refuses a path out of the cache, an unknown extension, an upload anywhere but Google\'s, and a clip that isn\'t cached',
-    /No such clip/.test(trust.up) && /No such clip/.test(trust.ext) && /Not a Google Drive/.test(trust.drive) && /downloaded/.test(trust.load), JSON.stringify(trust));
+  check(
+    "jam: main refuses a path out of the cache, an unknown extension, an upload anywhere but Google's, and a clip that isn't cached",
+    /No such clip/.test(trust.up) && /No such clip/.test(trust.ext) && /Not a Google Drive/.test(trust.drive) && /downloaded/.test(trust.load),
+    JSON.stringify(trust)
+  );
 
   // bob joins alice's voice channel: the take mutes her there (he hears her guitar before, nothing during, her again after)
   const gained = gainedOn(B);
@@ -961,22 +1426,56 @@ async function jamChecks(A, B, hostDir) {
       ro: $('jam-bpm').readOnly && $('jam-beats').readOnly && $('jam-delete').disabled, open: !$('jam-name').readOnly && !$('jam-add-track').disabled
         && [...document.querySelectorAll('#jam-rows .jam-vol, #jam-rows .jam-tog.m')].every((e) => !e.disabled) && !document.querySelector('#jam-rows .held, #jam-rows .jam-title .jam-rec-dot') };
     send({ t: 'jam', do: 'edit', song: jam.song.id, bpm: 90 }); await until(() => /is recording/.test($('jam-status').textContent), 3000); r.refused = $('jam-status').textContent; return r`);
-  check('jam: alice records (the lock is hers, on a new track, a bar of count-in first); bob sees "alice is recording" and REC, the tempo, meter and Delete song wait (the server refuses too), the tracks stay open',
-    started.state === 'recording' && started.mine && started.counting === 'count-in' && /You are recording/.test(started.banner) && started.label === 'Stop'
-      && /^alice is recording: the tempo and the meter wait/.test(locked.banner) && locked.rec === 'REC' && locked.ro && locked.open && /alice is recording: the tempo and meter wait/.test(locked.refused), JSON.stringify({ started, locked }));
+  check(
+    'jam: alice records (the lock is hers, on a new track, a bar of count-in first); bob sees "alice is recording" and REC, the tempo, meter and Delete song wait (the server refuses too), the tracks stay open',
+    started.state === 'recording' &&
+      started.mine &&
+      started.counting === 'count-in' &&
+      /You are recording/.test(started.banner) &&
+      started.label === 'Stop' &&
+      /^alice is recording: the tempo and the meter wait/.test(locked.banner) &&
+      locked.rec === 'REC' &&
+      locked.ro &&
+      locked.open &&
+      /alice is recording: the tempo and meter wait/.test(locked.refused),
+    JSON.stringify({ started, locked })
+  );
   const during = await gained(2400 + 2400 * 2.5 - 500); // the rest of the take: the song and her guitar both play
   const take = await A(`$('jam-rec').click(); await until(() => jam.song.tracks.length === 2 && !jam.uploading.size, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
     r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; r.muted = state.muted; r.button = ['aria-label', 'aria-pressed'].map((a) => $('mute-btn').getAttribute(a)).join(); return r`);
-  check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
-    take.by === 'alice' && take.ext === 'flac' && take.lanes >= 2 && take.lane >= take.lanes - 2 && take.start >= 0 && take.start < 4800 && Math.abs(take.length - 115200) < 4800
-      && !take.rec && take.banner === '' && take.cached === 1 && take.status === '', JSON.stringify(take));
+  check(
+    'jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
+    take.by === 'alice' &&
+      take.ext === 'flac' &&
+      take.lanes >= 2 &&
+      take.lane >= take.lanes - 2 &&
+      take.start >= 0 &&
+      take.start < 4800 &&
+      Math.abs(take.length - 115200) < 4800 &&
+      !take.rec &&
+      take.banner === '' &&
+      take.cached === 1 &&
+      take.status === '',
+    JSON.stringify(take)
+  );
   const after = await gained();
   await B(`$('leave-btn').click()`);
   await A('rtc.setGain(0, 1)');
-  check('jam: a take mutes alice in voice from Record (count-in too): bob hears nothing of her guitar or the song, her Mute shows it, a reconnect wouldn\'t keep it; the take unmutes her and bob hears her again',
-    !before.muted && before.heard > 0.005 && started.muted && started.button === 'Mute,true' && /muted in voice while recording/.test(started.banner) && started.saved === false
-      && during < 0.001 && !take.muted && take.button === 'Mute,false' && after > 0.005, JSON.stringify({ before, started, during, take, after }));
+  check(
+    "jam: a take mutes alice in voice from Record (count-in too): bob hears nothing of her guitar or the song, her Mute shows it, a reconnect wouldn't keep it; the take unmutes her and bob hears her again",
+    !before.muted &&
+      before.heard > 0.005 &&
+      started.muted &&
+      started.button === 'Mute,true' &&
+      /muted in voice while recording/.test(started.banner) &&
+      started.saved === false &&
+      during < 0.001 &&
+      !take.muted &&
+      take.button === 'Mute,false' &&
+      after > 0.005,
+    JSON.stringify({ before, started, during, take, after })
+  );
   const lanes = await B(`await until(() => jam.song.tracks[1]?.clips.length && !$('jam-lock').textContent && document.querySelector('#jam-rows .jam-fold'), 10000);
     const row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
     const r = { fold: row().querySelector('.jam-fold').textContent, banner: $('jam-lock').textContent, status: $('jam-status').textContent, rec: !!document.querySelector('#jams .jam-rec-dot') };
@@ -985,9 +1484,19 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { passes: takes.length, top: Number(takes[0].dataset.lane), lit: Number(takes.find((b) => b.getAttribute('aria-pressed') === 'true')?.dataset.lane) });
     row().querySelector('.jam-take[data-lane="0"] .jam-take-head').click(); await until(() => jam.song.tracks[1].clips[0].lane === 0); r.picked = jam.song.tracks[1].clips[0].lane; r.in = jam.song.tracks[1].clips[0].in; return r`);
   const picked = await A(`await until(() => jam.song.tracks[1].clips[0].lane === 0); return jam.song.tracks[1].clips[0].lane`);
-  check('jam: bob sees the take with its take folder ("N takes"), the lock gone; open, a lane per pass (newest on top, the last full one lit); Take 1\'s header picks it and alice gets it',
-    lanes.fold === `▸ ${take.lanes} takes` && lanes.passes === take.lanes && lanes.top === take.lanes - 1 && lanes.lit === take.lane && lanes.banner === '' && lanes.status === '' && !lanes.rec
-      && lanes.picked === 0 && picked === 0, JSON.stringify({ lanes, picked }));
+  check(
+    'jam: bob sees the take with its take folder ("N takes"), the lock gone; open, a lane per pass (newest on top, the last full one lit); Take 1\'s header picks it and alice gets it',
+    lanes.fold === `▸ ${take.lanes} takes` &&
+      lanes.passes === take.lanes &&
+      lanes.top === take.lanes - 1 &&
+      lanes.lit === take.lane &&
+      lanes.banner === '' &&
+      lanes.status === '' &&
+      !lanes.rec &&
+      lanes.picked === 0 &&
+      picked === 0,
+    JSON.stringify({ lanes, picked })
+  );
   // Quick Swipe Comping: alice swipes Take 2 across beat 2 (snapped from inside it): the comp reaches bob and pf-host plays
   // its pieces; Take 2's header plays it whole (no comp); Ctrl/⌘ + Z brings the comp back
   const comp = await A(`const row = () => document.querySelectorAll('#jam-rows .jam-row')[1], clip = () => jam.song.tracks[1].clips[0], c = clip(), b = beat(), r = {};
@@ -1005,8 +1514,11 @@ async function jamChecks(A, B, hostDir) {
     await until(() => !jam.editWait); $('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: !MAC, metaKey: MAC, bubbles: true }));
     await until(() => clip().lane === 0 && JSON.stringify(clip().comp) === r.want); r.undone = clip().lane === 0 && JSON.stringify(clip().comp) === r.want; return r`);
   const compB = await B(`await until(() => JSON.stringify(jam.song.tracks[1].clips[0].comp) === ${JSON.stringify(comp.want)}); return JSON.stringify(jam.song.tracks[1].clips[0].comp)`);
-  check('jam: a swipe across Take 2 over beat 2 makes the comp (snapped to the beats) for everyone and pf-host reloads its pieces; Take 2\'s header plays it whole (no comp); undo brings the comp back',
-    comp.comp === comp.want && comp.lit === '1,2' && comp.engine && comp.whole === '1,,true' && comp.undone && compB === comp.want, JSON.stringify({ comp, compB }));
+  check(
+    "jam: a swipe across Take 2 over beat 2 makes the comp (snapped to the beats) for everyone and pf-host reloads its pieces; Take 2's header plays it whole (no comp); undo brings the comp back",
+    comp.comp === comp.want && comp.lit === '1,2' && comp.engine && comp.whole === '1,,true' && comp.undone && compB === comp.want,
+    JSON.stringify({ comp, compB })
+  );
   // the keyboard (real keys): on Take 2 from the playhead at beat 2, Shift + → twice marks two beats (said in the status
   // line), Enter plays Take 2 there; another mark, then Escape drops it and leaves the song open and the comp as it was
   const lane2 = `document.querySelectorAll('#jam-rows .jam-row')[1].querySelector('.jam-take[data-lane="1"]')`;
@@ -1015,15 +1527,29 @@ async function jamChecks(A, B, hostDir) {
   for (let i = 0; i < 2; i++) await A.key('ArrowRight', 'ArrowRight', 39, 8);
   keys.said = await A('return $("jam-status").textContent');
   await A.key('Enter', 'Enter', 13);
-  Object.assign(keys, await A(`await until(() => JSON.stringify(jam.song.tracks[1].clips[0].comp) === ${JSON.stringify(keys.want)} && !jam.editWait);
-    ${lane2}.focus(); return { comp: JSON.stringify(jam.song.tracks[1].clips[0].comp) }`));
+  Object.assign(
+    keys,
+    await A(`await until(() => JSON.stringify(jam.song.tracks[1].clips[0].comp) === ${JSON.stringify(keys.want)} && !jam.editWait);
+    ${lane2}.focus(); return { comp: JSON.stringify(jam.song.tracks[1].clips[0].comp) }`)
+  );
   await A.key('ArrowRight', 'ArrowRight', 39, 8);
   keys.marked = await A(`return !!takeMark && $('jam-status').textContent`);
   await A.key('Escape', 'Escape', 27);
-  Object.assign(keys, await A(`await wait(300); return { open: $('jam-dialog').open, mark: takeMark, after: JSON.stringify(jam.song.tracks[1].clips[0].comp), lit: ${lane2}.querySelectorAll('.jam-comp').length }`));
-  check('jam: on a take lane Shift + → twice marks two beats from the playhead (said in the status line) and Enter plays that take there; Escape drops a mark, the song stays open and the comp as it was',
-    /^Bars \d+\.2 to \d+\.4: Enter plays Take 2 there\.$/.test(keys.said) && keys.comp === keys.want && /Enter plays Take 2/.test(keys.marked)
-      && keys.open && keys.mark === null && keys.after === keys.want && keys.lit === 1, JSON.stringify(keys));
+  Object.assign(
+    keys,
+    await A(`await wait(300); return { open: $('jam-dialog').open, mark: takeMark, after: JSON.stringify(jam.song.tracks[1].clips[0].comp), lit: ${lane2}.querySelectorAll('.jam-comp').length }`)
+  );
+  check(
+    'jam: on a take lane Shift + → twice marks two beats from the playhead (said in the status line) and Enter plays that take there; Escape drops a mark, the song stays open and the comp as it was',
+    /^Bars \d+\.2 to \d+\.4: Enter plays Take 2 there\.$/.test(keys.said) &&
+      keys.comp === keys.want &&
+      /Enter plays Take 2/.test(keys.marked) &&
+      keys.open &&
+      keys.mark === null &&
+      keys.after === keys.want &&
+      keys.lit === 1,
+    JSON.stringify(keys)
+  );
   // Logic's take folder: alice arms the loop take's track and records over it: the new passes go into its folder as new
   // takes with a file of their own (the newest playing, no clip or track of their own), a comp across both files loads
   // both into pf-host, bob sees them; deleting those takes frees the file on the host
@@ -1051,18 +1577,48 @@ async function jamChecks(A, B, hostDir) {
     send({ t: 'jam', do: 'clip', song: jam.song.id, track: b.id, clip: bc.id, start: at }); r.back = await until(() => jam.song.tracks[0].clips[0].start === at, 3000);
     r.still = recorders().length === 1; return r`);
   const retake = await retakeRun;
-  check('jam track locks: during alice\'s take on her armed track bob sees REC on it (its takes and R held, the other track open), is refused there, and moves a take on the other track (alice\'s pf-host reloads after the take)',
-    duringTake.badge === 'REC' && duringTake.held && duringTake.r && duringTake.open && /^alice is recording on “/.test(duringTake.banner) && /alice is recording on “/.test(duringTake.refused)
-      && duringTake.moved && duringTake.back && duringTake.still, JSON.stringify(duringTake));
+  check(
+    "jam track locks: during alice's take on her armed track bob sees REC on it (its takes and R held, the other track open), is refused there, and moves a take on the other track (alice's pf-host reloads after the take)",
+    duringTake.badge === 'REC' &&
+      duringTake.held &&
+      duringTake.r &&
+      duringTake.open &&
+      /^alice is recording on “/.test(duringTake.banner) &&
+      /alice is recording on “/.test(duringTake.refused) &&
+      duringTake.moved &&
+      duringTake.back &&
+      duringTake.still,
+    JSON.stringify(duringTake)
+  );
   retake.onHost = fs.existsSync(path.join(hostDir, 'jam', retake.blob));
   const bobSees = await B(`await until(() => jam.song.tracks[1]?.clips[0]?.lanes?.length === ${retake.lanes} && jam.song.tracks[1].clips[0].comp, 10000);
     const c = jam.song.tracks[1].clips[0], row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
     if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') row().querySelector('.jam-fold').click();
     await until(() => row().querySelectorAll('.jam-take').length === c.lanes.length && filesOf(c).every((f) => jam.peaks.has(f.blob)), 10000);
     return { clips: jam.song.tracks[1].clips.length, files: filesOf(c).length, takes: row().querySelectorAll('.jam-take').length, del: row().querySelectorAll('.jam-take-del').length, admin: amAdmin() }`);
-  check('jam take folder: the track\'s R (one strip: a toggle, no menu, "← Input 1" under it) routes the take there; a loop recorded over the take goes into its folder (new takes from their own file, the newest playing, no new clip or track); a comp across both files loads both into pf-host; bob sees the folder',
-    retake.armedBy.pressed === 'true' && retake.armedBy.menu === null && /^← /.test(retake.armedBy.chip) && retake.armedBy.after === 'false' && retake.tracks === 0 && retake.clips === 1 && retake.lanes > retake.n && retake.blobs === 2 && retake.first && retake.newest && retake.comp === null && retake.status === ''
-      && retake.cached === 2 && retake.engine && retake.onHost && bobSees.clips === 1 && bobSees.files === 2 && bobSees.takes === retake.lanes && bobSees.del === (bobSees.admin ? bobSees.takes : 0) /* host.js: every loopback socket is an admin */, JSON.stringify({ retake, bobSees }));
+  check(
+    'jam take folder: the track\'s R (one strip: a toggle, no menu, "← Input 1" under it) routes the take there; a loop recorded over the take goes into its folder (new takes from their own file, the newest playing, no new clip or track); a comp across both files loads both into pf-host; bob sees the folder',
+    retake.armedBy.pressed === 'true' &&
+      retake.armedBy.menu === null &&
+      /^← /.test(retake.armedBy.chip) &&
+      retake.armedBy.after === 'false' &&
+      retake.tracks === 0 &&
+      retake.clips === 1 &&
+      retake.lanes > retake.n &&
+      retake.blobs === 2 &&
+      retake.first &&
+      retake.newest &&
+      retake.comp === null &&
+      retake.status === '' &&
+      retake.cached === 2 &&
+      retake.engine &&
+      retake.onHost &&
+      bobSees.clips === 1 &&
+      bobSees.files === 2 &&
+      bobSees.takes === retake.lanes &&
+      bobSees.del === (bobSees.admin ? bobSees.takes : 0) /* host.js: every loopback socket is an admin */,
+    JSON.stringify({ retake, bobSees })
+  );
   const dropped = await A(`const clip = () => jam.song.tracks[1].clips[0], blob = ${JSON.stringify(retake.blob)}, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
     if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await until(() => row().querySelector('.jam-take')); }
     const r = { own: row().querySelectorAll('.jam-take-del').length };
@@ -1074,16 +1630,23 @@ async function jamChecks(A, B, hostDir) {
     return Object.assign(r, { lanes: clip().lanes.length, playing: clip().blob, files: filesOf(clip()).length })`);
   await sleep(500);
   dropped.onHost = fs.existsSync(path.join(hostDir, 'jam', retake.blob));
-  check('jam take folder: alice deletes the takes she recorded over it (× on each lane, asked first): the folder is as before and the host deletes their file',
-    dropped.own === retake.lanes && dropped.lanes === retake.n && dropped.files === 1 && dropped.playing !== retake.blob && !dropped.onHost, JSON.stringify(dropped));
+  check(
+    'jam take folder: alice deletes the takes she recorded over it (× on each lane, asked first): the folder is as before and the host deletes their file',
+    dropped.own === retake.lanes && dropped.lanes === retake.n && dropped.files === 1 && dropped.playing !== retake.blob && !dropped.onHost,
+    JSON.stringify(dropped)
+  );
   // a tempo change moves the loop's bars in pf-host (and the click with them)
   const tempo = await A(`$('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
     await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));
     return { bpm: jam.song.bpm, loop: jam.eng?.loop, want: loopRange() }`);
-  check('jam: a BPM edit with Loop on moves pf-host\'s loop to the new bar (bar 1 at 120 BPM: 96000 samples)',
-    tempo.bpm === 120 && tempo.loop?.start === 0 && tempo.loop?.end === 96000 && JSON.stringify(tempo.loop) === JSON.stringify(tempo.want), JSON.stringify(tempo));
+  check(
+    "jam: a BPM edit with Loop on moves pf-host's loop to the new bar (bar 1 at 120 BPM: 96000 samples)",
+    tempo.bpm === 120 && tempo.loop?.start === 0 && tempo.loop?.end === 96000 && JSON.stringify(tempo.loop) === JSON.stringify(tempo.want),
+    JSON.stringify(tempo)
+  );
   // two guitar strips armed: one take records both, each onto its own new track, from the same sample
-  const multi = await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; $('mixer').querySelector('[aria-label="Input 2 low latency"]').click();
+  const multi =
+    await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; $('mixer').querySelector('[aria-label="Input 2 low latency"]').click();
     await until(() => rtc.part(rtc.inputs[1])?.native); await rtc.rebuilding; $('mixer').close(); await until(() => $('jam-arms').children.length === 2);
     const pressed = () => [...$('jam-arms').children].map((b) => b.getAttribute('aria-pressed')).join(), r = { arms: pressed() };
     $('jam-arms').children[1].click(); r.armed = pressed(); r.how = $('jam-how').textContent;
@@ -1109,15 +1672,41 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { onto: on().clips.length, newTracks: jam.song.tracks.length - m, newClip: jam.song.tracks.at(-1).clips.length, routedStatus: $('jam-status').textContent, wantLock: JSON.stringify([onto]) });
     $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.arms.clear();
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.after = (await until(() => !$('jam-arms').children.length, 3000)) ? 0 : 1; return r`);
-  check('jam: with two guitar strips each gets an R; both armed, one take records each onto its own new track, from the same sample',
-    multi.arms === 'true,false' && multi.armed === 'true,true' && /your 2 armed inputs: .+ onto a new track, .+ onto a new track/.test(multi.how) && multi.takes === 2 && multi.tracks === 2 && multi.keys === 'true,true'
-      && multi.at[0] === multi.at[1] && multi.lengths.every((l) => l > 48000) && multi.by === 'alice,alice' && multi.lock === '' && multi.status === '' && multi.after === 0, JSON.stringify(multi));
-  check('jam: with two strips armed a track\'s R opens a menu ("Record <input> here" each); strip 2 routed onto an existing track records there (the lock holds just it) while strip 1 lands on a new track',
-    multi.popup === 'menu' && multi.menu?.length === 2 && multi.menu.every((t) => /^Record .+ here$/.test(t)) && /^← /.test(multi.chip) && /onto a new track, .+ onto “/.test(multi.routedHow)
-      && multi.recTracks === multi.wantLock && multi.routes === '["new","onto"]' && multi.onto === 1 && multi.newTracks === 1 && multi.newClip === 1 && multi.routedStatus === '', JSON.stringify(multi));
+  check(
+    'jam: with two guitar strips each gets an R; both armed, one take records each onto its own new track, from the same sample',
+    multi.arms === 'true,false' &&
+      multi.armed === 'true,true' &&
+      /your 2 armed inputs: .+ onto a new track, .+ onto a new track/.test(multi.how) &&
+      multi.takes === 2 &&
+      multi.tracks === 2 &&
+      multi.keys === 'true,true' &&
+      multi.at[0] === multi.at[1] &&
+      multi.lengths.every((l) => l > 48000) &&
+      multi.by === 'alice,alice' &&
+      multi.lock === '' &&
+      multi.status === '' &&
+      multi.after === 0,
+    JSON.stringify(multi)
+  );
+  check(
+    'jam: with two strips armed a track\'s R opens a menu ("Record <input> here" each); strip 2 routed onto an existing track records there (the lock holds just it) while strip 1 lands on a new track',
+    multi.popup === 'menu' &&
+      multi.menu?.length === 2 &&
+      multi.menu.every((t) => /^Record .+ here$/.test(t)) &&
+      /^← /.test(multi.chip) &&
+      /onto a new track, .+ onto “/.test(multi.routedHow) &&
+      multi.recTracks === multi.wantLock &&
+      multi.routes === '["new","onto"]' &&
+      multi.onto === 1 &&
+      multi.newTracks === 1 &&
+      multi.newClip === 1 &&
+      multi.routedStatus === '',
+    JSON.stringify(multi)
+  );
   // the guitar and a Vocal strip on another input device (pf-host's null aux, beside the interface): one take, each onto its
   // own new track from the same record point, the vocal placed by its own path (the aux device's latency, longer)
-  const aux = await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); $('add-dialog').querySelector('[data-preset="vocal"]').click(); await rtc.rebuilding;
+  const aux =
+    await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); $('add-dialog').querySelector('[data-preset="vocal"]').click(); await rtc.rebuilding;
     const tape = $('mixer').querySelector('[aria-label="Input 2 device"]'); tape.value = 'Null aux (test tones)'; tape.dispatchEvent(new Event('change'));
     await until(() => rtc.part(rtc.inputs[1])?.native?.rack?.aux); await rtc.rebuilding; $('mixer').close(); await until(() => $('jam-arms').children.length === 2);
     $('jam-arms').children[1].click(); if (jam.loop.on) $('jam-loop').click();
@@ -1130,8 +1719,19 @@ async function jamChecks(A, B, hostDir) {
       lengths: clips.map((c) => c?.length), exts: clips.map((c) => c?.ext).join(), status: $('jam-status').textContent });
     $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.arms.clear();
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.aux = (await window.pingFloyd.native.call('stats')).aux; r.after = (await until(() => !$('jam-arms').children.length, 3000)) ? 0 : 1; return r`);
-  check('jam: a guitar and a Vocal strip on another input device (pf-host\'s aux) in one take: two new tracks from the same record point, the vocal placed by its own (longer) path; removed, the aux device closes',
-    aux.takes === 2 && aux.tracks === 2 && aux.at[0] === aux.at[1] && aux.lat[1] > aux.lat[0] && aux.lengths.every((l) => l > 48000) && aux.exts === 'flac,flac' && aux.status === '' && aux.aux === null && aux.after === 0, JSON.stringify(aux));
+  check(
+    "jam: a guitar and a Vocal strip on another input device (pf-host's aux) in one take: two new tracks from the same record point, the vocal placed by its own (longer) path; removed, the aux device closes",
+    aux.takes === 2 &&
+      aux.tracks === 2 &&
+      aux.at[0] === aux.at[1] &&
+      aux.lat[1] > aux.lat[0] &&
+      aux.lengths.every((l) => l > 48000) &&
+      aux.exts === 'flac,flac' &&
+      aux.status === '' &&
+      aux.aux === null &&
+      aux.after === 0,
+    JSON.stringify(aux)
+  );
   // a guitar and a browser strip (the fake mic) in one take, pf-host playing the song: two new tracks, the guitar's (FLAC)
   // then the mic's (WAV, placed on pf-host's clock as seen from its jam events), both from the record point (bar 2): each
   // clip's start plus its latency (pf-host's round trip; the mic's: pf-host's output latency)
@@ -1145,13 +1745,23 @@ async function jamChecks(A, B, hostDir) {
     const [g, m] = jam.song.tracks.slice(n).map((t) => t.clips[0]), lat = lastTake.takes[0].latencySamples;
     Object.assign(r, { tracks: jam.song.tracks.length - n, exts: [g?.ext, m?.ext].join(), starts: [g?.start + lat, m?.start + r.outLat], lengths: [g?.length, m?.length], status: $('jam-status').textContent, lock: $('jam-lock').textContent });
     rtc.inputs.pop(); await rtc.restartMic(); jam.arms.clear(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); paintTransport(); return r`);
-  check('jam: a guitar strip and a browser strip in one take (pf-host plays): two new tracks, both from the record point',
-    mixed.armed === 'guitar,mic' && mixed.web === 1 && mixed.tracks === 2 && mixed.exts === 'flac,wav' && mixed.starts.every((s) => s === mixed.at) && mixed.lengths.every((l) => l > 48000)
-      && mixed.status === '' && mixed.lock === '', JSON.stringify(mixed));
+  check(
+    'jam: a guitar strip and a browser strip in one take (pf-host plays): two new tracks, both from the record point',
+    mixed.armed === 'guitar,mic' &&
+      mixed.web === 1 &&
+      mixed.tracks === 2 &&
+      mixed.exts === 'flac,wav' &&
+      mixed.starts.every((s) => s === mixed.at) &&
+      mixed.lengths.every((l) => l > 48000) &&
+      mixed.status === '' &&
+      mixed.lock === '',
+    JSON.stringify(mixed)
+  );
   // auto punch 3–4 (120 BPM: a bar is 96000 samples) past a loop of bar 1, with the count-in's bar of pre-roll: pf-host plays on
   // past the loop (nowPos too), the take ends by itself past the punch-out and is cut to exactly bar 3 (takePlace: the round
   // trip before the punch-in stays in the file, unplayed)
-  const punched = await A(`const n = jam.song.tracks.length; $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); if (!jam.loop.on) $('jam-loop').click();
+  const punched =
+    await A(`const n = jam.song.tracks.length; $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); if (!jam.loop.on) $('jam-loop').click();
     $('jam-punch-from').value = 3; $('jam-punch-to').value = 4; $('jam-punch-to').dispatchEvent(new Event('change')); $('jam-punch').click();
     const r = { band: !$('jam-punch-band').hidden, range: punchRange() };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.counting = jam.eng.counting;
@@ -1159,9 +1769,20 @@ async function jamChecks(A, B, hostDir) {
     const c = jam.song.tracks[n]?.clips[0];
     Object.assign(r, { start: c?.start, length: c?.length, lanes: c?.lanes, bar: bar(), status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec });
     $('jam-punch').click(); $('jam-loop').click(); if (jamPlaying()) stopPlayback(); await until(() => !jamPlaying()); return r`);
-  check('jam punch: Punch 3–4 past a loop of bar 1 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 3',
-    punched.landed && punched.band && punched.counting && punched.range.start === 2 * punched.bar && punched.start === 2 * punched.bar && punched.length === punched.bar && !punched.lanes
-      && !punched.rec && punched.status === '' && punched.lock === '', JSON.stringify(punched));
+  check(
+    'jam punch: Punch 3–4 past a loop of bar 1 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 3',
+    punched.landed &&
+      punched.band &&
+      punched.counting &&
+      punched.range.start === 2 * punched.bar &&
+      punched.start === 2 * punched.bar &&
+      punched.length === punched.bar &&
+      !punched.lanes &&
+      !punched.rec &&
+      punched.status === '' &&
+      punched.lock === '',
+    JSON.stringify(punched)
+  );
   // a take whose track was deleted before its upload (it failed, or pf-host stopped mid-take) goes onto a new track, not
   // "That track is gone." on every retry; that track deleted after (the host's file count below)
   const orphan = await A(`const n = jam.song.tracks.length; send({ t: 'jam', do: 'addtrack', song: jam.song.id }); await until(() => jam.song.tracks.length === n + 1);
@@ -1171,10 +1792,16 @@ async function jamChecks(A, B, hostDir) {
     await saveTake(p, { song: jam.song.id, track, start: 0 }); const r = { landed: await until(() => jam.song.tracks.length === n + 1), status: $('jam-status').textContent };
     r.fresh = jam.song.tracks[n]?.id !== track && jam.song.tracks[n]?.clips.length === 1;
     if (r.landed) { send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[n].id }); r.gone = await until(() => jam.song.tracks.length === n); } return r`);
-  check('jam: a take whose track was deleted before its upload lands on a new track (no "That track is gone." on every retry)',
-    orphan.landed && orphan.fresh && orphan.status === '' && orphan.gone, JSON.stringify(orphan));
+  check(
+    'jam: a take whose track was deleted before its upload lands on a new track (no "That track is gone." on every retry)',
+    orphan.landed && orphan.fresh && orphan.status === '' && orphan.gone,
+    JSON.stringify(orphan)
+  );
   // the song's jam voice hears a take live (no take mute); switching to Lounge mid-take mutes it there (voice.js recMute)
-  const settle = async () => { await connected(A); await sleep(1000); };
+  const settle = async () => {
+    await connected(A);
+    await sleep(1000);
+  };
   await A('rtc.setGain(0, fromDb(18))');
   const jvSong = await A(`$('jam-voice').click(); await until(() => state.voice === 'jam:' + jam.song.id); return jam.song.id`);
   await B(`openSong('${jvSong}'); await until(() => jam.song?.id === '${jvSong}'); $('jam-voice').click(); await until(() => state.voice === 'jam:${jvSong}')`);
@@ -1188,9 +1815,19 @@ async function jamChecks(A, B, hostDir) {
     send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[${jvTracks}].id }); r.gone = await until(() => jam.song.tracks.length === ${jvTracks}); r.muted = state.muted; return r`);
   await B(`$('leave-btn').click()`);
   await A('rtc.setGain(0, 1)');
-  check('jam voice: a take there is heard live (bob hears alice, no take mute); switching to Lounge mid-take mutes her there (bob hears nothing), the take\'s end unmutes her',
-    live.heard > 0.005 && !live.muted && /the jam voice hears it live/.test(live.banner) && moved.rec === 'recording' && moved.muted && moved.heard < 0.001
-      && ended.landed && ended.gone && !ended.muted, JSON.stringify({ live, moved, ended }));
+  check(
+    "jam voice: a take there is heard live (bob hears alice, no take mute); switching to Lounge mid-take mutes her there (bob hears nothing), the take's end unmutes her",
+    live.heard > 0.005 &&
+      !live.muted &&
+      /the jam voice hears it live/.test(live.banner) &&
+      moved.rec === 'recording' &&
+      moved.muted &&
+      moved.heard < 0.001 &&
+      ended.landed &&
+      ended.gone &&
+      !ended.muted,
+    JSON.stringify({ live, moved, ended })
+  );
   // out of voice, an open song holds the mix itself (rtc.hold('jam')): with a Guitar strip it still plays through pf-host
   const alone = await A(`rtc.grace = 1500; $('leave-btn').click(); $('jam-close').click(); await until(() => !$('jam-dialog').open && !rtc.nativeUsers);
     const r = { closed: rtc.nativeUsers }; rtc.inputs.push({ id: '', gain: 1, muted: false }); // a voice mic too: the song mustn't open it
@@ -1198,13 +1835,19 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
     $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
     seek(songEnd() + RATE); await until(() => nowPos() > songEnd()); // past the last clip (as a take there, deleted, leaves it): Play starts at the top
-    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing && nowPos() < songEnd(); $('jam-play').click(); await until(() => !jam.eng.playing);
+    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing && nowPos() < songEnd(); $('jam-play').click(); await until(() => !jam.eng?.playing);
     $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !jamWin); await until(() => !rtc.holds.has('jam')); r.grace = rtc.nativeUsers; await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.grace = 30000; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
-  check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host (Play from past its end starts at the top); closing the song closes it after the grace (only the guitar: no mic light)',
-    alone.grace === 1 && alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold, JSON.stringify(alone));
-  check('jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
-    alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1, JSON.stringify(alone));
+  check(
+    "jam out of voice: the open song holds the mix, so the Guitar strip's interface opens and the song plays through pf-host (Play from past its end starts at the top); closing the song closes it after the grace (only the guitar: no mic light)",
+    alone.grace === 1 && alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold,
+    JSON.stringify(alone)
+  );
+  check(
+    'jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
+    alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1,
+    JSON.stringify(alone)
+  );
   await shot(A, 'e2e-jam-alice.png');
   await shot(B, 'e2e-jam-bob.png');
 
@@ -1217,9 +1860,17 @@ async function jamChecks(A, B, hostDir) {
     $('mixer').showModal(); $('mixer').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; $('mixer').close();
     return { open: $('jam-dialog').open, list: jam.list.length, users: rtc.nativeUsers }`);
   await sleep(500);
-  check('jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
-    files === 11 /* the import, the loop take, two strips' takes, the routed two-strip take (two files), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ && !gone.open && gone.list === 0 && fs.readdirSync(jamDir).length === kept && gone.users === 0
-      && !(await A(`return [...document.querySelectorAll('#messages li')].some((li) => /E2E song|take/i.test(li.textContent))`)) && !(await B(`return $('jam-dialog').open || jam.list.length`)), JSON.stringify({ files, kept, gone, after: fs.readdirSync(jamDir).length }));
+  check(
+    'jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
+    files === 11 /* the import, the loop take, two strips' takes, the routed two-strip take (two files), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ &&
+      !gone.open &&
+      gone.list === 0 &&
+      fs.readdirSync(jamDir).length === kept &&
+      gone.users === 0 &&
+      !(await A(`return [...document.querySelectorAll('#messages li')].some((li) => /E2E song|take/i.test(li.textContent))`)) &&
+      !(await B(`return $('jam-dialog').open || jam.list.length`)),
+    JSON.stringify({ files, kept, gone, after: fs.readdirSync(jamDir).length })
+  );
 }
 
 // Playing together (together.js), A and B in one voice channel: A starts the click from the voice bar's popover; B's app
@@ -1236,11 +1887,20 @@ async function togetherChecks(A, B) {
     return { ...r, click: together.click, heard: together.heard.slice(0, 2), rtt: together.clock.rtt, ownCtx: !!together.ctx && together.ctx !== rtc.actx, pressed: $('together-btn').getAttribute('aria-pressed') }`);
   const b = await B(`await until(() => together.heard.length >= 2, 5000, 50); return { click: together.click, heard: together.heard.slice(0, 2), status: $('together-status').textContent }`);
   const during = await gained();
-  const inTime = b.heard.every((h) => { const o = a.heard.find((x) => x.beat === h.beat); return o && o.room === h.room && Math.abs(o.local - h.local) < 5 && h.ahead > 0; });
-  check('click for everyone: A starts it from the voice bar; B schedules its first beats at the same room time (± a few ms), ahead of time',
-    a.open && a.pressed === 'true' && a.click?.bpm === 140 && b.click?.at === a.click.at && b.heard[0].room === b.click.at && inTime && /alice's click: 140 BPM/.test(b.status), JSON.stringify({ a, b }));
-  check('click for everyone: never in the call (made on its own context, not rtc.actx; A silent: B hears silence with it running)',
-    a.ownCtx && before < 0.01 && during < 0.01, `energy +${before.toFixed(4)} without, +${during.toFixed(4)} with`);
+  const inTime = b.heard.every((h) => {
+    const o = a.heard.find((x) => x.beat === h.beat);
+    return o && o.room === h.room && Math.abs(o.local - h.local) < 5 && h.ahead > 0;
+  });
+  check(
+    'click for everyone: A starts it from the voice bar; B schedules its first beats at the same room time (± a few ms), ahead of time',
+    a.open && a.pressed === 'true' && a.click?.bpm === 140 && b.click?.at === a.click.at && b.heard[0].room === b.click.at && inTime && /alice's click: 140 BPM/.test(b.status),
+    JSON.stringify({ a, b })
+  );
+  check(
+    'click for everyone: never in the call (made on its own context, not rtc.actx; A silent: B hears silence with it running)',
+    a.ownCtx && before < 0.01 && during < 0.01,
+    `energy +${before.toFixed(4)} without, +${during.toFixed(4)} with`
+  );
   await B(`$('together-btn').click(); $('together-go').click(); $('together-pop').hidePopover()`); // anyone stops it
   check('click for everyone: anyone stops it for all', !!(await A(`return until(() => !together.click, 5000, 50)`)));
   await A(`rtc.openInput = window.realOpenT; ${REOPEN} await rtc.restartMic(); await wait(300)`);
@@ -1251,7 +1911,9 @@ async function togetherChecks(A, B) {
     await until(() => jam.song?.id === id, 5000, 50); $('jam-voice').click(); await until(() => state.rawMembers.find((m) => m.id === state.me)?.voice === 'jam:' + id, 5000, 50); return id`);
   const met = await B(`openSong('${jv}'); await until(() => jam.song?.id === '${jv}', 5000, 50); $('jam-voice').click();
     return until(() => state.voice === 'jam:${jv}' && [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000, 50)`);
-  const shared = await A(`$('jam-play').click(); return await until(() => together.joined && $('jam-play').getAttribute('aria-label') === 'Stop', 5000, 50) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`);
+  const shared = await A(
+    `$('jam-play').click(); return await until(() => together.joined && $('jam-play').getAttribute('aria-label') === 'Stop', 5000, 50) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`
+  );
   const bJoined = await B(`return until(() => together.joined && together.play?.song === '${jv}', 5000, 50)`);
   // one metronome: while the song plays for everyone, Click for everyone is refused (the jam room's Click is the one)
   const refused = await B(`$('together-btn').click(); const r = { go: $('together-go').disabled }; sendClick(); await wait(500);
@@ -1263,11 +1925,16 @@ async function togetherChecks(A, B) {
     $('together-go').click(); await until(() => together.click, 5000, 50); $('together-pop').hidePopover(); return { ...r, bpm: together.click?.bpm, beats: together.click?.beats, song: jam.song.bpm }`);
   const followed = await B(`await until(() => together.click, 5000, 50); editSong({ bpm: 90 }); return until(() => together.click?.bpm === 90, 5000, 50)`);
   await A(`send({ t: 'click' }); await until(() => !together.click, 5000, 50)`);
-  check('one metronome: Click for everyone is refused while a song plays for everyone; in a jam voice it is the song\'s tempo (fields locked) and follows a change to it',
+  check(
+    "one metronome: Click for everyone is refused while a song plays for everyone; in a jam voice it is the song's tempo (fields locked) and follows a change to it",
     refused.go && !refused.click && /playing for everyone/.test(refused.status) && songClick.locked && songClick.bpm === songClick.song && songClick.beats === 4 && followed,
-    JSON.stringify({ refused, songClick, followed }));
-  check('jam voice: both join the song\'s jam voice from its header and talk there; its Play is Play for everyone (B joins), Stop stops it for both',
-    met && shared?.song === jv && shared.label === 'Stop' && bJoined && stopped, JSON.stringify({ met, shared, bJoined, stopped }));
+    JSON.stringify({ refused, songClick, followed })
+  );
+  check(
+    "jam voice: both join the song's jam voice from its header and talk there; its Play is Play for everyone (B joins), Stop stops it for both",
+    met && shared?.song === jv && shared.label === 'Stop' && bJoined && stopped,
+    JSON.stringify({ met, shared, bJoined, stopped })
+  );
   for (const X of [B, A]) await X(`$('jam-voice').click(); await until(() => state.voice === 'lounge', 5000, 50); $('jam-dialog').close()`);
   await A(`send({ t: 'jam', do: 'delsong', song: '${jv}' }); await until(() => [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000, 50)`);
 }
@@ -1278,7 +1945,8 @@ async function togetherChecks(A, B) {
 // each a WAV clip of the clip's length from 0, uploaded through the host (saved, the clip is gone); clipped again, Make it
 // a riff puts the sum in the riff bar (an MP3 from main), discarded. Off: the badge goes. The song is deleted again.
 async function clipChecks(A, B) {
-  const badge = (on) => B(`const b = () => [...document.querySelectorAll('#call-grid .ptile')].find((x) => /alice/.test(x.textContent))?.querySelector('.clip-badge');
+  const badge = (on) =>
+    B(`const b = () => [...document.querySelectorAll('#call-grid .ptile')].find((x) => /alice/.test(x.textContent))?.querySelector('.clip-badge');
     return await until(() => b() && b().hidden === ${!on}) && (b().hidden || b().textContent)`);
   const a = await A(`window.clipWas = [state.muted, state.deafened]; [state.muted, state.deafened] = [false, false]; applyMicState();
     $('clipbuf-btn').click(); const r = { open: $('clip-pop').matches(':popover-open') }; $('clip-on').click();
@@ -1303,13 +1971,34 @@ async function clipChecks(A, B) {
     [state.muted, state.deafened] = window.clipWas; applyMicState(); return r`);
   const gone = await badge(false);
   const len = got.length / 48000;
-  check('clip that: ✂ opens the popover and turns the buffer on (a ring for alice\'s mix, one for bob); bob sees "● clip buffer on" on her tile, gone when she turns it off',
-    a.open && a.on && a.pressed === 'true' && shown === '● clip buffer on' && gone === true && got.off, JSON.stringify({ a, shown, gone, off: got.off }));
-  check('clip that: alice\'s ring takes her mix and, when she has one, her guitar track', a.mine.split(',').length === (a.guitar ? 2 : 1) && (!a.guitar || a.mine.includes(a.guitar)), JSON.stringify(a));
-  check('clip that: the hotkey keeps ~3 s of both, lined up; Save as a jam song makes a song (not opened) with a WAV track per person from 0, each the clip\'s length',
-    len > 2.5 && len < 6 && got.cleared && got.names === 'alice,bob' && /^Saved as “Clip /.test(got.saved) && !got.opened && got.deleted
-      && got.tracks?.map((t) => t.name).join() === 'alice,bob' && got.tracks.every((t) => t.ext === 'wav' && t.start === 0 && t.length === got.length), JSON.stringify(got));
-  check('clip that: Make it a riff puts everyone summed (≤ 60 s) in the riff bar as an MP3 from main', got.riff.bar && got.riff.bytes > 1000 && Math.abs(got.riff.length - got.riff.want) < 0.01, JSON.stringify(got.riff));
+  check(
+    'clip that: ✂ opens the popover and turns the buffer on (a ring for alice\'s mix, one for bob); bob sees "● clip buffer on" on her tile, gone when she turns it off',
+    a.open && a.on && a.pressed === 'true' && shown === '● clip buffer on' && gone === true && got.off,
+    JSON.stringify({ a, shown, gone, off: got.off })
+  );
+  check(
+    "clip that: alice's ring takes her mix and, when she has one, her guitar track",
+    a.mine.split(',').length === (a.guitar ? 2 : 1) && (!a.guitar || a.mine.includes(a.guitar)),
+    JSON.stringify(a)
+  );
+  check(
+    "clip that: the hotkey keeps ~3 s of both, lined up; Save as a jam song makes a song (not opened) with a WAV track per person from 0, each the clip's length",
+    len > 2.5 &&
+      len < 6 &&
+      got.cleared &&
+      got.names === 'alice,bob' &&
+      /^Saved as “Clip /.test(got.saved) &&
+      !got.opened &&
+      got.deleted &&
+      got.tracks?.map((t) => t.name).join() === 'alice,bob' &&
+      got.tracks.every((t) => t.ext === 'wav' && t.start === 0 && t.length === got.length),
+    JSON.stringify(got)
+  );
+  check(
+    'clip that: Make it a riff puts everyone summed (≤ 60 s) in the riff bar as an MP3 from main',
+    got.riff.bar && got.riff.bytes > 1000 && Math.abs(got.riff.length - got.riff.want) < 0.01,
+    JSON.stringify(got.riff)
+  );
 }
 
 // The mixer without voice (desktop): A opens it from the footer while out of voice and its mix runs: Listen is heard, and
@@ -1326,12 +2015,21 @@ async function anytimeChecks(A, B) {
       const a = rtc.part(rtc.inputs[0])?.meter, b = new Float32Array(512); let s = 0;
       for (let k = 0; k < 4; k++) { await wait(30); a.getFloatTimeDomainData(b); for (const v of b) s += v * v; } return 20 * Math.log10(Math.sqrt(s / 2048) || 1e-9); };
     const opened = async () => (await window.pingFloyd.native.call('stats')).open;`;
-  const energy = () => energyOf(B), gained = gainedOn(B);
+  const energy = () => energyOf(B),
+    gained = gainedOn(B);
   // B's energy once a toggle's tail has drained (packets in flight and B's jitter buffer, deeper on a loaded machine: one
   // run read 0.0061 where passing runs read 0.0004-0.003): 250 ms slices until one is quiet, at most 2 s, then gained().
   // A leak never goes quiet, so it is still measured in full. k: the loud slices before the quiet one; the checks take
   // k ≤ 3 (quiet within 1 s), so a mute or Send off that acts late (a slow ramp, the next rebuild) still fails.
-  const silence = async () => { let k = 0; for (; k < 8; k++) { const e0 = await energy(); await sleep(250); if ((await energy()) - e0 < 0.0003) break; } return { e: await gained(), k }; };
+  const silence = async () => {
+    let k = 0;
+    for (; k < 8; k++) {
+      const e0 = await energy();
+      await sleep(250);
+      if ((await energy()) - e0 < 0.0003) break;
+    }
+    return { e: await gained(), k };
+  };
   const native = await A('return rtc.nativeOk');
   await A(`$('leave-btn').click()`);
   const early = await A(`${PRE} const g = rtc.inputs[0]; if (${native}) asGuitar(g);
@@ -1339,8 +2037,11 @@ async function anytimeChecks(A, B) {
     $('mixer-open').click(); await until(() => rtc.hold === h && !rtc.starting); await rtc.rebuilding; await wait(300);
     const r = { mic: !!rtc.mic, parts: rtc.mixParts.length, users: rtc.nativeUsers, device: ${native} ? await opened() : false, holds: [...rtc.holds].join() };
     if (${native}) { delete g.type; g.channel = null; } return r`);
-  check('the mixer closed while its first build runs: nothing keeps running (no mix, the interface closed)',
-    !early.mic && early.parts === 0 && early.users === 0 && !early.device && early.holds === '', JSON.stringify(early));
+  check(
+    'the mixer closed while its first build runs: nothing keeps running (no mix, the interface closed)',
+    !early.mic && early.parts === 0 && early.users === 0 && !early.device && early.holds === '',
+    JSON.stringify(early)
+  );
   const out = await A(`${PRE} const real = window.realGetMic = rtc.getMic; window.builds = 0; rtc.getMic = function () { builds++; return real.call(this); };
     $('mixer-open').click(); await until(() => rtc.mic && rtc.mixParts.length);
     const r = { shown: getComputedStyle($('mixer-open')).display !== 'none', open: $('mixer').open, inVoice: state.inVoice, holds: [...rtc.holds].join(),
@@ -1354,33 +2055,55 @@ async function anytimeChecks(A, B) {
       $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); r.hear = rtc.inputs[0].listen;
     }
     window.mic0 = rtc.mic; window.builds0 = builds; return r`);
-  check('mixer outside voice: the footer button opens it, its mix runs (Send on by default) and Listen is heard',
-    out.shown && out.open && !out.inVoice && out.holds === 'mixer' && out.send === 'true' && out.listen > 0 && out.quiet === 0, JSON.stringify(out));
-  if (native) check('mixer outside voice: a Guitar strip opens the interface (null device), streams into the mix and hears itself', out.users === 1 && out.device && out.rms > -40 && out.hear, JSON.stringify(out));
+  check(
+    'mixer outside voice: the footer button opens it, its mix runs (Send on by default) and Listen is heard',
+    out.shown && out.open && !out.inVoice && out.holds === 'mixer' && out.send === 'true' && out.listen > 0 && out.quiet === 0,
+    JSON.stringify(out)
+  );
+  if (native)
+    check(
+      'mixer outside voice: a Guitar strip opens the interface (null device), streams into the mix and hears itself',
+      out.users === 1 && out.device && out.rms > -40 && out.hear,
+      JSON.stringify(out)
+    );
   A(`$('voice-channel').click()`);
   B(`$('voice-channel').click()`);
   const joined = { state: await connected(A), ...(await A(`return { same: rtc.mic === mic0, builds: builds - builds0, users: rtc.nativeUsers, holds: [...rtc.holds].sort().join() }`)) };
-  check('joining voice uses the running mix: no rebuild, the interface stays open', joined.state === 'connected' && joined.same && joined.builds === 0
-    && joined.users === (native ? 1 : 0) && joined.holds === 'mixer,voice', JSON.stringify(joined));
+  check(
+    'joining voice uses the running mix: no rebuild, the interface stays open',
+    joined.state === 'connected' && joined.same && joined.builds === 0 && joined.users === (native ? 1 : 0) && joined.holds === 'mixer,voice',
+    JSON.stringify(joined)
+  );
   const SEND = `$('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(300);`;
   if (native) {
     const on = await gained();
-    const hush = await A(`${PRE} ${SEND} return { send: rtc.inputs[0].send, pressed: q('to call').getAttribute('aria-pressed'), saved: JSON.parse(localStorage.inputs)[0].send, rms: await level(), listen: rtc.inputs[0].listen }`);
+    const hush = await A(
+      `${PRE} ${SEND} return { send: rtc.inputs[0].send, pressed: q('to call').getAttribute('aria-pressed'), saved: JSON.parse(localStorage.inputs)[0].send, rms: await level(), listen: rtc.inputs[0].listen }`
+    );
     const off = await silence();
     await A(`${PRE} ${SEND}`);
-    check('guitar Send off: B stops hearing it (its PCM is muted in the voice bus); the strip still plays and hears itself',
-      on > 0.005 && off.e < 0.005 && off.k <= 3 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen, JSON.stringify({ on, off, hush }));
+    check(
+      'guitar Send off: B stops hearing it (its PCM is muted in the voice bus); the strip still plays and hears itself',
+      on > 0.005 && off.e < 0.005 && off.k <= 3 && hush.send === false && hush.pressed === 'false' && hush.saved === false && hush.rms > -40 && hush.listen,
+      JSON.stringify({ on, off, hush })
+    );
     await A(`$('leave-btn').click()`);
     const left = await A(`${PRE} return { inVoice: state.inVoice, same: rtc.mic === mic0, users: rtc.nativeUsers, device: await opened(), rms: await level(), listen: rtc.inputs[0].listen }`);
     A(`$('voice-channel').click()`);
     const back = { state: await connected(A), ...(await A(`return { same: rtc.mic === mic0, builds: builds - builds0 }`)) };
-    check('leaving voice with the mixer open keeps the guitar\'s interface and monitoring; rejoining reuses the mix',
-      !left.inVoice && left.same && left.users === 1 && left.device && left.rms > -40 && left.listen && back.state === 'connected' && back.same && back.builds === 0, JSON.stringify({ left, back }));
-    await A(`${PRE} $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); rtc.setGain(0, 1); $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding;`);
+    check(
+      "leaving voice with the mixer open keeps the guitar's interface and monitoring; rejoining reuses the mix",
+      !left.inVoice && left.same && left.users === 1 && left.device && left.rms > -40 && left.listen && back.state === 'connected' && back.same && back.builds === 0,
+      JSON.stringify({ left, back })
+    );
+    await A(
+      `${PRE} $('strips').querySelector('section[aria-label="Input 1"] .lamp.listen').click(); rtc.setGain(0, 1); $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding;`
+    );
   }
   // a lone voice input with a steady tone: Send on is sent direct; Send off takes it into Web Audio with its send at 0
   const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
-  const direct = await A(`${PRE} window.realOpen = rtc.openInput; const c = window.toneCtx = new AudioContext(); const o = new OscillatorNode(c, { frequency: 330 }); const d = c.createMediaStreamDestination();
+  const direct =
+    await A(`${PRE} window.realOpen = rtc.openInput; const c = window.toneCtx = new AudioContext(); const o = new OscillatorNode(c, { frequency: 330 }); const d = c.createMediaStreamDestination();
     o.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]); ${REOPEN} await rtc.restartMic(); await wait(300);
     return { direct: rtc.direct(), sent: ${sentIsMic}, users: rtc.nativeUsers }`);
   const voiceOn = await gained();
@@ -1388,9 +2111,21 @@ async function anytimeChecks(A, B) {
     const now = { enabled: t.enabled, onAir: rtc.mic.getAudioTracks()[0] === t }; await rtc.rebuilding; await wait(300);
     rtc.setListen(0, true); return { now, direct: rtc.direct(), send: rtc.inputs[0].send, listen: await heard() }`);
   const voiceOff = await silence();
-  check('Send off: a lone voice input leaves the direct path, B hears nothing of it, Listen still hears it',
-    direct.direct && direct.sent && direct.users === 0 && voiceOn > 0.005 && hushed.now.onAir && hushed.now.enabled === false && !hushed.direct && hushed.send === false && hushed.listen > 0 && voiceOff.e < 0.005 && voiceOff.k <= 3,
-    JSON.stringify({ direct, voiceOn, hushed, voiceOff }));
+  check(
+    'Send off: a lone voice input leaves the direct path, B hears nothing of it, Listen still hears it',
+    direct.direct &&
+      direct.sent &&
+      direct.users === 0 &&
+      voiceOn > 0.005 &&
+      hushed.now.onAir &&
+      hushed.now.enabled === false &&
+      !hushed.direct &&
+      hushed.send === false &&
+      hushed.listen > 0 &&
+      voiceOff.e < 0.005 &&
+      voiceOff.k <= 3,
+    JSON.stringify({ direct, voiceOn, hushed, voiceOff })
+  );
   // (b) Send toggled while a mix is being built: the new mix gets it (two strips, the second muted: a Web Audio mix)
   const race = await A(`${PRE} ${SEND} rtc.inputs.push({ id: '', gain: 1, muted: true }); await rtc.restartMic();
     const real = rtc.getMic; rtc.getMic = async function () { const r = await real.call(this); rtc.getMic = real; $('strips').querySelector('[aria-label="Input 1 to call"]').click(); return r; };
@@ -1405,10 +2140,16 @@ async function anytimeChecks(A, B) {
       direct: rtc.direct(), rms: await level(), listen: await heard() }`);
   const muteOff = await silence();
   await A(`${PRE} rtc.inputs.pop(); rtc.inputs[0].send = true; rtc.inputs[0].muted = false; await rtc.restartMic(); renderMixer();`);
-  check('Send toggled during a rebuild: the new mix has it off and B hears nothing', race.send === false && race.gain === 0 && !race.direct && raceOff.e < 0.005 && raceOff.k <= 3, JSON.stringify({ race, raceOff }));
-  check('a browser strip\'s Mute: B hears nothing of it, its meter and Listen still get it',
+  check(
+    'Send toggled during a rebuild: the new mix has it off and B hears nothing',
+    race.send === false && race.gain === 0 && !race.direct && raceOff.e < 0.005 && raceOff.k <= 3,
+    JSON.stringify({ race, raceOff })
+  );
+  check(
+    "a browser strip's Mute: B hears nothing of it, its meter and Listen still get it",
     muteOn > 0.005 && muteOff.e < 0.005 && muteOff.k <= 3 && mute.muted && mute.send === true && mute.pressed === 'true' && !mute.direct && mute.rms > -40 && mute.listen > 0,
-    JSON.stringify({ muteOn, mute, muteOff }));
+    JSON.stringify({ muteOn, mute, muteOff })
+  );
   // (d) a strip added or removed in place (the persistent bus): the first input a 330 Hz tone (sent direct, then taken into
   // the mix as a clone of its track), the added ones silent and muted, opens counted. Only the new device opens, the first
   // strip's part, the bus and the sent track stay, the bus never drops (sampled every 10 ms), and B's energy holds across
@@ -1421,8 +2162,13 @@ async function anytimeChecks(A, B) {
     const step = async (edit) => { const mic = rtc.mic, first = rtc.part(rtc.inputs[0]), stop = watch(); await wait(200); window.opens = 0; const t = performance.now(); edit(); await rtc.restartMic(); renderMixer();
       const r = { ms: Math.round(performance.now() - t), opens, same: rtc.mic === mic && sent() === mic.getAudioTracks()[0], kept: rtc.part(rtc.inputs[0]) === first,
         order: rtc.mixParts.every((p, k) => p.input === rtc.inputs[k]) }; await wait(300); r.min = stop(); return r; };`;
-  const across = async (code) => { const e0 = await energy(); const [r] = await Promise.all([A(`${BUS} ${code}`), sleep(1500)]); return { ...r, energy: (await energy()) - e0 }; };
-  const second = await A(`${BUS} window.toneOpen = rtc.openInput; window.opens = 0; window.busTone = new OscillatorNode(rtc.actx, { frequency: 330 }); const td = rtc.actx.createMediaStreamDestination(); busTone.connect(td); busTone.start();
+  const across = async (code) => {
+    const e0 = await energy();
+    const [r] = await Promise.all([A(`${BUS} ${code}`), sleep(1500)]);
+    return { ...r, energy: (await energy()) - e0 };
+  };
+  const second =
+    await A(`${BUS} window.toneOpen = rtc.openInput; window.opens = 0; window.busTone = new OscillatorNode(rtc.actx, { frequency: 330 }); const td = rtc.actx.createMediaStreamDestination(); busTone.connect(td); busTone.start();
     rtc.openInput = async (x) => { opens++; return x === rtc.inputs[0] ? new MediaStream([td.stream.getAudioTracks()[0].clone()]) : rtc.actx.createMediaStreamDestination().stream; };
     rtc.part(rtc.inputs[0]).stream.getTracks().forEach((t) => t.stop()); await rtc.restartMic(); /* an ended track is reopened: the tone now */ await wait(300); const r = await step(() => rtc.inputs.push({ id: '', gain: 1, muted: true })); return r`);
   const base = await gained();
@@ -1442,18 +2188,37 @@ async function anytimeChecks(A, B) {
   const brokenOn = await gained();
   await A(`${PRE} busTone.stop(); rtc.inputs.splice(1); rtc.openInput = toneOpen; ${REOPEN} await rtc.restartMic(); renderMixer();`);
   console.log(`      add a second input (direct → mix): ${second.ms} ms; a third: ${third.ms} ms; remove one: ${removed.ms} ms`);
-  check('a strip added or removed in place: only its device opens, the first strip, the bus and the sent track stay (no gap), B\'s energy holds across it; removing one keeps the other on air',
+  check(
+    "a strip added or removed in place: only its device opens, the first strip, the bus and the sent track stay (no gap), B's energy holds across it; removing one keeps the other on air",
     second.opens === 1 && second.order && third.opens === 1 && removed.opens === 0 && [third, removed].every((s) => s.same && s.kept && s.order && s.min > 0.1 && s.energy > base * 0.8),
-    JSON.stringify({ second, base, third, removed }));
-  check('an app joining a lone mic: the mic goes into the mix with a send on its kept device, B hears it; the app gone, direct and heard; a Low latency strip in error beside it: the mix builds, the mic heard',
-    withApp.opens === 0 && withApp.send && withApp.live === 'live' && !!withApp.app && appOn > base * 0.8 && noApp.direct && noApp.live === 'live' && appOff > base * 0.8
-      && broken.built === true && !!broken.error && broken.level === -100 && broken.send && brokenOn > base * 0.8, JSON.stringify({ withApp, appOn, noApp, appOff, broken, brokenOn, base }));
+    JSON.stringify({ second, base, third, removed })
+  );
+  check(
+    'an app joining a lone mic: the mic goes into the mix with a send on its kept device, B hears it; the app gone, direct and heard; a Low latency strip in error beside it: the mix builds, the mic heard',
+    withApp.opens === 0 &&
+      withApp.send &&
+      withApp.live === 'live' &&
+      !!withApp.app &&
+      appOn > base * 0.8 &&
+      noApp.direct &&
+      noApp.live === 'live' &&
+      appOff > base * 0.8 &&
+      broken.built === true &&
+      !!broken.error &&
+      broken.level === -100 &&
+      broken.send &&
+      brokenOn > base * 0.8,
+    JSON.stringify({ withApp, appOn, noApp, appOff, broken, brokenOn, base })
+  );
   const after = await A(`${PRE} const mic = rtc.mic; $('leave-btn').click(); await wait(300);
     const r = { inVoice: state.inVoice, peers: rtc.peers.size, same: rtc.mic === mic, holds: [...rtc.holds].join(), listen: await heard() };
     $('mixer').close(); await wait(200); Object.assign(r, { closed: [rtc.mic, [...rtc.holds].join(), rtc.mixParts.length].join() });
     rtc.setListen(0, false); rtc.inputs[0].send = true; saveInputs(); rtc.openInput = realOpen; toneCtx.close(); rtc.getMic = realGetMic; return r`);
-  check('leaving voice with the mixer open: the mix and Listen go on; closing the mixer stops the mix',
-    !after.inVoice && after.peers === 0 && after.same && after.holds === 'mixer' && after.listen > 0 && after.closed === ',,0', JSON.stringify(after));
+  check(
+    'leaving voice with the mixer open: the mix and Listen go on; closing the mixer stops the mix',
+    !after.inVoice && after.peers === 0 && after.same && after.holds === 'mixer' && after.listen > 0 && after.closed === ',,0',
+    JSON.stringify(after)
+  );
   await B(`$('leave-btn').click()`);
   A(`$('voice-channel').click()`);
   for (const t = Date.now(); !(await A('return state.inVoice')) && Date.now() - t < 5000;) await sleep(100);
@@ -1481,30 +2246,53 @@ async function popoutChecks(X, port) {
     r.settings = pop().matches(':popover-open') && pop().contains(d.activeElement) && b.left >= 0 && b.right <= w.innerWidth && b.bottom <= w.innerHeight && slot.ariaExpanded === 'true';
     const focused = d.activeElement; renderMixer(); r.settingsKept = pop().matches(':popover-open') && d.activeElement?.getAttribute('aria-label') === focused.getAttribute('aria-label') && d.activeElement !== focused;
     pop().hidePopover(); r.stillOpen = m.open; return r`);
-  check('desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs and a strip\'s settings open in it, Add input\'s guess focused there',
-    out.own && out.open && out.title === 'Mixer · Ping Floyd' && out.css && out.icon && out.frames > 0 && out.moves > 1 && out['ll-help'] && out['fx-dialog'] && out['add-dialog'] && out['daw-help'] && out.guessFocused
-      && out.settings && out.settingsKept && out.stillOpen, JSON.stringify(out));
-  check('the mixer\'s window has no window.pingFloyd', out.preload === 'undefined', out.preload);
-  check('the mixer\'s window follows the theme while open (Light, then Dark again)', out.light === 'light' && out.dark === 'dark', JSON.stringify({ light: out.light, dark: out.dark }));
+  check(
+    "desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs and a strip's settings open in it, Add input's guess focused there",
+    out.own &&
+      out.open &&
+      out.title === 'Mixer · Ping Floyd' &&
+      out.css &&
+      out.icon &&
+      out.frames > 0 &&
+      out.moves > 1 &&
+      out['ll-help'] &&
+      out['fx-dialog'] &&
+      out['add-dialog'] &&
+      out['daw-help'] &&
+      out.guessFocused &&
+      out.settings &&
+      out.settingsKept &&
+      out.stillOpen,
+    JSON.stringify(out)
+  );
+  check("the mixer's window has no window.pingFloyd", out.preload === 'undefined', out.preload);
+  check("the mixer's window follows the theme while open (Light, then Dark again)", out.light === 'light' && out.dark === 'dark', JSON.stringify({ light: out.light, dark: out.dark }));
   const n = await pages();
   // a page there would get the mixer's controls (and its links open in the browser): no navigation, no popups (not even about:blank)
   await X(`const w = mixWin; setTimeout(() => { w.location.href = 'https://example.com/'; }, 0); w.open('about:blank', '_blank');
     const a = Object.assign(w.document.createElement('a'), { href: 'about:blank', target: '_blank' }); w.document.body.append(a); a.click(); a.remove();`);
   await sleep(1500);
   const locked = await X(`return { url: mixWin?.location.href, there: $('mixer').ownerDocument === mixWin?.document, open: $('mixer').open }`);
-  check('the mixer\'s window can\'t navigate or open windows', n === 2 && (await pages()) === 2 && locked.url === 'about:blank' && locked.there && locked.open, JSON.stringify({ n, locked }));
+  check("the mixer's window can't navigate or open windows", n === 2 && (await pages()) === 2 && locked.url === 'about:blank' && locked.there && locked.open, JSON.stringify({ n, locked }));
   // closed from outside (its ×, Alt+F4) with the effects dialog open: the node comes back, the mix is released, its size and place are kept (main.js)
-  const shut = await X(`const size = [mixWin.outerWidth, mixWin.outerHeight, mixWin.screenX, mixWin.screenY].join(); $('fx-dialog').showModal(); mixWin.close(); await until(() => !($('mixer').open || mixWin), 3000);
+  const shut =
+    await X(`const size = [mixWin.outerWidth, mixWin.outerHeight, mixWin.screenX, mixWin.screenY].join(); $('fx-dialog').showModal(); mixWin.close(); await until(() => !($('mixer').open || mixWin), 3000);
     return { open: $('mixer').open, back: $('mixer').ownerDocument === document && document.body.contains($('mixer')), win: mixWin, hold: rtc.holds.has('mixer'), fx: $('fx-dialog').open, size }`);
-  check('closing the mixer\'s window closes the mixer: the node back in the page, no mixer hold, its effects dialog closed',
-    !shut.open && shut.back && shut.win === null && !shut.hold && !shut.fx && (await pages()) === 1, JSON.stringify(shut));
+  check(
+    "closing the mixer's window closes the mixer: the node back in the page, no mixer hold, its effects dialog closed",
+    !shut.open && shut.back && shut.win === null && !shut.hold && !shut.fx && (await pages()) === 1,
+    JSON.stringify(shut)
+  );
   // reopened there (its effects dialog opens again) and closed by its window again (its header and Close are hidden there)
   const again = await X(`${OPEN} const r = { own: $('mixer').ownerDocument !== document, size: [mixWin.outerWidth, mixWin.outerHeight, mixWin.screenX, mixWin.screenY].join() };
     $('fx-dialog').showModal(); r.fx = $('fx-dialog').matches(':modal'); $('fx-dialog').close(); mixWin.close();
     await until(() => !($('mixer').open || mixWin), 3000); return { ...r, open: $('mixer').open, back: $('mixer').ownerDocument === document, win: mixWin, hold: rtc.holds.has('mixer') }`);
   const near = (a, b) => a.split(',').every((v, i) => Math.abs(v - b.split(',')[i]) <= 2); // ±2 px: rounding at a scaled display
-  check('reopened at its size and place, its dialogs work; closed by its window again', again.own && again.fx && near(again.size, shut.size) && !again.open && again.back && again.win === null && !again.hold && (await pages()) === 1,
-    JSON.stringify(again));
+  check(
+    'reopened at its size and place, its dialogs work; closed by its window again',
+    again.own && again.fx && near(again.size, shut.size) && !again.open && again.back && again.win === null && !again.hold && (await pages()) === 1,
+    JSON.stringify(again)
+  );
 }
 
 // Desktop: ⧉ moves the song into its own window (popOut, like the mixer's): its own document, no window.pingFloyd, Import
@@ -1530,10 +2318,28 @@ async function jamPopChecks(X, port) {
     $('jam-play').click(); await until(() => !jamPlaying()); w.requestAnimationFrame = raf; r.frames = frames; r.stopped = !jamPlaying();
     $('jam-delete').click(); r.ask = $('confirm-dialog').ownerDocument === d && $('confirm-dialog').matches(':modal'); $('confirm-dialog').querySelector('[value="cancel"]').click();
     r.kept = !$('confirm-dialog').open && jam.song?.id === id; return r`);
-  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there; Play, Plays for and Record on one row, Plays for not stretched); Import there; its waveforms seen; a WAV dropped there makes a track',
-    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.bar.every(([, w, top]) => w > 30 && Math.abs(top - out.bar[0][2]) < 8) && out.bar[1][1] < 260 && out.recLeftOfLcd && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
-  check('jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
-    out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2, JSON.stringify(out));
+  check(
+    'jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there; Play, Plays for and Record on one row, Plays for not stretched); Import there; its waveforms seen; a WAV dropped there makes a track',
+    out.own &&
+      out.title === 'Jam room · Ping Floyd' &&
+      out.modal &&
+      out.preload === 'undefined' &&
+      out.button === 'none' &&
+      out.focus &&
+      out.input &&
+      out.bar.every(([, w, top]) => w > 30 && Math.abs(top - out.bar[0][2]) < 8) &&
+      out.bar[1][1] < 260 &&
+      out.recLeftOfLcd &&
+      out.track === 'Popped' &&
+      out.seen &&
+      out.dropped === 'true,Dropped there',
+    JSON.stringify(out)
+  );
+  check(
+    'jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
+    out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2,
+    JSON.stringify(out)
+  );
   // Gain… left open in its window while another song opens there (the sidebar, a follow): it closes, and its change goes to the song it was made in
   const left = await X(`$('add-jam').click(); await until(() => jam.song && jam.song.id !== '${out.id}'); const b = jam.song.id;
     document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song?.id === '${out.id}' && $('jam-rows').querySelector('.jam-clip'));
@@ -1542,30 +2348,42 @@ async function jamPopChecks(X, port) {
     document.querySelector(\`#jams [data-id="\${b}"]\`).click(); const r = { open: editPop.matches(':popover-open') }; await wait(500);
     document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song?.id === '${out.id}'); r.gain = Math.round(toDb(jam.song.tracks[0].clips[0].gain ?? 1));
     send({ t: 'jam', do: 'delsong', song: b }); r.gone = await until(() => !jam.list.some((s) => s.id === b)); return r`);
-  check('jam pop-out: Gain… left open while another song opens in its window closes, and its change lands on the song it was made in',
-    !left.open && left.gain === -6 && left.gone, JSON.stringify(left));
+  check(
+    'jam pop-out: Gain… left open while another song opens in its window closes, and its change lands on the song it was made in',
+    !left.open && left.gain === -6 && left.gone,
+    JSON.stringify(left)
+  );
   // the mixer out at the same time: both windows, each node in its own; closing the mixer's window leaves the song where it is
   const both = await X(`$('mixer-open').click(); await until(() => rtc.holds.has('mixer') && $('mixer').querySelector('.strip'));
     const r = { mixer: $('mixer').ownerDocument === mixWin?.document, jam: $('jam-dialog').ownerDocument === jamWin?.document, apart: mixWin !== jamWin };
     mixWin.close(); await until(() => !mixWin); r.mixerBack = $('mixer').ownerDocument === document && !$('mixer').open;
     r.jamStays = $('jam-dialog').ownerDocument === jamWin?.document && $('jam-dialog').open; return r`);
-  check('jam pop-out: the mixer and the song in their own windows at once; closing the mixer leaves the song out',
-    both.mixer && both.jam && both.apart && both.mixerBack && both.jamStays && (await pages()) === 2, JSON.stringify(both));
+  check(
+    'jam pop-out: the mixer and the song in their own windows at once; closing the mixer leaves the song out',
+    both.mixer && both.jam && both.apart && both.mixerBack && both.jamStays && (await pages()) === 2,
+    JSON.stringify(both)
+  );
   // the song's chat in its own window (chat.js song chat): Chat opens the panel there, Enter in its box sends, the message is drawn there; Escape closes the panel, not the song
   const talk = await X(`const d = jamWin.document; $('jam-chat-btn').click(); await wait(200);
     const r = { panel: $('jam-chat').ownerDocument === d && !$('jam-chat').hidden, focus: d.activeElement === $('jam-chat-input') };
     $('jam-chat-input').value = 'popped hello'; $('jam-chat-input').dispatchEvent(new jamWin.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await until(() => $('jam-chat-list').textContent.includes('popped hello')); r.drawn = $('jam-chat-list').textContent.includes('popped hello');
     $('jam-dialog').dispatchEvent(new jamWin.Event('cancel', { cancelable: true })); r.closedPanel = $('jam-chat').hidden && $('jam-dialog').open; return r`);
-  check('jam pop-out: the song\'s Chat works in its own window (Enter sends, drawn there; Escape closes the panel, the song stays)',
-    talk.panel && talk.focus && talk.drawn && talk.closedPanel, JSON.stringify(talk));
+  check(
+    "jam pop-out: the song's Chat works in its own window (Enter sends, drawn there; Escape closes the panel, the song stays)",
+    talk.panel && talk.focus && talk.drawn && talk.closedPanel,
+    JSON.stringify(talk)
+  );
   // closed from outside (its ×, Alt+F4) with an ask() open: the song closes, the node and the confirm come back, nothing holds the mix
   const shut = await X(`const size = [jamWin.outerWidth, jamWin.outerHeight, jamWin.screenX, jamWin.screenY].join(); $('jam-delete').click(); jamWin.close();
     await until(() => !jamWin && !$('jam-dialog').open);
     return { size, open: $('jam-dialog').open, back: $('jam-dialog').ownerDocument === document, win: jamWin, song: jam.openId, hold: rtc.holds.has('jam'), raf: jam.raf,
       confirm: $('confirm-dialog').ownerDocument === document && !$('confirm-dialog').open, playing: jamPlaying() }`);
-  check('jam pop-out: closing its window closes the song: the node and an open ask() back in the page (closed), no jam hold, nothing playing',
-    !shut.open && shut.back && shut.win === null && shut.song === null && !shut.hold && shut.raf === 0 && shut.confirm && !shut.playing && (await pages()) === 1, JSON.stringify(shut));
+  check(
+    'jam pop-out: closing its window closes the song: the node and an open ask() back in the page (closed), no jam hold, nothing playing',
+    !shut.open && shut.back && shut.win === null && shut.song === null && !shut.hold && shut.raf === 0 && shut.confirm && !shut.playing && (await pages()) === 1,
+    JSON.stringify(shut)
+  );
   // opens in the page again (a button each time); out again at its last size and place; × closes the window too; deleted from the page
   const again = await X(`document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song);
     const r = { docked: $('jam-dialog').ownerDocument === document && $('jam-dialog').matches(':modal') }; $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); // laid out after window.open returns
@@ -1575,8 +2393,11 @@ async function jamPopChecks(X, port) {
     r.askHere = $('confirm-dialog').ownerDocument === document && $('confirm-dialog').open; $('confirm-yes').click();
     await until(() => !jam.list.some((s) => s.id === '${out.id}') && !$('jam-dialog').open); r.gone = !jam.list.some((s) => s.id === '${out.id}') && !$('jam-dialog').open; return r`);
   const near = (a, b) => a.split(',').every((v, i) => Math.abs(v - b.split(',')[i]) <= 2);
-  check('jam pop-out: reopened in the page, out again at its size and place, × closes window and song; ask() in the page there',
-    again.docked && near(again.size, shut.size) && again.closed && again.askHere && again.gone && (await pages()) === 1, JSON.stringify(again));
+  check(
+    'jam pop-out: reopened in the page, out again at its size and place, × closes window and song; ask() in the page there',
+    again.docked && near(again.size, shut.size) && again.closed && again.askHere && again.gone && (await pages()) === 1,
+    JSON.stringify(again)
+  );
 }
 
 module.exports = { launch, stop, page, sleep, connected };
@@ -1588,8 +2409,12 @@ if (require.main !== module) return;
 // npm run e2e runs E2E_SHARDS (default 3) shards at once; E2E_SHARD=k/n runs only shard k of n (E2E_SHARDS=1: one run, as before).
 async function runShard(k, n) {
   // a 6 s 220 Hz backing track for nativeChecks (main reads PF_TEST_TRACK instead of its file dialog in test copies)
-  const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'), n6 = 48000 * 6, b = Buffer.alloc(44 + n6 * 2);
-  require('../export-file').wavHeader(n6 * 2, 1, 16, 48000).copy(b);
+  const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'),
+    n6 = 48000 * 6,
+    b = Buffer.alloc(44 + n6 * 2);
+  require('../desktop/export-file')
+    .wavHeader(n6 * 2, 1, 16, 48000)
+    .copy(b);
   for (let i = 0; i < n6; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
@@ -1604,15 +2429,31 @@ async function runShard(k, n) {
     await A(`$('name').value = 'alice'; $('password').value = 'pw'; $('host-btn').click();`);
     await until(() => A('return !!state.joined'), 5000);
     await B(`$('name').value = 'bob'; $('password').value = 'pw'; $('address').value = '127.0.0.1'; $('connect-form').requestSubmit();`);
-    const members = await until(async () => { const m = await B(`return state.members.map((m) => m.name).join()`); return m === 'alice,bob' && m; }, 5000);
+    const members = await until(async () => {
+      const m = await B(`return state.members.map((m) => m.name).join()`);
+      return m === 'alice,bob' && m;
+    }, 5000);
     if (k === 1 || !members) check(`join with password${k === 1 ? '' : ` (shard ${k}/${n})`}`, members === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. the Host port busy: another copy is hosting (PF_PORT_OFFSET)
+    // #418: a friend's hosted room gets an ownerKey derived for it (sync.js roomOwnerKey), never this install's own
+    if (k === 1) {
+      const ok = await B(`const [a] = await roomKeys(state.address), [b] = await roomKeys(state.address), [c] = await roomKeys('10.0.0.9');
+        return { raw: a === ownerKey(), stable: a === b, other: a !== c, shape: /^[\\w-]{43}$/.test(a), ours: (await roomOwnerKey(ownerKey(), SERVER + '/room/x', SERVER)) === ownerKey() }`);
+      check(
+        'a hosted room is sent its own ownerKey: not the raw one, the same each join, another for another host (#418)',
+        !ok.raw && ok.stable && ok.other && ok.shape && ok.ours,
+        JSON.stringify(ok)
+      );
+    }
 
     // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
     for (const X of [A, B]) await X(`document.hasFocus = () => true`);
     // who is in voice at a group's start; a shard that joins for a group sets A's Stereo on as the voice group leaves it
     const voiceAs = async (need) => {
       let joined = false;
-      for (const [X, who] of [[A, 'A'], [B, 'B']]) {
+      for (const [X, who] of [
+        [A, 'A'],
+        [B, 'B']
+      ]) {
         const want = need.includes(who);
         if ((await X('return !!state.inVoice')) === want) continue;
         await X(want ? `$('voice-channel').click()` : `$('leave-btn').click()`);
@@ -1623,20 +2464,29 @@ async function runShard(k, n) {
       if (joined && !(await A('return rtc.stereo'))) await A(`$('stereo').click(); await until(() => rtc.stereo, 5000); await rtc.rebuilding;`);
     };
     const groups = [
-    { name: 'chat', cost: 22, need: '', run: async () => {
-      await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
-      check('chat delivered', (await until(async () => (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob')));
-      await B(`const li = document.querySelector('#messages li[data-id]:last-of-type'); li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('[aria-label="React ❤️"]').click()`);
-      const chip = await until(() => A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c?.textContent === '❤️ 1' && [c.textContent, c.title]`)) || await A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c && [c.textContent, c.title]`);
-      check('a reaction through the hosted relay shows for the sender', chip?.[0] === '❤️ 1' && chip[1] === 'bob', JSON.stringify(chip));
-      // status (people.js): main answers the computer's idle time; Show the DAW you're in asks main's `daws` (a DAWS name or none)
-      const dawSt = await A(`$('me-settings').click(); $('us-activity').click(); const r = { idle: await window.pingFloyd.idleTime(), on: $('us-activity').getAttribute('aria-pressed') };
+      {
+        name: 'chat',
+        cost: 22,
+        need: '',
+        run: async () => {
+          await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
+          check('chat delivered', await until(async () => (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob'));
+          await B(`const li = document.querySelector('#messages li[data-id]:last-of-type'); li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('[aria-label="React ❤️"]').click()`);
+          const chip =
+            (await until(() => A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c?.textContent === '❤️ 1' && [c.textContent, c.title]`))) ||
+            (await A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c && [c.textContent, c.title]`));
+          check('a reaction through the hosted relay shows for the sender', chip?.[0] === '❤️ 1' && chip[1] === 'bob', JSON.stringify(chip));
+          // status (people.js): main answers the computer's idle time; Show the DAW you're in asks main's `daws` (a DAWS name or none)
+          const dawSt = await A(`$('me-settings').click(); $('us-activity').click(); const r = { idle: await window.pingFloyd.idleTime(), on: $('us-activity').getAttribute('aria-pressed') };
         await statusTick(); r.daw = daw ?? null; r.known = !daw || DAWS.some(([n]) => n === daw); $('us-activity').click(); $('user-settings').close(); return r`);
-      check('status: main gives the idle time; Show the DAW you\'re in asks main for the open DAW (only a DAWS name)',
-        typeof dawSt.idle === 'number' && dawSt.idle >= 0 && dawSt.on === 'true' && dawSt.known, JSON.stringify(dawSt));
+          check(
+            "status: main gives the idle time; Show the DAW you're in asks main for the open DAW (only a DAWS name)",
+            typeof dawSt.idle === 'number' && dawSt.idle >= 0 && dawSt.on === 'true' && dawSt.known,
+            JSON.stringify(dawSt)
+          );
 
-      // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
-      const set = await A(`const r = { gear: !$('settings-btn').hidden };
+          // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
+          const set = await A(`const r = { gear: !$('settings-btn').hidden };
         $('settings-btn').click(); r.open = $('settings-dialog').open;
         $('set-channel-name').value = 'Jam Night'; $('set-channel-form').requestSubmit(); await wait(500);
         r.added = state.channels.includes('jam-night') && !!document.querySelector('[aria-label="Delete #jam-night"]');
@@ -1649,133 +2499,191 @@ async function runShard(k, n) {
         document.querySelector('[aria-label="Make bob admin"]').click(); await wait(500);
         r.op = state.members.find((m) => m.name === 'bob').admin && !document.querySelector('[aria-label="Kick bob"]');
         r.status = $('settings-status').textContent; return r`);
-      check('room settings: add and delete a text channel (asks first), make someone admin, status line',
-        set.gear && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status), JSON.stringify(set));
-      const bobSet = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
-      await A(`document.querySelector('[aria-label="Remove admin from bob"]').click(); await wait(500); $('settings-dialog').close();`);
-      const bobAfter = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
-      check('a new admin gets the gear and the / button; removed, they go', bobSet.gear && bobSet.cmds && !bobAfter.gear && !bobAfter.cmds, JSON.stringify([bobSet, bobAfter]));
-      const cmds = await A(`$('cmd-btn').click(); const items = [...$('suggest').children].map((li) => li.textContent);
+          check(
+            'room settings: add and delete a text channel (asks first), make someone admin, status line',
+            set.gear && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status),
+            JSON.stringify(set)
+          );
+          const bobSet = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+          await A(`document.querySelector('[aria-label="Remove admin from bob"]').click(); await wait(500); $('settings-dialog').close();`);
+          const bobAfter = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+          check('a new admin gets the gear and the / button; removed, they go', bobSet.gear && bobSet.cmds && !bobAfter.gear && !bobAfter.cmds, JSON.stringify([bobSet, bobAfter]));
+          const cmds = await A(`$('cmd-btn').click(); const items = [...$('suggest').children].map((li) => li.textContent);
         $('suggest').children[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); const filled = $('chat-input').value;
         $('chat-input').value = ''; $('suggest').hidden = true; return { items, filled }`);
-      check('the / button lists your commands with their help; picking one fills the message box',
-        cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
+          check(
+            'the / button lists your commands with their help; picking one fills the message box',
+            cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ',
+            JSON.stringify(cmds)
+          );
 
-      // Sign in with Discord: main opens only Discord's authorize page in the browser (a test copy notes it instead)
-      const dcUrl = 'https://discord.com/oauth2/authorize?client_id=1&response_type=code&state=x';
-      const dcIpc = await A(`for (const u of ['https://evil.example/oauth2/authorize?x', 'https://discord.com.evil.example/oauth2/authorize?x', 'file:///etc/passwd', 42]) window.pingFloyd.openDiscord(u);
+          // Sign in with Discord: main opens only Discord's authorize page in the browser (a test copy notes it instead)
+          const dcUrl = 'https://discord.com/oauth2/authorize?client_id=1&response_type=code&state=x';
+          const dcIpc =
+            await A(`for (const u of ['https://evil.example/oauth2/authorize?x', 'https://discord.com.evil.example/oauth2/authorize?x', 'file:///etc/passwd', 42]) window.pingFloyd.openDiscord(u);
         await wait(300); const before = (await window.pingFloyd.alertTest()).discord ?? null;
         window.pingFloyd.openDiscord('${dcUrl}'); await wait(300); return { before, after: (await window.pingFloyd.alertTest()).discord }`);
-      check('Discord sign-in: main takes only https://discord.com/oauth2/authorize?…', dcIpc.before === null && dcIpc.after === dcUrl, JSON.stringify(dcIpc));
-      // main's 127.0.0.1 answer page: only GET /discord with a proof-shaped value, nothing echoed, closed once it has one
-      const dcPort = await A(`return window.pingFloyd.discordPort()`), dcProof = 'p'.repeat(43), dcAt = (p) => `http://127.0.0.1:${dcPort}${p}`;
-      const dcBad = await Promise.all(['/?proof=' + dcProof, '/discord?proof=short', '/discord?proof=' + 'x<'.repeat(21) + 'x'].map((p) => fetch(dcAt(p)).then((r) => r.text())));
-      const dcNone = await A(`return window.pingFloyd.discordProof()`);
-      const dcPage = await fetch(dcAt('/discord?proof=' + dcProof)).then((r) => r.text());
-      const dcGot = await A(`return window.pingFloyd.discordProof()`);
-      const dcClosed = await fetch(dcAt('/discord?proof=' + dcProof)).then(() => false, () => true);
-      check('Discord sign-in: the 127.0.0.1 page takes only GET /discord?proof=…, echoes nothing, then closes',
-        dcNone === null && dcGot === dcProof && dcClosed && ![...dcBad, dcPage].some((t) => t.includes(dcProof.slice(0, 20)) || t.includes('x<')),
-        JSON.stringify({ dcNone, dcGot, dcClosed }));
-      // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
-      const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
-      await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
-      // polled: macOS CI's VM answered later than 300 ms
-      let menu = [];
-      for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(process.platform === 'linux' && menu.length); k++) {
-        for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
-        await sleep(500);
-        menu = (await A(`return window.pingFloyd.alertTest()`)).menu ?? [];
-      }
-      await A(`$('chat-input').value = ''`);
-      check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
-        ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
+          check('Discord sign-in: main takes only https://discord.com/oauth2/authorize?…', dcIpc.before === null && dcIpc.after === dcUrl, JSON.stringify(dcIpc));
+          // main's 127.0.0.1 answer page: only GET /discord with a proof-shaped value, nothing echoed, closed once it has one
+          const dcPort = await A(`return window.pingFloyd.discordPort()`),
+            dcProof = 'p'.repeat(43),
+            dcAt = (p) => `http://127.0.0.1:${dcPort}${p}`;
+          const dcBad = await Promise.all(['/?proof=' + dcProof, '/discord?proof=short', '/discord?proof=' + 'x<'.repeat(21) + 'x'].map((p) => fetch(dcAt(p)).then((r) => r.text())));
+          const dcNone = await A(`return window.pingFloyd.discordProof()`);
+          const dcPage = await fetch(dcAt('/discord?proof=' + dcProof)).then((r) => r.text());
+          const dcGot = await A(`return window.pingFloyd.discordProof()`);
+          const dcClosed = await fetch(dcAt('/discord?proof=' + dcProof)).then(
+            () => false,
+            () => true
+          );
+          check(
+            'Discord sign-in: the 127.0.0.1 page takes only GET /discord?proof=…, echoes nothing, then closes',
+            dcNone === null && dcGot === dcProof && dcClosed && ![...dcBad, dcPage].some((t) => t.includes(dcProof.slice(0, 20)) || t.includes('x<')),
+            JSON.stringify({ dcNone, dcGot, dcClosed })
+          );
+          // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
+          const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
+          await A.cdp('Input.insertText', { text: 'wrld ' });
+          await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
+          // polled: macOS CI's VM answered later than 300 ms
+          let menu = [];
+          for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(process.platform === 'linux' && menu.length); k++) {
+            for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
+            await sleep(500);
+            menu = (await A(`return window.pingFloyd.alertTest()`)).menu ?? [];
+          }
+          await A(`$('chat-input').value = ''`);
+          check(
+            'right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
+            ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'),
+            JSON.stringify(menu)
+          );
 
-      // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
-      await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
-      await sleep(400);
-      const typed = await B(`setView('call'); return $('typing').textContent`);
-      await A("$('chat-input').value = '**hey** @Bob see https://example.com/x or http://example.org/y. `code`'; $('chat-form').requestSubmit();");
-      await sleep(400);
-      const fmt = await B(`const li = [...$('messages').children].at(-1); const p = li.querySelector('p');
+          // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
+          await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
+          await sleep(400);
+          const typed = await B(`setView('call'); return $('typing').textContent`);
+          await A("$('chat-input').value = '**hey** @Bob see https://example.com/x or http://example.org/y. `code`'; $('chat-form').requestSubmit();");
+          await sleep(400);
+          const fmt = await B(`const li = [...$('messages').children].at(-1); const p = li.querySelector('p');
         return { bold: p.querySelector('b')?.textContent, link: p.querySelector('a')?.target, links: [...p.querySelectorAll('a')].map((a) => a.href).join(), code: p.querySelector('code')?.textContent, chip: p.querySelector('.mention.me')?.textContent,
           mentioned: li.classList.contains('mentioned'), badge: document.querySelector('#channels .unread .badge')?.textContent, title: document.title, typing: $('typing').textContent }`);
-      const read = await B(`document.querySelector('#channels .channel').click(); return { title: document.title, unread: !!document.querySelector('#channels .unread'), vis: document.visibilityState }`);
-      check('typing shown; bold, link (new window), code, @mention chip; unread badge and title until the channel is opened',
-        typed === 'alice is typing…' && fmt.bold === 'hey' && fmt.link === '_blank' && fmt.links === 'https://example.com/x,http://example.org/y' && fmt.code === 'code' && fmt.chip === '@Bob' && fmt.mentioned
-          && fmt.badge === '1' && fmt.title === '(1) Your hosted room · Ping Floyd' && !fmt.typing && read.title === 'Your hosted room · Ping Floyd' && !read.unread, JSON.stringify({ typed, fmt, read }));
-      await B(`$('search-btn').click(); $('search-input').value = 'HEY'; $('search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
-      await sleep(400);
-      const found = await B(`const hits = [...$('search-results').children]; const r = { open: $('search-dialog').open, hits: hits.length, first: hits[0]?.querySelector('p').textContent };
+          const read = await B(
+            `document.querySelector('#channels .channel').click(); return { title: document.title, unread: !!document.querySelector('#channels .unread'), vis: document.visibilityState }`
+          );
+          check(
+            'typing shown; bold, link (new window), code, @mention chip; unread badge and title until the channel is opened',
+            typed === 'alice is typing…' &&
+              fmt.bold === 'hey' &&
+              fmt.link === '_blank' &&
+              fmt.links === 'https://example.com/x,http://example.org/y' &&
+              fmt.code === 'code' &&
+              fmt.chip === '@Bob' &&
+              fmt.mentioned &&
+              fmt.badge === '1' &&
+              fmt.title === '(1) Your hosted room · Ping Floyd' &&
+              !fmt.typing &&
+              read.title === 'Your hosted room · Ping Floyd' &&
+              !read.unread,
+            JSON.stringify({ typed, fmt, read })
+          );
+          await B(`$('search-btn').click(); $('search-input').value = 'HEY'; $('search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
+          await sleep(400);
+          const found = await B(`const hits = [...$('search-results').children]; const r = { open: $('search-dialog').open, hits: hits.length, first: hits[0]?.querySelector('p').textContent };
         hits[0]?.querySelector('.search-go').click(); r.closed = !$('search-dialog').open; r.flash = !!$('messages').querySelector('.flash'); return r`);
-      check('search finds the message; a result opens it highlighted', found.open && found.hits === 1 && found.first?.startsWith('hey @Bob') && found.closed && found.flash, JSON.stringify(found));
+          check('search finds the message; a result opens it highlighted', found.open && found.hits === 1 && found.first?.startsWith('hey @Bob') && found.closed && found.flash, JSON.stringify(found));
 
-      // Notifications: bob's window "in the background" (hasFocus false) on the call view; Notification is a recorder, so no
-      // real toast. A mention badges, flashes and notifies; the channel set to Nothing doesn't; Do Not Disturb keeps only the badge.
-      await B(`window.toasts = []; window.Notification = class { constructor(t) { toasts.push(t); } static permission = 'granted'; };
+          // Notifications: bob's window "in the background" (hasFocus false) on the call view; Notification is a recorder, so no
+          // real toast. A mention badges, flashes and notifies; the channel set to Nothing doesn't; Do Not Disturb keeps only the badge.
+          await B(`window.toasts = []; window.Notification = class { constructor(t) { toasts.push(t); } static permission = 'granted'; };
         document.hasFocus = () => false; setView('call');`);
-      const alertStep = async (text, setup) => {
-        const before = await B(`${setup ?? ''}; return window.pingFloyd.alertTest()`);
-        await A(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
-        await sleep(500);
-        return B(`const t = await window.pingFloyd.alertTest(); return { count: t.count, flashed: t.flashes - ${before.flashes}, toasts: toasts.splice(0).length, unread: !!document.querySelector('#channels .unread') }`);
-      };
-      const mention = await alertStep('@bob ping');
-      const nothing = await alertStep('@bob again', `levels.general = 'none'; paintUnread()`);
-      const dnd = await alertStep('@bob third', `levels.general = 'mentions'; $('dnd-btn').click()`);
-      const cleared = await B(`$('dnd-btn').click(); document.hasFocus = () => true; setView('chat'); document.querySelector('#channels .channel').click(); await wait(300);
+          const alertStep = async (text, setup) => {
+            const before = await B(`${setup ?? ''}; return window.pingFloyd.alertTest()`);
+            await A(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+            await sleep(500);
+            return B(
+              `const t = await window.pingFloyd.alertTest(); return { count: t.count, flashed: t.flashes - ${before.flashes}, toasts: toasts.splice(0).length, unread: !!document.querySelector('#channels .unread') }`
+            );
+          };
+          const mention = await alertStep('@bob ping');
+          const nothing = await alertStep('@bob again', `levels.general = 'none'; paintUnread()`);
+          const dnd = await alertStep('@bob third', `levels.general = 'mentions'; $('dnd-btn').click()`);
+          const cleared = await B(`$('dnd-btn').click(); document.hasFocus = () => true; setView('chat'); document.querySelector('#channels .channel').click(); await wait(300);
         return { count: (await window.pingFloyd.alertTest()).count, dnd: localStorage.dnd ?? null, bell: $('notify-btn').getAttribute('aria-label') }`);
-      check('notifications: a mention in the background badges (1), flashes and notifies; Nothing: no badge, flash or toast; Do Not Disturb: the badge (3) only; reading clears it',
-        mention.count === 1 && mention.flashed === 1 && mention.toasts === 1 && nothing.count === 0 && nothing.flashed === 0 && nothing.toasts === 0 && nothing.unread
-          && dnd.count === 3 && dnd.flashed === 0 && dnd.toasts === 0 && cleared.count === 0 && cleared.dnd === null && /#general: Only @mentions/.test(cleared.bell), JSON.stringify({ mention, nothing, dnd, cleared }));
+          check(
+            'notifications: a mention in the background badges (1), flashes and notifies; Nothing: no badge, flash or toast; Do Not Disturb: the badge (3) only; reading clears it',
+            mention.count === 1 &&
+              mention.flashed === 1 &&
+              mention.toasts === 1 &&
+              nothing.count === 0 &&
+              nothing.flashed === 0 &&
+              nothing.toasts === 0 &&
+              nothing.unread &&
+              dnd.count === 3 &&
+              dnd.flashed === 0 &&
+              dnd.toasts === 0 &&
+              cleared.count === 0 &&
+              cleared.dnd === null &&
+              /#general: Only @mentions/.test(cleared.bell),
+            JSON.stringify({ mention, nothing, dnd, cleared })
+          );
 
-      const dpr = await A(`return devicePixelRatio`);
-      await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
-      const zoomed = (await until(async () => { const z = await A(`return devicePixelRatio`); return z !== dpr && z; }, 3000) || dpr) / dpr;
-      check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
-      // the footer at 150%: one line (picture, name and status, buttons) where the name still gets the room (it was squeezed to "Mr A…");
-      // the version and Zoom live in User settings (the gear)
-      await A(`setZoom(1.5)`);
-      await sleep(300);
-      // a window under 1050 px (macOS CI's 1024 × 768 screen) is the phone layout at 150%: your row is on the People tab there
-      const meRow = await A(`const phone = phoneLayout.matches; if (phone) showTab('people');
+          const dpr = await A(`return devicePixelRatio`);
+          await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
+          const zoomed =
+            ((await until(async () => {
+              const z = await A(`return devicePixelRatio`);
+              return z !== dpr && z;
+            }, 3000)) || dpr) / dpr;
+          check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
+          // the footer at 150%: one line (picture, name and status, buttons) where the name still gets the room (it was squeezed to "Mr A…");
+          // the version and Zoom live in User settings (the gear)
+          await A(`setZoom(1.5)`);
+          await sleep(300);
+          // a window under 1050 px (macOS CI's 1024 × 768 screen) is the phone layout at 150%: your row is on the People tab there
+          const meRow = await A(`const phone = phoneLayout.matches; if (phone) showTab('people');
         const n = $('me-name').getBoundingClientRect(), g = $('me-settings').getBoundingClientRect(); if (phone) showTab('chat');
         return { line: Math.abs(n.top + n.height / 2 - (g.top + g.height / 2)) < 12, name: Math.round(n.width), zoom: !!$('zoom').closest('#user-settings'), version: !!document.querySelector('#user-settings .version')?.textContent, ...(phone && { phone: innerWidth }) }`);
-      check('the footer at 150%: your name and the gear on one line, the name still readable; Zoom and the version in User settings', meRow.line && meRow.name >= 80 && meRow.zoom && meRow.version, JSON.stringify(meRow));
-      await A(`setZoom(1)`);
+          check(
+            'the footer at 150%: your name and the gear on one line, the name still readable; Zoom and the version in User settings',
+            meRow.line && meRow.name >= 80 && meRow.zoom && meRow.version,
+            JSON.stringify(meRow)
+          );
+          await A(`setZoom(1)`);
 
-      // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).
-      await A(`setTimeout(() => { location.href = 'https://example.com/'; }, 0); window.open('http://example.com/?popup');`); // (an https popup would open in the browser: that's how chat links open)
-      await sleep(1500);
-      const where = await A(`return location.protocol`);
-      const pages = (await (await fetch(`http://127.0.0.1:${PA}/json`)).json()).filter((t) => t.type === 'page').length;
-      check('app window can\'t leave the app or open popups', where === 'file:' && pages === 1, `${where} ${pages} page(s)`);
-      await popoutChecks(A, PA);
+          // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).
+          await A(`setTimeout(() => { location.href = 'https://example.com/'; }, 0); window.open('http://example.com/?popup');`); // (an https popup would open in the browser: that's how chat links open)
+          await sleep(1500);
+          const where = await A(`return location.protocol`);
+          const pages = (await (await fetch(`http://127.0.0.1:${PA}/json`)).json()).filter((t) => t.type === 'page').length;
+          check("app window can't leave the app or open popups", where === 'file:' && pages === 1, `${where} ${pages} page(s)`);
+          await popoutChecks(A, PA);
 
-      const { version } = require('../package.json');
-      const shown = await A(`return [...document.querySelectorAll('.version')].map((e) => e.textContent)`);
-      check('version shown on the connect card and in the footer', shown.length === 2 && shown.every((v) => v === `v${version}`), shown.join());
-      const [ready, joined, hidden] = await A(`renderUpdate({ current: '${version}', state: 'ready', next: '9.9.9' });
+          const { version } = require('../package.json');
+          const shown = await A(`return [...document.querySelectorAll('.version')].map((e) => e.textContent)`);
+          check('version shown on the connect card and in the footer', shown.length === 2 && shown.every((v) => v === `v${version}`), shown.join());
+          const [ready, joined, hidden] = await A(`renderUpdate({ current: '${version}', state: 'ready', next: '9.9.9' });
         const t = [...document.querySelectorAll('.update')].map((e) => e.textContent);
         let submitted = false; $('connect-form').addEventListener('submit', (e) => { submitted = true; e.preventDefault(); e.stopImmediatePropagation(); }, { capture: true, once: true });
         document.querySelector('.card .update button').click(); // the card is a form: the button must not submit it (join)
         renderUpdate({ current: '${version}' }); return [t, !submitted, [...document.querySelectorAll('.update')].every((e) => e.hidden)];`);
-      check('a downloaded update shows restart buttons, gone when none', ready.every((t) => t === 'Restart to update to 9.9.9') && joined && hidden, ready.join());
-      // What's new (app.js noteVersion): an unpackaged run is a dev build, so no pill and nothing stored; the notes load from the app's own files (file:)
-      const wn = await A(`return { pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion ?? null, notes: (await (await fetch('whats-new.json')).json()).length }`);
-      check('what\'s new: no pill in a dev build; the notes load from the app\'s files', !wn.pill && wn.last === null && wn.notes > 0, JSON.stringify(wn));
+          check('a downloaded update shows restart buttons, gone when none', ready.every((t) => t === 'Restart to update to 9.9.9') && joined && hidden, ready.join());
+          // What's new (app.js noteVersion): an unpackaged run is a dev build, so no pill and nothing stored; the notes load from the app's own files (file:)
+          const wn = await A(`return { pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion ?? null, notes: (await (await fetch('whats-new.json')).json()).length }`);
+          check("what's new: no pill in a dev build; the notes load from the app's files", !wn.pill && wn.last === null && wn.notes > 0, JSON.stringify(wn));
 
-      // Windows lists one mic as default, communications and its own name (same groupId): "Add input" must skip all three
-      const picked = await A(`$('mixer').showModal(); await fillDevices();
+          // Windows lists one mic as default, communications and its own name (same groupId): "Add input" must skip all three
+          const picked = await A(`$('mixer').showModal(); await fillDevices();
         state.devices = [['default', 'hw1'], ['communications', 'hw1'], ['mic-a', 'hw1'], ['mic-b', 'hw2']]
           .map(([deviceId, groupId]) => ({ kind: 'audioinput', deviceId, groupId, label: deviceId }));
         renderMixer(); document.querySelector('.strip.add').click(); $('add-dialog').querySelector('[autofocus]').click();
         const id = rtc.inputs[1]?.id; rtc.inputs.splice(1); saveInputs(); $('mixer').close(); return id;`);
-      check('add input skips a mic already in the mix', picked === 'mic-b', picked);
-      // Add input's presets: the guess from the next unused device is focused (Enter or one click adds it); each sets the input's
-      // usual fields. A virtual cable guesses DAW / Music (stereo, no voice processing, music mode), a mic Voice; no cable: DAW
-      // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
-      const presets = await A(`$('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
+          check('add input skips a mic already in the mix', picked === 'mic-b', picked);
+          // Add input's presets: the guess from the next unused device is focused (Enter or one click adds it); each sets the input's
+          // usual fields. A virtual cable guesses DAW / Music (stereo, no voice processing, music mode), a mic Voice; no cable: DAW
+          // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
+          const presets =
+            await A(`$('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
         const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
         const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
           return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset,
@@ -1801,79 +2709,146 @@ async function runShard(k, n) {
         r.iface = open(); d.close(); // Cancel: nothing added
         r.cancelled = rtc.inputs.length;
         rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
-      check('add input: a DAW strip opens its help with a signal check ("Press play…", ✓ once a tone plays) and Hear on for a cable; an interface\'s loopback guesses DAW, never a mic\'s source, Hear off and a warning when turned on',
-        presets.check.open && presets.check.shown && presets.check.text === 'Press play in your DAW…' && !presets.check.links && presets.check.listen === true && /^Hear is on: you hear your DAW through Ping Floyd/.test(presets.check.hear)
-          && presets.check.ok && presets.check.meter > -50
-          && presets.loop.guess === 'daw' && presets.loop.input.id === 'loop' && /^Your interface's loopback: no virtual cable needed/.test(presets.loop.about) && presets.loop.uses.vocal === 'Uses Analogue 1 + 2 (Focusrite USB Audio)' && presets.loop.uses.voice === 'Uses Analogue 1 + 2 (Focusrite USB Audio)'
-          && presets.loop.help && presets.loop.listen === false && /^Hear is off: your interface already plays your DAW/.test(presets.loop.hear) && presets.loop.twice === 'Heard twice? Turn Hear off', JSON.stringify({ check: presets.check, loop: presets.loop }));
-      check('add input presets: a virtual cable guesses DAW / Music (stereo, no processing, music mode on and saved), a mic Voice (Standard), Vocal no suppression; the DAW help, with download links only when no cable is found; an interface guesses Instrument',
-        presets.daw.open && presets.daw.closed && presets.daw.guess === 'daw' && presets.daw.focused === 'daw' && presets.daw.keys === 'voice,vocal,daw'
-          && JSON.stringify(presets.daw.input) === JSON.stringify({ id: 'cable', channel: null, ns: 'off', nsMusic: 'off', gate: false, name: 'DAW', color: 'purple', music: true }) && presets.stereo && presets.saved === true
-          && presets.voice.guess === 'voice' && presets.voice.input.id === 'realtek' && presets.voice.input.ns === 'standard' && !presets.voice.input.type
-          && presets.vocal.input.ns === 'off' && presets.vocal.input.nsMusic === 'off' && presets.vocal.input.gate === false && !presets.vocal.input.type
-          && presets.help.open && !presets.help.links && presets.none.guess === 'voice' && presets.none.added === 1 && presets.none.help && presets.none.links && presets.none.still
-          && presets.iface.guess === 'instrument' && presets.iface.keys === 'voice,instrument,vocal,daw' && presets.cancelled === 1 && !presets.after && !presets.box, JSON.stringify(presets));
-      const lone = await A(`const keep = rtc.inputs; rtc.inputs = [{ id: '', gain: 1, muted: false }, { id: '', app: 'Nope', gain: 0.5, muted: true }];
+          check(
+            'add input: a DAW strip opens its help with a signal check ("Press play…", ✓ once a tone plays) and Hear on for a cable; an interface\'s loopback guesses DAW, never a mic\'s source, Hear off and a warning when turned on',
+            presets.check.open &&
+              presets.check.shown &&
+              presets.check.text === 'Press play in your DAW…' &&
+              !presets.check.links &&
+              presets.check.listen === true &&
+              /^Hear is on: you hear your DAW through Ping Floyd/.test(presets.check.hear) &&
+              presets.check.ok &&
+              presets.check.meter > -50 &&
+              presets.loop.guess === 'daw' &&
+              presets.loop.input.id === 'loop' &&
+              /^Your interface's loopback: no virtual cable needed/.test(presets.loop.about) &&
+              presets.loop.uses.vocal === 'Uses Analogue 1 + 2 (Focusrite USB Audio)' &&
+              presets.loop.uses.voice === 'Uses Analogue 1 + 2 (Focusrite USB Audio)' &&
+              presets.loop.help &&
+              presets.loop.listen === false &&
+              /^Hear is off: your interface already plays your DAW/.test(presets.loop.hear) &&
+              presets.loop.twice === 'Heard twice? Turn Hear off',
+            JSON.stringify({ check: presets.check, loop: presets.loop })
+          );
+          check(
+            'add input presets: a virtual cable guesses DAW / Music (stereo, no processing, music mode on and saved), a mic Voice (Standard), Vocal no suppression; the DAW help, with download links only when no cable is found; an interface guesses Instrument',
+            presets.daw.open &&
+              presets.daw.closed &&
+              presets.daw.guess === 'daw' &&
+              presets.daw.focused === 'daw' &&
+              presets.daw.keys === 'voice,vocal,daw' &&
+              JSON.stringify(presets.daw.input) === JSON.stringify({ id: 'cable', channel: null, ns: 'off', nsMusic: 'off', gate: false, name: 'DAW', color: 'purple', music: true }) &&
+              presets.stereo &&
+              presets.saved === true &&
+              presets.voice.guess === 'voice' &&
+              presets.voice.input.id === 'realtek' &&
+              presets.voice.input.ns === 'standard' &&
+              !presets.voice.input.type &&
+              presets.vocal.input.ns === 'off' &&
+              presets.vocal.input.nsMusic === 'off' &&
+              presets.vocal.input.gate === false &&
+              !presets.vocal.input.type &&
+              presets.help.open &&
+              !presets.help.links &&
+              presets.none.guess === 'voice' &&
+              presets.none.added === 1 &&
+              presets.none.help &&
+              presets.none.links &&
+              presets.none.still &&
+              presets.iface.guess === 'instrument' &&
+              presets.iface.keys === 'voice,instrument,vocal,daw' &&
+              presets.cancelled === 1 &&
+              !presets.after &&
+              !presets.box,
+            JSON.stringify(presets)
+          );
+          const lone = await A(`const keep = rtc.inputs; rtc.inputs = [{ id: '', gain: 1, muted: false }, { id: '', app: 'Nope', gain: 0.5, muted: true }];
         changeInputs(() => rtc.inputs.splice(0, 1)); const r = { ...rtc.inputs[0] }; rtc.inputs = keep; saveInputs(); return r`);
-      check('a lone app strip keeps its fader and Mute when the other strip goes', lone.app === 'Nope' && lone.muted && lone.gain === 0.5, JSON.stringify(lone));
+          check('a lone app strip keeps its fader and Mute when the other strip goes', lone.app === 'Nope' && lone.muted && lone.gain === 0.5, JSON.stringify(lone));
+        }
+      },
+      {
+        name: 'voice',
+        cost: 14,
+        need: '',
+        run: async () => {
+          // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
+          // that ends the run (macOS CI once found no #voice-channel here)
+          const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
+          for (const [X, who] of [
+            [A, 'alice'],
+            [B, 'bob']
+          ])
+            X(VOICE).then(
+              (d) => d && check(`${who} finds the voice channel to join`, false, d),
+              (e) => check(`${who} joins voice`, false, e.message)
+            );
+          const t0 = Date.now();
+          await connected(A);
+          const ms = Date.now() - t0;
+          check('voice connects fast', ms < 5000, `${ms} ms`); // the hang this guards against waits out the 10 s watchdog; ~1 s alone, 3.4 s seen with 3 shards starting at once
 
-    } },
-    { name: 'voice', cost: 14, need: '', run: async () => {
-      // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
-      // that ends the run (macOS CI once found no #voice-channel here)
-      const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
-      for (const [X, who] of [[A, 'alice'], [B, 'bob']]) X(VOICE).then((d) => d && check(`${who} finds the voice channel to join`, false, d), (e) => check(`${who} joins voice`, false, e.message));
-      const t0 = Date.now();
-      await connected(A);
-      const ms = Date.now() - t0;
-      check('voice connects fast', ms < 5000, `${ms} ms`); // the hang this guards against waits out the 10 s watchdog; ~1 s alone, 3.4 s seen with 3 shards starting at once
-
-      await A(`$('stereo').click();`);
-      await sleep(1000);
-      await A(TONE);
-      await sleep(2500);
-      const audio = (await B(INBOUND('audio'))).find((a) => !a.guitar);
-      check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
-      // Noise processing on A's mic, through the mixer's controls. A speech-like signal (140 Hz sawtooth, 4 Hz syllables)
-      // stands in for the nearly silent fake mic; RNNoise lets it through. Stereo is on here, so Strong is picked explicitly.
-      const gained = gainedOn(B);
-      const noisePick = (value) => `const pick = $('strips').querySelector('[aria-label="Input 1 noise suppression"]');
+          await A(`$('stereo').click();`);
+          await sleep(1000);
+          await A(TONE);
+          await sleep(2500);
+          const audio = (await B(INBOUND('audio'))).find((a) => !a.guitar);
+          check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
+          // Noise processing on A's mic, through the mixer's controls. A speech-like signal (140 Hz sawtooth, 4 Hz syllables)
+          // stands in for the nearly silent fake mic; RNNoise lets it through. Stereo is on here, so Strong is picked explicitly.
+          const gained = gainedOn(B);
+          const noisePick = (value) => `const pick = $('strips').querySelector('[aria-label="Input 1 noise suppression"]');
         pick.value = '${value}'; pick.dispatchEvent(new Event('change')); await rtc.rebuilding; await wait(100);`;
-      const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
-      const strong = await A(`window.realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { type: 'sawtooth', frequency: 140 });
+          const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
+          const strong = await A(`window.realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { type: 'sawtooth', frequency: 140 });
         const am = new GainNode(c, { gain: 0 }); const lfo = new OscillatorNode(c, { frequency: 4 }); lfo.connect(am.gain); const d = c.createMediaStreamDestination();
         o.connect(am).connect(new GainNode(c, { gain: 0.5 })).connect(d); o.start(); lfo.start(); window.speech = d.stream;
         rtc.openInput = async () => new MediaStream([speech.getAudioTracks()[0].clone()]);
         $('mixer').showModal(); await fillDevices(); ${REOPEN} ${noisePick('strong')}
         return { error: rtc.noiseError, rnnoise: rtc.mixParts[0]?.rnnoise instanceof AudioWorkletNode, sent: ${sentIsMic} }`);
-      const strongEnergy = await gained();
-      check('Strong noise suppression: the mic goes through RNNoise and audio still arrives', !strong.error && strong.rnnoise && strong.sent && strongEnergy > 0.005,
-        `${JSON.stringify(strong)} energy +${strongEnergy.toFixed(4)}`);
-      const gated = await A(`$('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await wait(100);
+          const strongEnergy = await gained();
+          check(
+            'Strong noise suppression: the mic goes through RNNoise and audio still arrives',
+            !strong.error && strong.rnnoise && strong.sent && strongEnergy > 0.005,
+            `${JSON.stringify(strong)} energy +${strongEnergy.toFixed(4)}`
+          );
+          const gated = await A(`$('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await wait(100);
         const slider = $('strips').querySelector('[aria-label="Input 1 gate threshold"]'); slider.value = 0; slider.dispatchEvent(new Event('input'));
         return { gate: rtc.mixParts[0]?.gate?.parameters.get('threshold').value, sent: ${sentIsMic} }`);
-      await sleep(1500); // the gate's HOLD (250 ms) and RELEASE (80 ms) plus B's jitter buffer: 500 ms let a loaded Mac runner count the tail (+0.03)
-      const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
-      check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
-      const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}
+          await sleep(1500); // the gate's HOLD (250 ms) and RELEASE (80 ms) plus B's jitter buffer: 500 ms let a loaded Mac runner count the tail (+0.03)
+          const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
+          check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
+          const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}
         const t = rtc.mic.getAudioTracks()[0]; $('mixer').close();
         return { sent: ${sentIsMic}, label: t.label, webAudio: !!rtc.mixParts[0].meter, ns: t.getSettings().noiseSuppression, saved: JSON.parse(localStorage.inputs)[0] }`);
-      check('both off: the mic track itself is sent (direct, no Web Audio)', direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false
-        && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
+          check(
+            'both off: the mic track itself is sent (direct, no Web Audio)',
+            direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false && direct.saved.nsMusic === 'off' && direct.saved.gate === false,
+            JSON.stringify(direct)
+          );
 
-      await voiceChecks(A); // ends back on a lone voice input
-      await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys (none) as they were
-    } },
-    { name: 'native', cost: 86, need: 'AB', run: async () => {
-      await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
-      await connected(A);
-      await togetherChecks(A, B);
-      await clipChecks(A, B);
-
-    } },
-    { name: 'call', cost: 25, need: 'AB', run: async () => {
-      // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
-      const mix = await B(`const row = [...$('voice-members').children].find((li) => li.querySelector('.avatar + span').textContent === 'alice');
+          await voiceChecks(A); // ends back on a lone voice input
+          await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys (none) as they were
+        }
+      },
+      {
+        name: 'native',
+        cost: 86,
+        need: 'AB',
+        run: async () => {
+          await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
+          await connected(A);
+          await togetherChecks(A, B);
+          await clipChecks(A, B);
+        }
+      },
+      {
+        name: 'call',
+        cost: 25,
+        need: 'AB',
+        run: async () => {
+          // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
+          const mix = await B(`const row = [...$('voice-members').children].find((li) => li.querySelector('.avatar + span').textContent === 'alice');
         const own = [...$('voice-members').children].find((li) => li.querySelector('.avatar + span').textContent === 'bob');
         const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
         const slider = () => $('ears-chans').querySelector('[aria-label="alice\\'s voice volume"]');
@@ -1887,187 +2862,302 @@ async function runShard(k, n) {
         $('person-dialog').close();
         $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === 0.5;
         row.click(); slider().value = 100; slider().dispatchEvent(new Event('input')); r.full = el.volume; $('ears-pop').close(); return r`);
-      check('per-person volume and mute, only for you, saved; Deafen still wins',
-        mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
-      const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
-      check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
-      await A(LR_TONE);
-      let lr; // listened for until both sides carry their tone: on a loaded Mac A's new tone took longer than one fixed 2.5 s wait (#333)
-      await until(async () => lrOk(lr = await B(LR_HEARD('alice'))), 15000);
-      check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
-      await A(TONE);
-      check('latency readout shown', await until(async () => /\d+ ms/.test(await B(`return $('voice-members').textContent`)), 8000));
-      await until(() => B(`return [...state.latencyLog.values()][0]?.length >= 2`), 8000); // the graph needs two samples (one per 2 s)
-      const graph = await B(`openPerson([...state.latencyLog.keys()][0]); const svg = $('person-graph').querySelector('svg'), r = svg.getBoundingClientRect();
+          check(
+            'per-person volume and mute, only for you, saved; Deafen still wins',
+            mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1,
+            JSON.stringify(mix)
+          );
+          const fmtp = await A(
+            `let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`
+          );
+          check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
+          await A(LR_TONE);
+          let lr; // listened for until both sides carry their tone: on a loaded Mac A's new tone took longer than one fixed 2.5 s wait (#333)
+          await until(async () => lrOk((lr = await B(LR_HEARD('alice')))), 15000);
+          check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
+          await A(TONE);
+          check('latency readout shown', await until(async () => /\d+ ms/.test(await B(`return $('voice-members').textContent`)), 8000));
+          await until(() => B(`return [...state.latencyLog.values()][0]?.length >= 2`), 8000); // the graph needs two samples (one per 2 s)
+          const graph = await B(`openPerson([...state.latencyLog.keys()][0]); const svg = $('person-graph').querySelector('svg'), r = svg.getBoundingClientRect();
         const g = { shown: !$('person-graph').hidden, points: $('person-line').getAttribute('points').split(' ').length, summary: $('person-graph-text').textContent };
         svg.dispatchEvent(new PointerEvent('pointermove', { clientX: r.right - 1, clientY: r.top + 10 })); g.hover = $('person-graph-text').textContent;
         svg.dispatchEvent(new PointerEvent('pointerleave')); g.back = $('person-graph-text').textContent === g.summary;
         const real = state.latencyLog.get(personId), fake = (...ms) => { state.latencyLog.set(personId, ms.map((v) => ({ t: Date.now(), ms: v }))); showPerson(); };
         fake(80); g.tip = !$('person-tip').hidden; fake(40, 40, 56); g.noTip = $('person-tip').hidden; state.latencyLog.set(personId, real);
         $('person-dialog').close(); return g`);
-      check('latency graph in the person dialog, value under the pointer; the jam tip past 50 ms', graph.shown && graph.points >= 2 && /^Last 2 min: low \d+/.test(graph.summary) && /^\d+ ms, \d+ s ago$/.test(graph.hover) && graph.back && graph.tip && graph.noTip, JSON.stringify(graph));
+          check(
+            'latency graph in the person dialog, value under the pointer; the jam tip past 50 ms',
+            graph.shown && graph.points >= 2 && /^Last 2 min: low \d+/.test(graph.summary) && /^\d+ ms, \d+ s ago$/.test(graph.hover) && graph.back && graph.tip && graph.noTip,
+            JSON.stringify(graph)
+          );
 
-      // Listen / Solo route the strip to your own output. A tone into the strip, since the fake mic only beeps now and then.
-      const heard = `const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); rtc.monitor.connect(a); const b = new Float32Array(2048); let peak = 0;
+          // Listen / Solo route the strip to your own output. A tone into the strip, since the fake mic only beeps now and then.
+          const heard = `const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); rtc.monitor.connect(a); const b = new Float32Array(2048); let peak = 0;
         for (let i = 0; i < 6; i++) { await wait(50); a.getFloatTimeDomainData(b); for (const v of b) peak = Math.max(peak, Math.abs(v)); }
         rtc.monitor.disconnect(a); return peak;`;
-      await A(`window.probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start(); rtc.applyMonitor();`);
-      const off = await A(heard);
-      await A(`rtc.setListen(0, true)`);
-      const on = await A(heard);
-      await A(`rtc.setListen(0, false); rtc.setSolo(0, true)`);
-      const solo = await A(heard);
-      await A(`rtc.setSolo(0, false); probe.stop(); probe.disconnect();`);
-      check('listen / solo monitor yourself, silent when off', off === 0 && on > 0 && solo > 0, `off ${off} listen ${on.toFixed(4)} solo ${solo.toFixed(4)}`);
+          await A(`window.probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start(); rtc.applyMonitor();`);
+          const off = await A(heard);
+          await A(`rtc.setListen(0, true)`);
+          const on = await A(heard);
+          await A(`rtc.setListen(0, false); rtc.setSolo(0, true)`);
+          const solo = await A(heard);
+          await A(`rtc.setSolo(0, false); probe.stop(); probe.disconnect();`);
+          check('listen / solo monitor yourself, silent when off', off === 0 && on > 0 && solo > 0, `off ${off} listen ${on.toFixed(4)} solo ${solo.toFixed(4)}`);
 
-      try {
-        const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
-        if (!src) throw new Error('no screen sources (screen-capture permission?)');
-        await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
-        check('a share comes as a Watch card; Watch shows it', await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000));
-        const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
-        check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
-        // pop out: the tile in its own window (own document, no window.pingFloyd), still playing; its × puts it back
-        const pop = await B(`const t = document.querySelector('#stage .tile'); t.querySelector('[aria-label="Pop out"]').click();
+          try {
+            const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
+            if (!src) throw new Error('no screen sources (screen-capture permission?)');
+            await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
+            check(
+              'a share comes as a Watch card; Watch shows it',
+              await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000)
+            );
+            const [video] =
+              (await until(async () => {
+                const v = await B(INBOUND('video'));
+                return v[0]?.w >= 640 && v[0]?.fps > 5 && v;
+              }, 10000)) || (await B(INBOUND('video')));
+            check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
+            // pop out: the tile in its own window (own document, no window.pingFloyd), still playing; its × puts it back
+            const pop = await B(`const t = document.querySelector('#stage .tile'); t.querySelector('[aria-label="Pop out"]').click();
           const w = shareWin, d = w?.document, v = t.querySelector('video'), f0 = v.getVideoPlaybackQuality().totalVideoFrames; await wait(1500);
           const r = { own: !!d && d !== document && t.ownerDocument === d && d.body.classList.contains('share-window'), title: d?.title, preload: typeof w?.pingFloyd,
             frames: v.getVideoPlaybackQuality().totalVideoFrames - f0, stage: $('stage').hidden, label: t.querySelector('.share-pop').getAttribute('aria-label') };
           w?.close(); for (let i = 0; i < 30 && shareWin; i++) await wait(100);
           r.back = t.ownerDocument === document && t.parentNode === $('stage') && !$('stage').hidden && !shareWin && !v.paused; return r`);
-        check('a share pops out into its own window (own document, no window.pingFloyd, still playing) and its × puts it back',
-          pop.own && pop.title === "alice's screen · Ping Floyd" && pop.preload === 'undefined' && pop.frames > 5 && pop.stage && pop.label === 'Put back in the call' && pop.back, JSON.stringify(pop));
-        if (process.platform !== 'linux') { // Linux shares video only
-          const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0' && !a.guitar); // mid 0 is the mic; the guitar track (nativeChecks) stays
-          const via = (await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`));
-          check('share sound is sent', shareAudio.some((a) => a.bytes > 0), via);
-        }
-        await A(`rtc.stopShare()`);
-        check('share tile removed after stop', await until(async () => (await B(`return document.querySelectorAll('.tile').length`)) === 0, 5000));
-      } catch (e) {
-        check('screen share', false, e.message);
-      }
+            check(
+              'a share pops out into its own window (own document, no window.pingFloyd, still playing) and its × puts it back',
+              pop.own && pop.title === "alice's screen · Ping Floyd" && pop.preload === 'undefined' && pop.frames > 5 && pop.stage && pop.label === 'Put back in the call' && pop.back,
+              JSON.stringify(pop)
+            );
+            if (process.platform !== 'linux') {
+              // Linux shares video only
+              const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0' && !a.guitar); // mid 0 is the mic; the guitar track (nativeChecks) stays
+              const via = await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`);
+              check(
+                'share sound is sent',
+                shareAudio.some((a) => a.bytes > 0),
+                via
+              );
+            }
+            await A(`rtc.stopShare()`);
+            check('share tile removed after stop', await until(async () => (await B(`return document.querySelectorAll('.tile').length`)) === 0, 5000));
+          } catch (e) {
+            check('screen share', false, e.message);
+          }
 
-      // camera: the dialog (preview, device list) through main's camera-access, then B sees it labelled as a camera
-      if (process.env.CI && process.platform === 'darwin') console.log('SKIP  camera (nobody answers macOS\'s camera prompt on a CI runner)');
-      else {
-        const cam = await A(`const r = { access: await window.pingFloyd.cameraAccess() }; $('camera-btn').click();
+          // camera: the dialog (preview, device list) through main's camera-access, then B sees it labelled as a camera
+          if (process.env.CI && process.platform === 'darwin') console.log("SKIP  camera (nobody answers macOS's camera prompt on a CI runner)");
+          else {
+            const cam = await A(`const r = { access: await window.pingFloyd.cameraAccess() }; $('camera-btn').click();
           await until(() => !$('camera-start').disabled, 4000);
           r.devices = $('camera-device').options.length; r.error = $('camera-error').textContent; $('camera-start').click(); r.on = !!rtc.camera; return r`);
-        check('camera: allowed, dialog lists devices, goes live', cam.access === true && cam.devices >= 1 && !cam.error && cam.on, JSON.stringify(cam));
-        let camTile = null;
-        for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
-          await sleep(500);
-          camTile = await B(`const t = voiceTiles.get(state.members.find((x) => x.name === 'alice').id);
+            check('camera: allowed, dialog lists devices, goes live', cam.access === true && cam.devices >= 1 && !cam.error && cam.on, JSON.stringify(cam));
+            let camTile = null;
+            for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
+              await sleep(500);
+              camTile = await B(`const t = voiceTiles.get(state.members.find((x) => x.name === 'alice').id);
             return t?.tile.classList.contains('has-video') && { frames: t.video.getVideoPlaybackQuality().totalVideoFrames, grid: !$('call-grid').hidden }`);
+            }
+            check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
+            await A(`$('camera-btn').click()`);
+            check(
+              'stop camera: back to her initial; the grid stays while in voice, like Discord',
+              await until(() => B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`))
+            );
+          }
         }
-        check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
-        await A(`$('camera-btn').click()`);
-        check('stop camera: back to her initial; the grid stays while in voice, like Discord', await until(() => B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`)));
-      }
-
-    } },
-    { name: 'reconnect', cost: 11, need: 'AB', run: async () => {
-      // The fallback (an older room server, whose welcome has no resume, or a refused resume): a dropped connection reloads
-      // and rejoins under a new id. Mute, Deafen and Listen stay as they were (friends must not suddenly hear you) and the
-      // mixer opens again in its own window (the old one closed).
-      const deaf0 = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
+      },
+      {
+        name: 'reconnect',
+        cost: 11,
+        need: 'AB',
+        run: async () => {
+          // The fallback (an older room server, whose welcome has no resume, or a refused resume): a dropped connection reloads
+          // and rejoins under a new id. Mute, Deafen and Listen stay as they were (friends must not suddenly hear you) and the
+          // mixer opens again in its own window (the old one closed).
+          const deaf0 = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
         await wait(500); window.idOld = state.me; return rtc.monitor.gain.value`);
-      await B(`state.resume = null; state.ws.close()`);
-      await sleep(2000);
-      B = await page(PB);
-      let old = null;
-      for (let i = 0; i < 80 && !old; i++, await sleep(250)) {
-        old = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && [...rtc.peers.values()][0]?.pc.connectionState === 'connected' && {
+          await B(`state.resume = null; state.ws.close()`);
+          await sleep(2000);
+          B = await page(PB);
+          let old = null;
+          for (let i = 0; i < 80 && !old; i++, await sleep(250)) {
+            old = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && [...rtc.peers.values()][0]?.pc.connectionState === 'connected' && {
           reloaded: window.idOld === undefined, mixer: $('mixer').open, popped: $('mixer').ownerDocument !== document, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened,
           sending: rtc.mic.getAudioTracks()[0].enabled, listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
-      }
-      if (old) old.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the old page's mixer window closed
-      if (old) old.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
-      check('the reconnect fallback (no resume: reload and rejoin) keeps Mute, Deafen, Listen and the open mixer (in its own window, the old one closed); Deafen silences Listen',
-        deaf0 === 0 && old?.reloaded && old.mixer && old.popped && old.pages === 2 && old.audio === 'running' && old.muted && old.deafened && old.sending === false && old.listen
-        && old.monitor === 0 && old.muteBtn === 'true' && old.undeafened.join() === '1,true', JSON.stringify({ deaf0, old }));
+          }
+          if (old) old.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the old page's mixer window closed
+          if (old)
+            old.undeafened = await B(
+              `$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`
+            );
+          check(
+            'the reconnect fallback (no resume: reload and rejoin) keeps Mute, Deafen, Listen and the open mixer (in its own window, the old one closed); Deafen silences Listen',
+            deaf0 === 0 &&
+              old?.reloaded &&
+              old.mixer &&
+              old.popped &&
+              old.pages === 2 &&
+              old.audio === 'running' &&
+              old.muted &&
+              old.deafened &&
+              old.sending === false &&
+              old.listen &&
+              old.monitor === 0 &&
+              old.muteBtn === 'true' &&
+              old.undeafened.join() === '1,true',
+            JSON.stringify({ deaf0, old })
+          );
 
-      // A dropped connection comes back in the same page (seamless reconnect): no reload, the same id, the call's same peer
-      // connection still connected, Mute, Deafen and Listen as they were (friends must not suddenly hear you) and the mixer's
-      // own window simply staying open. Deafen silences Listen too.
-      // (the fallback's check just closed the mixer: its close event docks it from the mixer's window a moment later)
-      const deaf = await B(`await until(() => !mixWin, 5000);
+          // A dropped connection comes back in the same page (seamless reconnect): no reload, the same id, the call's same peer
+          // connection still connected, Mute, Deafen and Listen as they were (friends must not suddenly hear you) and the mixer's
+          // own window simply staying open. Deafen silences Listen too.
+          // (the fallback's check just closed the mixer: its close event docks it from the mixer's window a moment later)
+          const deaf = await B(`await until(() => !mixWin, 5000);
         $('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
         await until(() => rtc.holds.has('mixer'), 5000); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return [rtc.monitor.gain.value, mixWin ? (mixWin.closed ? 'closed' : 'open') : null]`);
-      // A's rosters from here to the Leave (time, id:voice, A's ghosts after it), printed with the Leave check
-      await A(`window.rlog = []; const h = handle; handle = (msg) => { const r = h(msg); if (msg.t === 'members') rlog.push([Math.round(performance.now()), msg.members.map((m) => m.id + ':' + m.voice).join(' '), [...state.ghosts.keys()].join()]); return r; }`);
-      // until its onclose has run, the page still reads as before the close and the check below passed at once (about half
-      // the Linux CI runs): its Leave then went on the dead socket, so A kept B's ghost and the call (the Leave check failed)
-      const closing = await B(`state.ws.close(); await until(() => state.reconnecting, 2000, 20); return state.reconnecting`);
-      let back = null;
-      for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
-        back = await B(`const pc = [...rtc.peers.values()][0]?.pc; return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0 && rtc.holds.has('mixer') && {
+          // A's rosters from here to the Leave (time, id:voice, A's ghosts after it), printed with the Leave check
+          await A(
+            `window.rlog = []; const h = handle; handle = (msg) => { const r = h(msg); if (msg.t === 'members') rlog.push([Math.round(performance.now()), msg.members.map((m) => m.id + ':' + m.voice).join(' '), [...state.ghosts.keys()].join()]); return r; }`
+          );
+          // until its onclose has run, the page still reads as before the close and the check below passed at once (about half
+          // the Linux CI runs): its Leave then went on the dead socket, so A kept B's ghost and the call (the Leave check failed)
+          const closing = await B(`state.ws.close(); await until(() => state.reconnecting, 2000, 20); return state.reconnecting`);
+          let back = null;
+          for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
+            back =
+              await B(`const pc = [...rtc.peers.values()][0]?.pc; return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0 && rtc.holds.has('mixer') && {
           mark: window.pageMark, sameId: state.me === window.idWas, samePc: !!pc && pc === window.pcWas, pc: pc?.connectionState, mixer: $('mixer').open, sameWin: !!mixWin && mixWin === window.mixWas && !mixWin.closed,
           audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
           listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
-      }
-      if (!back) back = { why: await B(`return { mark: window.pageMark, reconnecting: state.reconnecting, me: state.me, idWas: window.idWas, resume: !!state.resume, joined: state.joined,
+          }
+          if (!back)
+            back = {
+              why: await B(`return { mark: window.pageMark, reconnecting: state.reconnecting, me: state.me, idWas: window.idWas, resume: !!state.resume, joined: state.joined,
         raw: state.rawMembers?.map((m) => [m.id, m.voice]), ghosts: [...(state.ghosts ?? new Map()).keys()], holds: [...rtc.holds], mixer: $('mixer').open, mixWin: mixWin ? (mixWin.closed ? 'closed' : 'open') : null,
-        peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState]), error: $('connect-error').textContent }`).catch((e) => 'threw: ' + e.message) };
-      if (back) back.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
-      if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
-      check('a reconnect in the same page (no reload, same id, the call\'s peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer\'s own window open; Deafen silences Listen',
-        closing >= 1 && deaf.join() === '0,open' && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
-        && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ closing, deaf, back }));
+        peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState]), error: $('connect-error').textContent }`).catch((e) => 'threw: ' + e.message)
+            };
+          if (back) back.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
+          if (back)
+            back.undeafened = await B(
+              `$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`
+            );
+          check(
+            "a reconnect in the same page (no reload, same id, the call's peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer's own window open; Deafen silences Listen",
+            closing >= 1 &&
+              deaf.join() === '0,open' &&
+              back?.mark === 1 &&
+              back.sameId &&
+              back.samePc &&
+              back.pc === 'connected' &&
+              back.mixer &&
+              back.sameWin &&
+              back.pages === 2 &&
+              back.audio === 'running' &&
+              back.muted &&
+              back.deafened &&
+              back.sending === false &&
+              back.listen &&
+              back.monitor === 0 &&
+              back.muteBtn === 'true' &&
+              back.undeafened.join() === '1,true',
+            JSON.stringify({ closing, deaf, back })
+          );
 
-      // right after that reconnect, a deliberate Leave hangs up at once for the others (never kept as reconnecting)
-      await B(`$('leave-btn').click()`);
-      await until(() => A(`return rtc.peers.size === 0`), 3000);
-      const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
+          // right after that reconnect, a deliberate Leave hangs up at once for the others (never kept as reconnecting)
+          await B(`$('leave-btn').click()`);
+          await until(() => A(`return rtc.peers.size === 0`), 3000);
+          const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
         bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
-      check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
-      const slept = await until(() => B(`return rtc.actx?.state === 'suspended'`), 3000); // nothing holds bob's mix: the engine stops (rtc.stopMic)
+          check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
+          const slept = await until(() => B(`return rtc.actx?.state === 'suspended'`), 3000); // nothing holds bob's mix: the engine stops (rtc.stopMic)
 
-      // a Leave while still reconnecting (the room away) reaches it once back: friends hang up at once, never kept as reconnecting
-      await voiceAs('AB');
-      const away = await B(`state.ws.close(); for (let i = 0; i < 100 && !state.reconnecting; i++) await wait(20); const r = state.reconnecting; $('leave-btn').click(); return r`);
-      const backOut = await until(() => B(`return !state.reconnecting && !state.inVoice`), 8000);
-      const awayHung = await until(() => A(`return rtc.peers.size === 0 && !state.ghosts?.size`), 1500);
-      check('a Leave while reconnecting hangs up for the others as soon as it is back', away >= 1 && backOut && awayHung,
-        JSON.stringify({ away, backOut, a: await A(`return { peers: rtc.peers.size, ghosts: [...(state.ghosts ?? new Map()).keys()], bob: state.members.find((m) => m.name === 'bob')?.voice }`) }));
+          // a Leave while still reconnecting (the room away) reaches it once back: friends hang up at once, never kept as reconnecting
+          await voiceAs('AB');
+          const away = await B(`state.ws.close(); for (let i = 0; i < 100 && !state.reconnecting; i++) await wait(20); const r = state.reconnecting; $('leave-btn').click(); return r`);
+          const backOut = await until(() => B(`return !state.reconnecting && !state.inVoice`), 8000);
+          const awayHung = await until(() => A(`return rtc.peers.size === 0 && !state.ghosts?.size`), 1500);
+          check(
+            'a Leave while reconnecting hangs up for the others as soon as it is back',
+            away >= 1 && backOut && awayHung,
+            JSON.stringify({ away, backOut, a: await A(`return { peers: rtc.peers.size, ghosts: [...(state.ghosts ?? new Map()).keys()], bob: state.members.find((m) => m.name === 'bob')?.voice }`) })
+          );
 
-      // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
-      const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
-      await A(`admin('newvoice', { name: 'Jam' })`); // alice hosts: she's the admin
-      await until(() => B(`return [...document.querySelectorAll('.voice-channel')].some((b) => b.textContent === 'Jam')`), 3000);
-      await B(tap('Jam'));
-      await sleep(2000);
-      const apart = await B(`return { peers: rtc.peers.size, list: $('voice-channels').textContent, title: $('call-title').textContent, mine: $('voice-members').textContent }`);
-      const woke = await B(`return rtc.actx?.state`);
-      check('the audio engine sleeps after Leave (nothing holds the mix) and runs again on joining voice', !!slept && woke === 'running', JSON.stringify({ slept, woke }));
-      apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
+          // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
+          const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
+          await A(`admin('newvoice', { name: 'Jam' })`); // alice hosts: she's the admin
+          await until(() => B(`return [...document.querySelectorAll('.voice-channel')].some((b) => b.textContent === 'Jam')`), 3000);
+          await B(tap('Jam'));
+          await sleep(2000);
+          const apart = await B(`return { peers: rtc.peers.size, list: $('voice-channels').textContent, title: $('call-title').textContent, mine: $('voice-members').textContent }`);
+          const woke = await B(`return rtc.actx?.state`);
+          check('the audio engine sleeps after Leave (nothing holds the mix) and runs again on joining voice', !!slept && woke === 'running', JSON.stringify({ slept, woke }));
+          apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
         handle({ t: 'signal', from: bob, data: { description: { type: 'offer', sdp: 'v=0' } } }); await wait(300); return rtc.peers.size`);
-      check('different voice channels: no call, a forged offer is ignored; the sidebar shows who is where', apart.peers === 0 && apart.alicePeers === 0
-        && /Lounge.*alice.*Jam.*bob/s.test(apart.list) && apart.title === 'Jam' && /bob/.test(apart.mine) && !/alice/.test(apart.mine), JSON.stringify(apart));
-      const t1 = Date.now();
-      await A(tap('Jam'));
-      await connected(A);
-      check('switching into the same channel connects', (await A(STATE)) === 'connected', `${Date.now() - t1} ms`);
-      await A(tap('Lounge'));
-      check('switching away hangs up', await until(async () => (await A(`return rtc.peers.size + ':' + state.voice`)) === '0:lounge' && (await B(`return rtc.peers.size`)) === 0, 3000));
-      await A(`admin('deletevoice', { name: 'jam' })`);
-      check('deleting a voice channel takes its people out of voice', await until(async () => !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)), 3000));
-    } },
-    { name: 'riff', cost: 3, need: 'A', run: async () => {
-      await riffChecks(A, B);
-    } },
-    { name: 'anytime', cost: 33, need: 'A', run: async () => {
-      await anytimeChecks(A, B);
-    } },
-    { name: 'jampop', cost: 3, need: 'A', run: async () => {
-      await jamPopChecks(A, PA);
-    } },
-    { name: 'jam', cost: 136, need: 'A', run: async () => {
-      await A(`$('mixer').showModal(); await fillDevices(); $('mixer').close()`); // its strips drawn once, as the groups before it leave them
-      await jamChecks(A, B, procs[0].dir);
-    } },
+          check(
+            'different voice channels: no call, a forged offer is ignored; the sidebar shows who is where',
+            apart.peers === 0 && apart.alicePeers === 0 && /Lounge.*alice.*Jam.*bob/s.test(apart.list) && apart.title === 'Jam' && /bob/.test(apart.mine) && !/alice/.test(apart.mine),
+            JSON.stringify(apart)
+          );
+          const t1 = Date.now();
+          await A(tap('Jam'));
+          await connected(A);
+          check('switching into the same channel connects', (await A(STATE)) === 'connected', `${Date.now() - t1} ms`);
+          await A(tap('Lounge'));
+          check('switching away hangs up', await until(async () => (await A(`return rtc.peers.size + ':' + state.voice`)) === '0:lounge' && (await B(`return rtc.peers.size`)) === 0, 3000));
+          await A(`admin('deletevoice', { name: 'jam' })`);
+          check(
+            'deleting a voice channel takes its people out of voice',
+            await until(async () => !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)), 3000)
+          );
+        }
+      },
+      {
+        name: 'riff',
+        cost: 3,
+        need: 'A',
+        run: async () => {
+          await riffChecks(A, B);
+        }
+      },
+      {
+        name: 'anytime',
+        cost: 33,
+        need: 'A',
+        run: async () => {
+          await anytimeChecks(A, B);
+        }
+      },
+      {
+        name: 'jampop',
+        cost: 3,
+        need: 'A',
+        run: async () => {
+          await jamPopChecks(A, PA);
+        }
+      },
+      {
+        name: 'jam',
+        cost: 136,
+        need: 'A',
+        run: async () => {
+          await A(`$('mixer').showModal(); await fillDevices(); $('mixer').close()`); // its strips drawn once, as the groups before it leave them
+          await jamChecks(A, B, procs[0].dir);
+        }
+      }
     ];
-    for (const [i, g] of groups.entries()) if (shardOf(groups.map((x) => x.cost), n)[i] === k - 1) { await voiceAs(g.need); await g.run(); }
+    for (const [i, g] of groups.entries())
+      if (
+        shardOf(
+          groups.map((x) => x.cost),
+          n
+        )[i] ===
+        k - 1
+      ) {
+        await voiceAs(g.need);
+        await g.run();
+      }
   } catch (e) {
     check('run', false, e.message);
   } finally {
@@ -2081,10 +3171,16 @@ async function runShard(k, n) {
 
 // Each group's shard (0-based): the costliest first onto the least loaded shard
 function shardOf(costs, n) {
-  const load = Array(n).fill(0), out = [];
-  for (const i of costs.map((_, i) => i).sort((a, b) => costs[b] - costs[a])) { const s = load.indexOf(Math.min(...load)); out[i] = s; load[s] += costs[i]; }
+  const load = Array(n).fill(0),
+    out = [];
+  for (const i of costs.map((_, i) => i).sort((a, b) => costs[b] - costs[a])) {
+    const s = load.indexOf(Math.min(...load));
+    out[i] = s;
+    load[s] += costs[i];
+  }
   return out;
 }
 
 const [shardK, shardN] = (process.env.E2E_SHARD ?? '').split('/').map(Number);
-if (shardK >= 1 && shardK <= shardN) runShard(shardK, shardN); else if (!runShards(__filename, PORTS.e2e.step, 3)) runShard(1, 1); // npm run e2e: every shard at once (PF_PORT_OFFSETs 2 apart), one summary
+if (shardK >= 1 && shardK <= shardN) runShard(shardK, shardN);
+else if (!runShards(__filename, PORTS.e2e.step, 3)) runShard(1, 1); // npm run e2e: every shard at once (PF_PORT_OFFSETs 2 apart), one summary

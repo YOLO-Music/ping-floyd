@@ -2,7 +2,7 @@
 
 Most of Ping Floyd is built and tested on a Windows PC. The owner wants **Mac and Windows equally good**, and many
 things have never been tried on a real Mac. This file is what to run and what to look at there. Read
-`.claude/CLAUDE.md` first: it has the rules, and every feature's details.
+`.claude/CLAUDE.md` first: it has the rules, and a map to each area's notes.
 
 Written 2026-12-14 for the 0.2.41 batch and updated for 0.3.0. Test the 0.3.0 release (or `origin/integ67`, the release candidate).
 
@@ -79,7 +79,7 @@ only the packaged app is single-instance), a second Mac, or the web app (https:/
 - **Screen share with sound** (the packaged app, not `npm start`: the dev Electron.app likely lacks
   `NSAudioCaptureUsageDescription`, which makes the sound a silent track): share the screen or a window with "Include computer sound": friends hear it. Expected
   on Mac: they also hear themselves (Electron's loopback can't exclude our own process); note how bad it is.
-- **Self-update** (`mac-update.js`, from 0.2.35 on): install an older release's dmg (0.2.35 or later, e.g. 0.2.40) into
+- **Self-update** (`desktop/mac-update.js`, from 0.2.35 on): install an older release's dmg (0.2.35 or later, e.g. 0.2.40) into
   /Applications, open it, wait for "Restart to update" (checks every 30 min, or relaunch), restart. Expect the new
   version, no Gatekeeper prompt, mic permission kept, Dock icon fine, and `codesign --verify --deep --strict` passing on
   the installed app. Closing the window out of voice with an update ready restarts into it. As a standard (non-admin)
@@ -212,5 +212,5 @@ Test the 0.3.0 release. Headphones, a friend in the call (a second copy, a secon
   what you expected, what happened**, screenshots in `.claude/notes/mac-shots/` (small PNGs), the macOS version, Mac
   model (Apple silicon or Intel), interface and plug-ins used. Open a PR with it (`gh pr create`).
 - Fixes found along the way: one PR per fix, each with a ponytail review, `npm test`, and `npm run e2e` before merge.
-- Record any measured numbers in `.claude/notes/history.md` (as the Windows ones are) and keep `.claude/CLAUDE.md`'s
+- Record any measured numbers in `.claude/notes/history.md` (as the Windows ones are) and keep `.claude/notes/status.md`'s
   "Not verified" notes true (remove what you verified, with the date and "Mac").

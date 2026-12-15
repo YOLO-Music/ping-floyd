@@ -19,7 +19,10 @@ function msgSoundKind(stored, hasFile) {
 function uhoh(ctx, t, out = ctx.destination) {
   const master = new GainNode(ctx, { gain: 0.33 });
   master.connect(out);
-  [{ at: 0, f: 480, form: 900, len: 0.15 }, { at: 0.19, f: 360, form: 560, len: 0.16 }].forEach(({ at, f, form, len }) => {
+  [
+    { at: 0, f: 480, form: 900, len: 0.15 },
+    { at: 0.19, f: 360, form: 560, len: 0.16 }
+  ].forEach(({ at, f, form, len }) => {
     const s = t + at;
     const g = new GainNode(ctx, { gain: 0 });
     g.gain.setValueAtTime(0, s);

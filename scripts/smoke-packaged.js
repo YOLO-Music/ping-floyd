@@ -10,16 +10,18 @@ const WebSocket = require('ws');
 
 const DIST = path.join(__dirname, '..', 'dist');
 const PORT = 9701 + (Number(process.env.PF_PORT_OFFSET) || 0);
-const NEED = ['main.js', 'preload.js', 'host.js', 'rules.js', 'package.json', 'renderer/index.html', 'renderer/app.js'];
+const NEED = ['desktop/main.js', 'desktop/preload.js', 'desktop/host.js', 'shared/rules.js', 'package.json', 'renderer/index.html', 'renderer/app.js'];
 
 // The paths inside an asar, with forward slashes (electron-builder's own lib, a transitive dependency)
-const asarList = (file) => require('@electron/asar').listPackage(file).map((p) => p.replace(/\\/g, '/').replace(/^\//, ''));
+const asarList = (file) =>
+  require('@electron/asar')
+    .listPackage(file)
+    .map((p) => p.replace(/\\/g, '/').replace(/^\//, ''));
 
 // The unpacked app's executable and its resources folder
 function find(dir = DIST) {
   const mac = fs.existsSync(dir) && fs.readdirSync(dir).find((d) => /^mac/.test(d));
-  const c = process.platform === 'win32' ? [['win-unpacked', 'Ping Floyd.exe', 'resources']]
-    : [[mac, 'Ping Floyd.app/Contents/MacOS/Ping Floyd', 'Ping Floyd.app/Contents/Resources']];
+  const c = process.platform === 'win32' ? [['win-unpacked', 'Ping Floyd.exe', 'resources']] : [[mac, 'Ping Floyd.app/Contents/MacOS/Ping Floyd', 'Ping Floyd.app/Contents/Resources']];
   for (const [d, exe, res] of c) if (d && fs.existsSync(path.join(dir, d, exe))) return { exe: path.join(dir, d, exe), res: path.join(dir, d, res) };
   throw new Error(`no unpacked app in ${dir} (run: npx electron-builder --dir --publish never)`);
 }
@@ -28,18 +30,26 @@ async function main() {
   const { exe, res } = find(process.argv[2]);
   const have = new Set(asarList(path.join(res, 'app.asar')));
   const need = [...NEED];
-  const hostBuilt = fs.existsSync(path.join(__dirname, '..', 'native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe'));
+  const hostBuilt = fs.existsSync(path.join(__dirname, '../native/engine/build/out/pf-host_artefacts/Release/pf-host.exe'));
   if (process.platform === 'win32' && hostBuilt) need.push('!pf-host.exe'); // "!" = beside the asar, in resources
   const missing = need.filter((f) => (f[0] === '!' ? !fs.existsSync(path.join(res, f.slice(1))) : !have.has(f)));
   if (missing.length) throw new Error(`missing from the package: ${missing.join(', ')}`);
   console.log(`ok: app.asar holds ${NEED.length} entry files`);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-smoke-'));
-  let err = '', exited = null;
-  const proc = spawn(exe, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${dir}`, '--use-fake-ui-for-media-stream',
-    '--use-fake-device-for-media-stream', '--mute-audio', '--disable-backgrounding-occluded-windows'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
-  proc.stderr.on('data', (d) => { err += d; });
-  proc.on('exit', (code) => { exited = code ?? 'signal'; });
+  let err = '',
+    exited = null;
+  const proc = spawn(
+    exe,
+    [`--remote-debugging-port=${PORT}`, `--user-data-dir=${dir}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio', '--disable-backgrounding-occluded-windows'],
+    { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' }
+  );
+  proc.stderr.on('data', (d) => {
+    err += d;
+  });
+  proc.on('exit', (code) => {
+    exited = code ?? 'signal';
+  });
   try {
     for (const t = Date.now(); ; await new Promise((r) => setTimeout(r, 500))) {
       if (exited !== null) throw new Error(`the app exited (${exited}) before the join screen\n${err.slice(-1500)}`);
@@ -47,16 +57,23 @@ async function main() {
       if (Date.now() - t > 45000) throw new Error(`no join screen within 45 s\n${err.slice(-1500)}`);
       try {
         const pg = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:'));
-        if (pg && await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect')")) break;
+        if (pg && (await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect')"))) break;
       } catch {} // not up yet
     }
     console.log('PASS  packaged app reached the join screen');
   } finally {
     if (proc.pid && exited === null) {
-      try { if (process.platform === 'win32') execSync(`taskkill /pid ${proc.pid} /t /f`, { stdio: 'ignore' }); else process.kill(-proc.pid, 'SIGKILL'); } catch {}
+      try {
+        if (process.platform === 'win32') execSync(`taskkill /pid ${proc.pid} /t /f`, { stdio: 'ignore' });
+        else process.kill(-proc.pid, 'SIGKILL');
+      } catch {}
       await new Promise((r) => (exited === null ? proc.once('exit', r) : r()));
     }
-    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) { console.log(`warning: ${e.message}`); } // a temp dir left behind is no failure
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch (e) {
+      console.log(`warning: ${e.message}`);
+    } // a temp dir left behind is no failure
   }
 }
 
@@ -64,11 +81,21 @@ function evalIn(url, expression) {
   return new Promise((res, rej) => {
     const ws = new WebSocket(url.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${PORT}`));
     ws.once('error', rej);
-    setTimeout(() => { ws.terminate(); rej(new Error('no answer')); }, 5000).unref(); // a silent page must not stall the 45 s limit
+    setTimeout(() => {
+      ws.terminate();
+      rej(new Error('no answer'));
+    }, 5000).unref(); // a silent page must not stall the 45 s limit
     ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } })));
-    ws.once('message', (m) => { ws.close(); res(JSON.parse(m).result?.result?.value); });
+    ws.once('message', (m) => {
+      ws.close();
+      res(JSON.parse(m).result?.result?.value);
+    });
   });
 }
 
 module.exports = { asarList, find };
-if (require.main === module) main().catch((e) => { console.log(`FAIL  ${e.message}`); process.exit(1); });
+if (require.main === module)
+  main().catch((e) => {
+    console.log(`FAIL  ${e.message}`);
+    process.exit(1);
+  });

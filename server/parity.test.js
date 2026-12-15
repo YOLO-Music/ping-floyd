@@ -9,7 +9,7 @@ const net = require('net');
 const path = require('path');
 const { client } = require('./test-client');
 const { unstable_dev } = require('wrangler');
-const { startHost } = require('../host'); // the repo-layout move makes this ../desktop/host: the only path to change
+const { startHost } = require('../desktop/host');
 
 // What differs on purpose, per backend. A case reads its expectation here, never `backend === 'host' ? …` inline.
 const DIFFERENT = {
@@ -23,7 +23,7 @@ const DIFFERENT = {
   // GIF search needs the room server's KLIPY key; host.js answers with why (pasted links still show). Worker adds `pos`.
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
-  drive: { host: false, worker: true },
+  drive: { host: false, worker: true }
   // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
   // Rate limits differ on purpose (host.js exempts its own loopback admin; the room server rations avatars, profiles,
   // searches per address): no case here leans on a limit.
@@ -32,9 +32,16 @@ const DIFFERENT = {
 // ---------- servers: start() gives a fresh room { port, room, backend, close }; setup/teardown once per backend
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-parity-'));
 // shortcut: a free port by binding 0 and letting go (a race with another process is possible); startHost takes no port 0
-const freePort = () => new Promise((res, rej) => {
-  const s = net.createServer().once('error', rej).listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); });
-});
+const freePort = () =>
+  new Promise((res, rej) => {
+    const s = net
+      .createServer()
+      .once('error', rej)
+      .listen(0, '127.0.0.1', () => {
+        const { port } = s.address();
+        s.close(() => res(port));
+      });
+  });
 let worker;
 const SERVERS = {
   host: {
@@ -43,17 +50,19 @@ const SERVERS = {
       const h = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(tmp, 'h-')), 'chat.json') });
       await h.ready;
       return { port, room: 'parity', backend: 'host', close: () => h.close() };
-    },
+    }
   },
   worker: {
     async setup() {
-      worker = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+      worker = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
     },
     teardown: () => worker?.stop(),
     n: 0,
     // a new room per case; its first join (always 'pw' here) sets the password, as a host's start does
-    async start() { return { port: worker.port, room: `parity-${++this.n}`, backend: 'worker', close() {} }; },
-  },
+    async start() {
+      return { port: worker.port, room: `parity-${++this.n}`, backend: 'worker', close() {} };
+    }
+  }
 };
 
 // ---------- a client (test-client.js), every one from the same address unless given its own ip
@@ -73,7 +82,12 @@ async function member(server, name, more, ip) {
   return Object.assign(c, { id: welcome.id, welcome });
 }
 // the next message of type t that passes ok (others of that type are skipped)
-async function until(c, t, ok) { let m; do m = await c.next(t); while (!ok(m)); return m; }
+async function until(c, t, ok) {
+  let m;
+  do m = await c.next(t);
+  while (!ok(m));
+  return m;
+}
 const roster = async (c, ok) => (await until(c, 'members', (m) => ok(m.members))).members;
 const noticeLike = async (c, re) => (await until(c, 'notice', (m) => re.test(m.text))).text;
 const nothing = async (c, t, ms = 300) => assert.equal(await c.next(t, ms), undefined, `no ${t} expected`);
@@ -95,8 +109,10 @@ const cases = {
     const a = await member(s, 'alice');
     const keys = ['t', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', 'mine', 'topics', 'emoji', ...(D.adminKeys ? ['key'] : [])];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
-    assert.deepEqual([a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
-      [['general', 'random'], ['lounge'], { general: [], random: [] }, {}, {}, [], []]);
+    assert.deepEqual(
+      [a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
+      [['general', 'random'], ['lounge'], { general: [], random: [] }, {}, {}, [], []]
+    );
     assert.ok(Number.isInteger(a.id) && /^[\w-]{36}$/.test(a.welcome.resume) && /^[\w-]{36}$/.test(a.welcome.jamKey));
     for (const pw of ['nope', '']) {
       const bad = connect(s);
@@ -106,7 +122,10 @@ const cases = {
     }
     const b = await member(s, '');
     assert.ok(b.id !== a.id && b.welcome.key === undefined); // only a new room's maker gets a key
-    assert.deepEqual((await roster(b, (m) => m.length === 2)).map((m) => m.name), ['alice', 'anon']); // no name: anon
+    assert.deepEqual(
+      (await roster(b, (m) => m.length === 2)).map((m) => m.name),
+      ['alice', 'anon']
+    ); // no name: anon
   },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
@@ -126,17 +145,26 @@ const cases = {
     const a2 = await member(s, 'ALICE');
     assert.notEqual(a.id, a2.id);
     await a.closed;
-    assert.deepEqual((await roster(a2, (m) => m.length === 1)).map((m) => m.name), ['ALICE']);
+    assert.deepEqual(
+      (await roster(a2, (m) => m.length === 1)).map((m) => m.name),
+      ['ALICE']
+    );
   },
   'roster: join order, its fields, everyone told on join and leave; ping answered pong': async (s, D) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
     const r = await roster(a, (m) => m.length === 2);
-    assert.deepEqual(r, [{ id: a.id, name: 'alice', voice: false, admin: true }, { id: b.id, name: 'bob', voice: false, admin: D.everyoneAdmin }]);
+    assert.deepEqual(r, [
+      { id: a.id, name: 'alice', voice: false, admin: true },
+      { id: b.id, name: 'bob', voice: false, admin: D.everyoneAdmin }
+    ]);
     b.send('ping');
     await b.next('pong');
     b.close();
-    assert.deepEqual((await roster(a, (m) => m.length === 1)).map((m) => m.id), [a.id]);
+    assert.deepEqual(
+      (await roster(a, (m) => m.length === 1)).map((m) => m.id),
+      [a.id]
+    );
   },
   'chat: known channels only, its shape, picture previews (JPEG data: URLs only); history for later joiners': async (s) => {
     const a = await member(s, 'alice');
@@ -153,8 +181,17 @@ const cases = {
     assert.deepEqual([pic.image, pic.w, pic.h, pic.id], [PIC, 800, 20, 2]);
     assert.equal((await b.next('chat')).msg.image, undefined);
     const c = await member(s, 'carol');
-    assert.deepEqual(c.welcome.history.general.map((m) => m.text), ['hello']);
-    assert.deepEqual(c.welcome.history.random.map((m) => [m.text, !!m.image]), [['pic', true], ['bad', false]]);
+    assert.deepEqual(
+      c.welcome.history.general.map((m) => m.text),
+      ['hello']
+    );
+    assert.deepEqual(
+      c.welcome.history.random.map((m) => [m.text, !!m.image]),
+      [
+        ['pic', true],
+        ['bad', false]
+      ]
+    );
   },
   'message tools: replies, reactions, edits (own only), deletes (an admin may), pins and the pins list': async (s) => {
     const [a, b] = await adminAndMember(s);
@@ -188,18 +225,34 @@ const cases = {
     a.send({ t: 'delete', channel: 'general', id: reply.id }); // bob's: alice is an admin
     assert.deepEqual(await update(), { id: reply.id, channel: 'general', deleted: true });
     const c = await member(s, 'carol');
-    assert.deepEqual(c.welcome.history.general.map((m) => m.text), ['one!']); // the tombstone isn't sent
+    assert.deepEqual(
+      c.welcome.history.general.map((m) => m.text),
+      ['one!']
+    ); // the tombstone isn't sent
   },
   'search: every channel, newest first, case aside; too short gets no answer': async (s) => {
     const a = await member(s, 'alice');
-    for (const [channel, text] of [['general', 'Hello World'], ['random', 'hello again'], ['general', 'bye']]) {
+    for (const [channel, text] of [
+      ['general', 'Hello World'],
+      ['random', 'hello again'],
+      ['general', 'bye']
+    ]) {
       a.send({ t: 'chat', channel, text });
       await a.next('chat');
       await new Promise((r) => setTimeout(r, 5)); // distinct times, for the order
     }
     a.send({ t: 'search', q: ' HELLO ' });
     const found = await a.next('search');
-    assert.deepEqual([found.q, found.results.map((r) => [r.channel, r.name, r.text])], ['HELLO', [['random', 'alice', 'hello again'], ['general', 'alice', 'Hello World']]]);
+    assert.deepEqual(
+      [found.q, found.results.map((r) => [r.channel, r.name, r.text])],
+      [
+        'HELLO',
+        [
+          ['random', 'alice', 'hello again'],
+          ['general', 'alice', 'Hello World']
+        ]
+      ]
+    );
     a.send({ t: 'search', q: 'x' });
     await nothing(a, 'search');
   },
@@ -214,7 +267,10 @@ const cases = {
     assert.equal(await noticeLike(a, /already called/), 'Someone here is already called BOB.');
     a.send({ t: 'rename', name: ` Alicia ${'x'.repeat(40)}` });
     const name = `Alicia ${'x'.repeat(25)}`; // cut to 32
-    assert.deepEqual((await roster(b, (m) => m[0].name !== 'alice')).map((m) => m.name), [name, 'bob']);
+    assert.deepEqual(
+      (await roster(b, (m) => m[0].name !== 'alice')).map((m) => m.name),
+      [name, 'bob']
+    );
     assert.equal(await noticeLike(b, /is now/), `alice is now ${name}.`);
   },
   'avatar: a JPEG data: URL or null, to everyone and later joiners; junk ignored; gone when its owner leaves': async (s) => {
@@ -223,7 +279,7 @@ const cases = {
     a.send({ t: 'avatar', pic: 'javascript:alert(1)' });
     a.send({ t: 'avatar', pic: PIC });
     assert.deepEqual(await b.next('avatar'), { t: 'avatar', id: a.id, pic: PIC });
-    assert.deepEqual((await a.next('avatar')), { t: 'avatar', id: a.id, pic: PIC }); // the sender too
+    assert.deepEqual(await a.next('avatar'), { t: 'avatar', id: a.id, pic: PIC }); // the sender too
     const c = await member(s, 'carol');
     assert.deepEqual(c.welcome.pics, { [a.id]: PIC });
     await new Promise((r) => setTimeout(r, 2100)); // the room server takes one change per 2 s per address (each a write)
@@ -317,7 +373,7 @@ const cases = {
     await nothing(c, 'signal');
     assert.ok(!a.inbox.some((m) => m.t === 'signal'));
   },
-  'playing together: the room clock, click and play to the sender\'s voice channel only (the sender too), a latecomer gets the click': async (s) => {
+  "playing together: the room clock, click and play to the sender's voice channel only (the sender too), a latecomer gets the click": async (s) => {
     const [a, b, c] = [await member(s, 'alice'), await member(s, 'bob'), await member(s, 'cy')];
     const t0 = Date.now();
     a.send({ t: 'time', c: 12.5 });
@@ -377,7 +433,13 @@ const cases = {
     const a3 = await member(s, 'alice', { resume: { id: a.id, secret: a2.welcome.resume } }); // a blip not seen yet
     assert.equal(a3.id, a.id);
     await a2.closed;
-    assert.deepEqual((await roster(b, (m) => m.length === 2 && m[0].id === a.id)).map((m) => [m.id, m.name]), [[a.id, 'alice'], [b.id, 'bob']]);
+    assert.deepEqual(
+      (await roster(b, (m) => m.length === 2 && m[0].id === a.id)).map((m) => [m.id, m.name]),
+      [
+        [a.id, 'alice'],
+        [b.id, 'bob']
+      ]
+    );
   },
   'jam songs: new (to everyone, created for its maker), open (its chat, then the song), an unknown one, its jam voice, delete': async (s) => {
     const a = await member(s, 'alice');
@@ -388,7 +450,10 @@ const cases = {
     assert.deepEqual([made.from, made.created, song.name], [a.id, true, 'Riff']);
     const seen = await b.next('jamSong');
     assert.deepEqual([seen.song.id, seen.from, seen.created], [song.id, a.id, true]); // everyone: \`from\` says whose app opens it
-    assert.deepEqual((await b.next('jams')).jams.map((j) => [j.id, j.name]), [[song.id, 'Riff']]);
+    assert.deepEqual(
+      (await b.next('jams')).jams.map((j) => [j.id, j.name]),
+      [[song.id, 'Riff']]
+    );
     b.send({ t: 'jam', do: 'open', song: song.id });
     assert.deepEqual(await b.next('jamChat'), { t: 'jamChat', channel: `jam:${song.id}`, msgs: [], mine: [] });
     assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { ...song, mine: [] } }); // mine: per member (bob made nothing)
@@ -403,7 +468,10 @@ const cases = {
   },
   'riff tickets: refusals as {t:"jamTicket", req, error}, a ticket when it fits, at most 4 open per member': async (s) => {
     const a = await member(s, 'alice');
-    const ask = async (req, more) => { a.send({ t: 'jam', do: 'riff', req, channel: 'general', size: 1000, length: 2, peaks: [0.5], ...more }); return until(a, 'jamTicket', (m) => m.req === req); };
+    const ask = async (req, more) => {
+      a.send({ t: 'jam', do: 'riff', req, channel: 'general', size: 1000, length: 2, peaks: [0.5], ...more });
+      return until(a, 'jamTicket', (m) => m.req === req);
+    };
     assert.deepEqual(await ask(1, { channel: 'nope' }), { t: 'jamTicket', req: 1, error: 'That channel is gone.' });
     assert.deepEqual(await ask(2, { length: 0 }), { t: 'jamTicket', req: 2, error: 'A riff is up to 60 seconds.' });
     assert.deepEqual(await ask(3, { size: 3 * 2 ** 20 }), { t: 'jamTicket', req: 3, error: 'A riff can be up to 2 MB.' });
@@ -422,7 +490,8 @@ const cases = {
     assert.equal(await noticeLike(a, /yourself/), "You can't do that to yourself.");
     a.send({ t: 'admin', do: 'kick', id: 999 });
     assert.equal(await noticeLike(a, /aren't in/), "They aren't in the room.");
-    if (!D.everyoneAdmin) { // on host.js carol is an admin (loopback); the room server's isn't
+    if (!D.everyoneAdmin) {
+      // on host.js carol is an admin (loopback); the room server's isn't
       a.send({ t: 'admin', do: 'admin', id: c.id });
       await noticeLike(c, /carol is now an admin/);
     }
@@ -448,7 +517,10 @@ const cases = {
     const [a, b] = await adminAndMember(s);
     a.send({ t: 'admin', do: 'admin', id: b.id });
     assert.equal(await noticeLike(a, /now an admin/), 'bob is now an admin.');
-    assert.deepEqual((await roster(a, (m) => m[1].admin)).map((m) => m.admin), [true, true]);
+    assert.deepEqual(
+      (await roster(a, (m) => m[1].admin)).map((m) => m.admin),
+      [true, true]
+    );
     const key = await b.next('key', 300);
     assert.equal(!!key, D.adminKeys);
   },
@@ -460,7 +532,7 @@ const cases = {
     a.send({ t: 'admin', do: 'password', password: 'pw' }); // the same password: later cases' joins stay valid
     assert.equal((await a.next('notice')).text, D.password);
   },
-  'GIF search: an error that says why (DIFFERENT: the key is the room server\'s)': async (s, D) => {
+  "GIF search: an error that says why (DIFFERENT: the key is the room server's)": async (s, D) => {
     const a = await member(s, 'alice');
     a.send({ t: 'gifs', q: 'cat' });
     const g = await a.next('gifs');
@@ -476,9 +548,16 @@ const cases = {
   // #421: junk behind a valid gate (a real do, id, reply.id, song): the String()/.slice() past the gate is what throws.
   // worker.js logs an uncaught throw; host.js's guard logs "message dropped": neither may appear.
   'junk in every field behind a valid do/id/reply.id/join never throws, and the room still answers': async (s) => {
-    const logged = [], [out, err, sounds] = [process.stdout.write, process.stderr.write, process.env.MYINSTANTS];
-    const spy = (w) => (chunk, ...rest) => { logged.push(String(chunk)); return w(chunk, ...rest); };
-    process.stdout.write = spy(out.bind(process.stdout)); process.stderr.write = spy(err.bind(process.stderr));
+    const logged = [],
+      [out, err, sounds] = [process.stdout.write, process.stderr.write, process.env.MYINSTANTS];
+    const spy =
+      (w) =>
+      (chunk, ...rest) => {
+        logged.push(String(chunk));
+        return w(chunk, ...rest);
+      };
+    process.stdout.write = spy(out.bind(process.stdout));
+    process.stderr.write = spy(err.bind(process.stderr));
     process.env.MYINSTANTS = 'http://127.0.0.1:9'; // host.js's sounds search: refused at once, never the real site
     try {
       const a = await member(s, 'alice'); // admin on both (the room's maker)
@@ -497,7 +576,7 @@ const cases = {
         { t: 'admin', do: 'password', password: 'pw' },
         { t: 'gifs', q: 'cat' },
         { t: 'sounds', q: 'cat' },
-        { t: 'search', q: 'one' },
+        { t: 'search', q: 'one' }
       ];
       for (const f of valid) {
         for (const k of Object.keys(f)) if (k !== 't' && k !== 'do') a.send({ ...f, [k]: J }); // one slot junk, the gate valid
@@ -509,21 +588,40 @@ const cases = {
       a.send({ t: 'chat', channel: 'general', text: 'still here' });
       await until(a, 'chat', (m) => m.msg.text === 'still here');
       await new Promise((r) => setTimeout(r, 300)); // a slow throw (the sounds search) lands
-    } finally { [process.stdout.write, process.stderr.write] = [out, err]; process.env.MYINSTANTS = sounds; if (sounds === undefined) delete process.env.MYINSTANTS; }
-    assert.deepEqual(logged.filter((l) => /Uncaught|message dropped/.test(l)), [], 'no frame throws');
-  },
+    } finally {
+      [process.stdout.write, process.stderr.write] = [out, err];
+      process.env.MYINSTANTS = sounds;
+      if (sounds === undefined) delete process.env.MYINSTANTS;
+    }
+    assert.deepEqual(
+      logged.filter((l) => /Uncaught|message dropped/.test(l)),
+      [],
+      'no frame throws'
+    );
+  }
 };
 
 // ---------- the same cases on each server
 for (const [backend, server] of Object.entries(SERVERS)) {
   describe(backend, () => {
-    if (server.setup) { before(() => server.setup()); after(() => server.teardown()); }
+    if (server.setup) {
+      before(() => server.setup());
+      after(() => server.teardown());
+    }
     let room;
-    afterEach(async () => { open.forEach((ws) => ws.terminate()); open.clear(); await room?.close(); room = undefined; });
+    afterEach(async () => {
+      open.forEach((ws) => ws.terminate());
+      open.clear();
+      await room?.close();
+      room = undefined;
+    });
     const D = Object.fromEntries(Object.entries(DIFFERENT).map(([k, v]) => [k, v[backend]]));
     for (const [name, c] of Object.entries(cases)) {
       const { run, todo } = typeof c === 'function' ? { run: c } : c; // todo: { backend: the difference found, not intended }
-      test(name, { timeout: 20000, todo: todo?.[backend] }, async () => { room = await server.start(); await run(room, D); });
+      test(name, { timeout: 20000, todo: todo?.[backend] }, async () => {
+        room = await server.start();
+        await run(room, D);
+      });
     }
   });
 }

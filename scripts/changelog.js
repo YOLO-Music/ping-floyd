@@ -31,10 +31,10 @@ function trim(lines) {
 
 function build(changelog, fragments, version, date) {
   const lines = changelog.split(/\r?\n/);
-  let start = lines.findIndex(l => /^## \[?Unreleased\b/i.test(l));
+  let start = lines.findIndex((l) => /^## \[?Unreleased\b/i.test(l));
   let end;
   if (start < 0) {
-    start = end = lines.findIndex(l => l.startsWith('## '));
+    start = end = lines.findIndex((l) => l.startsWith('## '));
     if (start < 0) start = end = lines.length;
   } else {
     end = lines.findIndex((l, i) => i > start && l.startsWith('## '));
@@ -44,11 +44,11 @@ function build(changelog, fragments, version, date) {
   collect(groups, lines.slice(start + 1, end).join('\n'), false);
   for (const g in groups) trim(groups[g]); // fragments add no blank lines
   for (const f of fragments) collect(groups, f, true);
-  if (!Object.values(groups).some(g => g.length)) {
+  if (!Object.values(groups).some((g) => g.length)) {
     throw new Error('Nothing to release: no changes/ fragments and an empty Unreleased section.');
   }
   // the Beth easter egg is a surprise (CLAUDE.md): never in the release notes
-  if (Object.values(groups).some(g => g.some(l => BETH.test(l)))) {
+  if (Object.values(groups).some((g) => g.some((l) => BETH.test(l)))) {
     throw new Error('Release notes mention Beth: keep the surprise.');
   }
   const out = [`## ${version} (${date})`, ''];
@@ -62,25 +62,31 @@ function build(changelog, fragments, version, date) {
 // headings (For developers) left out, #### sub-headings ignored.
 function notes(changelog, count = 5) {
   const out = [];
-  let rel = null, group = null;
+  let rel = null,
+    group = null;
   for (const line of changelog.split(/\r?\n/)) {
     const v = line.match(/^## (\d+\.\d+\.\d+\S*)(?: \((.+)\))?\s*$/);
     if (v) {
       if (out.length === count) break;
-      out.push(rel = { version: v[1], date: v[2] ?? '', groups: {} });
+      out.push((rel = { version: v[1], date: v[2] ?? '', groups: {} }));
       group = '';
-    } else if (line.startsWith('## ')) rel = null; // Unreleased
+    } else if (line.startsWith('## '))
+      rel = null; // Unreleased
     else if (!rel || line.startsWith('#### ')) continue;
-    else if (line.startsWith('### ')) group = GROUPS.find(g => g === line.slice(4).trim()) ?? null;
+    else if (line.startsWith('### ')) group = GROUPS.find((g) => g === line.slice(4).trim()) ?? null;
     else if (group === null || !line.trim()) continue;
     else {
-      const text = line.trim().replace(/^[-*] /, '').replace(/\*\*|`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+      const text = line
+        .trim()
+        .replace(/^[-*] /, '')
+        .replace(/\*\*|`/g, '')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
       const items = (rel.groups[group] ??= []);
       if (/^\s*[-*] /.test(line) || !items.length) items.push(text);
       else items[items.length - 1] += ` ${text}`; // a wrapped line
     }
   }
-  if (out.some(r => Object.values(r.groups).some(g => g.some(l => BETH.test(l))))) {
+  if (out.some((r) => Object.values(r.groups).some((g) => g.some((l) => BETH.test(l))))) {
     throw new Error('Release notes mention Beth: keep the surprise.');
   }
   return out;
@@ -99,11 +105,22 @@ if (require.main === module) {
   const version = process.argv[2] || require(path.join(root, 'package.json')).version;
   const date = process.argv[3] || new Date().toISOString().slice(0, 10);
   const dir = path.join(root, 'changes');
-  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort().map(f => path.join(dir, f)) : [];
+  const files = fs.existsSync(dir)
+    ? fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.md'))
+        .sort()
+        .map((f) => path.join(dir, f))
+    : [];
   const file = path.join(root, 'CHANGELOG.md');
   let text, notesText;
   try {
-    text = build(fs.readFileSync(file, 'utf8'), files.map(f => fs.readFileSync(f, 'utf8')), version, date);
+    text = build(
+      fs.readFileSync(file, 'utf8'),
+      files.map((f) => fs.readFileSync(f, 'utf8')),
+      version,
+      date
+    );
     notesText = notesJson(text);
   } catch (e) {
     console.error((process.env.GITHUB_ACTIONS ? '::error::' : '') + e.message);

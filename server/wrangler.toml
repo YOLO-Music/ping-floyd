@@ -2,7 +2,7 @@
 # GIF search (optional): npx wrangler secret put KLIPY_API_KEY, or the dashboard: Workers > ping-floyd > Settings > Variables and Secrets.
 # Google Drive for jam rooms (optional): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, DRIVE_KEY; see docs/google-drive-setup.md.
 name = "ping-floyd"
-main = "worker.js"
+main = "worker.ts"
 compatibility_date = "2026-12-01"
 # workers.dev too (ping-floyd.<subdomain>.workers.dev): deploy.yml polls /busy there, since the zone's bot protection
 # answers GitHub's runners 403 at ping.shittydev.com. The custom domain stays the address everyone uses.
@@ -19,7 +19,7 @@ name = "ROOMS"
 class_name = "Room"
 
 [[durable_objects.bindings]]
-name = "ACCOUNTS" # optional accounts (accounts.js): one object, idFromName('accounts')
+name = "ACCOUNTS" # optional accounts (accounts.ts): one object, idFromName('accounts')
 class_name = "Accounts"
 
 [[migrations]]

@@ -9,10 +9,21 @@
 const savedScenes = () => scenesFrom(localStorage.scenes);
 const savedPresets = () => presetsFrom(localStorage.stripPresets);
 const presetCall = (args) => window.pingFloyd.native.call('preset', args);
-const sceneSay = (text) => { $('scenes-status').textContent = text; $('scenes-dialog').open || announce(text); }; // open: its own status line speaks
+const sceneSay = (text) => {
+  $('scenes-status').textContent = text;
+  $('scenes-dialog').open || announce(text);
+}; // open: its own status line speaks
 const scene = { busy: false, last: null }; // busy: a load runs (arrowing through a select fires change at each step); last: the mix as last saved or loaded
 // one load at a time: a second while one runs is ignored
-const sceneOnce = async (run) => { if (scene.busy) return; scene.busy = true; try { await run(); } finally { scene.busy = false; } };
+const sceneOnce = async (run) => {
+  if (scene.busy) return;
+  scene.busy = true;
+  try {
+    await run();
+  } finally {
+    scene.busy = false;
+  }
+};
 // the lists back into localStorage, refused past what an account can sync
 function keepScenes(list) {
   const text = JSON.stringify(list);
@@ -31,11 +42,20 @@ const loadRacks = async (id, map) => (rtc.nativeOk && map.length ? (await preset
 const sceneTaking = () => typeof jam === 'object' && !!jam?.rec;
 
 async function saveScene() {
-  const list = savedScenes(), name = $('scene-name').value.trim() || `Scene ${list.length + 1}`;
+  const list = savedScenes(),
+    name = $('scene-name').value.trim() || `Scene ${list.length + 1}`;
   const item = { id: crypto.randomUUID(), name: name.slice(0, 40), at: Date.now(), inputs: sceneInputs(rtc.inputs), protect: rtc.protect };
   if (list.length >= SCENES_MAX) throw new Error(`${SCENES_MAX} scenes at most: delete one first.`);
   keepScenes([...list, item]); // throws when there's no room
-  try { await saveRacks(item.id, item.inputs.filter((x) => x.type && x.key).map((x) => x.key)); } catch (e) { keepScenes(list); throw e; }
+  try {
+    await saveRacks(
+      item.id,
+      item.inputs.filter((x) => x.type && x.key).map((x) => x.key)
+    );
+  } catch (e) {
+    keepScenes(list);
+    throw e;
+  }
   $('scene-name').value = '';
   scene.last = mixSig(rtc.inputs, rtc.protect);
   sceneSay(`Saved "${item.name}".`);
@@ -44,106 +64,168 @@ async function saveScene() {
 // whenever a Low latency strip is there (plug-in tweaks can't be compared: never lose them silently). A device is found
 // by its id, else its name, else the strip keeps the mixer's missing-device path; an effect that isn't installed is
 // left out with the rack's own note (rackApply).
-const loadScene = (id) => sceneOnce(async () => {
-  const item = savedScenes().find((s) => s.id === id);
-  if (!item) return;
-  if (sceneTaking()) return sceneSay('Stop the take first.');
-  const { inputs, racks, skipped } = recallScene(item, { mics: state.devices.filter((d) => d.kind === 'audioinput'), lowOk: rtc.nativeOk, appsOk: desktop, newKey: () => crypto.randomUUID() });
-  // nothing left here (the web with only Low latency and app strips): loading would empty the mixer
-  if (!inputs.length) return sceneSay(`"${item.name}" has no input this ${desktop ? 'computer' : 'device'} can use${skipped.length ? ` (${skipped.join(', ')})` : ''}: your mix stays as it is.`);
-  const now = mixSig(rtc.inputs, rtc.protect);
-  const kept = now === scene.last || savedScenes().some((s) => mixSig(s.inputs, s.protect ?? rtc.protect) === now);
-  const question = !kept ? `Your mix now isn't saved as a scene. Load "${item.name}" anyway?`
-    : rtc.inputs.some((x) => x.type) && `Load "${item.name}"? If you changed your effects since you saved or loaded a scene, those settings aren't saved.`;
-  if (question && !await askYes(question, 'Load')) return;
-  const loaded = await loadRacks(item.id, racks);
-  const lost = inputs.filter((x) => x.type && !loaded.includes(x.key)).length;
-  const old = rtc.inputs.map((x) => x.key).filter((k) => k && !inputs.some((x) => x.key === k));
-  if (typeof item.protect === 'boolean' && item.protect !== rtc.protect) $('protect').click();
-  if (typeof jam === 'object') { jam.arms.clear(); jam.armed.clear(); } // the old strips' arms and routes
-  await changeInputs(() => {
-    rtc.inputs.splice(0, rtc.inputs.length, ...inputs);
-    if (rtc.nativeOk) old.forEach((key) => window.pingFloyd.native.call('forget', { key }).catch(() => {})); // as the strip's × does
+const loadScene = (id) =>
+  sceneOnce(async () => {
+    const item = savedScenes().find((s) => s.id === id);
+    if (!item) return;
+    if (sceneTaking()) return sceneSay('Stop the take first.');
+    const { inputs, racks, skipped } = recallScene(item, { mics: state.devices.filter((d) => d.kind === 'audioinput'), lowOk: rtc.nativeOk, appsOk: desktop, newKey: () => crypto.randomUUID() });
+    // nothing left here (the web with only Low latency and app strips): loading would empty the mixer
+    if (!inputs.length) return sceneSay(`"${item.name}" has no input this ${desktop ? 'computer' : 'device'} can use${skipped.length ? ` (${skipped.join(', ')})` : ''}: your mix stays as it is.`);
+    const now = mixSig(rtc.inputs, rtc.protect);
+    const kept = now === scene.last || savedScenes().some((s) => mixSig(s.inputs, s.protect ?? rtc.protect) === now);
+    const question = !kept
+      ? `Your mix now isn't saved as a scene. Load "${item.name}" anyway?`
+      : rtc.inputs.some((x) => x.type) && `Load "${item.name}"? If you changed your effects since you saved or loaded a scene, those settings aren't saved.`;
+    if (question && !(await askYes(question, 'Load'))) return;
+    const loaded = await loadRacks(item.id, racks);
+    const lost = inputs.filter((x) => x.type && !loaded.includes(x.key)).length;
+    const old = rtc.inputs.map((x) => x.key).filter((k) => k && !inputs.some((x) => x.key === k));
+    if (typeof item.protect === 'boolean' && item.protect !== rtc.protect) $('protect').click();
+    if (typeof jam === 'object') {
+      jam.arms.clear();
+      jam.armed.clear();
+    } // the old strips' arms and routes
+    await changeInputs(() => {
+      rtc.inputs.splice(0, rtc.inputs.length, ...inputs);
+      if (rtc.nativeOk) old.forEach((key) => window.pingFloyd.native.call('forget', { key }).catch(() => {})); // as the strip's × does
+    });
+    scene.last = mixSig(rtc.inputs, rtc.protect);
+    sceneSay(
+      [
+        `Loaded "${item.name}".`,
+        skipped.length && `Left out (not on this ${desktop ? 'computer' : 'device'}): ${skipped.join(', ')}.`,
+        lost && `Plug-in settings for ${lost} Low latency input${lost > 1 ? 's are' : ' is'} on the computer that saved it.`
+      ]
+        .filter(Boolean)
+        .join(' ')
+    );
   });
-  scene.last = mixSig(rtc.inputs, rtc.protect);
-  sceneSay([`Loaded "${item.name}".`, skipped.length && `Left out (not on this ${desktop ? 'computer' : 'device'}): ${skipped.join(', ')}.`,
-    lost && `Plug-in settings for ${lost} Low latency input${lost > 1 ? 's are' : ' is'} on the computer that saved it.`].filter(Boolean).join(' '));
-});
 
 // Strip presets: Save (its processing, its fader/name/color if ticked) and Load (only presets of its kind: a Low
 // latency rack goes only onto a Low latency strip), at the bottom of each strip's settings
 function presetSettings(input, i, n, set) {
-  const list = savedPresets(), ok = list.filter((p) => presetFits(p, input)), other = list.length - ok.length;
-  const load = el('select', { ariaLabel: `Input ${n} load preset`, title: 'Load a saved strip preset onto this input', disabled: !ok.length },
-    new Option(ok.length ? 'Load preset…' : 'No presets for this input yet', ''), ...ok.map((p) => new Option(p.name, p.id)));
-  load.onchange = () => loadPreset(input, n, ok.find((p) => p.id === load.value)).catch((e) => sceneSay(e.message));
+  const list = savedPresets(),
+    ok = list.filter((p) => presetFits(p, input)),
+    other = list.length - ok.length;
+  const load = el(
+    'select',
+    { ariaLabel: `Input ${n} load preset`, title: 'Load a saved strip preset onto this input', disabled: !ok.length },
+    new Option(ok.length ? 'Load preset…' : 'No presets for this input yet', ''),
+    ...ok.map((p) => new Option(p.name, p.id))
+  );
+  load.onchange = () =>
+    loadPreset(
+      input,
+      n,
+      ok.find((p) => p.id === load.value)
+    ).catch((e) => sceneSay(e.message));
   const name = el('input', { value: `${(input.name || sourceName(input)).slice(0, 30)} preset`, maxLength: 40, ariaLabel: `Input ${n} preset name` });
   const looks = el('input', { type: 'checkbox', ariaLabel: `Input ${n} preset keeps fader, name and color` });
   const save = el('button', { type: 'button', className: 'secondary', textContent: 'Save', ariaLabel: `Input ${n} save as preset` });
   save.onclick = () => savePreset(input, name.value, looks.checked).catch((e) => sceneSay(e.message));
-  name.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } };
-  set.pop.append(el('div', { className: 'pop-body strip-presets' }, el('label', {}, 'Strip preset', load),
-    ...(other ? [el('p', { className: 'hint', textContent: `${other} saved preset${other > 1 ? 's are' : ' is'} for ${input.type ? 'inputs with Low latency off' : 'Low latency inputs'} only.` })] : []),
-    el('details', {}, el('summary', { textContent: 'Save strip as preset…' }), el('div', { className: 'scene-save' }, name, save),
-      el('label', { className: 'gate-toggle' }, looks, ' Include fader, pan, name and color'))));
+  name.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      save.click();
+    }
+  };
+  set.pop.append(
+    el(
+      'div',
+      { className: 'pop-body strip-presets' },
+      el('label', {}, 'Strip preset', load),
+      ...(other
+        ? [el('p', { className: 'hint', textContent: `${other} saved preset${other > 1 ? 's are' : ' is'} for ${input.type ? 'inputs with Low latency off' : 'Low latency inputs'} only.` })]
+        : []),
+      el(
+        'details',
+        {},
+        el('summary', { textContent: 'Save strip as preset…' }),
+        el('div', { className: 'scene-save' }, name, save),
+        el('label', { className: 'gate-toggle' }, looks, ' Include fader, pan, name and color')
+      )
+    )
+  );
 }
 async function savePreset(input, name, looks) {
   const list = savedPresets();
   if (list.length >= PRESETS_MAX) throw new Error(`${PRESETS_MAX} presets at most: delete one in Scenes first.`);
   const p = { id: crypto.randomUUID(), name: name.trim().slice(0, 40) || 'Preset', at: Date.now(), strip: presetFrom(input, looks) };
   keepPresets([...list, p]); // throws when there's no room
-  try { await saveRacks(p.id, p.strip.key ? [p.strip.key] : []); } catch (e) { keepPresets(list); throw e; }
+  try {
+    await saveRacks(p.id, p.strip.key ? [p.strip.key] : []);
+  } catch (e) {
+    keepPresets(list);
+    throw e;
+  }
   renderMixer();
   sceneSay(`Saved preset "${p.name}".`);
 }
-const loadPreset = (input, n, p) => sceneOnce(async () => {
-  if (!p) return;
-  if (sceneTaking() && input.type) return sceneSay('Stop the take first.');
-  const { input: next, racks } = presetOnto(input, p, () => crypto.randomUUID());
-  const loaded = await loadRacks(p.id, racks);
-  const kept = racks.length && !loaded.length; // its plug-ins are on another computer: the strip keeps its own rack
-  if (kept) next.key = input.key;
-  const old = input.key !== next.key && input.key;
-  await changeInputs(() => {
-    for (const k of Object.keys(input)) delete input[k];
-    Object.assign(input, next); // the same object: the open popover and the jam room's arms still point at it
-    if (old && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: old }).catch(() => {});
+const loadPreset = (input, n, p) =>
+  sceneOnce(async () => {
+    if (!p) return;
+    if (sceneTaking() && input.type) return sceneSay('Stop the take first.');
+    const { input: next, racks } = presetOnto(input, p, () => crypto.randomUUID());
+    const loaded = await loadRacks(p.id, racks);
+    const kept = racks.length && !loaded.length; // its plug-ins are on another computer: the strip keeps its own rack
+    if (kept) next.key = input.key;
+    const old = input.key !== next.key && input.key;
+    await changeInputs(() => {
+      for (const k of Object.keys(input)) delete input[k];
+      Object.assign(input, next); // the same object: the open popover and the jam room's arms still point at it
+      if (old && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: old }).catch(() => {});
+    });
+    sceneSay(`Loaded "${p.name}" onto input ${n}.${kept ? ' Its plug-in settings are on the computer that saved it.' : ''}`);
   });
-  sceneSay(`Loaded "${p.name}" onto input ${n}.${kept ? ' Its plug-in settings are on the computer that saved it.' : ''}`);
-});
 
 // The Scenes dialog (the master strip's Scenes lamp): the scenes (click loads), Save current as scene, and every strip
 // preset; ⋯ on a row for Rename and Delete
 function renderScenes() {
   const row = (item, kind, sub, onLoad) => {
     const what = kind === 'scene' ? 'scene' : 'preset';
-    const main = onLoad ? el('button', { type: 'button', className: 'preset', title: `Load ${item.name}` }, el('b', { textContent: item.name }), el('small', { textContent: sub }))
+    const main = onLoad
+      ? el('button', { type: 'button', className: 'preset', title: `Load ${item.name}` }, el('b', { textContent: item.name }), el('small', { textContent: sub }))
       : el('div', { className: 'preset' }, el('b', { textContent: item.name }), el('small', { textContent: sub }));
     if (onLoad) main.onclick = () => onLoad(item.id).catch((e) => sceneSay(e.message));
     const more = el('button', { type: 'button', className: 'lamp-help', textContent: '⋯', ariaLabel: `More for ${what} ${item.name}`, title: 'Rename or delete', ariaExpanded: 'false' });
     const ren = el('button', { type: 'button', className: 'secondary', textContent: 'Rename', ariaLabel: `Rename ${what} ${item.name}` });
     const del = el('button', { type: 'button', className: 'danger', textContent: 'Delete', ariaLabel: `Delete ${what} ${item.name}` });
     const tools = el('div', { className: 'scene-tools', hidden: true }, ren, del);
-    more.onclick = () => { tools.hidden = !tools.hidden; more.ariaExpanded = !tools.hidden; };
+    more.onclick = () => {
+      tools.hidden = !tools.hidden;
+      more.ariaExpanded = !tools.hidden;
+    };
     const edit = (change) => {
-      if (kind === 'scene') keepScenes(change(savedScenes())); else keepPresets(change(savedPresets()));
-      renderScenes(); renderMixer();
+      if (kind === 'scene') keepScenes(change(savedScenes()));
+      else keepPresets(change(savedPresets()));
+      renderScenes();
+      renderMixer();
     };
     const back = (name) => [...$('scenes-dialog').querySelectorAll('.lamp-help')].find((b) => b.ariaLabel === `More for ${what} ${name}`)?.focus(); // focus on the row again
     ren.onclick = () => {
       const box = el('input', { value: item.name, maxLength: 40, ariaLabel: `New name for ${what} ${item.name}` });
       box.onkeydown = (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); renderScenes(); back(item.name); } // not the dialog's: just this edit
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          renderScenes();
+          back(item.name);
+        } // not the dialog's: just this edit
         if (e.key !== 'Enter') return;
         e.preventDefault();
         const name = box.value.trim().slice(0, 40);
-        if (name) { edit((l) => l.map((x) => (x.id === item.id ? { ...x, name } : x))); back(name); }
+        if (name) {
+          edit((l) => l.map((x) => (x.id === item.id ? { ...x, name } : x)));
+          back(name);
+        }
       };
       main.replaceWith(box);
-      box.focus(); box.select();
+      box.focus();
+      box.select();
     };
     del.onclick = async () => {
-      if (!await askYes(`Delete the ${what} "${item.name}"?`, 'Delete')) return;
+      if (!(await askYes(`Delete the ${what} "${item.name}"?`, 'Delete'))) return;
       edit((l) => l.filter((x) => x.id !== item.id));
       localStorage.presetsGone = JSON.stringify([item.id, ...goneFrom(localStorage.presetsGone)].slice(0, GONE_MAX)); // a sync won't bring it back
       if (rtc.nativeOk) presetCall({ do: 'drop', id: item.id }).catch(() => {});
@@ -157,8 +239,18 @@ function renderScenes() {
   $('preset-list').replaceChildren(...savedPresets().map((p) => row(p, 'preset', lowOf(p) ? 'Low latency input' : 'Input with Low latency off')));
   $('preset-none').hidden = !!$('preset-list').childElementCount;
   const full = typeof acct === 'object' && (acct.full.has('scenes') || acct.full.has('stripPresets'));
-  $('scenes-where').textContent = `${full ? `Not synced (account full): kept ${desktop ? 'on this computer' : 'in this browser'}.` : localStorage.account ? 'Signed in: they follow your account to your other devices.' : `Kept ${desktop ? 'on this computer' : 'in this browser'}.`}${rtc.nativeOk ? ' Plug-in settings stay on this computer.' : ''}`;
+  $('scenes-where').textContent =
+    `${full ? `Not synced (account full): kept ${desktop ? 'on this computer' : 'in this browser'}.` : localStorage.account ? 'Signed in: they follow your account to your other devices.' : `Kept ${desktop ? 'on this computer' : 'in this browser'}.`}${rtc.nativeOk ? ' Plug-in settings stay on this computer.' : ''}`;
 }
-$('scenes-open').onclick = () => { renderScenes(); $('scenes-status').textContent = ''; $('scenes-dialog').showModal(); };
+$('scenes-open').onclick = () => {
+  renderScenes();
+  $('scenes-status').textContent = '';
+  $('scenes-dialog').showModal();
+};
 $('scene-save').onclick = () => saveScene().then(renderScenes, (e) => sceneSay(e.message));
-$('scene-name').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('scene-save').click(); } }; // not the form's submit (it closes)
+$('scene-name').onkeydown = (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('scene-save').click();
+  }
+}; // not the form's submit (it closes)

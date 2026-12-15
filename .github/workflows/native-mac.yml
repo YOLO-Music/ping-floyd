@@ -4,10 +4,19 @@
 # Never releases: that is release.yml's job.
 name: Native engine (macOS)
 
+# PRs and main when pf-host or what drives it changes (a path filter is fine here: not a required check)
 on:
   workflow_dispatch:
+  pull_request:
+    paths: &native-paths
+      - 'native/**'
+      - 'desktop/native-host.js'
+      - 'renderer/native-pick.js'
+      - '.github/workflows/native-mac.yml'
+      - '.github/actions/pf-host/**'
   push:
-    branches: [mac-native]
+    branches: [main]
+    paths: *native-paths
 
 permissions:
   contents: read
@@ -20,6 +29,10 @@ jobs:
   mac:
     runs-on: macos-26 # release.yml's mac image, so both share the pf-host caches
     timeout-minutes: 75
+    env:
+      # electron-builder skips signing on a PR (GITHUB_BASE_REF set), leaving Electron's broken signature: sign ad-hoc
+      # as on main (no certificate or secret here, so nothing to leak)
+      CSC_FOR_PULL_REQUEST: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -30,7 +43,7 @@ jobs:
       - uses: ./.github/actions/pf-host # the same build (and cache) as release.yml
       - name: pf-host is one universal binary
         run: |
-          f=native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
+          f=native/engine/build/out/pf-host_artefacts/Release/pf-host
           lipo -archs "$f" | tee /dev/stderr | grep -q 'x86_64 arm64'
           otool -l "$f" | grep -A3 LC_BUILD_VERSION | grep minos
       - name: npm test (pf-host on the null device, no plug-ins yet)
@@ -44,11 +57,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dl" && cd "$RUNNER_TEMP/dl"
           gh release download -R tone-3000/tone3000-plugin -p '*macos-universal.pkg'
           sudo installer -pkg TONE3000-*.pkg -target /
-      # the app's Install free effects (fx-install.js: pinned downloads, dmg -> pkg payload, no admin) into this
+      # the app's Install free effects (desktop/fx-install.js: pinned downloads, dmg -> pkg payload, no admin) into this
       # runner's ~/Library/Audio/Plug-Ins/VST3
       - name: Install free effects as the app does
         run: |
-          node -e "require('./fx-install').install({ progress: (t) => /%$/.test(t) || console.log(t) }).then((r) => { console.log(r); if (r.failed.length || !r.installed.length) process.exit(1); })"
+          node -e "require('./desktop/fx-install').install({ progress: (t) => /%$/.test(t) || console.log(t) }).then((r) => { console.log(r); if (r.failed.length || !r.installed.length) process.exit(1); })"
           ls -la ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins
           xattr -lr ~/Library/Audio/Plug-Ins/VST3 | grep -i quarantine || echo 'no quarantine attributes'
           for b in ~/Library/Audio/Plug-Ins/VST3/*.vst3; do codesign --verify --deep --strict "$b" && echo "signature OK: $b" || echo "::warning::signature: $b"; done
@@ -63,7 +76,7 @@ jobs:
           done
           export PF_TEST_PLUGINS="$(IFS=:; echo "${p[*]}")" PF_EDITOR_TEST=1 PF_EDITOR_SHOT="$RUNNER_TEMP/shots/tone3000-editor.png"
           echo "PF_TEST_PLUGINS=$PF_TEST_PLUGINS"
-          node --test --test-reporter=spec native-monitor/pf-host.test.js
+          node --test --test-reporter=spec native/pf-host.test.js
       # Gatekeeper: would a quarantined plug-in (one a browser downloaded) still load in pf-host? (fx-install's aren't)
       - name: A quarantined plug-in in pf-host (information only)
         continue-on-error: true
@@ -71,7 +84,7 @@ jobs:
           q="$RUNNER_TEMP/quarantined" && mkdir -p "$q" && ditto ~/Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3 "$q/DragonflyHallReverb.vst3"
           find "$q" -exec xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" {} +
           xattr -l "$q/DragonflyHallReverb.vst3"
-          PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native-monitor/pf-host.test.js
+          PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native/pf-host.test.js
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
         run: |
@@ -90,7 +103,7 @@ jobs:
           name: mac-dmgs
           path: dist/*.dmg
           if-no-files-found: error
-      # The in-app updater (mac-update.js): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
+      # The in-app updater (desktop/mac-update.js): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
       # code (and its latest-mac.yml) on a local feed; download, stage, swap, relaunch, and a rollback
       - name: In-app update (local feed, installed copy, swap and rollback)
         if: ${{ !cancelled() }}

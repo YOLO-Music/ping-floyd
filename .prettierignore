@@ -1,0 +1,7 @@
+# Prettier formats JS and TS (npm run format); these stay as they are
+renderer/vendor/
+renderer/whats-new.json
+CHANGELOG.md
+package-lock.json
+server/package-lock.json
+types/
