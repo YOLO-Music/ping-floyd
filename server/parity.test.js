@@ -140,6 +140,32 @@ const cases = {
       ['alice', 'anon']
     ); // no name: anon
   },
+  "lite join (#542): no resume and no history, only the messages after since and each channel's newest ts; a resume is ignored; the roster marks it lite; it gets chat live": async (s) => {
+    const a = await member(s, 'alice');
+    const said = [];
+    for (const text of ['one', 'two', 'three']) {
+      a.send({ t: 'chat', channel: 'general', text });
+      said.push((await until(a, 'chat', (m) => m.msg.text === text)).msg);
+    }
+    const b = await member(s, 'bob', { lite: { since: { general: said[0].ts, random: 'junk' } }, resume: { id: a.id, secret: a.welcome.resume } });
+    assert.deepEqual(Object.keys(b.welcome).sort(), ['channels', 'history', 'id', 'latest', 'lite', 'mine', 't', 'voiceChannels']);
+    assert.deepEqual(
+      b.welcome.history.general.map((m) => m.text),
+      said.filter((m) => m.ts > said[0].ts).map((m) => m.text)
+    );
+    assert.deepEqual([b.welcome.history.random, b.welcome.latest, b.welcome.lite], [[], { general: said[2].ts }, true]);
+    assert.notEqual(b.id, a.id); // never a resume, even a valid one
+    const shown = await roster(a, (m) => m.some((x) => x.id === b.id));
+    assert.deepEqual(
+      shown.map((x) => [x.name, x.lite]),
+      [
+        ['alice', undefined],
+        ['bob', true]
+      ]
+    );
+    a.send({ t: 'chat', channel: 'general', text: 'four' });
+    await until(b, 'chat', (m) => m.msg.text === 'four');
+  },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
     for (let i = 0; i < 5; i++) {

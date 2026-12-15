@@ -31,6 +31,7 @@ const {
   ringOf,
   joinName
 } = require('../shared/rules');
+const { LITE_SEND, liteOf } = require('../shared/rules'); // lite joins (#542)
 const {
   CHANNELS,
   VOICE_CHANNELS,
@@ -255,6 +256,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         name: m.name,
         voice: m.voice,
         admin: m.admin,
+        ...(m.lite && { lite: true }),
         ...recOf(m),
         ...(m.voice && m.clip && { clip: true }),
         ...m.st,
@@ -599,7 +601,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
             send(ws, { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
             return ws.close();
           }
-          const joins = !LOOPBACK.includes(ip) && !resumeOk(msg.resume) && limited(joinTimes, ip, LIMITS.join);
+          const lite = liteOf(msg.lite, texts()); // a room the app isn't showing (#542): no resume, no history
+          const asked = lite ? undefined : msg.resume;
+          const joins = !LOOPBACK.includes(ip) && !resumeOk(asked) && limited(joinTimes, ip, LIMITS.join);
           if (joins) {
             send(ws, { t: 'error', msg: joins });
             return ws.close();
@@ -616,7 +620,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const byKeys = ownerKeysOf(msg.ownerKeysOld).map(hex); // this install's keys from before an account's replaced it (account.js)
           // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
           const name = nameFrom(msg.name) || 'anon';
-          const clash = !resumeOk(msg.resume) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
+          const clash = !resumeOk(asked) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
           if (clash?.error) {
             send(ws, { t: 'error', msg: clash.error });
             return ws.close();
@@ -627,14 +631,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
             clash.ghost.ws.close();
           }
           ws.joined = true;
-          const back = resumed(msg.resume);
+          const back = resumed(asked);
           id = back?.id ?? nextId++; // the same id back for its secret, else a new one
           nextId = Math.max(nextId, id + 1);
-          const resume = crypto.randomUUID(); // a new secret each welcome
-          resumes.delete(id); // re-inserted last: the Map's order is the age the cap goes by
-          resumes.set(id, hash(resume));
-          if (resumes.size > RESUMES) resumes.delete(resumes.keys().next().value);
-          const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
+          const resume = lite ? undefined : crypto.randomUUID(); // a new secret each welcome
+          if (resume) {
+            resumes.delete(id); // re-inserted last: the Map's order is the age the cap goes by
+            resumes.set(id, hash(resume));
+            if (resumes.size > RESUMES) resumes.delete(resumes.keys().next().value);
+          }
+          const jamKey = lite ? undefined : crypto.randomUUID(); // lets this member download jam audio while connected
           members.set(id, {
             id,
             ws,
@@ -649,9 +655,29 @@ function startHost({ port = 7777, host, password, dataFile }) {
             admin: LOOPBACK.includes(ip),
             ip,
             jamKey,
+            ...(lite && { lite: true }),
             ...(byKey && { byKey }),
             ...(byKeys.length && { byKeys })
           });
+          if (lite) {
+            // the messages after each since, and each channel's newest ts (as the room server's peek)
+            const shown = (c) => history[c].filter((m) => !m.deleted);
+            const after = Object.fromEntries(
+              texts().map((c) => [
+                c,
+                shown(c)
+                  .filter((m) => m.ts > lite[c])
+                  .slice(-LITE_SEND)
+              ])
+            );
+            const latest = Object.fromEntries(
+              texts()
+                .map((c) => [c, shown(c).at(-1)?.ts])
+                .filter(([, ts]) => ts)
+            );
+            send(ws, { t: 'welcome', id, lite: true, channels: texts(), voiceChannels, ...historyFor(after, members.get(id)), latest, ...(open && { open }) });
+            return pushRoster();
+          }
           send(ws, {
             t: 'welcome',
             id,
