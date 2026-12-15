@@ -325,6 +325,15 @@ function paintAccount() {
   if (localStorage.account) $('signin-hint').hidden = true;
   const user = (localStorage.account && sessionStorage.accountUser) || 'you', signed = !!localStorage.account, m = MODES[acct.mode];
   $('account-open').replaceChildren(...(signed ? ['Signed in as ', el('strong', { textContent: user }), ' · Manage'] : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device']));
+  // the join card: with Discord on the server and signed out, Continue with Discord leads (.pick: alone, until a saved name
+  // or the guest choice; then a quiet line above the name); signed in, who you are and Sign out; else the link as before
+  const who = !!acct.discordOn && !signed, pick = who && !localStorage.name && !localStorage.guest; // booleans: toggle(c, undefined) flips
+  $('connect').classList.toggle('pick', pick);
+  $('who').hidden = !who;
+  $('who-discord').lastChild.textContent = pick ? 'Continue with Discord' : 'Sign in with Discord';
+  $('acct-line').hidden = who;
+  $('who-out').hidden = !signed;
+  if (signed && !$('name').value) $('name').value = sessionStorage.accountUser ?? ''; // a new account's name, to change as you like
   $('us-sync-status').textContent = signed ? `Signed in as ${user}: your settings sync` : 'Optional: keeps your settings on every device';
   $('us-sync').textContent = signed ? 'Manage' : 'Sign in';
   const code = !$('acct-code-view').hidden, wait = !!acct.flow;
@@ -369,6 +378,11 @@ const accountMode = (mode) => { acct.mode = mode; $('acct-error').textContent = 
 $('acct-switch').onclick = () => accountMode(MODES[acct.mode].to);
 $('acct-forgot').onclick = () => accountMode('code');
 $('account-open').onclick = openAccount;
+$('who-user').onclick = openAccount;
+// the join card's Discord button: in the dialog, which shows the desktop's wait for the browser and any error
+$('who-discord').onclick = () => { openAccount(); discordStart(false); };
+$('who-guest').onclick = () => { localStorage.guest = '1'; paintAccount(); $('name').focus(); }; // per device: not asked again
+$('who-out').onclick = () => signOutHere({});
 $('us-sync').onclick = () => { $('user-settings').close(); openAccount(); };
 
 $('acct-form').onsubmit = async (e) => {
