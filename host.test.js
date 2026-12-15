@@ -3711,3 +3711,15 @@ test("the room's Drive: its takes and kept chat files share one budget, a member
   assert.match(jamChange([song], take, carol, drive).error, /room's Google Drive is full/);
   assert.ok(jamChange([song], { ...take, size: 3000 }, carol, drive).upload.drive);
 });
+
+test('chat.json: a key this version does not know is skipped, not a channel', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  fs.writeFileSync(df, JSON.stringify({ general: [], '!future': { x: 1 }, '!more': [{ id: 1 }], broken: 5 }));
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  assert.deepEqual(Object.keys((await a.next('welcome')).history), ['general']);
+  a.ws.close();
+  await host.close();
+});
