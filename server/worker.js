@@ -470,7 +470,7 @@ export class Room extends DurableObject {
     // without picture previews: the list doesn't show them (up to 20 × 100 KB)
     const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
-    const custom = msg.t === 'react' && String(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
+    const custom = String(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
     const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom);
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
