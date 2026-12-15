@@ -1,3 +1,4 @@
+// @ts-check
 /* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, renderNotes, bounceDue, nameOf, nativeState, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
@@ -406,6 +407,7 @@ async function record() {
   jamStatus(no);
   if (no) return;
   const nat = strips.filter((i) => i.type === 'guitar'), web = strips.filter((i) => i.type !== 'guitar');
+  /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
   const rec = jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips };
   paintTransport();
   const giveUp = (text, locked = true) => { // Cancel, a failure, or no lock
@@ -746,6 +748,7 @@ async function ticketFor(msg, cancelled) {
     }
   }
 }
+/** @param {string} song @param {any} meta @param {{ file?: any, bytes?: any }} what */
 async function upload(song, meta, { file, bytes }) {
   const ticket = await ticketFor({ song, ...meta });
   if (ticket.drive) { // the room's Google Drive: main PUTs it there from disk (no CORS in main), then the room checks the file

@@ -1,3 +1,4 @@
+// @ts-check
 // Riffs: up to a minute of your own mix (what friends hear) recorded into chat, and an inline player for riffs and for
 // audio files shared in chat. A classic script sharing app.js's globals (index.html's order; load-time code uses only
 // earlier files; jam.js's roomAsk, httpBase and fetchBlob only in callbacks).
@@ -32,6 +33,7 @@ function keepUrl(key, blob, peaks) {
     total -= u.size;
   }
 }
+/** @param {{ key: string, name: string, length?: number, peaks?: number[], load: () => Promise<any> }} opts */
 function audioPlayer({ key, name, length = 0, peaks, load }) {
   const play = el('button', { type: 'button', className: 'riff-play' });
   const wave = el('canvas', { className: 'riff-wave', tabIndex: 0, height: 32 });
@@ -160,6 +162,7 @@ function paintRiff() {
 async function startRiff() {
   if (riff.take) return notice('Send or discard the riff you recorded first.');
   if (state.dm) return notice('Riffs go in a text channel.');
+  /** @type {{ channel: string, parts: Float32Array[][], frames: number, [more: string]: any }} */
   const rec = riff.rec = { channel: state.channel, parts: [[], []], frames: 0 };
   paintRiff();
   try {
@@ -230,6 +233,7 @@ async function riffDone(rec) {
 // A take for the riff bar from 1–2 channels (48 kHz, ≤ 60 s): encoded in main, then played, sent or discarded there.
 // Also Clip that's (clip.js).
 async function makeRiff(channels, channel) {
+  /** @type {{ id: string, channel: string, length: number, peaks: number[], bytes?: any }} */
   const take = riff.take = { id: crypto.randomUUID(), channel, length: channels[0].length / 48000, peaks: riffPeaks(channels) };
   paintRiff();
   try {

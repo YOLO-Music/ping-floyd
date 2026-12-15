@@ -1,3 +1,4 @@
+// @ts-check
 // Peer-to-peer voice + screen share. One RTCPeerConnection per other voice member (a mesh).
 // shortcut: mesh upload scales per viewer, switch to a LiveKit SFU past ~4 viewers.
 /* global mungeOpus, nativeState */
@@ -17,7 +18,7 @@ const SOFT_CLIP = Float32Array.from({ length: 4097 }, (_, k) => {
 
 // An AudioWorklet module's URL (or the wasm's) with the web deploy's build: deploy.yml stamps <meta name="build"> and
 // ?v= on index.html's own links only, so a phone could run an old worklet with new code. dev (desktop, tests): the file.
-const workletUrl = (file, build = document.querySelector('meta[name="build"]')?.content) => (build && build !== 'dev' ? `${file}?v=${build}` : file);
+const workletUrl = (file, build = /** @type {HTMLMetaElement} */ (document.querySelector('meta[name="build"]'))?.content) => (build && build !== 'dev' ? `${file}?v=${build}` : file);
 // A block of samples' { peak, rms } in dBFS, −100 for silence: pf-host's levels scale, so every meter reads one way
 const dbfs = (samples) => {
   let peak = 0, sum = 0;
@@ -51,9 +52,9 @@ const rtc = {
   // Cloudflare STUN + TURN when it has TURN set up, for networks that block direct paths.
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }], // two providers, if one is down
   sendSignal: /** @type {(to: string, data: any) => any} */ (() => {}),        // (to, data) set by app.js
-  onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
-  onRemoteStreamEnded: () => {}, // (peerId, stream)
-  onPeerClosed: () => {},      // (peerId)
+  onRemoteStream: /** @type {(peerId: string, stream: MediaStream) => void} */ (() => {}),    // (peerId, stream) called once per track; stream may gain tracks
+  onRemoteStreamEnded: /** @type {(peerId: string, stream: MediaStream) => void} */ (() => {}), // (peerId, stream)
+  onPeerClosed: /** @type {(peerId: string) => void} */ (() => {}),      // (peerId)
   onShareEnded: () => {},      // ()
   onCameraEnded: () => {},     // ()
   peers: new Map(),
@@ -173,6 +174,7 @@ const rtc = {
         const keep = !input.app && old(input); // an app is captured again: its process may have gone (no event says so) or come back
         if (keep?.sig === sig(input)) { parts.push(keep); continue; }
         // an app that's closed (or Windows 10) becomes a silent strip showing why, instead of blocking voice
+        /** @type {any} */
         const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message })) : { stream: await open(input), streamSig: streamSig(input) };
         const gain = new GainNode(this.actx, { gain: input.gain });
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
@@ -388,6 +390,7 @@ const rtc = {
   },
 
   // Puts a new mix on air.
+  /** @param {{ stream: MediaStream, parts: any[], direct?: boolean, jam?: boolean, bus?: any, gbus?: any, pcm?: any }} mix */
   use({ stream, parts, direct, jam, bus, gbus, pcm }) {
     this.mic = stream;
     this.gbus = gbus ?? this.gbus; // a direct mix keeps it (silent): the guitar's senders stay
@@ -730,6 +733,7 @@ const rtc = {
 
   // ---------- camera (webcam, or a phone's front/back camera) ----------
   // opts: { deviceId } (computers) or { facing: 'user' | 'environment' } (phones), and height (480/720/1080).
+  /** @param {{ deviceId?: string, facing?: string, height?: number }} [opts] */
   cameraConstraints({ deviceId, facing, height = 720 } = {}) {
     return {
       video: {
@@ -828,7 +832,7 @@ const rtc = {
 // frame), on top of the Web Audio hop the mixer pays too. With both off a lone input stays direct.
 // vendor/noise/ is @sapphi-red/web-noise-suppressor's dist copied as is (devDependency; host.test.js checks the copy).
 // Its version is pinned: a bump updates that copy and vendor/noise/LICENSE together.
-Object.assign(rtc, {
+Object.assign(rtc, /** @type {ThisType<any>} */ ({
   noiseError: null, // why the worklets couldn't load here; Strong then falls back to Standard and the gate to off
 
   // Music mode keeps its own choice, default off, so Strong only colors music when picked there.
@@ -875,7 +879,7 @@ Object.assign(rtc, {
 
   // live, no rebuild
   setThreshold(i, db) { this.change(i, { threshold: db }); },
-});
+}));
 
 // ---------- native guitar engine
 // Guitar ("interface") strips (desktop, when main.js found pf-host): the interface (ASIO, else WASAPI; CoreAudio) and up to 16 strips,
@@ -888,7 +892,7 @@ Object.assign(rtc, {
 // interface's clock, so its takes land in time). A vocal strip (input.vocal, the Vocal preset) with amp None is on pf-host's
 // second call bus, which comes in as its own PCM node onto the voice bus (rtc.bus): friends' Mute guitars never mutes
 // singing. main.js keeps each strip's rack per input.key.
-Object.assign(rtc, {
+Object.assign(rtc, /** @type {ThisType<any>} */ ({
   wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; native-strip.js sets it (the same hint during a jam take)
   wasapiSharedSent: undefined, // the hint the open device got (undefined: none open)
   nativeOk: false, // pf-host is in this build (native-strip.js asks main.js)
@@ -967,4 +971,4 @@ Object.assign(rtc, {
   sendTrack(parts = this.mixParts) {
     if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
   },
-});
+}));
