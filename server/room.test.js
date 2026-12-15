@@ -363,6 +363,40 @@ test('/claim (no id, as admin.js sends it) in a room with no admin, e.g. after i
   }
 });
 
+test("an open room (#483): an admin's key alone makes them admin; who walked in without the password can't /claim it; closing it changes the peek key", async () => {
+  const a = client('open-claim');
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const peek = (await a.next('peek')).peek;
+  a.send({ t: 'admin', do: 'open', open: true });
+  await a.next('open');
+  a.ws.close();
+  const a2 = client('open-claim');
+  await a2.join('alice', '', wa.key); // no password: admin by the key
+  const w2 = await a2.next('welcome');
+  let roster;
+  do roster = (await a2.next('members')).members;
+  while (!roster.some((m) => m.id === w2.id));
+  assert.equal(roster.find((m) => m.id === w2.id).admin, true);
+  a2.send({ t: 'admin', do: 'unadmin', id: w2.id }); // now nobody is admin
+  await noticeLike(a2, /no longer an admin/);
+  const m = client('open-claim', { ip: '10.9.9.9' });
+  await m.join('mallory', '');
+  await m.next('welcome');
+  assert.equal((await m.next('peek')).peek, peek); // a stranger here gets the rail's key too, while it's open
+  m.send({ t: 'admin', do: 'claim' });
+  assert.equal(await noticeLike(m, /claim/), 'Join with the room password to claim it.');
+  const f = client('open-claim', { ip: '10.9.9.8' });
+  await f.join('frank', 'pw');
+  await f.next('welcome');
+  f.send({ t: 'admin', do: 'claim' });
+  await f.next('key');
+  f.send({ t: 'admin', do: 'open', open: false });
+  await f.next('open');
+  assert.notEqual((await m.next('peek')).peek, peek); // mallory's old key ended (she's still here, so she gets the new one)
+  for (const x of [a2, m, f]) x.ws.close();
+});
+
 test('the welcome: a default room full to the brim (200 long messages and 20 full-size previews a channel) arrives whole', { timeout: 60000 }, async () => {
   const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.js');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`; // PIC_MAX

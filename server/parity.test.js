@@ -140,6 +140,45 @@ const cases = {
     assert.deepEqual(await late.next('error'), { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
     await late.closed;
   },
+  'open room (#483): only an admin turns it on or off; then any password or none gets in, past a lockout; off again, the stored password is back and people here stay': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    const ip = '10.0.0.3';
+    for (let i = 0; i < 5; i++) {
+      const bad = connect(s, ip);
+      await bad.join('mallory', '');
+      assert.equal((await bad.next('error')).msg, 'Wrong password'); // closed: no password is a wrong one
+    }
+    const locked = connect(s, ip);
+    await locked.join('mallory', 'pw');
+    assert.equal((await locked.next('error')).msg, 'Too many wrong passwords. Wait a minute, then try again.');
+    b.send({ t: 'admin', do: 'open', open: true });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    a.send({ t: 'admin', do: 'open', open: true });
+    for (const x of [a, b]) {
+      assert.deepEqual(await x.next('open'), { t: 'open', open: true });
+      assert.equal(await noticeLike(x, /join without/), 'alice let anyone join without the password.');
+    }
+    b.send({ t: 'admin', do: 'open', open: false });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    for (const pw of ['', 'nope', 'pw', undefined]) {
+      // none, a wrong one, an older app's right one, no field at all; the locked-out address too
+      const c = connect(s, ip);
+      await c.send({ t: 'join', name: 'carol', password: pw });
+      assert.equal((await c.next('welcome')).open, true, String(pw));
+      c.close();
+      await c.closed;
+    }
+    a.send({ t: 'admin', do: 'open', open: false });
+    assert.deepEqual(await b.next('open'), { t: 'open', open: false });
+    assert.equal(await noticeLike(b, /back on/), 'alice turned the room password back on: new joins need it.');
+    const shut = connect(s, '10.0.0.5'); // not ip: its joins are near the room server's 10 a minute
+    await shut.join('dave', '');
+    assert.equal((await shut.next('error')).msg, 'Wrong password');
+    const erin = await member(s, 'erin', undefined, '10.0.0.4');
+    assert.equal(erin.welcome.open, undefined); // the password kept all along still opens it
+    b.send({ t: 'chat', channel: 'general', text: 'still here' });
+    await until(a, 'chat', (m) => m.msg.text === 'still here');
+  },
   // neither server refuses a taken name at join (rename does): the same name twice is two members
   'join: a name already here from the same address takes its place (its own lingering socket: rules.js joinName; another address is refused, room.test.js)': async (s) => {
     const a = await member(s, 'alice');

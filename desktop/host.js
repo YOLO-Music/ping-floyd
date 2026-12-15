@@ -45,6 +45,7 @@ const {
   isChat,
   chatEntry,
   adminError,
+  openNotice,
   channelChange,
   topicChange,
   topicsOf,
@@ -255,6 +256,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const pushRoster = (gone) => broadcast({ t: 'members', ...(gone && { gone }), members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
+  let open = false; // an admin let anyone join without the password (#483): until the host closes, as bans; hosting always starts locked
   const fails = new Map(); // ip (lockoutKey, as every ip here) -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
@@ -521,6 +523,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
       if (msg.do === 'deletevoice') pushRoster();
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
     }
+    if (msg.do === 'open') {
+      open = msg.open === true;
+      broadcast({ t: 'open', open });
+      return broadcast({ t: 'notice', text: openNotice(me, open) });
+    }
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
   }
 
@@ -579,7 +586,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             send(ws, { t: 'error', msg: 'You are banned from this room.' });
             return ws.close();
           }
-          if (Date.now() < fail.until) {
+          if (!open && Date.now() < fail.until) {
             send(ws, { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
             return ws.close();
           }
@@ -588,7 +595,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             send(ws, { t: 'error', msg: joins });
             return ws.close();
           }
-          if (!crypto.timingSafeEqual(hash(str(msg.password)), hash(password))) {
+          if (!open && !crypto.timingSafeEqual(hash(str(msg.password)), hash(password))) {
             fails.set(ip, ++fail.n >= LOCKOUT.tries ? { n: 0, until: Date.now() + LOCKOUT.ms } : fail); // LOCKOUT.tries, then LOCKOUT.ms out
             send(ws, { t: 'error', msg: 'Wrong password' });
             return ws.close();
@@ -650,7 +657,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
             board,
             emoji, // not the songs' chats: those come on opening the song
             jams: jamList(jams),
-            jamKey
+            jamKey,
+            ...(open && { open })
           });
           pushRoster();
           return send(ws, eventsFor(events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)

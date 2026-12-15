@@ -120,7 +120,7 @@
         <ul id="recent-list"></ul>
       </section>
       <label>Room <input id="address" placeholder="your room name, an invite link, or a host's IP address"></label>
-      <label>Room password <input id="password" type="password" placeholder="a new room: pick one"></label>
+      <label>Room password <input id="password" type="password" placeholder="a new room: pick one; open rooms need none"></label>
       <button type="submit" class="join-btn">Join</button>
       <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
       <button id="invite-app" type="button" class="btn-ghost web-only" hidden>Open in the desktop app: copy this invite</button>
@@ -890,6 +890,11 @@
     <section class="set-section" aria-labelledby="set-members-title">
       <h3 id="set-members-title">Members</h3>
       <ul id="set-members" class="set-list"></ul>
+    </section>
+    <section class="set-section" aria-labelledby="set-open-title">
+      <h3 id="set-open-title">Who can join</h3>
+      <label class="set-open"><input id="set-open" type="checkbox" role="switch" aria-describedby="set-open-hint"> Anyone can join without a password</label>
+      <p id="set-open-hint" class="hint"></p>
     </section>
     <section class="set-section" id="set-password-section" aria-labelledby="set-password-title">
       <h3 id="set-password-title">Password</h3>

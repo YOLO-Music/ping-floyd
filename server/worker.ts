@@ -18,6 +18,7 @@ import {
   isChat,
   chatEntry,
   adminError,
+  openNotice,
   channelChange,
   topicChange,
   topicsOf,
@@ -825,8 +826,10 @@ export class Room extends DurableObject {
   async join(ws, me, msg: Untrusted) {
     const now = Date.now();
     if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
+    // open (#483): an admin let anyone join without the password; the password stays stored for when it's turned off
+    const open = (await this.ctx.storage.get('open')) === true;
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
-    if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
+    if (!open && now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
     // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is.
     // JOIN_LIMIT var: the web e2e, whose two tabs (two devices) share 127.0.0.1 and reload ~12 times in 20 s (#409)
     const resuming = await this.resumeOk(msg.resume);
@@ -842,7 +845,7 @@ export class Room extends DurableObject {
       await this.ctx.storage.put({ password: (stored = hash), made: now }); // made: TURN logins wait a day (or a second member)
       key = await this.newAdmin(); // whoever makes the room is its admin
     }
-    if (hash !== stored) {
+    if (!open && hash !== stored) {
       const n = fail.n + 1,
         out = n >= LOCKOUT.tries; // LOCKOUT.tries, then LOCKOUT.ms out
       // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
@@ -896,6 +899,7 @@ export class Room extends DurableObject {
       ...(back?.jamLock && { jamLock: back.jamLock }),
       admin,
       keyHash: admin ? keyHash : null,
+      ...(hash === stored && { pw: true }), // knew the password: only they may /claim an open room
       jamKey,
       ...(byKey && { byKey }),
       ...(byKeys.length && { byKeys })
@@ -941,6 +945,7 @@ export class Room extends DurableObject {
       emoji: await this.emojiList(),
       jams: jamList(songs),
       jamKey,
+      ...(open && { open }),
       ...(key && { key })
     });
     this.pushRoster();
@@ -1336,6 +1341,7 @@ export class Room extends DurableObject {
     const claim = msg.do === 'claim'; // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
     if (claim) {
       if (this.sql('SELECT 1 FROM admins LIMIT 1').length) return tell('This room already has an admin.');
+      if (!me.pw) return tell('Join with the room password to claim it.'); // an open room: a stranger who walked in can't take it
       msg = { do: 'admin', id: me.id };
       me = { ...me, admin: true };
     }
@@ -1403,6 +1409,17 @@ export class Room extends DurableObject {
         await this.ctx.storage.put('password', hash);
         all({ t: 'peek', peek: await this.peekKey(hash) }); // the old key ends: everyone here gets the new one
         return tell('Password changed. People here stay; new joins need the new one.');
+      }
+      case 'open': {
+        const open = msg.open === true;
+        await this.ctx.storage.put('open', open);
+        all({ t: 'open', open });
+        if (!open) {
+          // strangers who came in while it was open lose their peek key (as after a kick); those here get the new one
+          await this.ctx.storage.put('peekSalt', crypto.randomUUID());
+          all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
+        }
+        return all({ t: 'notice', text: openNotice(me, open) });
       }
       case 'newvoice':
       case 'deletevoice': {
