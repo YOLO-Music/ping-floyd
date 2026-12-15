@@ -406,7 +406,7 @@ export class Room extends DurableObject {
     const error = limited((this.searchTimes ??= {})[kind] ??= new Map(), ip, { ms: 60000, ...ration })
       ?? limited(this.roomSearches ??= new Map(), kind, LIMITS.roomSearch);
     if (error) return { error };
-    const running = run();
+    const running = Promise.resolve(run()); // chat search answers at once (not a promise)
     if (cache) runs.set(at, running);
     const found = await running.finally(() => runs.delete(at));
     if (cache && (found.results || 'preview' in found)) {

@@ -22,6 +22,7 @@ function renderChannels() {
 
 const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
 function renderMessages() {
+  previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
   if (state.dm) return renderDm();
   below = 0;
   // its top only when the whole history is here: a join brings the newest SEND

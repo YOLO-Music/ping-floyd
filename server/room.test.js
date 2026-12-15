@@ -408,8 +408,8 @@ test('chat search: per address, and at most LIMITS.roomSearch an hour per room',
   let n = 0, refused;
   for (const c of members) for (let i = 0; i < SEARCH_PER_MINUTE && !refused; i++) {
     c.send({ t: 'search', q: 'hello' });
-    const r = await c.next('search');
-    if (r.error) refused = r.error; else n++;
+    const r = await Promise.race([c.next('search'), sleep(5000).then(() => ({ error: 'no answer' }))]); // searchOnce's shared runs once broke it
+    if (r.error) refused = r.error; else { assert.ok(Array.isArray(r.results)); n++; }
   }
   assert.equal(n, LIMITS.roomSearch.n);
   assert.equal(refused, LIMITS.roomSearch.error);
