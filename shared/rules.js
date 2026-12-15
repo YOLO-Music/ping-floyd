@@ -708,37 +708,39 @@ function pickLane(c, k) {
   }
   return n;
 }
-// A take recorded over clip c (Logic's take folder; jamAdd's `into`): its passes become new lanes of c, each with the
-// take's file (blob, ext, size, by, byKey?, drive?) and cut to c's window (the folder keeps its range, as a punch cuts
-// its passes); c's own lanes get their file too (a plain clip becomes a folder whose one lane is its window). The newest
-// (the longest new pass, the last of equals) plays: picked when it covers the window, else comped in over what it covers
-// (the rest plays as before). A comp-in past JAM.COMP or the `pieces` c may play (the song's JAM.SEGMENTS): the new take
-// joins unplayed (comp and window kept). undefined: no pass in the window, or past JAM.LANES (a clip of its own).
+// A take recorded over clip c (Logic's take folder; jamAdd's `into`, a rebounce's too): its passes become new lanes of c,
+// each with the take's file (blob, ext, size, by, byKey?, drive?); c's own lanes get their file too (a plain clip becomes
+// a folder whose one lane is its window). The folder grows to span c and the newest pass (the longest, the last of
+// equals), as Logic's does; that pass plays: the whole folder when it covers c (no comp), else comped in over what it
+// covers (the rest plays as before). A comp-in past JAM.COMP or the `pieces` c may play (the song's JAM.SEGMENTS): the
+// new take joins unplayed (comp and window kept). undefined: no pass over c, or past JAM.LANES (a clip of its own).
 function intoFolder(c, passes, file, pieces = JAM.COMP) {
-  const a = c.start,
-    b = c.start + c.length;
-  const cut = passes
-    .map((p) => {
-      const s = Math.max(p.start, a),
-        e = Math.min(p.start + p.length, b);
-      return { start: s, in: p.in + s - p.start, length: e - s, ...file };
-    })
-    .filter((p) => p.length > 0);
+  const end = c.start + c.length,
+    add = passes.map((p) => ({ start: p.start, in: p.in, length: p.length, ...file }));
   const own = (l) => ({ start: l.start, in: l.in, length: l.length, blob: c.blob, ext: c.ext, size: c.size, by: c.by, ...(c.byKey && { byKey: c.byKey }), ...(c.drive && { drive: true }) });
   const old = c.lanes ? c.lanes.map((l) => (l.blob ? l : own(l))) : [own(c)];
-  if (!cut.length || old.length + cut.length > JAM.LANES) return undefined;
-  const longest = Math.max(...cut.map((p) => p.length)),
-    k = old.length + cut.findLastIndex((p) => p.length === longest);
-  const n = { ...c, lanes: [...old, ...cut], lane: c.lanes ? c.lane : 0 },
+  if (!add.some((p) => p.start < end && p.start + p.length > c.start) || old.length + add.length > JAM.LANES) return undefined;
+  const longest = Math.max(...add.map((p) => p.length)),
+    k = old.length + add.findLastIndex((p) => p.length === longest);
+  const n = { ...c, lanes: [...old, ...add], lane: c.lanes ? c.lane : 0 },
     l = n.lanes[k];
-  if (l.length === c.length) return fitFades(pickLane(n, k));
-  const base = n.comp ?? [{ lane: n.lane, from: 0 }],
+  const a = Math.min(c.start, l.start),
+    b = Math.max(end, l.start + l.length);
+  const base = (n.comp ?? [{ lane: n.lane, from: 0 }]).map((s) => ({ lane: s.lane, from: s.from && s.from + c.start - a })),
     from = l.start - a,
     to = from + l.length;
   const at = (x) => base.findLast((s) => s.from <= x).lane;
-  const all = [...base.filter((s) => s.from < from), { lane: k, from }, ...(to < c.length ? [{ lane: at(to), from: to }] : []), ...base.filter((s) => s.from > to)];
+  const all = [...base.filter((s) => s.from < from), { lane: k, from }, ...(to < b - a ? [{ lane: at(to), from: to }] : []), ...base.filter((s) => s.from > to)];
   const comp = all.reduce((o, s) => (o.at(-1)?.lane === s.lane ? o : [...o, s]), []);
-  return comp.length <= Math.min(JAM.COMP, pieces) ? { ...n, comp } : n;
+  if (comp.length > Math.min(JAM.COMP, pieces)) return n;
+  // the window grows to [a, b): over the new take's file when that starts it (pickLane: its file), else over its own.
+  // shortcut: past the end of the window's file where that take is shorter (the player stops there, a trim may grow
+  // back over it), as the server can't know a file's length; upgrade if a lone take there ever confuses someone
+  const w = a < c.start || comp.length === 1 ? { ...pickLane({ ...n, start: l.start, in: l.in, length: l.length, lane: k }, k), length: b - a } : { ...n, length: b - a };
+  if (w.end < w.in + w.length) w.end = w.in + w.length;
+  if (comp.length > 1) w.comp = comp;
+  else delete w.comp;
+  return fitFades(w);
 }
 // a comp cut to the window [from, from + length) of its clip (relative to the clip's start), rebased to that window
 function cutComp(comp, from, length) {
@@ -1134,9 +1136,13 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (c.comp?.some((s) => s.lane === k)) delete c.comp;
       else if (c.comp) c.comp = c.comp.map((s) => ({ lane: shift(s.lane), from: s.from }));
       if (lanes.length === 1) {
-        // one take left: a plain clip again (its file's end kept for trims), that take's maker's
+        // one take left: a plain clip again (its file's end kept for trims), that take's maker's; a folder grown to span
+        // a retake (intoFolder) back to that take's range
         const [only] = lanes,
-          end = endOf(c);
+          s = Math.max(c.start, only.start),
+          e = Math.min(c.start + c.length, only.start + only.length);
+        if (only.blob && e > s) c = { ...c, start: s, in: c.in + s - c.start, length: e - s };
+        const end = endOf(c);
         delete c.lanes;
         delete c.lane;
         delete c.comp;

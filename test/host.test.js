@@ -2632,7 +2632,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   assert.deepEqual([r.freed, c.lanes, c.lane, c.blob, c.by, c.in, c.length], [[], undefined, undefined, 'blob-A', 'alice', 96128, 96000], 'one take left: a plain clip');
   assert.match(ch({ do: 'dellane', clip: id, lane: 0 }).error, /No such pass/);
 
-  // over part of a plain clip: the clip's range stays, the new take is comped in where it was recorded (Logic's)
+  // over part of a plain clip: the folder grows to span both, the new take comped in where it was recorded (Logic's)
   up({ ext: 'wav', size: 100, start: 300000, in: 0, length: 96000 }, alice, 'blob-P');
   const p = clips().at(-1).id;
   up({ into: p, ext: 'wav', size: 50, start: 348000, in: 0, length: 96000 }, bob, 'blob-Q');
@@ -2643,7 +2643,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
       p,
       300000,
       0,
-      96000,
+      144000,
       'blob-P',
       0,
       [
@@ -2656,9 +2656,9 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
     c.lanes,
     [
       { start: 300000, in: 0, length: 96000, blob: 'blob-P', ext: 'wav', size: 100, by: 'alice' },
-      { start: 348000, in: 0, length: 48000, blob: 'blob-Q', ext: 'wav', size: 50, by: 'bob' }
+      { start: 348000, in: 0, length: 96000, blob: 'blob-Q', ext: 'wav', size: 50, by: 'bob' }
     ],
-    'cut to the folder'
+    'the whole take'
   );
   // no pass inside the clip, or the clip gone meanwhile: a clip of its own
   const n = clips().length;
@@ -2737,6 +2737,54 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   up({ into: sid, ext: 'wav', size: 5, start: 10000, in: 0, length: 1000 }, alice, 'blob-seg');
   c = clips()[0];
   assert.deepEqual([c.lanes.length, c.comp, c.blob], [2, undefined, 'blob-S'], 'one piece under the cap: a comp-in (3 pieces) would pass it, so added unplayed');
+
+  // Logic's: a take over part of a clip grows the folder to span both, the old take playing where only it was recorded;
+  // deleting the take puts the clip back as it was
+  songs[0].tracks[0].clips = [];
+  up({ ext: 'wav', size: 5, start: 100000, in: 500, length: 50000 }, alice, 'blob-O');
+  const o = clips()[0].id,
+    was = [100000, 500, 50000, 'blob-O', undefined, undefined];
+  const now = () => [clips()[0].start, clips()[0].in, clips()[0].length, clips()[0].blob, clips()[0].lane, clips()[0].comp];
+  up({ into: o, ext: 'wav', size: 5, start: 125000, in: 0, length: 50000 }, bob, 'blob-L'); // from its middle past its end
+  assert.deepEqual(now(), [
+    100000,
+    500,
+    75000,
+    'blob-O',
+    0,
+    [
+      { lane: 0, from: 0 },
+      { lane: 1, from: 25000 }
+    ]
+  ]);
+  assert.deepEqual(clips()[0].lanes[1], { start: 125000, in: 0, length: 50000, blob: 'blob-L', ext: 'wav', size: 5, by: 'bob' }, 'not cut');
+  assert.deepEqual(
+    playable(songs[0])[0].map((p) => [p.blob, p.start, p.start + p.length]),
+    [
+      ['blob-O', 100000, 125120],
+      ['blob-L', 125000, 175000]
+    ]
+  );
+  apply(ch({ do: 'dellane', clip: o, lane: 1 }));
+  assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
+  up({ into: o, ext: 'wav', size: 5, start: 80000, in: 0, length: 40000 }, bob, 'blob-E'); // from before it to its middle
+  assert.deepEqual(now(), [
+    80000,
+    0,
+    70000,
+    'blob-E',
+    1,
+    [
+      { lane: 1, from: 0 },
+      { lane: 0, from: 40000 }
+    ]
+  ]);
+  // a rebounce (#512) of the folder: a new top lane over its whole window, playing it all
+  up({ into: o, ext: 'flac', size: 5, start: 80000, in: 0, length: 70000 }, alice, 'blob-RB');
+  assert.deepEqual([...now(), clips()[0].lanes.length, clips().length], [80000, 0, 70000, 'blob-RB', 2, undefined, 3, 1]);
+  apply(ch({ do: 'dellane', clip: o, lane: 2 }, alice));
+  apply(ch({ do: 'dellane', clip: o, lane: 1 }));
+  assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
 });
 
 test('jam room on the host: songs, ticketed HTTP upload, download with the member key, files on disk, the record lock', async () => {
