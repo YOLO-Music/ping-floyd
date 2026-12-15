@@ -2622,6 +2622,8 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(a({ dm: true, level: 'none' }), { notify: true, sound: true, attention: true });
   // focused: no notification or flash; the sound only when that channel isn't the one on screen
   assert.deepEqual(alertOf({ mention: true }), { notify: false, sound: true, attention: false });
+  assert.deepEqual(alertOf({ mention: true, forwarded: true }), { notify: false, sound: false, attention: false }, 'a forward never pings by @mention (the default level is mentions)');
+  assert.deepEqual(alertOf({ mention: true, forwarded: true, level: 'all' }), alertOf({ level: 'all' }), 'only a channel set to All still tells of it, as any message');
   assert.deepEqual(alertOf({ mention: true, here: true }), { notify: false, sound: false, attention: false });
   // Do Not Disturb silences all three; deafened and sound off only the sound
   assert.deepEqual(a({ dm: true, dnd: true }), { notify: false, sound: false, attention: false });

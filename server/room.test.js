@@ -1129,6 +1129,36 @@ test('forward: the server copies a message it can see (author kept), refuses wha
   for (const x of [a, b, c]) x.ws.close();
 });
 
+test('forward: the history trim keeps the riff audio while either message lists it, and frees it once neither does (CHAT_KEEP 5)', { timeout: 60000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/fwdtrim${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('fwdtrim', { ip: '198.51.100.70' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const pads = [71, 72, 73, 74, 75].map((k) => client('fwdtrim', { ip: `198.51.100.${k}` })); // 10 messages per 2 s per address
+  for (const [i, c] of pads.entries()) { await c.join(`p${i}`, 'pw'); await c.next('welcome'); }
+  a.send({ t: 'jam', do: 'riff', req: 1, channel: 'general', size: 1000, length: 1, peaks: [0.5] });
+  const { ticket } = await until(a, 'jamTicket', (m) => m.req === 1);
+  const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: new Uint8Array(1000).fill(3) })).json();
+  const m1 = (await until(a, 'chat', (m) => m.msg.riff?.blob === blob)).msg;
+  a.send({ t: 'forward', channel: 'random', src: { channel: 'general', id: m1.id } });
+  const f = (await until(a, 'chat', (m) => m.msg.channel === 'random' && m.msg.fwd)).msg;
+  assert.equal(m1.id, 1);
+  assert.equal(f.id, 2);
+  const has = async () => (await http(`/jam/blob/${blob}?key=${wa.jamKey}`)).status === 200;
+  const flood = async (channel, upto) => { // messages 3..upto, the last one (n % 50 === 0) trims its channel
+    for (let n = 3, i = 0; n <= upto; n++, i++) pads[Math.floor(i / 10)].send({ t: 'chat', channel, text: `m${n}` });
+    await until(a, 'chat', (m) => m.msg.id === upto);
+  };
+  await flood('general', 50);
+  assert.ok(await has(), 'the original trimmed: the forward in #random still lists the audio');
+  await new Promise((r) => setTimeout(r, 2200)); // the per-address ration
+  for (let n = 51, i = 0; n <= 100; n++, i++) pads[Math.floor(i / 10)].send({ t: 'chat', channel: 'random', text: `m${n}` });
+  await until(a, 'chat', (m) => m.msg.id === 100);
+  assert.equal(await has(), false, 'the forward trimmed too: neither lists it, the audio is freed');
+  for (const c of [a, ...pads]) c.ws.close();
+});
+
 test('jam: split takes share their audio (counted once, kept until the last part goes), join, trim, lane pick, comp', { timeout: 30000 }, async () => {
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamsplit${p}`, init);
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };

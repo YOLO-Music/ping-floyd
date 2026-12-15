@@ -349,7 +349,7 @@ function codeBlock(code, lang = '') {
 const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
-const mentionsMe = (m) => m.from !== state.me && mentionOf(['everyone', myName()]).test(m.text);
+const mentionsMe = (m) => m.from !== state.me && !m.fwd && mentionOf(['everyone', myName()]).test(m.text);
 let mentionCache = { key: null };
 function mentionsIn(s) {
   const names = [...new Set(['everyone', myName(), ...state.members.map((m) => m.name)])].sort((a, b) => b.length - a.length); // longest first
@@ -475,7 +475,7 @@ const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) |
 let pingAt = 0;
 function raise(m, { dm = false, level, here, title, tag, open }) {
   if (m.from === state.me) return;
-  const a = alertOf({ level, dm, mention: mentionsMe(m), away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off',
+  const a = alertOf({ level, dm, mention: mentionsMe(m), forwarded: !!m.fwd, away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off',
     toast: localStorage.notifyToast !== 'off', flash: localStorage.notifyFlash !== 'off', muted: isMuted(m.channel) });
   if (a.sound && Date.now() - pingAt > 1000) { // one ping a second at most
     pingAt = Date.now();
