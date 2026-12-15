@@ -182,7 +182,7 @@ export class Room extends DurableObject {
   declare picTimes: Map<string, number>; declare profileTimes: Map<string, number>; declare playTimes: Map<string, number>;
   declare typedAt: Map<number, number>; declare eventTimes: Times; declare ringTimes: Times; declare ringPairs: Times;
   declare emojiTimes: Times; declare searchRuns: Map<string, any>; declare reported: number; declare busy: { at: number, n: Promise<number> } | null;
-  declare jamUploading: number;
+  declare jamUploading: number; declare trashing: boolean;
   constructor(ctx, env) {
     super(ctx, env);
     this.schema();
@@ -821,14 +821,14 @@ export class Room extends DurableObject {
   // Drive's budget any more (jamBudget lists songs and chat rows): a take or kept file stops counting when it leaves them.
   trashLater(ids) {
     const kv = this.ctx.storage.kv;
-    if (ids.length) kv.put('driveTrash', [...(kv.get('driveTrash') ?? []), ...ids]);
+    if (ids.length) kv.put('driveTrash', [...(kv.get<string[]>('driveTrash') ?? []), ...ids]);
   }
   // Trash the first TRASH_EACH (a song can have 128 takes, a trim many kept files; the free plan allows 50 subrequests
   // per event), one call each (the room's own ids need no metadata read), one drain at a time; after each jam message,
   // trim, channel or song delete. A file leaves the list only once trashed: one Google refused goes to its end for a
   // later drain (a room evicted mid-drain tries them all again: trashing twice is harmless).
   async driveTrash() {
-    const kv = this.ctx.storage.kv, ids = (kv.get('driveTrash') ?? []).slice(0, TRASH_EACH);
+    const kv = this.ctx.storage.kv, ids = (kv.get<string[]>('driveTrash') ?? []).slice(0, TRASH_EACH);
     if (this.trashing || !ids.length) return;
     this.trashing = true;
     const done = new Set();
@@ -840,7 +840,7 @@ export class Room extends DurableObject {
       }
     } finally {
       this.trashing = false;
-      const tried = new Set(ids), left = [...(kv.get('driveTrash') ?? []).filter((id) => !tried.has(id)), ...ids.filter((id) => !done.has(id))];
+      const tried = new Set(ids), left = [...(kv.get<string[]>('driveTrash') ?? []).filter((id) => !tried.has(id)), ...ids.filter((id) => !done.has(id))];
       if (left.length) kv.put('driveTrash', left); else kv.delete('driveTrash');
     }
   }
