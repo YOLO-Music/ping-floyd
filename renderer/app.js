@@ -38,7 +38,7 @@ document.addEventListener('touchend', (e) => {
   swipe = null;
 }, { passive: true });
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
-document.addEventListener('pointerdown', () => rtc.actx?.resume());
+document.addEventListener('pointerdown', () => rtc.asleep || rtc.actx?.resume()); // not one stopMic put to sleep
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);

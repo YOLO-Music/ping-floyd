@@ -20,7 +20,7 @@
 //   input and output the output device, opened at exactly 48 kHz); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
 //   close; load {path?: only with --test (pf-host.test.js)} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
-//   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats. Slot 0 (or none) is the amp.
+//   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; meters {on} (the levels events; default on). Slot 0 (or none) is the amp.
 //   add's uid "builtin:reverb" | "builtin:delay" | "builtin:eq" | "builtin:compressor" is a built-in effect (pf-fx.h, no file).
 // The console: strips {list: [{id, inputs: [i] | [i, j], bus?: 0 | 1}]} (1-16; a surviving id keeps its rack and mix, a new
 //   one starts with send off: private until its mix sends it); mix {strip?,
@@ -1350,6 +1350,7 @@ public:
             aux->nudge = jlimit (-48000, 48000, (int) msg["frames"]);
             return reply (object ({}));
         }
+        if (cmd == "meters") { meters = (bool) msg["on"]; if (meters) levels(); return reply (object ({})); } // on: the peaks since now, not since off
         if (cmd == "monitor")
         {
             engine->setMonitor ((bool) msg["on"]);
@@ -2234,7 +2235,7 @@ private:
         // so the app shows it and can reopen it. Here on the message thread, like JUCE's ASIO reset (close + open in one call)
         // and our open/closeDevice (this timer runs only while a device is open; the null device has none: device() is null)
         if (auto* d = device(); d != nullptr && (! d->isOpen() || d->getCurrentSampleRate() != 48000.0)) { closeDevice(); return lost(); }
-        if (stripsSent) emit (levels()); // 20x a second, once the app speaks strips (today's page re-renders on any unknown event)
+        if (stripsSent && meters) emit (levels()); // 20x a second, once the app speaks strips (today's page re-renders on any unknown event)
         if (++ticks % 20 == 0 && aux) // the aux device: no callbacks for a second (unplugged), or another app moved its rate
         {                                 // (the resampler's ratio would be wrong): closed, and said (main reopens it once)
             const auto b = aux->blocks.load();
@@ -2276,6 +2277,7 @@ private:
     std::unique_ptr<Aux> aux; // after the engine: destroyed (stopped) first
     std::vector<std::unique_ptr<Strip>> strips; // the console, in order (at least one)
     bool stripsSent = false; // false: the one-strip protocol (one strip, "main", routed by route)
+    bool meters = true; // the levels events: the app turns them off while no meter shows (an older app never does)
     int lastId = 0, ticks = 0;
     int64 auxBlocks = -1; // the aux device's callbacks at the last check
     std::map<Slot*, std::unique_ptr<EditorWindow>> editors;

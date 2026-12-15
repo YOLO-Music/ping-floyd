@@ -818,6 +818,14 @@ function startEdit(li, m) {
   box.focus();
 }
 
+// ↑ in an empty message box edits your newest message in this channel, like Discord
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || state.dm || $('chat-input').value || !$('suggest').hidden) return;
+  const m = state.history[state.channel]?.findLast((x) => x.from === state.me && !FILE_TAG.test(x.text));
+  const li = m && $('messages').querySelector(`li[data-id="${m.id}"]`);
+  if (li) { e.preventDefault(); startEdit(li, m); }
+});
+
 $('pins-btn').onclick = () => {
   $('pins-title').textContent = `Pinned in #${state.channel}`;
   $('pins-list').replaceChildren(el('li', { className: 'hint', textContent: 'Loading…' }));
