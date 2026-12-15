@@ -423,5 +423,5 @@ fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
-$('us-theme').value = localStorage.theme ?? '';
-$('us-theme').onchange = () => { if ($('us-theme').value) localStorage.theme = $('us-theme').value; else delete localStorage.theme; applyTheme(); };
+$('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
+$('us-theme').onchange = () => { if ($('us-theme').value) localStorage.theme = 'light'; else delete localStorage.theme; applyTheme(); };

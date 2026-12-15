@@ -45,7 +45,7 @@
 :root[data-theme="light"] {
   --bg: #ffffff; --bg-2: #f2f3f5; --bg-3: #e3e5e8; --text: #313338; --muted: #5c5e66;
   --well: #d7d9dd; --raised: #ffffff; --line: rgba(0, 0, 0, .08); --line-2: rgba(0, 0, 0, .16);
-  --hover: #e0e1e5; --input: #ebedef; --msg-hover: #f5f6f7; --link: #006ce7; --focus: #006ce7; --danger-text: #c4272c;
+  --hover: #e0e1e5; --input: #ebedef; --msg-hover: #f5f6f7; --link: #0058c4; --focus: #006ce7; --danger-text: #c4272c;
   --text-2: #4e5058; --secondary: #6d6f78; --raised-hover: #ebedef; --panel-2: #ebedef;
   --led-off: #b5bac1;
   --led-green-text: #0d6b34; --led-amber-text: #7a4a00; --led-listen-text: #005c8f; --led-low-text: #6431c4; --led-red-text: #9c1a1e; --led-yellow-text: #6b5200; --accent-text: #3640b8;
@@ -63,7 +63,14 @@
 /* light theme: what tokens alone don't carry (light text or white lines meant for a dark page). Here, not at the end: each
    rule's [data-theme] outranks the component's own rule further down */
 [data-theme="light"] .riff { --unplayed: rgba(92, 94, 102, .45); } /* riff.js reads it for the canvas: --muted at 45% */
-[data-theme="light"] :is(.ptile figcaption, .ptile .flip, .tile figcaption, .tile .share-sound, .viewer-x) { color: #fff; } /* on a dark chip over video */
+[data-theme="light"] :is(.ptile .flip, .tile figcaption, .tile .share-sound, .viewer-x) { color: #fff; } /* on a dark chip over video */
+[data-theme="light"] .ptile figcaption { background: rgba(255, 255, 255, .88); color: var(--text); } /* a light chip: its "you", delay and name colors are the theme's */
+[data-theme="light"] .strip[style*="--strip-color"] .strip-num { color: #111214; } /* --well is light here: dark on every STRIP_COLORS dot, 4.5:1 or more */
+/* green and amber status text and icons: the lamp texts (the raw colors are 1.7-2.9:1 on light) */
+[data-theme="light"] :is(.voice-status, .voice-head > .icon, .sb-add.added, .sb-add:disabled, .track-sync, .rail-add:not(:hover)) { color: var(--led-green-text); }
+[data-theme="light"] #speaker-btn[aria-pressed="true"] { color: var(--led-green-text); }
+[data-theme="light"] .in-voice .tabs [data-tab="voice"] :is(span, .icon) { color: var(--led-green-text); }
+[data-theme="light"] :is(.head-flask, .tag-icon.admin, .jam-chat-note, .jam-pending, .jam-status) { color: var(--led-amber-text); }
 [data-theme="light"] .strip-alert:hover { color: var(--red-pressed); }
 [data-theme="light"] .slot.off .slot-name { color: var(--muted); }
 [data-theme="light"] .swatch input:checked, [data-theme="light"] .jam-menu .jam-swatch:is(:hover, :focus-visible) { outline-color: var(--text); }
@@ -77,7 +84,6 @@
 [data-theme="light"] .jam-loop-band:hover:not(.on) { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .5); }
 [data-theme="light"] .jam-route { color: color-mix(in srgb, var(--rc, var(--text-2)) 60%, #000); }
 [data-theme="light"] .jam-clip.sel { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .75), 0 0 0 2px var(--text); }
-[data-theme="light"] .jam-menu button:is(:hover, :focus) { color: #fff; }
 /* code: GitHub's light colors */
 [data-theme="light"] .tok-keyword { color: #cf222e; }
 [data-theme="light"] .tok-string { color: #0a3069; }
