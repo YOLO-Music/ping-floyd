@@ -500,7 +500,7 @@ const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @me
 function paintNotify(btn = $('notify-btn'), c = state.channel) {
   const [icon, what] = isMuted(c) ? ['bell-off', 'Muted'] : BELLS[levelOf(c)];
   setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`);
-  setPressed(btn, levelOf(c) === 'all');
+  setPressed(btn, !isMuted(c) && levelOf(c) === 'all');
 }
 paintNotify();
 function cycleBell(c, btn, say = notice) {

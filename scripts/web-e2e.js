@@ -1709,10 +1709,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       unread.clear(); toastAt.clear(); noteChat(msg('@everyone three'));
       const ended = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null };
       unread.clear(); pick('Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
-      return { open, muted, ended, forever }`);
+      const rk = 'notifyRoom:' + urlFor(state.address); localStorage[rk] = 'none'; const roomNone = levelOf('general'); levels.general = 'all'; const own = levelOf('general');
+      delete levels.general; delete localStorage[rk]; const plain = levelOf('general'); // the channel's own level, then the room's default, then the old global one
+      return { open, muted, ended, forever, roomNone, own, plain }`);
     check('mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
       nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
-        && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0', JSON.stringify(nmute));
+        && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
     await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
     // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
     // closes it and focus goes back to the button; the × closes it too
