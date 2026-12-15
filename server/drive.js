@@ -86,7 +86,7 @@ export async function oauthCallback(req, env) {
   return page(status, text);
 }
 const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+export const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Ping Floyd</title><body style="font:17px system-ui,sans-serif;background:#313338;color:#dbdee1;display:grid;place-items:center;min-height:90vh;margin:0">
 <p style="max-width:28em;padding:1em;text-align:center">${esc(text)}</p>`,
 { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' } });
