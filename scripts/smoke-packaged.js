@@ -37,7 +37,6 @@ async function main() {
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-smoke-'));
   let err = '', exited = null;
- 
   const proc = spawn(exe, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${dir}`, '--use-fake-ui-for-media-stream',
     '--use-fake-device-for-media-stream', '--mute-audio', '--disable-backgrounding-occluded-windows'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
   proc.stderr.on('data', (d) => { err += d; });
@@ -66,6 +65,7 @@ function evalIn(url, expression) {
   return new Promise((res, rej) => {
     const ws = new WebSocket(url.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${PORT}`));
     ws.once('error', rej);
+    setTimeout(() => { ws.terminate(); rej(new Error('no answer')); }, 5000).unref(); // a silent page must not stall the 45 s limit
     ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } })));
     ws.once('message', (m) => { ws.close(); res(JSON.parse(m).result?.result?.value); });
   });
