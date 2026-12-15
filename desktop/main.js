@@ -443,48 +443,6 @@ app.whenReady().then(() => {
     if (TEST_COPY) alerts.discord = url;
     else shell.openExternal(url).catch(() => {});
   });
-  // Discord's answer comes back here: the room server sends the browser that approved to 127.0.0.1:<this port> with a
-  // one-time proof, which the page then hands in (accounts.js discord/finish). A sign-in link opened on any other computer
-  // can't reach this port, so it can't sign this app in to someone else's account, nor give ours to whoever sent it.
-  let dcListen = null,
-    dcProof = null;
-  ipcMain.handle('discord-port', () => {
-    dcProof = null; // a new sign-in: an older proof is for another flow
-    return (dcListen ??= new Promise((resolve, reject) => {
-      const done = () => {
-        clearTimeout(srv.timer);
-        srv.close();
-        dcListen = null;
-      }; // open only while a sign-in waits
-      /** @type {import('http').Server & { timer?: NodeJS.Timeout }} */
-      const srv = require('http').createServer((req, res) => {
-        let url = null;
-        try {
-          url = new URL(req.url, 'http://127.0.0.1');
-        } catch {} // a junk request line must never throw in main
-        const proof = req.method === 'GET' && url?.pathname === '/discord' ? url.searchParams.get('proof') : null;
-        if (/^[\w-]{43}$/.test(proof ?? '')) {
-          dcProof = proof;
-          done();
-        }
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
-          'Referrer-Policy': 'no-referrer',
-          'Cache-Control': 'no-store',
-          Connection: 'close'
-        });
-        res.end('<!doctype html><meta charset="utf-8"><title>Ping Floyd</title><p style="font:17px system-ui,sans-serif">Back to Ping Floyd: you can close this tab.</p>');
-      });
-      srv.on('error', (e) => {
-        dcListen = null;
-        reject(e);
-      });
-      srv.timer = setTimeout(done, 10 * 60e3).unref(); // a flow's whole life on the server
-      srv.listen(0, '127.0.0.1', () => resolve(/** @type {import('net').AddressInfo} */ (srv.address()).port));
-    }));
-  });
-  ipcMain.handle('discord-proof', () => dcProof);
   // keys {mute, deafen, clip}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
   // pressing that registered hotkey does (the e2e can't send OS keys)
   ipcMain.handle('keys', (_e, keys, fire) => {
