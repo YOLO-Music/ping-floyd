@@ -148,7 +148,7 @@ async function keyChecks(X) {
   const view = await X(`return document.body.dataset.view`);
   await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2); await sleep(300); // ⌘ : Ctrl
   const sw = await X(`const r = { open: $('switcher').open, focus: document.activeElement?.id }; $('switcher-input').value = 'rand'; $('switcher-input').dispatchEvent(new Event('input'));
-    r.first = $('switcher-list').firstElementChild?.firstChild.textContent; return r`);
+    r.first = $('switcher-list').firstElementChild?.querySelector('strong').textContent; return r`);
   await X.key('Enter', 'Enter', 13); await sleep(400);
   Object.assign(sw, await X(`const r = { closed: !$('switcher').open, title: $('channel-title').textContent, view: document.body.dataset.view };
     $('channels').querySelector('.channel').click(); setView(${JSON.stringify(view)}); return r`));

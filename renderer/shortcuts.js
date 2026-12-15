@@ -122,17 +122,25 @@ function stepChannel(by) {
 let found = [], swPick = 0;
 function places() {
   const of = (sel, kind, name) => [...document.querySelectorAll(sel)].map((b) => ({ label: name(b), kind, b }));
-  return [...of('#channels .channel', 'Text channel', (b) => b.firstChild.textContent.replace(/^# /, '')),
-    ...of('#dms .channel.dm', 'Direct message', (b) => b.textContent.replace(/^@/, '')),
+  return [...of('#channels .channel', 'Text channel', (b) => b.childNodes[1].textContent), // after its # icon
+    ...of('#dms .channel.dm', 'Direct message', (b) => b.querySelector('.dm-name').textContent),
     ...of('#voice-channels .voice-channel', 'Voice channel', (b) => b.textContent),
     ...of('#jams .jam-song', 'Song', (b) => b.querySelector('.jam-song-name').textContent.replace(/^♫ /, '')),
     ...of('#rail-rooms .rail-room', 'Room', (b) => b.getAttribute('aria-label'))];
+}
+const SWITCH_ICONS = { 'Text channel': 'hash', 'Voice channel': 'volume-2', Song: 'music' }; // DMs and rooms: their picture
+function switchMark(p) {
+  if (SWITCH_ICONS[p.kind]) return iconOf(SWITCH_ICONS[p.kind]);
+  const av = p.b.querySelector('.avatar').cloneNode(true); // the DM's or the rail's
+  av.className = 'avatar mini';
+  av.setAttribute('aria-hidden', 'true'); // the name says who
+  return av;
 }
 function renderSwitcher() {
   found = rank($('switcher-input').value, places()).slice(0, 30);
   swPick = Math.max(0, Math.min(swPick, found.length - 1));
   $('switcher-list').replaceChildren(...found.map((p, i) => {
-    const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
+    const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, switchMark(p), el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
     li.setAttribute('aria-selected', i === swPick);
     li.onclick = () => go(p);
     return li;
