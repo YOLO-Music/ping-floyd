@@ -1319,18 +1319,19 @@ async function jamChecks(A, B, hostDir) {
   // (retapRec): both halves of the take have the mic's beeps (RMS over −60 dBFS)
   const lone = await A(`const n = jam.song.tracks.length; jam.arms.clear(); paintTransport(); seek(bar());
     const r = { inputs: rtc.inputs.length, direct: rtc.micDirect };
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const at = jam.rec.at;
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const rec = jam.rec, at = rec?.at;
     await until(() => nowPos() > at + 1.5 * 48000, 8000); const was = rtc.part(rtc.inputs[0]);
     Object.assign(rtc.inputs[0], { gate: true, threshold: -100 }); await rtc.restartMic(); r.rebuilt = rtc.part(rtc.inputs[0]) !== was;
     await until(() => nowPos() > at + 3 * 48000, 8000);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    // Stop only our own take: one already ended (pf-host's idle 'stopped' ends it, #437) must not have Record start another
+    r.own = !!rec && jam.rec === rec; if (r.own) $('jam-rec').click(); await until(() => !jam.rec && jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0).subarray(c.in, c.in + c.length);
     const rms = (x) => Math.round(10 * Math.log10(x.reduce((s, v) => s + v * v, 0) / x.length + 1e-12));
     Object.assign(r, { length: c?.length, halves: d ? [rms(d.subarray(0, d.length >> 1)), rms(d.subarray(d.length >> 1))] : null, status: $('jam-status').textContent, tracks: jam.song.tracks.length });
     rtc.inputs[0].gate = false; delete rtc.inputs[0].threshold; await rtc.restartMic(); seek(0); paintTransport(); return r`);
   check(
     'jam: a lone mic (sent direct) records from the browser, and a rebuild mid-take (its gate on) keeps recording: both halves have sound',
-    lone.inputs === 1 && lone.direct && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && lone.status === '',
+    lone.inputs === 1 && lone.direct && lone.own && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && lone.status === '',
     JSON.stringify(lone)
   );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${lone.tracks} - 1)`); // the later checks count tracks
@@ -1361,7 +1362,7 @@ async function jamChecks(A, B, hostDir) {
   const guitar = await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Input 1 low latency"]').click();
     await rtc.rebuilding; $('mixer').close(); await until(() => !$('jam-rec').disabled);
     $('jam-play').click(); await until(() => jam.eng?.playing && nowPos() > 48000 * 0.5); const r = { users: rtc.nativeUsers, loaded: jam.eng?.loaded === jam.song.id, pos: Math.round(nowPos()), label: $('jam-play').getAttribute('aria-label') };
-    $('jam-play').click(); await until(() => !jam.eng.playing); r.stopped = !jam.eng.playing; r.how = $('jam-how').textContent; return r`);
+    $('jam-play').click(); await until(() => !jam.eng?.playing); r.stopped = !jam.eng?.playing; r.how = $('jam-how').textContent; return r`);
   check(
     'jam: with a Guitar strip the song plays through pf-host (its track bus: the interface and the call), and Record is on',
     guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how),
@@ -1822,7 +1823,7 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
     $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
     seek(songEnd() + RATE); await until(() => nowPos() > songEnd()); // past the last clip (as a take there, deleted, leaves it): Play starts at the top
-    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing && nowPos() < songEnd(); $('jam-play').click(); await until(() => !jam.eng.playing);
+    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing && nowPos() < songEnd(); $('jam-play').click(); await until(() => !jam.eng?.playing);
     $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !jamWin); await until(() => !rtc.holds.has('jam')); r.grace = rtc.nativeUsers; await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.grace = 30000; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
   check(
