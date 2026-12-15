@@ -78,6 +78,16 @@ const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat,
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 const DAY = 864e5;
+// The free plan's ~100k Durable Object rows written a day are the whole account's (#523): a room takes at most ROOM_WRITES
+// messages that write a UTC day (spend), and one address makes at most ROOMS_A_DAY rooms a day (the quota object's made),
+// so one address costs at most ~3 x 2000 x ~3 rows. A handful of friends send a few hundred a day.
+const ROOM_WRITES = 2000;
+const ROOMS_A_DAY = 3;
+const WRITES_FULL = 'Slow down: this room has saved a lot today. Messages and changes work again at 00:00 UTC.';
+// messages that may write, each one of the room's budget; not a kick or ban (an admin can always remove whoever spent it,
+// and each needs a join, which counts), nor opening a song (a read)
+const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin']);
+const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban']);
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
@@ -410,6 +420,20 @@ export class Room extends DurableObject {
     const salt = await this.ctx.storage.get('peekSalt');
     return sha(salt ? `peek:${hash}:${salt}` : `peek:${hash}`);
   }
+  // The room's daily write budget (ROOM_WRITES a UTC day; WRITES_DAY_MS: tests). Each socket counts its own in its
+  // attachment (w), which survives the room going to sleep (a quiet minute must not reset it) and costs no write; a
+  // closing socket adds its count to the stored 'writes'. Why not, or counts one for me and returns nothing.
+  day() {
+    return Math.floor(Date.now() / (Number(this.env.WRITES_DAY_MS) || DAY));
+  }
+  spend(ws, me) {
+    const day = this.day(),
+      today = (w) => (w?.day === day ? w.n : 0);
+    const n = today(this.ctx.storage.kv.get('writes')) + this.ctx.getWebSockets().reduce((s, x) => s + today(x.deserializeAttachment()?.w), 0);
+    if (n >= (Number(this.env.ROOM_WRITES) || ROOM_WRITES)) return WRITES_FULL;
+    me.w = { day, n: today(me.w) + 1 };
+    ws.serializeAttachment(me);
+  }
   sql(query: string, ...args): any[] {
     return this.ctx.storage.sql.exec(query, ...args).toArray();
   }
@@ -462,6 +486,10 @@ export class Room extends DurableObject {
     if (!msg || typeof msg !== 'object') return;
     const me = ws.deserializeAttachment();
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
+    if (WRITES.has(msg.t as string) && !FREE.has(`${msg.t}:${msg.do}`)) {
+      const error = this.spend(ws, me);
+      if (error) return this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) });
+    }
 
     if (isChat(msg, await this.chats(msg.channel))) {
       // per address: friends never hit it; a script would use up the free plan's daily writes
@@ -475,6 +503,7 @@ export class Room extends DurableObject {
       if (voice === undefined) return;
       const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
+      const note = voice && !me.voice && me.room && !this.spend(ws, me); // the registry write counts; past the budget voice still works, unnoted
       // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere; a
       // reconnecting app's own when nobody else is there yet (a restarted room forgot it). A jam voice's song playing for
       // everyone too, so a latecomer joins it in step.
@@ -486,7 +515,7 @@ export class Room extends DurableObject {
       this.send(ws, click ?? { t: 'click' });
       if (play) this.send(ws, play);
       this.pushRoster(undefined, !voice && me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
-      if (voice && !me.voice && me.room) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
+      if (note) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
     } else if (msg.t === 'mic') {
       // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
       const mic = micOf(msg);
@@ -842,6 +871,9 @@ export class Room extends DurableObject {
     if (!stored) {
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
+      // loopback is only ever a local test: Cloudflare always sends the caller's address
+      const many = /^(127\.|::1$|local$)/.test(me.ip) ? null : await quota(this.env).made(me.ip);
+      if (many) return this.reject(ws, many);
       await this.ctx.storage.put({ password: (stored = hash), made: now }); // made: TURN logins wait a day (or a second member)
       key = await this.newAdmin(); // whoever makes the room is its admin
     }
@@ -854,6 +886,8 @@ export class Room extends DurableObject {
       return this.reject(ws, 'Wrong password');
     }
     this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
+    const full = !resuming && this.spend(ws, me); // a join writes (its id, resume, alarm): a seamless reconnect never counts
+    if (full) return this.reject(ws, full);
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
@@ -862,7 +896,7 @@ export class Room extends DurableObject {
     const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
     if (clash?.error) return this.reject(ws, clash.error);
     if (clash?.ghost) {
-      clash.ghost.ws.serializeAttachment({ ip: clash.ghost.ip }); // out of the roster now; its close cleans nothing up
+      clash.ghost.ws.serializeAttachment({ ip: clash.ghost.ip, w: clash.ghost.w }); // out of the roster now; its close cleans nothing up (but keeps its writes)
       try {
         clash.ghost.ws.close(1000, 'replaced');
       } catch {}
@@ -970,7 +1004,7 @@ export class Room extends DurableObject {
     let was: any = {};
     for (const m of this.members().filter((x) => x.id === r.id)) {
       was = m;
-      m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
+      m.ws.serializeAttachment({ ip: m.ip, w: m.w }); // so its close cleans nothing up (pics, profile) under the id we give back, but keeps its writes
       try {
         m.ws.close(1000, 'resumed');
       } catch {}
@@ -1354,7 +1388,7 @@ export class Room extends DurableObject {
       case 'kick':
       case 'ban':
         if (msg.do === 'ban') this.sql('INSERT OR IGNORE INTO bans VALUES (?)', them.ip);
-        tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
+        tws.serializeAttachment({ ip: them.ip, w: them.w }); // out of the roster now, not when the close lands (its writes still count)
         this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
         this.reject(tws, `${me.name} removed you from the room.`);
         this.pushRoster(tws, them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
@@ -1457,7 +1491,11 @@ export class Room extends DurableObject {
     try {
       ws.close(1000);
     } catch {} // answer the close, or the app waits ~10 s for it before reconnecting
-    const { id } = ws.deserializeAttachment() ?? {};
+    const { id, w } = ws.deserializeAttachment() ?? {};
+    if (w?.day === this.day()) {
+      const kept: any = this.ctx.storage.kv.get('writes'); // its count joins the room's (spend)
+      this.ctx.storage.kv.put('writes', { day: w.day, n: (kept?.day === w.day ? kept.n : 0) + w.n });
+    }
     if (!id) return;
     this.signalTimes?.delete(id);
     this.sql('DELETE FROM pics WHERE id = ?', id);
@@ -1522,6 +1560,17 @@ export class Room extends DurableObject {
     if (today.bytes + size > (Number(env.JAM_ADDR_DAY) || JAM.ADDR_DAY)) return 'Your connection has uploaded a lot of audio today: try again tomorrow.';
     if (total + size > (Number(env.JAM_ACCOUNT_MAX) || ACCOUNT_MAX)) return SERVER_FULL;
     await this.ctx.storage.put({ [`held:${ticket}`]: { room, size, until, ip }, [`addr:${ip}`]: { ...today, bytes: today.bytes + size } });
+    return null;
+  }
+  // On the quota object only: may this address make another room today? `made:<ip>` = { day, n }, ROOMS_A_DAY a UTC day.
+  // shortcut: `made:` rows are never pruned, like `addr:`; prune them if strangers ever pile them up.
+  made(ip) {
+    const day = Math.floor(Date.now() / DAY),
+      kv = this.ctx.storage.kv,
+      m: any = kv.get(`made:${ip}`);
+    const n = m?.day === day ? m.n : 0;
+    if (n >= ROOMS_A_DAY) return 'Too many new rooms from your address today. Try again tomorrow, or join one you have.';
+    kv.put(`made:${ip}`, { day, n: n + 1 });
     return null;
   }
   async settle(room, used, ticket) {

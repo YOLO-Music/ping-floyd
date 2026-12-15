@@ -799,6 +799,68 @@ test("joins: 10 a minute per address and room (the 11th refused like a lockout),
   back2.ws.close();
 });
 
+test('the daily write budget (#523): a room saves at most ROOM_WRITES messages that write a UTC day; then a notice (with the nonce), and the next day it resets. A closed or resumed socket still counts', async () => {
+  const DAY = 4000; // WRITES_DAY_MS: a short "day"
+  const w = await unstable_dev('worker.ts', {
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persist: false,
+    logLevel: 'error',
+    vars: { ROOM_WRITES: '5', WRITES_DAY_MS: String(DAY) },
+    experimental: { disableExperimentalWarning: true }
+  });
+  const c = (o) => client('daily', { port: w.port, ...o });
+  const say = async (x, text) => {
+    x.send({ t: 'chat', channel: 'general', text });
+    assert.equal((await x.next('chat')).msg.text, text);
+  };
+  try {
+    await sleep(DAY - (Date.now() % DAY) + 300); // a new day starts
+    const a = c();
+    await a.join('ann', 'pw'); // 1: a join
+    const wa = await a.next('welcome');
+    await say(a, 'one'); // 2
+    const a2 = c(); // a seamless reconnect: not counted; the old socket's 2 still are
+    a2.send({ t: 'join', name: 'ann', password: 'pw', resume: { id: wa.id, secret: wa.resume } });
+    assert.equal((await a2.next('welcome')).resumed, true);
+    await a.closed;
+    await say(a2, 'two'); // 3
+    a2.ws.close(); // its count stays with the room
+    await a2.closed;
+    await sleep(200);
+    const b = c();
+    await b.join('ben', 'pw'); // 4
+    await b.next('welcome');
+    await say(b, 'three'); // 5
+    b.send({ t: 'chat', channel: 'general', text: 'four', nonce: 'n4' });
+    const no = await b.next('notice');
+    assert.deepEqual([no.text, no.nonce], ['Slow down: this room has saved a lot today. Messages and changes work again at 00:00 UTC.', 'n4']);
+    const late = c(); // a new join is refused too
+    await late.join('cat', 'pw');
+    assert.match((await late.next('error')).msg, /saved a lot today/);
+    await sleep(DAY - (Date.now() % DAY) + 300); // the next day
+    await say(b, 'four');
+    b.ws.close();
+  } finally {
+    await w.stop();
+  }
+});
+
+test('one address makes at most 3 rooms a UTC day (#523); joining a room that exists, and other addresses, are not held up', async () => {
+  const ip = '198.51.100.90';
+  const made = async (room, from = ip) => {
+    const x = client(room, { ip: from });
+    await x.join('ann', 'pw');
+    const m = await Promise.race([x.next('welcome'), x.next('error')]);
+    x.ws.close();
+    return m.t === 'welcome' ? 'ok' : m.msg;
+  };
+  for (const r of ['made-1', 'made-2', 'made-3']) assert.equal(await made(r), 'ok');
+  assert.equal(await made('made-4'), 'Too many new rooms from your address today. Try again tomorrow, or join one you have.');
+  assert.equal(await made('made-1'), 'ok'); // one it made: a join
+  assert.equal(await made('made-4', '198.51.100.91'), 'ok');
+});
+
 test("sockets: at most 16 per address wait without joining (429 past that); members' sockets and other addresses don't count", async () => {
   const url = `ws://127.0.0.1:${worker.port}/room/sockets`;
   const open = (ip) =>

@@ -37,11 +37,13 @@ declare namespace Cloudflare {
     MYINSTANTS?: string;
     PREVIEW_API?: string;
     ROOM_IDLE_MS?: string;
+    ROOM_WRITES?: string;
     SIGNUPS_ALL?: string;
     SWEEP_ODDS?: string;
     SYNC_WRITES_ACCOUNT?: string;
     SYNC_WRITES_ALL?: string;
     TURN_API?: string;
+    WRITES_DAY_MS?: string;
   }
 }
 
