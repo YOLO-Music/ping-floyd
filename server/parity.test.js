@@ -25,7 +25,11 @@ const DIFFERENT = {
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
-  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' }
+  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // who makes rooms: the room server can be private (the ROOM_CREATORS secret, #603: its owners and the accounts they
+  // add; room-creators.test.js runs one). host.js has no such list on purpose: hosting your own room stays open to
+  // anyone, and whoever hosts already decides who joins with the password.
+  creators: { host: false, worker: true }
   // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
   // Rate limits: host.js exempts its own loopback admin (on host.js every test socket is loopback), so a case that leans
   // on a limit sends as a non-admin (adminAndMember's bob). The room server's per-room search cap is its own.
@@ -829,6 +833,17 @@ const cases = {
     a.send({ t: 'gifs', q: 'cat' });
     const g = await a.next('gifs');
     assert.ok(g.q === 'cat' && D.gifs.test(g.error), JSON.stringify(g));
+  },
+  'a creator list: only the room server has one (DIFFERENT)': async (s, D) => {
+    if (D.creators) return; // the room server reads it at start: room-creators.test.js starts one with it set
+    const was = process.env.ROOM_CREATORS;
+    process.env.ROOM_CREATORS = 'someone-else'; // host.js never reads it: a signed-out guest still joins with the password
+    try {
+      assert.ok((await member(s, 'alice')).welcome);
+    } finally {
+      if (was === undefined) delete process.env.ROOM_CREATORS;
+      else process.env.ROOM_CREATORS = was;
+    }
   },
   'Drive status: only the room server answers (DIFFERENT)': async (s, D) => {
     const a = await member(s, 'alice');

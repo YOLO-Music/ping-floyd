@@ -18,7 +18,7 @@ import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { page } from './drive.js';
-import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
+import { audOf, newIdentityKey, signIdentity, identityOf, IDENTITY_MS } from './identity.js';
 
 // Passwords: Argon2id at OWASP's minimum (19 MiB, 2 passes, 1 lane, a 16-byte salt, a 32-byte hash) by @phi-ag/argon2
 // (MIT; the reference phc-winner-argon2 C, CC0/Apache-2.0, built to WASM). Its .wasm is bundled as a module (workerd
@@ -231,8 +231,34 @@ const sixDigits = () => {
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
+// The room server's first owners (#603): the ROOM_CREATORS secret, account usernames, comma-separated. Empty: anyone makes
+// rooms. Owners add creators and more owners in the app (the creators table, by account id); these can't be removed there.
+// shortcut: owners by username is safe only while a username is never renamed or freed (no rename or delete here) and
+// every listed name already exists (else whoever signs up with it first is an owner); if accounts get rename or delete,
+// move the owner list to account ids.
+export const roomOwners = (env) =>
+  String(env.ROOM_CREATORS ?? '')
+    .split(',')
+    .map((u) => u.trim().toLowerCase())
+    .filter(Boolean);
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity'];
+const ACTIONS = [
+  'signup',
+  'login',
+  'recover',
+  'refresh',
+  'logout',
+  'devices',
+  'settings',
+  'password',
+  'recovery',
+  'unlock',
+  'discord/start',
+  'discord/finish',
+  'discord/unlink',
+  'identity',
+  'creators'
+];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
 // GET /auth/discord (/oauth/discord for flows started before #556): Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
@@ -325,7 +351,8 @@ export class Accounts extends DurableObject {
     // instead: dropped (its rows live 10 minutes at most).
     if (this.sql("SELECT 1 FROM pragma_table_info('flows') WHERE name = 'port'").length) ctx.storage.sql.exec('DROP TABLE flows');
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
-      CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT, proof TEXT, tries INTEGER)`);
+      CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT, proof TEXT, tries INTEGER);
+      CREATE TABLE IF NOT EXISTS creators (account TEXT PRIMARY KEY, role TEXT, by TEXT, at INTEGER)`); // role: creator or owner (#603)
   }
   sql(q: string, ...args): any[] {
     return this.ctx.storage.sql.exec(q, ...args).toArray();
@@ -525,12 +552,51 @@ export class Accounts extends DurableObject {
     return { identity: await signIdentity(await this.idKey(), me.account, aud, now), exp: now + IDENTITY_MS };
   }
   devices(body: Untrusted, ip, me) {
-    // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)
+    // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord); creators: an owner's list
     return {
       devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })),
       pass: !!me.pass,
-      discord: !!me.discord
+      discord: !!me.discord,
+      ...(this.isOwner(me.account, me.user) && { creators: this.creatorList() })
     };
+  }
+  // ---------- room creators (#603): with ROOM_CREATORS set, a new room on the room server needs an owner or a creator.
+  // Rooms ask on a create only (mayCreate), so a removal counts from the next one. role: 'owner' or 'creator'.
+  role(account, user) {
+    return roomOwners(this.env).includes(user) ? 'owner' : this.sql('SELECT role FROM creators WHERE account = ?', account)[0]?.role;
+  }
+  isOwner(account, user) {
+    return this.role(account, user) === 'owner';
+  }
+  // fixed: a ROOM_CREATORS owner (only the secret changes it); a listed name with no account yet isn't shown
+  creatorList() {
+    const env = roomOwners(this.env);
+    const fixed = this.sql(`SELECT user FROM accounts WHERE user IN (${env.map(() => '?').join()})`, ...env).map(({ user }) => ({ user, role: 'owner', fixed: true }));
+    const rest = this.sql('SELECT a.user, c.role FROM creators c JOIN accounts a ON a.id = c.account ORDER BY a.user').filter((r) => !env.includes(r.user));
+    return [...fixed.sort((a, b) => a.user.localeCompare(b.user)), ...rest];
+  }
+  // { set: username, role } adds or changes someone; { remove: username } takes them off. Owners only; never the last owner.
+  creators(body: Untrusted, ip, me) {
+    if (!this.isOwner(me.account, me.user)) return { status: 403, error: 'Only owners can change who makes rooms.' };
+    const name = str(body.set, 1, 64) ?? str(body.remove, 1, 64);
+    if (name) {
+      const user = name.trim().toLowerCase();
+      const id = this.sql('SELECT id FROM accounts WHERE user = ?', user)[0]?.id;
+      if (!id) return { status: 404, error: 'No account has that username.' };
+      if (roomOwners(this.env).includes(user)) return { status: 400, error: "That owner is set on the server, so they can't be changed here." };
+      const role = body.remove === undefined && body.role === 'owner' ? 'owner' : body.remove === undefined ? 'creator' : null;
+      const owners = this.creatorList().filter((c) => c.role === 'owner');
+      if (role !== 'owner' && owners.length === 1 && owners[0].user === user) return { status: 400, error: 'Keep at least one owner.' };
+      if (role) this.sql('INSERT OR REPLACE INTO creators VALUES (?, ?, ?, ?)', id, role, me.user, Date.now());
+      else this.sql('DELETE FROM creators WHERE account = ?', id);
+    }
+    return { creators: this.creatorList() };
+  }
+  // Called by a Room (RPC, never over HTTP): may the account this signed identity proves to aud make a new room?
+  async mayCreate(token, aud) {
+    const sub = await identityOf(token, aud, await this.idKey());
+    const user = sub && this.sql('SELECT user FROM accounts WHERE id = ?', sub)[0]?.user;
+    return !!user && !!this.role(sub, user);
   }
   // A new password; set: the account's secrets the app encrypted again under the new password's key (the server can't).
   // They replace the stored ones in the same write as the password, whatever their t (never refused as older, rationed

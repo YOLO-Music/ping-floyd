@@ -45,7 +45,7 @@ import {
 } from '../shared/rules.js';
 import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
-import { accountHttp, discordCallback, accounts } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { accountHttp, discordCallback, accounts, roomOwners } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
 import {
@@ -75,6 +75,7 @@ import {
   sameMic,
   ringOf
 } from '../shared/rules.js';
+const INVITE_ONLY = 'Rooms on this server are invite-only. Ask a friend for an invite, or host your own room: Host in the app (desktop). To make rooms here, sign in and ask a developer for access.';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
@@ -492,8 +493,8 @@ export class Room extends DurableObject {
     };
     members.forEach((m) => this.send(m.ws, msg));
   }
-  reject(ws, msg) {
-    this.send(ws, { t: 'error', msg });
+  reject(ws, msg, more?) {
+    this.send(ws, { t: 'error', msg, ...more });
     ws.close(1008, 'rejected');
   }
 
@@ -893,6 +894,12 @@ export class Room extends DurableObject {
     let stored = await this.ctx.storage.get('password');
     let key = null;
     if (!stored) {
+      // a private server (ROOM_CREATORS, #603): only an owner or an account they added makes rooms; asked before anything
+      // is written, so a refusal leaves no storage (#573). No answer from Accounts in 2 s is a no.
+      if (roomOwners(this.env).length) {
+        const may = typeof msg.identity === 'string' && (await Promise.race([accounts(this.env).mayCreate(msg.identity, me.aud), new Promise((r) => setTimeout(r, 2000))]).catch(() => false));
+        if (!may) return this.reject(ws, INVITE_ONLY, { why: 'invite-only' });
+      }
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
       // loopback is only ever a local test: Cloudflare always sends the caller's address

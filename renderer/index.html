@@ -769,6 +769,16 @@
         <ul id="acct-devices" class="acct-devices"></ul>
         <div class="dialog-buttons"><button id="acct-everywhere" type="button" class="danger">Sign out everywhere</button></div>
       </section>
+      <!-- the room server's owners only (#603: devices answers creators for them): who else may make rooms there -->
+      <form id="acct-creators" class="set-section" hidden aria-labelledby="acct-creators-title">
+        <h3 id="acct-creators-title">Room creators</h3>
+        <p class="field-hint">Who can make new rooms on this server. Creators make rooms; owners also change this list. Everyone else joins with an invite or hosts their own.</p>
+        <ul id="acct-creators-list" class="acct-devices"></ul>
+        <label>Add by username <input id="acct-creator" autocomplete="off" maxlength="32" required autocapitalize="none" spellcheck="false"></label>
+        <label>Role <select id="acct-creator-role"><option value="creator">Creator</option><option value="owner">Owner</option></select></label>
+        <p id="acct-creators-error" class="error" role="alert"></p>
+        <div class="dialog-buttons"><button type="submit">Add</button></div>
+      </form>
       <form id="acct-pass-form" class="set-section" aria-labelledby="acct-pass-title">
         <h3 id="acct-pass-title">Password and recovery code</h3>
         <input autocomplete="username" id="acct-pass-user" hidden>

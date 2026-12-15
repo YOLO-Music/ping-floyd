@@ -489,7 +489,8 @@ function handle(msg) {
       stopRetry();
       if (!state.joined) {
         unswitch();
-        return showConnectError(msg.msg);
+        // a private room server (#603): on the desktop the Host button sits just above this; the web can't host
+        return showConnectError(msg.why === 'invite-only' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
       }
       // removed by an admin: start clean on the join screen, without rejoining
       sessionStorage.removed = msg.msg;

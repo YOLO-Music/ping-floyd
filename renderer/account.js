@@ -677,9 +677,10 @@ $('account-dialog').addEventListener('close', () => {
 
 async function listDevices() {
   try {
-    const { devices, pass, discord } = await accountCall('devices');
+    const { devices, pass, discord, creators } = await accountCall('devices');
     acct.info = { pass, discord }; // how this account signs in: the Discord row, Set a password, the passphrase
     paintAccount();
+    paintCreators(creators);
     $('acct-devices').replaceChildren(
       ...devices.map((d) => {
         const when = d.current ? 'This device' : `Last used ${new Date(d.last).toLocaleDateString()}`;
@@ -701,6 +702,38 @@ async function listDevices() {
     $('acct-in-error').textContent = err.message;
   }
 }
+// Room creators (#603): only owners get the list ({ user, role, fixed }: fixed is set on the server, never changed here)
+function paintCreators(list) {
+  $('acct-creators').hidden = !list;
+  $('acct-creators-list').replaceChildren(
+    ...(list ?? []).map(({ user, role, fixed }) => {
+      if (fixed) return el('li', { className: 'us-row' }, el('span', {}, user, el('small', { textContent: 'Owner (set on the server)' })));
+      const pick = el('select', {}, el('option', { value: 'creator', textContent: 'Creator' }), el('option', { value: 'owner', textContent: 'Owner' }));
+      pick.value = role;
+      pick.setAttribute('aria-label', `${user}'s role`);
+      pick.onchange = () => changeCreators({ set: user, role: pick.value });
+      const out = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Remove' });
+      out.setAttribute('aria-label', `Remove ${user} from room creators`);
+      out.onclick = () => changeCreators({ remove: user });
+      return el('li', { className: 'us-row' }, el('span', { textContent: user }), pick, out);
+    })
+  );
+}
+async function changeCreators(body) {
+  $('acct-creators-error').textContent = '';
+  try {
+    paintCreators((await accountCall('creators', body)).creators);
+    return true;
+  } catch (err) {
+    $('acct-creators-error').textContent = err.message;
+    listDevices(); // a refused role change: the list as it is
+  }
+}
+$('acct-creators').onsubmit = async (e) => {
+  e.preventDefault();
+  if (await changeCreators({ set: $('acct-creator').value, role: $('acct-creator-role').value })) $('acct-creator').value = '';
+};
+
 // A sign-out you ask for (a 401 just forgets the token: forgetAccount): the settings stay, and you choose whether this
 // device keeps the secrets that came with the account too (a borrowed computer, say)
 // Remove them takes only what the account holds (encrypted, the same value: the next sign-in brings it back); what only

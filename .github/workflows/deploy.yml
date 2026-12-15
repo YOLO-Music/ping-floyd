@@ -6,7 +6,9 @@
 # by default. A manual run with deploy_now off still waits until nobody is in voice (the server's /busy, polled over
 # workers.dev), up to ~5.5 h. A release's deploy cancels a running manual one; a manual run never cancels a running
 # deploy, it queues (the deploy concurrency group).
-# Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets.
+# Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets. Optional: ROOM_CREATORS
+# (#603), the room server's owners by account username, comma-separated: only they and the accounts they add make new
+# rooms. A secret, not a wrangler.toml var, so the names stay out of the public repo; unset or empty: anyone makes rooms.
 name: Deploy
 
 on:
@@ -62,7 +64,13 @@ jobs:
           B=$(git rev-parse --short HEAD)
           V=$(node -p "require('../package.json').version")
           node ../scripts/stamp-build.js ../renderer "$V" "$B" # fails if a stamp is missing
-          npx wrangler deploy
+          # ROOM_CREATORS goes up with this version as a Worker secret, set every deploy so this repo secret is the only
+          # place it lives; unset: ',' (a list of no names: anyone makes rooms), as a secret's value may not be empty
+          F="$RUNNER_TEMP/secrets.json"
+          node -e "require('fs').writeFileSync(process.argv[1], JSON.stringify({ ROOM_CREATORS: process.env.ROOM_CREATORS || ',' }))" "$F"
+          npx wrangler deploy --secrets-file "$F"
+          rm -f "$F"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ROOM_CREATORS: ${{ secrets.ROOM_CREATORS }}
