@@ -236,7 +236,7 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#1e1f22',
     show: !startHidden(), // started with the computer: in the tray
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, '../out/desktop/preload.js') } // its own bundle (build/desktop.js)
   });
   win.setMenuBarVisibility(false);
   win.on('close', (e) => {

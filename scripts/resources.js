@@ -189,6 +189,7 @@ const SECS = Number(process.env.SECS) || 30,
 const log = (...a) => (JSON_OUT ? console.error : console.log)(...a);
 
 function launch(port, inspect) {
+  require('../build/desktop').once(); // package.json's main is the bundle
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-res-'));
   const proc = spawn(
     require('electron'),
