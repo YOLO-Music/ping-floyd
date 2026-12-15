@@ -259,21 +259,23 @@ function forgetAccount() {
   delete sessionStorage.accountUser;
   stamps = {};
   acct.info = acct.linkedAs = null;
-  acct.ids = {};
+  sessionStorage.removeItem('accountIds');
   clearInterval(acct.scanTimer);
   acct.scanTimer = null;
   paintAccount();
 }
 
 // A signed identity for a room (#541): proves the account to that room's origin only, never sending the session token
-// there. Kept per origin until 5 minutes before it runs out; at most 1 s, else the join goes on as a guest.
+// there. Kept per origin until 5 minutes before it runs out (sessionStorage: a room switch reloads the page, so one a
+// device an hour, not one a join); at most 1 s, else the join goes on as a guest.
 async function identityFor(url) {
   const aud = new URL(url).origin;
-  const had = (acct.ids ??= {})[aud];
+  const ids = storedJson('accountIds', {}, sessionStorage),
+    had = ids[aud];
   if (!localStorage.account) return;
   if (had?.exp - Date.now() > 300000) return had.identity;
   const out = await Promise.race([accountCall('identity', { aud }), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
-  if (out?.identity) acct.ids[aud] = out;
+  if (out?.identity) sessionStorage.accountIds = JSON.stringify({ ...ids, [aud]: out });
   return out?.identity;
 }
 
@@ -288,7 +290,7 @@ async function signedIn(out, mode, password) {
   sessionStorage.accountUser = out.user;
   sessionStorage.accountSynced = 1;
   stamps = {};
-  acct.ids = {}; // no identity of another account
+  sessionStorage.removeItem('accountIds'); // no identity of another account
   if (mode === 'new') {
     scanSettings();
     clearTimeout(acct.pushTimer);
