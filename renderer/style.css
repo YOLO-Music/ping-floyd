@@ -34,11 +34,69 @@
   /* motion: opacity and transform only; in slower than out (--t-out, --ease-out); the only endless loops are the spinner,
      typing dots, record blink and a playing sound's ring; none with reduced motion (below) */
   --t-1: 120ms; --t-2: 180ms; --t-3: 240ms; --t-out: 140ms; --ease: cubic-bezier(.2, 0, 0, 1); --ease-emph: cubic-bezier(.05, .7, .1, 1); --ease-out: cubic-bezier(.3, 0, .8, .15); --rise: 8px;
+  /* a scrollbar's thumb; a lit line over a dark well (a meter's peak, the playhead) */
+  --scroll: rgba(255, 255, 255, .16); --scroll-hover: rgba(255, 255, 255, .28); --hi-line: #fff;
   color-scheme: dark;
   overscroll-behavior-x: none; /* a sideways swipe is the drawer's: Chrome took it as Back and left the page */
   /* the system's UI font: San Francisco on a Mac, Segoe UI on Windows (named before system-ui, which some Windows locales map to another font) */
   font: var(--fs-base)/var(--lh) -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 }
+/* the light theme (theme.js sets data-theme="light"): the same tokens, light values. Lamp texts 5:1 or more on their
+   tint (20-24% over --surface), --muted 5:1 on --bg-3, --text-2 7:1 on --surface; the components' few extras follow */
+:root[data-theme="light"] {
+  --bg: #ffffff; --bg-2: #f2f3f5; --bg-3: #e3e5e8; --text: #313338; --muted: #5c5e66;
+  --well: #d7d9dd; --raised: #ffffff; --line: rgba(0, 0, 0, .08); --line-2: rgba(0, 0, 0, .16);
+  --hover: #e0e1e5; --input: #ebedef; --msg-hover: #f5f6f7; --link: #0058c4; --focus: #006ce7; --danger-text: #c4272c;
+  --text-2: #4e5058; --secondary: #6d6f78; --raised-hover: #ebedef; --panel-2: #ebedef;
+  --led-off: #b5bac1;
+  --led-green-text: #0d6b34; --led-amber-text: #7a4a00; --led-listen-text: #005c8f; --led-low-text: #6431c4; --led-red-text: #9c1a1e; --led-yellow-text: #6b5200; --accent-text: #3640b8;
+  --wash-0: rgba(0, 0, 0, .025); --wash-1: rgba(0, 0, 0, .04); --wash-2: rgba(0, 0, 0, .06);
+  --e-1: 0 1px 3px rgba(0, 0, 0, .12); --e-2: 0 4px 16px rgba(0, 0, 0, .14); --e-3: 0 12px 32px rgba(0, 0, 0, .2);
+  --scroll: rgba(0, 0, 0, .2); --scroll-hover: rgba(0, 0, 0, .35); --hi-line: #1e1f22;
+  /* #291's separation tokens (rings plus softer shadows; popovers on white) */
+  --hair: 0 1px 0 var(--line-2), 0 2px 6px rgba(0, 0, 0, .06); --hi: inset 0 1px 0 rgba(255, 255, 255, .6);
+  --elev-1: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, .08);
+  --elev-2: 0 0 0 1px var(--line-2), 0 4px 12px rgba(0, 0, 0, .12), 0 1px 3px rgba(0, 0, 0, .08);
+  --elev-3: 0 0 0 1px var(--line-2), 0 16px 40px rgba(0, 0, 0, .18), 0 2px 8px rgba(0, 0, 0, .1);
+  --float: #ffffff;
+  color-scheme: light;
+}
+/* light theme: what tokens alone don't carry (light text or white lines meant for a dark page). Here, not at the end: each
+   rule's [data-theme] outranks the component's own rule further down */
+[data-theme="light"] .riff { --unplayed: rgba(92, 94, 102, .45); } /* riff.js reads it for the canvas: --muted at 45% */
+[data-theme="light"] :is(.ptile .flip, .tile figcaption, .tile .share-sound, .viewer-x) { color: #fff; } /* on a dark chip over video */
+[data-theme="light"] .ptile figcaption { background: rgba(255, 255, 255, .92); color: var(--text); } /* a light chip: its "you", delay and name colors are the theme's */
+[data-theme="light"] .strip[style*="--strip-color"] .strip-num { color: #111214; } /* --well is light here: dark on every STRIP_COLORS dot, 4.5:1 or more */
+/* green and amber status text and icons: the lamp texts (the raw colors are 1.7-2.9:1 on light) */
+[data-theme="light"] :is(.voice-status, .voice-head > .icon, .sb-add.added, .sb-add:disabled, .track-sync, .rail-add:not(:hover)) { color: var(--led-green-text); }
+[data-theme="light"] #speaker-btn[aria-pressed="true"] { color: var(--led-green-text); }
+[data-theme="light"] :is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"] { color: var(--led-red-text); } /* white on the light red mix is under 2:1 */
+[data-theme="light"] .in-voice .tabs [data-tab="voice"] :is(span, .icon) { color: var(--led-green-text); }
+[data-theme="light"] :is(.head-flask, .tag-icon.admin, .jam-chat-note, .jam-pending, .jam-status) { color: var(--led-amber-text); }
+[data-theme="light"] .voice-status[data-state="connecting"] { color: var(--led-amber-text); } /* the :is() above outweighs the state colors */
+[data-theme="light"] .jam-status.info { color: var(--muted); }
+[data-theme="light"] .strip-alert:hover { color: var(--red-pressed); }
+[data-theme="light"] .slot.off .slot-name { color: var(--muted); }
+[data-theme="light"] .swatch input:checked, [data-theme="light"] .jam-menu .jam-swatch:is(:hover, :focus-visible) { outline-color: var(--text); }
+[data-theme="light"] .jam-menu .jam-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--float, var(--bg-3)), inset 0 0 0 4px var(--text); }
+[data-theme="light"] :is(#chat-input, #jam-chat-input)::placeholder { color: var(--muted); }
+[data-theme="light"] .mention { color: var(--accent-text); }
+[data-theme="light"] .jam-lcd { box-shadow: inset 0 1px 3px rgba(0, 0, 0, .15); color: var(--text); }
+[data-theme="light"] .jam-lcd-big .jam-barbeat { color: var(--text); }
+[data-theme="light"] .jam-lock { background: var(--red); } /* white on it: 4.6:1 (a mix with the light panel was 2.7) */
+[data-theme="light"] .jam-loop-band:not(.on) { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .3); }
+[data-theme="light"] .jam-loop-band:hover:not(.on) { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .5); }
+[data-theme="light"] .jam-route { color: color-mix(in srgb, var(--rc, var(--text-2)) 60%, #000); }
+[data-theme="light"] .jam-clip.sel { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .75), 0 0 0 2px var(--text); }
+/* code: GitHub's light colors */
+[data-theme="light"] .tok-keyword { color: #cf222e; }
+[data-theme="light"] .tok-string { color: #0a3069; }
+[data-theme="light"] :is(.tok-number, .tok-meta) { color: #0550ae; }
+[data-theme="light"] .tok-comment { color: #6e7781; }
+[data-theme="light"] .tok-fn { color: #8250df; }
+[data-theme="light"] .tok-type { color: #953800; }
+[data-theme="light"] :is(.tok-attr, .tok-add) { color: #116329; }
+[data-theme="light"] .tok-del { color: #82071e; }
 /* an animation restarts when its element goes from display: none to shown, so these play on appear with no JS;
    translate (not transform), so they add to a translateX(-50%) */
 @keyframes pf-fade { from { opacity: 0; } }
@@ -91,10 +149,10 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
    Chromium skips these ::-webkit rules on a box that sets a scrollbar-* property: don't set one. The standard properties are for Firefox */
 :root:not(.mac) ::-webkit-scrollbar { width: 10px; height: 10px; }
 :root:not(.mac) ::-webkit-scrollbar-track, :root:not(.mac) ::-webkit-scrollbar-corner { background: transparent; }
-:root:not(.mac) ::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid transparent; border-radius: var(--r-pill); background: rgba(255, 255, 255, .16) padding-box; }
-:root:not(.mac) ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .28); }
+:root:not(.mac) ::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid transparent; border-radius: var(--r-pill); background: var(--scroll) padding-box; }
+:root:not(.mac) ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); }
 :root:not(.mac) ::-webkit-scrollbar-button { display: none; }
-@supports not selector(::-webkit-scrollbar) { :root:not(.mac) * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; } }
+@supports not selector(::-webkit-scrollbar) { :root:not(.mac) * { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
@@ -529,7 +587,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .messages li.arrive { animation: pf-rise var(--t-2) var(--ease); }
 /* a file dragged over the window (files.js dropping): where it will go; it never takes the pointer */
 .dropping .main::after { content: "Drop to send it in " attr(data-drop); position: absolute; z-index: 30; inset: 8px; display: grid; place-items: center; padding: 24px; text-align: center;
-  border: 2px dashed var(--accent); border-radius: var(--r-lg); background: rgba(30, 31, 34, .9); color: var(--text); font-size: var(--fs-lg); font-weight: 600; pointer-events: none; animation: pf-fade var(--t-2) var(--ease); }
+  border: 2px dashed var(--accent); border-radius: var(--r-lg); background: color-mix(in srgb, var(--bg-3) 90%, transparent); color: var(--text); font-size: var(--fs-lg); font-weight: 600; pointer-events: none; animation: pf-fade var(--t-2) var(--ease); }
 /* scrolled up: a pill above the message box back to the newest (chat.js paintJump); it rises in as it appears */
 .jump-pill { position: absolute; z-index: 4; right: 24px; bottom: 100%; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 6px var(--s-4) 6px 10px; border-radius: var(--r-pill); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); animation: pf-rise var(--t-2) var(--ease); }
 .jump-pill .icon { width: 16px; height: 16px; margin: 0; }
@@ -796,7 +854,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   .chat-form { order: 4; padding: 8px 12px; }
   .gif-results { grid-template-columns: repeat(4, 1fr); }
   /* in a call, the controls stay at the bottom on every tab */
-  #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: #232428; }
+  #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: var(--panel-2); }
   /* one row: Mute, Deafen, Camera, (Speaker,) Soundboard, Mixer, Leave; raised circles like the computer's dock */
   .voice-bar .buttons { display: flex; justify-content: space-between; gap: 4px; } /* an iPhone's 8 at 375 px: 40 px each */
   .voice-bar .call-btn { flex: 0 1 48px; aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--raised); }
@@ -940,7 +998,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-tabs [role="tab"][aria-selected="true"] { background: var(--raised); color: var(--text); box-shadow: inset 0 -2px var(--accent); }
 .mixer-head h2 { flex: none; }
 .mixer-scenes { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: none; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }
-.mixer-scenes:hover { background: rgba(255, 255, 255, .04); color: var(--text); filter: none; }
+.mixer-scenes:hover { background: var(--wash-1); color: var(--text); filter: none; }
 
 .console { display: flex; align-items: stretch; }
 .strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto; padding: 16px; border-right: 1px solid var(--line-2); }
@@ -1018,7 +1076,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .meter b, .gate-level b { position: absolute; background: var(--well); will-change: transform; }
 .gate-level b { inset: 0; }
 .meter b { transform-origin: top; }
-.meter u { border-radius: 0; border-top: 2px solid rgba(255, 255, 255, .8); transform: translateY(100%); will-change: transform; }
+.meter u { border-radius: 0; border-top: 2px solid color-mix(in srgb, var(--hi-line) 80%, transparent); transform: translateY(100%); will-change: transform; }
 .meter::before { content: ""; position: absolute; inset: 0 0 auto; aspect-ratio: 1; border-radius: 50%; background: var(--line-2); } /* off: a dim neutral dot; red only while lit */
 .meter.clip::before { background: var(--led-red); }
 
@@ -1420,7 +1478,7 @@ button.me-name:hover { background: var(--bg-3); }
 .messages li.flash { animation: flash 2s ease-out; }
 @keyframes flash { from { background: rgba(88, 101, 242, .35); } }
 :is(.messages, .search-results) code { font: .9em/var(--lh) var(--mono); background: var(--bg-3); padding: 1px 4px; border-radius: var(--r-xs); }
-.spoiler { border-radius: var(--r-xs); background: rgba(255, 255, 255, .06); }
+.spoiler { border-radius: var(--r-xs); background: var(--line); }
 .spoiler:not(.shown) { background: var(--secondary); color: transparent; cursor: pointer; }
 .spoiler:not(.shown) * { color: transparent !important; background: transparent !important; border-color: transparent !important; pointer-events: none; }
 /* ```lang code blocks: a box that scrolls sideways (never wraps), the language and Copy on top */
@@ -1754,9 +1812,9 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
    as the view (--tracks-h, layout()); under the sticky head column (same z-index, later) and the ruler row, which has its
    own piece with the triangle (.jam-ph-top) */
 .jam-ph { position: sticky; top: 0; z-index: 2; height: 0; }
-.jam-ph > i, .jam-ph-top { position: absolute; left: var(--head); top: 0; width: 2px; height: var(--tracks-h, 0); margin-left: -1px; background: rgba(255, 255, 255, .85); will-change: transform; pointer-events: none; }
+.jam-ph > i, .jam-ph-top { position: absolute; left: var(--head); top: 0; width: 2px; height: var(--tracks-h, 0); margin-left: -1px; background: color-mix(in srgb, var(--hi-line) 85%, transparent); will-change: transform; pointer-events: none; }
 .jam-ph-top { z-index: 3; left: 0; height: 100%; }
-.jam-ph-top::before { content: ""; position: absolute; top: 22px; left: -5px; border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; }
+.jam-ph-top::before { content: ""; position: absolute; top: 22px; left: -5px; border: solid transparent; border-width: 8px 6px 0; border-top-color: var(--hi-line); }
 .jam.locked :is(.jam-ph > i, .jam-ph-top) { background: var(--led-red); }
 .jam.locked .jam-ph-top::before { border-top-color: var(--led-red); }
 .jam-ruler { height: 56px; background: var(--well); cursor: pointer; }

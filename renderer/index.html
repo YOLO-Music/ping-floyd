@@ -12,6 +12,7 @@
   <meta name="version" content="dev">
   <meta name="build" content="dev"> <!-- the web deploy stamps it and the file links below (?v=) -->
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script> <!-- in <head>: the theme is set before the first paint -->
 </head>
 <body data-view="chat">
   <!-- Icons: Lucide 1.91.0 (https://lucide.dev), ISC License: vendor/lucide/LICENSE -->
@@ -294,9 +295,11 @@
             <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
               <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
           </section>
-          <section class="set-section desktop-only" aria-labelledby="us-look-title">
+          <section class="set-section" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
-            <div class="us-row"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
+            <div class="us-row"><label for="us-theme">Theme<small>Dark by default</small></label>
+              <select id="us-theme"><option value="">Dark</option><option value="light">Light</option></select></div>
+            <div class="us-row desktop-only"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
           </section>
           <section class="set-section" aria-labelledby="us-app-title">
             <h3 id="us-app-title">App</h3>

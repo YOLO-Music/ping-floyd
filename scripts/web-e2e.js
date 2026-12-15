@@ -2385,6 +2385,40 @@ if (mine('late')) { check.quiet = false;
     await B.run(`$('user-settings').close()`);
     check('User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
       us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile, JSON.stringify(us));
+    // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS (it never follows the OS); Light
+    // applies at once and is saved (kept after a launch: below), names in its darker colors; an old "system" value is Dark.
+    // SHOTS: light at 1280 and 390 px.
+    const themeSet = (t, v) => t.run(`$('us-theme').value = '${v}'; $('us-theme').dispatchEvent(new Event('change'))`);
+    const themeOf = (t) => t.run(`const n = el('span'); paintName(n, { color: 'teal' }); return { theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor,
+      key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content, teal: n.style.color, select: $('us-theme').value, options: $('us-theme').options.length }`);
+    await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }); // a light OS
+    const th = { dark: await themeOf(B) };
+    await themeSet(B, 'light'); th.light = await themeOf(B);
+    // contrast in Light (WCAG: text 4.5:1): each text's color against the backgrounds under it, composited
+    const lightContrast = await B.run(`const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1; return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]; };
+      const under = (n) => { const ls = []; for (let e = n; e; e = e.parentElement) { const b = rgba(getComputedStyle(e).backgroundColor); if (b[3] > 0) { ls.push(b); if (b[3] === 1) break; } }
+        return ls.reverse().reduce((c, l) => c.map((v, i) => v * (1 - l[3]) + l[i] * l[3]), [255, 255, 255]); };
+      const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const ratio = (fg, bg) => { const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x); return Math.round((a + 0.05) / (b + 0.05) * 10) / 10; };
+      const of = (n) => ratio(rgba(getComputedStyle(n).color).slice(0, 3), under(n));
+      const link = $('messages').appendChild(el('a', { href: '#', textContent: 'a link' })), note = $('jam-tracks').parentNode.appendChild(el('p', { className: 'jam-status', textContent: 'note' }));
+      const num = document.body.appendChild(el('div', { className: 'strip' }, el('span', { className: 'strip-num', textContent: '1' }))); num.style.setProperty('--strip-color', '#f23f43');
+      const r = { status: of(document.querySelector('.voice-status')), you: of(document.querySelector('.ptile .you-tag')), delay: of(document.querySelector('.ptile .latency')), link: of(link),
+        jamNote: of(note), nums: Object.values(STRIP_COLORS).map((c) => ratio(rgba(getComputedStyle(num.firstChild).color).slice(0, 3), rgbOf(c))) };
+      link.remove(); note.remove(); num.remove(); return r`);
+    check('theme: Light keeps text at 4.5:1 or more (Voice connected, the call chip\'s "you" and delay, a chat link, a jam note, the strip numbers on every color)',
+      Object.values(lightContrast).flat().every((v) => v >= 4.5), JSON.stringify(lightContrast));
+    await B.run(`$('me-settings').click(); $('us-theme').scrollIntoView({ block: 'center' })`); await shot(B, 'web-15a-light-user-settings-computer.png');
+    await B.run(`$('user-settings').close()`); await shot(B, 'web-15b-light-call-computer.png');
+    await B.run(`setView('chat')`); await shot(B, 'web-15c-light-chat-computer.png'); await B.run(`setView('call')`);
+    await themeSet(A, 'light'); await shot(A, 'web-15d-light-phone.png'); await themeSet(A, '');
+    th.old = await B.run(`localStorage.theme = 'system'; applyTheme(); return document.documentElement.dataset.theme`); // a value from a test build
+    await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+    await themeSet(B, ''); th.back = await themeOf(B);
+    check('theme: Dark is the default (no saved value, the select on Dark, even on a light OS); Light applies at once and is saved (page, theme-color, names in their light colors); only Dark and Light',
+      th.dark.theme === 'dark' && th.dark.key === null && th.dark.select === '' && th.dark.options === 2 && th.dark.bg === 'rgb(49, 51, 56)' && th.dark.teal === 'rgb(45, 212, 191)'
+        && th.light.theme === 'light' && th.light.key === 'light' && th.light.select === 'light' && th.light.bg === 'rgb(255, 255, 255)' && th.light.meta === '#e3e5e8' && th.light.teal === 'rgb(15, 118, 110)'
+        && th.old === 'dark' && th.back.theme === 'dark' && th.back.key === null && th.back.meta === '#1e1f22', JSON.stringify(th));
     // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
     // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
     const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
@@ -2737,8 +2771,11 @@ if (mine('late')) { check.quiet = false;
       !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry && bad.rooms > 0, JSON.stringify(bad));
     await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
     await waitFor(B, `return !$('app').hidden`);
+    await B.run(`localStorage.theme = 'light'`); // the saved theme, set from <head> before the first paint (theme.js)
     const again = await relaunch(B);
     check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
+    const kept = await B.run(`const r = { theme: document.documentElement.dataset.theme, head: !!document.head.querySelector('script[src^="theme.js"]') }; delete localStorage.theme; applyTheme(); return r`);
+    check('theme: the saved Light is set again by a script in <head> after a launch', kept.theme === 'light' && kept.head, JSON.stringify(kept));
     // the custom message sound survives the reload (IndexedDB) and plays; a synced custom with no file is Uh-oh
     const custAgain = await B.run(`await wait(500); const r = { kind: localStorage.msgSoundKind, has: soundHas, select: (paintSwitches(), $('us-snd-kind').value) };
       window.__st = { osc: 0, buf: 0 }; const sb = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };

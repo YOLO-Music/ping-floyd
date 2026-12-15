@@ -1231,7 +1231,7 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
   assert.equal(profileOf({ about: '🎸'.repeat(300) }).about, '🎸'.repeat(190)); // by characters: no broken emoji
 });
 
-test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark theme (4.5:1)", () => {
+test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark and light themes (4.5:1)", () => {
   const app = fs.readFileSync(path.join(__dirname, 'renderer/people.js'), 'utf8');
   const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
   const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
@@ -1241,6 +1241,11 @@ test("the app's name colors are the rooms' keys, its fonts too, and each color r
     .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
   for (const [name, hex] of Object.entries(colors)) for (const bg of ['#313338', '#2b2d31']) {
     assert.ok((lum(hex) + 0.05) / (lum(bg) + 0.05) >= 4.5, `${name} on ${bg}`);
+  }
+  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT = (\{[^}]*\})/)[1]}`)();
+  assert.deepEqual(Object.keys(light), NAME_COLORS);
+  for (const [name, hex] of Object.entries(light)) for (const bg of ['#ffffff', '#f2f3f5']) {
+    assert.ok((lum(bg) + 0.05) / (lum(hex) + 0.05) >= 4.5, `${name} on ${bg} (light)`);
   }
 });
 

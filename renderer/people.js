@@ -85,6 +85,9 @@ paintOwnAvatar();
 // Each name color has contrast >= 4.5:1 (WCAG AA) on both --bg #313338 and --bg-2 #2b2d31; host.test.js checks that,
 // and that these are the keys the room servers take (rules.js).
 const NAME_COLORS = { red: '#ff7b7b', orange: '#ff9f43', gold: '#f5c542', lime: '#a3e635', green: '#4ade80', teal: '#2dd4bf', sky: '#38bdf8', blue: '#7fa7ff', violet: '#b69bff', purple: '#d68cff', pink: '#ff7eb6', silver: '#c7ccd4' };
+// the same keys darker for the light theme (4.5:1 on its --bg #ffffff and --bg-2 #f2f3f5; host.test.js checks that too)
+const NAME_COLORS_LIGHT = { red: '#c62828', orange: '#a84b00', gold: '#806400', lime: '#467010', green: '#137a3a', teal: '#0f766e', sky: '#0369a1', blue: '#3451d1', violet: '#6d4ad6', purple: '#9333ea', pink: '#be185d', silver: '#5f6670' };
+const nameColors = () => (document.documentElement.dataset.theme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
 // Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
 // the last is a generic every system has.
 const NAME_FONTS = {
@@ -101,7 +104,7 @@ const myProfile = () => storedJson('profile', {});
 // is the member with that id and name, else someone with that name, else nobody (never whoever has that id now)
 const whoIs = (id, name) => (state.members.find((m) => m.id === id && m.name === name) ?? state.members.find((m) => m.name === name))?.id;
 function paintName(node, p) {
-  node.style.setProperty('color', NAME_COLORS[p.color] ?? '');
+  node.style.setProperty('color', nameColors()[p.color] ?? '');
   node.style.setProperty('font-family', NAME_FONTS[p.font] ?? '');
   node.style.setProperty('font-size-adjust', NAME_FONTS[p.font] ? '0.5' : ''); // the default font's x-height: no font looks bigger or smaller
 }
@@ -173,7 +176,6 @@ $('profile-colors').append(...['', ...Object.keys(NAME_COLORS)].map((key) => {
   const radio = el('input', { type: 'radio', name: 'name-color', value: key });
   radio.setAttribute('aria-label', key ? capital(key) : 'Default');
   const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Default' }, radio);
-  swatch.style.setProperty('--swatch', NAME_COLORS[key] ?? 'var(--text)');
   return swatch;
 }));
 function previewProfile() {
@@ -182,7 +184,10 @@ function previewProfile() {
 }
 function openProfile() {
   const p = myProfile();
-  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('name-color'))) r.checked = r.value === (p.color ?? '');
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('name-color'))) {
+    r.checked = r.value === (p.color ?? '');
+    /** @type {HTMLElement} */ (r.parentNode).style.setProperty('--swatch', nameColors()[r.value] ?? 'var(--text)'); // the theme's
+  }
   $('profile-font').value = p.font ?? '';
   $('profile-about').value = p.about ?? '';
   $('chat-font').value = localStorage.chatFont ?? '';
@@ -469,6 +474,8 @@ fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
+$('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
+$('us-theme').onchange = () => { if ($('us-theme').value) localStorage.theme = 'light'; else delete localStorage.theme; applyTheme(); };
 
 // ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
 // page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:
