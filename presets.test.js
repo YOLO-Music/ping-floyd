@@ -76,6 +76,9 @@ test('presetOnto: the strip keeps its source, takes the processing; a Low latenc
   assert.deepStrictEqual(racks, []);
   // agc unset in the preset: the strip's own Off goes (on by default)
   assert.ok(!('agc' in P.presetOnto({ ...mic }, { id: id(8), name: 'x', strip: { ns: 'off' } }, () => 'k').input));
+  // a looks preset (it has a fader) saved centred puts a panned strip back in the centre; one without looks keeps its pan
+  assert.ok(!('pan' in P.presetOnto({ ...mic, pan: -0.4 }, { id: id(8), name: 'x', strip: { ns: 'off', gain: 1 } }, () => 'k').input));
+  assert.equal(P.presetOnto({ ...mic, pan: -0.4 }, { id: id(8), name: 'x', strip: { ns: 'off' } }, () => 'k').input.pan, -0.4);
   const amp = { id: id(9), name: 'Amp', strip: P.presetFrom({ ...guitar, name: 'Lead', gain: 3, pan: 0.5 }, true) };
   assert.equal(P.presetOnto(live, amp, () => 'k'), null, 'not onto a strip with Low latency off');
   assert.equal(P.presetOnto({ ...guitar, app: 'x' }, amp, () => 'k'), null);

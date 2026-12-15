@@ -111,7 +111,8 @@ function recallScene(scene, { mics = [], lowOk = false, appsOk = false, newKey }
 function presetOnto(input, preset, newKey) {
   if (!presetFits(preset, input)) return null;
   const { key, ...strip } = preset.strip;
-  const out = Object.fromEntries(Object.entries(input).filter(([k]) => !PROCESSING.includes(k) && !(k in strip)));
+  // a preset with looks (its fader) puts the strip where it sat: no pan saved means centre, so the strip's own pan goes too
+  const out = Object.fromEntries(Object.entries(input).filter(([k]) => !PROCESSING.includes(k) && !(k in strip) && !(k === 'pan' && 'gain' in strip)));
   Object.assign(out, strip);
   if (key) out.key = newKey(); // a voice strip keeps its own (a strip made Voice finds its rack when made Low latency again)
   return { input: out, racks: key ? [[key, out.key, input.key]] : [] };
