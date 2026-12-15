@@ -100,6 +100,8 @@ function renderJams() {
       el('span', { className: 'jam-song-name', textContent: `♫ ${s.name}` }));
     const here = recs.filter((m) => m.rec === s.id).map((m) => (m.id === state.me ? 'You' : m.name));
     if (here.length) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${here.join(' and ')} ${here.length > 1 || here[0] === 'You' ? 'are' : 'is'} recording` }));
+    const talk = unread.get(`jam:${s.id}`)?.n; // its chat (chat.js song chat)
+    if (talk) b.append(el('span', { className: 'jam-chat-dot', title: `${talk} new message${talk > 1 ? 's' : ''} in its chat` }));
     b.append(el('span', { className: 'jam-count', textContent: String(s.trackCount) }), el('span', { className: 'jam-count-long', textContent: `${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` }));
     b.dataset.id = s.id;
     b.classList.toggle('unread', (seen[s.id] ?? 0) < s.changed);
@@ -108,6 +110,7 @@ function renderJams() {
     return el('li', {}, b, ...jamVoiceItem(s));
   }));
   paintJamVoice();
+  paintSongChat();
   if (!jam.list.length) { // a muted row; desktop: a ghost New song (the heading's + is easy to miss)
     const li = el('li', { className: 'jam-empty' }, 'No songs yet.');
     if (desktop) li.append(el('button', { type: 'button', className: 'btn-ghost jam-new', title: 'Start a new song', onclick: () => $('add-jam').click() }, iconOf('plus'), 'New song'));
@@ -137,7 +140,7 @@ $('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVo
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); resetSongChat(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -175,7 +178,7 @@ $('jam-popout').onclick = () => {
   $('jam-play').focus();
 };
 function dockJam() { const j = $('jam-dialog'), w = jamWin; jamWin = null; dock(j, w); if (w) watchView(); } // $ finds the node in jamWin: look it up first
-$('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); if (!jam.sel.size) return closeSong(); jam.sel.clear(); paintSel(); }); // Escape: deselect, then close
+$('jam-dialog').addEventListener('cancel', (e) => { e.preventDefault(); if (songChatEscape()) return; if (!jam.sel.size) return closeSong(); jam.sel.clear(); paintSel(); }); // Escape: deselect, then close
 $('jam-dialog').addEventListener('close', () => {
   if ($('jam-dialog').open) return; // the close event comes later: the song was opened again meanwhile (or popped out)
   dockJam(); // its own window closes with it
@@ -212,6 +215,7 @@ function gotJamSong({ song, from, created }) {
     const gone = (jam.known.get(song.id) ?? []).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.delete(song.id);
+    forgetSongChat(song.id); // its chat went with it on the server
   } else { // files that left the song (a deleted take, a take moved to the Drive) leave the cache
     const now = song.tracks.flatMap((t) => t.clips.flatMap(filesOf)).map(({ blob, ext }) => ({ blob, ext }));
     const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob)).filter(own);
@@ -227,7 +231,7 @@ function gotJamSong({ song, from, created }) {
   editDone(false);
   markSeen(song);
   renderSong();
-  if (!was) checkPending(); // just opened: a take of yours not uploaded yet?
+  if (!was) { checkPending(); songOpened(song.id); } // just opened: a take of yours not uploaded yet? its chat's history came?
   if (jam.goBar) goToBar(); // opened from a chat link
   const tempo = was && (was.bpm !== song.bpm || was.beats !== song.beats); // the loop's bars and the click move with it
   if (tempo) paintLoop();
@@ -280,12 +284,13 @@ function addTrackMenu(anchor) {
 }
 $('jam-add-track').onclick = () => addTrackMenu($('jam-add-track'));
 // "Share this spot" (a marker's popover, ⚙): a chat link, jam:<song>@<bar> (chat.js shows it as jamLink), into the open
-// chat (a channel or DM); the link opens the song at that bar
+// chat (the song's own while its panel is open, else the channel or DM); the link opens the song at that bar
 function shareSpot(n, name = '') {
   if (!jam.song) return;
   const text = `📍 ${name ? `${name} in ` : ''}“${jam.song.name}” jam:${jam.song.id}@${n}`;
-  send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text });
-  jamStatus(`Shared bar ${n} in chat.`);
+  const song = !$('jam-chat').hidden && !songChatOld && songChannel(); // the song's own chat while it's open
+  send(song ? { t: 'chat', channel: song, text } : state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text });
+  jamStatus(`Shared bar ${n} in ${song ? "this song's chat" : 'chat'}.`);
 }
 $('jam-share').onclick = () => { $('jam-settings-pop').hidePopover(); shareSpot(barOf(nowPos())); };
 function jamLink(id, n) {

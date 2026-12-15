@@ -384,9 +384,10 @@ function handle(msg) {
     case 'profile':
       return gotProfile(msg);
     case 'chat': {
-      const h = state.history[msg.msg.channel];
+      const h = state.history[msg.msg.channel] ??= []; // a song's chat not opened yet (chat.js song chat)
       h.push(msg.msg);
       if (h.length > 1000) h.shift(); // the server keeps 1000 too; older ones come from it (search, pins)
+      gotSongChat(msg.msg);
       const here = msg.msg.channel === state.channel && !state.dm;
       if (here) $('messages').append(...breaksBefore(msg.msg, h.at(-2), false)); // a new day
       const li = here && appendMessage(msg.msg);
@@ -429,6 +430,8 @@ function handle(msg) {
       return gotPlay(msg);
     case 'jams': // the jam room (jam.js)
       return window.gotJams?.(msg.jams);
+    case 'jamChat': // a song's chat history, on opening it (chat.js)
+      return gotSongHistory(msg);
     case 'jamSong':
       return window.gotJamSong?.(msg);
     case 'jamTicket':
@@ -613,6 +616,7 @@ function popOut(node, kind, title, gone) {
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
+  w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
   for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows

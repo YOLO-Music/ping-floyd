@@ -2485,6 +2485,69 @@ test('jam voice: jam:<song> only for a song in the room (never stored), its play
   await host.close();
 });
 
+test('song chat: jam:<song> takes messages only while that song is in the room (never a channel, never in the welcome), its history when the song is opened, kept in chat.json; deleting the song deletes its chat and frees its riffs', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), df = path.join(dir, 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const until = async (x, t, ok) => { let m; do m = await x.next(t); while (!ok(m)); return m; };
+  const [a, b] = [client(), client()];
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Riff' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Riff')).song.id, c = `jam:${s}`;
+  for (const channel of ['jam:', 'jam:nope', `jam:${s}x`, `JAM:${s}`, 42]) a.send({ t: 'chat', channel, text: 'junk' }); // dropped: no such song
+  a.send({ t: 'react', channel: c, id: 1, emoji: '🔥' }); // a song chat with no message yet
+  assert.match(await noticeLike(a, /gone/), /That message is gone/);
+  a.send({ t: 'chat', channel: c, text: 'x'.repeat(5000) }); // a channel's limits: 4000 characters
+  const first = (await b.next('chat')).msg; // live to everyone, like any channel's
+  assert.deepEqual([first.channel, first.text.length], [c, 4000]);
+  b.send({ t: 'react', channel: c, id: first.id, emoji: '🔥' });
+  assert.deepEqual((await until(a, 'update', (m) => m.msg.id === first.id)).msg.reactions, { '🔥': ['bob'] });
+  a.send({ t: 'pins', channel: c });
+  assert.deepEqual((await a.next('pins')).msgs, []);
+  // a riff into it
+  const bytes = Buffer.alloc(500, 7);
+  a.send({ t: 'jam', do: 'riff', req: 1, channel: c, size: bytes.length, length: 1, peaks: [0.5] });
+  const { ticket } = await a.next('jamTicket');
+  const { blob } = await (await fetch(`http://127.0.0.1:${PORT}/jam/${ticket}`, { method: 'POST', body: bytes })).json();
+  assert.equal((await until(b, 'chat', (m) => m.msg.riff)).msg.channel, c);
+  const file = path.join(dir, 'jam', blob);
+  assert.ok(fs.existsSync(file));
+
+  // kept across a restart; a join gets neither the channel nor its history: that comes with the song
+  [a, b].forEach((x) => x.ws.close());
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const d = client();
+  await d.join('dee', 'pw');
+  const wd = await d.next('welcome');
+  assert.deepEqual([wd.channels, Object.keys(wd.history)], [['general', 'random'], ['general', 'random']]);
+  d.send({ t: 'jam', do: 'open', song: s });
+  const hist = await d.next('jamChat');
+  assert.deepEqual([hist.channel, hist.msgs.map((m) => m.text.slice(0, 4))], [c, ['xxxx', '🎸 R']]);
+  assert.equal((await d.next('jamSong')).song.id, s);
+  d.send({ t: 'admin', do: 'newchannel', name: 'more' }); // the host's own app is admin: channelChange sees only channels
+  assert.deepEqual((await d.next('channels')).channels, ['general', 'random', 'more']);
+
+  // the song deleted: its chat goes, and its riff's audio
+  d.send({ t: 'jam', do: 'delsong', song: s });
+  await until(d, 'jamSong', (m) => m.song.deleted);
+  for (let i = 0; i < 20 && fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(fs.existsSync(file), false, "the song chat's riff went with the song");
+  d.send({ t: 'chat', channel: c, text: 'gone?' });
+  d.send({ t: 'chat', channel: 'general', text: 'after' });
+  assert.equal((await d.next('chat')).msg.text, 'after');
+  d.send({ t: 'jam', do: 'open', song: s });
+  assert.equal((await d.next('jamSong')).song.deleted, true);
+  assert.equal(d.inbox.some((m) => m.t === 'jamChat'), false);
+  d.ws.close();
+  await host.close();
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(df, 'utf8'))).some((k) => k.startsWith('jam:')), false, 'not in chat.json any more');
+});
+
 test('seamless reconnect: the same id back for its secret (also over a socket not closed yet), never for a wrong one or junk; a rejoin\'s click', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
