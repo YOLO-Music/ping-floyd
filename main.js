@@ -5,7 +5,7 @@ const os = require('os');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
-const { startHost } = require('./host');
+const { startHost, hostPort } = require('./host');
 const macUpdate = require('./mac-update');
 const { globalOk, MAC_TAKEN } = require('./renderer/keys');
 const { dawsIn } = require('./renderer/native-pick');
@@ -20,7 +20,8 @@ try { ({ LoopbackCapture } = require('loopback-capture')); } catch {}
 const captures = new Map(); // key from the renderer -> { cap: LoopbackCapture, port: its chunks' MessagePortMain }
 let loads = 0; // page loads: a capture started for an older page must not reach the new one (its keys start at app1 again)
 
-const PORT = 7777;
+const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
+const PORT = hostPort(TEST_COPY && process.env.PF_PORT_OFFSET); // 7777; a test copy's is shifted by PF_PORT_OFFSET (parallel e2e runs). A real app reads no env here
 let host = null;
 let picked = null; // { id, name } chosen in our share picker
 
@@ -65,7 +66,6 @@ function trayMenu() {
 // own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
 const KEY_DEFAULTS = { mute: null, deafen: null, clip: null }; // clip: Clip that (renderer/clip.js). Opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
 const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
-const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 let hotkeys = {}; // action: '' registered, else why not
 const pressed = (action) => win?.webContents.send('tray', action);
 function setHotkeys(keys) {
@@ -230,7 +230,7 @@ function createWindow() {
     child.webContents.on('will-redirect', (e) => e.preventDefault());
     child.webContents.setWindowOpenHandler(external); // REQUIRED: links there (the mixer's TONE3000, free effects) open in the browser
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
 }
 
 app.whenReady().then(() => {
@@ -332,6 +332,28 @@ app.whenReady().then(() => {
     if (typeof url !== 'string' || url.length > 2000 || !url.startsWith('https://discord.com/oauth2/authorize?')) return;
     if (TEST_COPY) alerts.discord = url; else shell.openExternal(url).catch(() => {});
   });
+  // Discord's answer comes back here: the room server sends the browser that approved to 127.0.0.1:<this port> with a
+  // one-time proof, which the page then hands in (accounts.js discord/finish). A sign-in link opened on any other computer
+  // can't reach this port, so it can't sign this app in to someone else's account, nor give ours to whoever sent it.
+  let dcListen = null, dcProof = null;
+  ipcMain.handle('discord-port', () => {
+    dcProof = null; // a new sign-in: an older proof is for another flow
+    return dcListen ??= new Promise((resolve, reject) => {
+      const done = () => { clearTimeout(srv.timer); srv.close(); dcListen = null; }; // open only while a sign-in waits
+      const srv = require('http').createServer((req, res) => {
+        let url = null;
+        try { url = new URL(req.url, 'http://127.0.0.1'); } catch {} // a junk request line must never throw in main
+        const proof = req.method === 'GET' && url?.pathname === '/discord' ? url.searchParams.get('proof') : null;
+        if (/^[\w-]{43}$/.test(proof ?? '')) { dcProof = proof; done(); }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', Connection: 'close' });
+        res.end('<!doctype html><meta charset="utf-8"><title>Ping Floyd</title><p style="font:17px system-ui,sans-serif">Back to Ping Floyd: you can close this tab.</p>');
+      });
+      srv.on('error', (e) => { dcListen = null; reject(e); });
+      srv.timer = setTimeout(done, 10 * 60e3).unref(); // a flow's whole life on the server
+      srv.listen(0, '127.0.0.1', () => resolve(srv.address().port));
+    });
+  });
+  ipcMain.handle('discord-proof', () => dcProof);
   // keys {mute, deafen, clip}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
   // pressing that registered hotkey does (the e2e can't send OS keys)
   ipcMain.handle('keys', (_e, keys, fire) => {

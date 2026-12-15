@@ -43,6 +43,15 @@ function client(opts) { // opts: ws's own, e.g. localAddress
 // the next notice matching re (others are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
 
+test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.js reads the env only then)', () => {
+  assert.strictEqual(hostJs.hostPort(false), 7777); // a real app: main passes TEST_COPY && …, false
+  assert.strictEqual(hostJs.hostPort(undefined), 7777);
+  assert.strictEqual(hostJs.hostPort('0'), 7777);
+  assert.strictEqual(hostJs.hostPort('2100'), 9877);
+  for (const junk of ['', '-5', '1e3', '99999', '20 ', 'x']) assert.strictEqual(hostJs.hostPort(junk), 7777, junk);
+  assert.match(fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
+});
+
 test('join, password, signaling relay, chat history', async () => {
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;

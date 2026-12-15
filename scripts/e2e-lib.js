@@ -124,7 +124,7 @@ function runShards(file, step, def, once = null) {
       }
     });
     p.on('exit', (code) => {
-      if ((code || !r.checks) && !r.fails && ![...seen.values()].some((l) => l.startsWith('FAIL'))) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code}, ${r.checks} checks)`); r.fails++; } // a crash, or a shard that ran nothing
+      if ((code !== 0 || !r.checks) && !r.fails && ![...seen.values()].some((l) => l.startsWith('FAIL'))) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code}, ${r.checks} checks)`); r.fails++; } // a crash, or a shard that ran nothing
       done({ ...r, s: Math.round((Date.now() - t0) / 1000) });
     });
   }))).then((rs) => {

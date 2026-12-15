@@ -6,10 +6,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const electron = require('electron'); // path to the Electron binary
-const { sleep, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, ports } = require('./e2e-lib');
+const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, ports, runShards } = require('./e2e-lib');
 
 const ROOT = path.join(__dirname, '..');
-// PF_PORT_OFFSET=<n> shifts the copies' debugging ports (unset: a free offset, e2e-lib.js); the Host button still uses 7777
+// PF_PORT_OFFSET=<n> shifts every port (unset: a free offset, e2e-lib.js; the copies read it too: a test copy hosts on 7777 + n)
 const [, PA, PB] = ports('e2e');
 
 function launch(port, extraArgs = []) {
@@ -428,12 +428,12 @@ async function vocalChecks(X, heard) {
     await set('Input 2 device', 'Null aux (test tones)', () => rack()?.aux === 'Null aux (test tones)'); await rtc.rebuilding;
     Object.assign(r, { aux: rack()?.aux, names: rack()?.inputNames.join('|'), ins: rack()?.inputs.join(), error: rtc.part(input)?.error ?? '' });
     rtc.setGain(1, fromDb(18)); renderMixer(); await wait(1500); // the null aux's tones are quiet (−26 dBFS)
-    for (let k = 0; k < 30; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.ratio - 1.0005) < 3e-4) break; } // the steer settling
+    for (let k = 0; k < 75; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.steer - 1.0005) < 3e-4) break; } // the steer's slow part settling (not one ratio reading: its fast part swings with the fill)
     return r`);
   check('vocal strip: Add input\'s Vocal is Low latency with amp None, saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface',
     v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.options.includes('Other input: Null aux (test tones)'), JSON.stringify(v));
   check('vocal strip: an Other input opens pf-host\'s aux device beside the interface (its own channels from 0), drift-corrected with (almost) no underruns',
-    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.ratio - 1.0005) < 3e-4, JSON.stringify(v));
+    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.steer - 1.0005) < 3e-4, JSON.stringify(v));
   const h1 = await heard();
   const SEND1 = `$('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`;
   await X(SEND1); const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);
@@ -705,7 +705,7 @@ async function midiChecks(A, hostDir) {
     await until(() => jam.song.tracks.find((t) => t.id === kit.id).clips.length === 2);
     const fill = jam.song.tracks.find((t) => t.id === kit.id).clips[1], box = () => document.querySelector('[data-f="clip-' + fill.id + '"]');
     r.onLane = [fill?.start / b, jam.song.tracks.length - n0].join();
-    await wait(300); r.drawn = !!box()?.drawn?.notes && /^MIDI region by .*, 4 notes/.test(box()?.getAttribute('aria-label'));
+    r.drawn = await until(() => !!box()?.drawn?.notes && /^MIDI region by .*, 4 notes/.test(box()?.getAttribute('aria-label')), 3000); // drawn on a frame: later on a loaded machine
     box().parentElement.querySelector('.jam-grip').click(); await until(() => /^Ready/.test($('jam-status').textContent));
     r.mid = [...jam.drags.values()].find((v) => v?.name?.endsWith('.mid')); jamStatus('');
     r.refused = await window.pingFloyd.jamFile('dragFile', { name: 'x', mid: new Uint8Array([1, 2, 3, 4]) }).then(() => 'accepted', (e) => e.message);
@@ -843,7 +843,7 @@ async function jamChecks(A, B, hostDir) {
     r.ahead = Math.round((when - ctx.currentTime) * 1000); r.stamps = [s, m].map((x) => [Math.round(x.contextTime * 1000), Math.round(x.performanceTime)]);
     const probe = new AnalyserNode(ctx, { fftSize: 256 }), pb = new Float32Array(256); rtc.part(rtc.inputs[1]).pre.connect(probe); // did it reach the strip?
     const heard = setInterval(() => { probe.getFloatTimeDomainData(pb); if (r.strip === undefined && pb.some((x) => Math.abs(x) > 0.1)) r.strip = Math.round(ctx.currentTime * 1000 - when * 1000); }, 5);
-    r.counting = $('jam-bar').textContent; r.held = rtc.holds.has('rec');
+    await until(() => $('jam-bar').textContent === 'count-in', 1000); r.counting = $('jam-bar').textContent; r.held = rtc.holds.has('rec'); // the bar's text follows on a frame
     // a room switch mid-take only asks to stop the take (no reload): the take records on and lands below
     switchRoom('elsewhere', ''); r.switchAsk = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); r.stillRec = jam.rec?.state === 'recording';
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
@@ -946,7 +946,7 @@ async function jamChecks(A, B, hostDir) {
   // a loop over bar 1 (2.4 s at 100 BPM), a bar of count-in, about two and a half passes
   const started = await A(`$('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); $('jam-loop').click();
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(500);
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(500); await until(() => $('jam-bar').textContent === 'count-in', 2000); // the bar's text follows on a frame
     const r = { state: jam.rec?.state, mine: myLock()?.recTracks?.length === 0, counting: $('jam-bar').textContent, banner: $('jam-lock').textContent, label: $('jam-rec').textContent,
       muted: state.muted, button: $('mute-btn').getAttribute('aria-label') };
     const old = sessionStorage.retry; saveRetry(state.address); r.saved = JSON.parse(sessionStorage.retry).muted; // a reconnect now: not saved as her own mute
@@ -1556,12 +1556,16 @@ async function jamPopChecks(X, port) {
 module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, connected, failures };
 if (require.main !== module) return;
 
-(async () => {
+// ---------- shards. The checks run in groups, each from a known start (`need`: who is in voice, A and/or B). A shard runs
+// its groups in this order on its own pair of copies with its own PF_PORT_OFFSET (its Host and debugging ports, userData,
+// backing track and export folder), so shards run at once. `cost`: seconds alone on a Windows PC, to balance them.
+// npm run e2e runs E2E_SHARDS (default 3) shards at once; E2E_SHARD=k/n runs only shard k of n (E2E_SHARDS=1: one run, as before).
+async function runShard(k, n) {
   // a 6 s 220 Hz backing track for nativeChecks (main reads PF_TEST_TRACK instead of its file dialog in test copies)
-  const wav = path.join(os.tmpdir(), 'pingfloyd-e2e-track.wav'), n = 48000 * 6, b = Buffer.alloc(44 + n * 2);
-  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
-  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
+  const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'), n6 = 48000 * 6, b = Buffer.alloc(44 + n6 * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n6 * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n6 * 2, 40);
+  for (let i = 0; i < n6; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
   process.env.PF_EXPORT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-export-')); // jam Export writes here (no dialogs)
@@ -1569,409 +1573,464 @@ if (require.main !== module) return;
   try {
     const A = await page(PA);
     let B = await page(PB);
-    await sleep(1000);
+    for (const X of [A, B]) await until(() => X(`return document.readyState === 'complete' && !!$('host-btn')`), 10000);
     for (const X of [A, B]) await X(`localStorage.signinHinted = '1'`); // the one-time sign-in hint (account.js) stays out of these checks
 
     await A(`$('name').value = 'alice'; $('password').value = 'pw'; $('host-btn').click();`);
-    await sleep(800);
+    await until(() => A('return !!state.joined'), 5000);
     await B(`$('name').value = 'bob'; $('password').value = 'pw'; $('address').value = '127.0.0.1'; $('connect-form').requestSubmit();`);
-    await sleep(800);
-    check('join with password', (await B(`return state.members.map((m) => m.name).join()`)) === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. port 7777 busy: another copy is hosting
+    const members = await until(async () => { const m = await B(`return state.members.map((m) => m.name).join()`); return m === 'alice,bob' && m; }, 5000);
+    if (k === 1 || !members) check(`join with password${k === 1 ? '' : ` (shard ${k}/${n})`}`, members === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. the Host port busy: another copy is hosting (PF_PORT_OFFSET)
 
     // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
     for (const X of [A, B]) await X(`document.hasFocus = () => true`);
-    await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
-    await sleep(400);
-    check('chat delivered', (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob');
-    await B(`const li = document.querySelector('#messages li[data-id]:last-of-type'); li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('[aria-label="React ❤️"]').click()`);
-    await sleep(400);
-    const chip = await A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c && [c.textContent, c.title]`);
-    check('a reaction through the hosted relay shows for the sender', chip?.[0] === '❤️ 1' && chip[1] === 'bob', JSON.stringify(chip));
-
-    // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
-    const set = await A(`const r = { gear: !$('settings-btn').hidden };
-      $('settings-btn').click(); r.open = $('settings-dialog').open;
-      $('set-channel-name').value = 'Jam Night'; $('set-channel-form').requestSubmit(); await wait(500);
-      r.added = state.channels.includes('jam-night') && !!document.querySelector('[aria-label="Delete #jam-night"]');
-      document.querySelector('[aria-label="Delete #jam-night"]').click(); r.asked = $('confirm-dialog').open && /messages/.test($('confirm-text').textContent);
-      $('confirm-yes').click();
-      await until(() => !state.channels.includes('jam-night'), 3000);
-      r.deleted = !state.channels.includes('jam-night') && !document.querySelector('[aria-label="Delete #jam-night"]'); r.ch = state.channels.join(); r.btn = !!document.querySelector('[aria-label="Delete #jam-night"]'); r.cd = $('confirm-dialog').open; r.st1 = $('settings-status').textContent; r.rv = $('confirm-dialog').returnValue;
-      r.self = [...document.querySelectorAll('#set-members button')].filter((b) => /alice/.test(b.getAttribute('aria-label'))).map((b) => b.getAttribute('aria-label')).join();
-      document.querySelector('[aria-label="Remove admin from bob"]')?.click(); await wait(500); // both copies connect from this computer, and the host makes local sockets admin
-      document.querySelector('[aria-label="Make bob admin"]').click(); await wait(500);
-      r.op = state.members.find((m) => m.name === 'bob').admin && !document.querySelector('[aria-label="Kick bob"]');
-      r.status = $('settings-status').textContent; return r`);
-    check('room settings: add and delete a text channel (asks first), make someone admin, status line',
-      set.gear && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status), JSON.stringify(set));
-    const bobSet = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
-    await A(`document.querySelector('[aria-label="Remove admin from bob"]').click(); await wait(500); $('settings-dialog').close();`);
-    const bobAfter = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
-    check('a new admin gets the gear and the / button; removed, they go', bobSet.gear && bobSet.cmds && !bobAfter.gear && !bobAfter.cmds, JSON.stringify([bobSet, bobAfter]));
-    const cmds = await A(`$('cmd-btn').click(); const items = [...$('suggest').children].map((li) => li.textContent);
-      $('suggest').children[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); const filled = $('chat-input').value;
-      $('chat-input').value = ''; $('suggest').hidden = true; return { items, filled }`);
-    check('the / button lists your commands with their help; picking one fills the message box',
-      cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
-
-    // Sign in with Discord: main opens only Discord's authorize page in the browser (a test copy notes it instead)
-    const dcUrl = 'https://discord.com/oauth2/authorize?client_id=1&response_type=code&state=x';
-    const dcIpc = await A(`for (const u of ['https://evil.example/oauth2/authorize?x', 'https://discord.com.evil.example/oauth2/authorize?x', 'file:///etc/passwd', 42]) window.pingFloyd.openDiscord(u);
-      await wait(300); const before = (await window.pingFloyd.alertTest()).discord ?? null;
-      window.pingFloyd.openDiscord('${dcUrl}'); await wait(300); return { before, after: (await window.pingFloyd.alertTest()).discord }`);
-    check('Discord sign-in: main takes only https://discord.com/oauth2/authorize?…', dcIpc.before === null && dcIpc.after === dcUrl, JSON.stringify(dcIpc));
-    // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
-    const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
-    await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
-    for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
-    await sleep(300);
-    const menu = (await A(`$('chat-input').value = ''; return window.pingFloyd.alertTest()`)).menu ?? [];
-    check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
-      ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
-
-    // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
-    await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
-    await sleep(400);
-    const typed = await B(`setView('call'); return $('typing').textContent`);
-    await A("$('chat-input').value = '**hey** @Bob see https://example.com/x or http://example.org/y. `code`'; $('chat-form').requestSubmit();");
-    await sleep(400);
-    const fmt = await B(`const li = [...$('messages').children].at(-1); const p = li.querySelector('p');
-      return { bold: p.querySelector('b')?.textContent, link: p.querySelector('a')?.target, links: [...p.querySelectorAll('a')].map((a) => a.href).join(), code: p.querySelector('code')?.textContent, chip: p.querySelector('.mention.me')?.textContent,
-        mentioned: li.classList.contains('mentioned'), badge: document.querySelector('#channels .unread .badge')?.textContent, title: document.title, typing: $('typing').textContent }`);
-    const read = await B(`document.querySelector('#channels .channel').click(); return { title: document.title, unread: !!document.querySelector('#channels .unread'), vis: document.visibilityState }`);
-    check('typing shown; bold, link (new window), code, @mention chip; unread badge and title until the channel is opened',
-      typed === 'alice is typing…' && fmt.bold === 'hey' && fmt.link === '_blank' && fmt.links === 'https://example.com/x,http://example.org/y' && fmt.code === 'code' && fmt.chip === '@Bob' && fmt.mentioned
-        && fmt.badge === '1' && fmt.title === '(1) Your hosted room · Ping Floyd' && !fmt.typing && read.title === 'Your hosted room · Ping Floyd' && !read.unread, JSON.stringify({ typed, fmt, read }));
-    await B(`$('search-btn').click(); $('search-input').value = 'HEY'; $('search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
-    await sleep(400);
-    const found = await B(`const hits = [...$('search-results').children]; const r = { open: $('search-dialog').open, hits: hits.length, first: hits[0]?.querySelector('p').textContent };
-      hits[0]?.querySelector('.search-go').click(); r.closed = !$('search-dialog').open; r.flash = !!$('messages').querySelector('.flash'); return r`);
-    check('search finds the message; a result opens it highlighted', found.open && found.hits === 1 && found.first?.startsWith('hey @Bob') && found.closed && found.flash, JSON.stringify(found));
-
-    // Notifications: bob's window "in the background" (hasFocus false) on the call view; Notification is a recorder, so no
-    // real toast. A mention badges, flashes and notifies; the channel set to Nothing doesn't; Do Not Disturb keeps only the badge.
-    await B(`window.toasts = []; window.Notification = class { constructor(t) { toasts.push(t); } static permission = 'granted'; };
-      document.hasFocus = () => false; setView('call');`);
-    const alertStep = async (text, setup) => {
-      const before = await B(`${setup ?? ''}; return window.pingFloyd.alertTest()`);
-      await A(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
-      await sleep(500);
-      return B(`const t = await window.pingFloyd.alertTest(); return { count: t.count, flashed: t.flashes - ${before.flashes}, toasts: toasts.splice(0).length, unread: !!document.querySelector('#channels .unread') }`);
+    // who is in voice at a group's start; a shard that joins for a group sets A's Stereo on as the voice group leaves it
+    const voiceAs = async (need) => {
+      let joined = false;
+      for (const [X, who] of [[A, 'A'], [B, 'B']]) {
+        const want = need.includes(who);
+        if ((await X('return !!state.inVoice')) === want) continue;
+        await X(want ? `$('voice-channel').click()` : `$('leave-btn').click()`);
+        await until(async () => (await X('return !!state.inVoice')) === want, 5000);
+        joined ||= want;
+      }
+      if (need === 'AB') await connected(A);
+      if (joined && !(await A('return rtc.stereo'))) await A(`$('stereo').click(); await until(() => rtc.stereo, 5000); await rtc.rebuilding;`);
     };
-    const mention = await alertStep('@bob ping');
-    const nothing = await alertStep('@bob again', `levels.general = 'none'; paintUnread()`);
-    const dnd = await alertStep('@bob third', `levels.general = 'mentions'; $('dnd-btn').click()`);
-    const cleared = await B(`$('dnd-btn').click(); document.hasFocus = () => true; setView('chat'); document.querySelector('#channels .channel').click(); await wait(300);
-      return { count: (await window.pingFloyd.alertTest()).count, dnd: localStorage.dnd ?? null, bell: $('notify-btn').getAttribute('aria-label') }`);
-    check('notifications: a mention in the background badges (1), flashes and notifies; Nothing: no badge, flash or toast; Do Not Disturb: the badge (3) only; reading clears it',
-      mention.count === 1 && mention.flashed === 1 && mention.toasts === 1 && nothing.count === 0 && nothing.flashed === 0 && nothing.toasts === 0 && nothing.unread
-        && dnd.count === 3 && dnd.flashed === 0 && dnd.toasts === 0 && cleared.count === 0 && cleared.dnd === null && /#general: Only @mentions/.test(cleared.bell), JSON.stringify({ mention, nothing, dnd, cleared }));
+    const groups = [
+    { name: 'chat', cost: 22, need: '', run: async () => {
+      await A(`$('chat-input').value = 'hi bob'; $('chat-form').requestSubmit();`);
+      check('chat delivered', (await until(async () => (await B(`return [...document.querySelectorAll('#messages li p')].at(-1)?.textContent`)) === 'hi bob')));
+      await B(`const li = document.querySelector('#messages li[data-id]:last-of-type'); li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('[aria-label="React ❤️"]').click()`);
+      const chip = await until(() => A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c?.textContent === '❤️ 1' && [c.textContent, c.title]`)) || await A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c && [c.textContent, c.title]`);
+      check('a reaction through the hosted relay shows for the sender', chip?.[0] === '❤️ 1' && chip[1] === 'bob', JSON.stringify(chip));
 
-    const dpr = await A(`return devicePixelRatio`);
-    await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
-    await sleep(300);
-    const zoomed = (await A(`return devicePixelRatio`)) / dpr;
-    check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
-    // the footer at 150%: one line (picture, name and status, buttons) where the name still gets the room (it was squeezed to "Mr A…");
-    // the version and Zoom live in User settings (the gear)
-    await A(`setZoom(1.5)`);
-    await sleep(300);
-    const meRow = await A(`const n = $('me-name').getBoundingClientRect(), g = $('me-settings').getBoundingClientRect();
-      return { line: Math.abs(n.top + n.height / 2 - (g.top + g.height / 2)) < 12, name: Math.round(n.width), zoom: !!$('zoom').closest('#user-settings'), version: !!document.querySelector('#user-settings .version')?.textContent }`);
-    check('the footer at 150%: your name and the gear on one line, the name still readable; Zoom and the version in User settings', meRow.line && meRow.name >= 80 && meRow.zoom && meRow.version, JSON.stringify(meRow));
-    await A(`setZoom(1)`);
+      // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
+      const set = await A(`const r = { gear: !$('settings-btn').hidden };
+        $('settings-btn').click(); r.open = $('settings-dialog').open;
+        $('set-channel-name').value = 'Jam Night'; $('set-channel-form').requestSubmit(); await wait(500);
+        r.added = state.channels.includes('jam-night') && !!document.querySelector('[aria-label="Delete #jam-night"]');
+        document.querySelector('[aria-label="Delete #jam-night"]').click(); r.asked = $('confirm-dialog').open && /messages/.test($('confirm-text').textContent);
+        $('confirm-yes').click();
+        await until(() => !state.channels.includes('jam-night'), 3000);
+        r.deleted = !state.channels.includes('jam-night') && !document.querySelector('[aria-label="Delete #jam-night"]'); r.ch = state.channels.join(); r.btn = !!document.querySelector('[aria-label="Delete #jam-night"]'); r.cd = $('confirm-dialog').open; r.st1 = $('settings-status').textContent; r.rv = $('confirm-dialog').returnValue;
+        r.self = [...document.querySelectorAll('#set-members button')].filter((b) => /alice/.test(b.getAttribute('aria-label'))).map((b) => b.getAttribute('aria-label')).join();
+        document.querySelector('[aria-label="Remove admin from bob"]')?.click(); await wait(500); // both copies connect from this computer, and the host makes local sockets admin
+        document.querySelector('[aria-label="Make bob admin"]').click(); await wait(500);
+        r.op = state.members.find((m) => m.name === 'bob').admin && !document.querySelector('[aria-label="Kick bob"]');
+        r.status = $('settings-status').textContent; return r`);
+      check('room settings: add and delete a text channel (asks first), make someone admin, status line',
+        set.gear && set.open && set.added && set.asked && set.deleted && set.self === 'Remove admin from alice' && set.op && /bob is now an admin/.test(set.status), JSON.stringify(set));
+      const bobSet = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+      await A(`document.querySelector('[aria-label="Remove admin from bob"]').click(); await wait(500); $('settings-dialog').close();`);
+      const bobAfter = await B(`return { gear: !$('settings-btn').hidden, cmds: !$('cmd-btn').hidden }`);
+      check('a new admin gets the gear and the / button; removed, they go', bobSet.gear && bobSet.cmds && !bobAfter.gear && !bobAfter.cmds, JSON.stringify([bobSet, bobAfter]));
+      const cmds = await A(`$('cmd-btn').click(); const items = [...$('suggest').children].map((li) => li.textContent);
+        $('suggest').children[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); const filled = $('chat-input').value;
+        $('chat-input').value = ''; $('suggest').hidden = true; return { items, filled }`);
+      check('the / button lists your commands with their help; picking one fills the message box',
+        cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
 
-    // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).
-    await A(`setTimeout(() => { location.href = 'https://example.com/'; }, 0); window.open('http://example.com/?popup');`); // (an https popup would open in the browser: that's how chat links open)
-    await sleep(1500);
-    const where = await A(`return location.protocol`);
-    const pages = (await (await fetch(`http://127.0.0.1:${PA}/json`)).json()).filter((t) => t.type === 'page').length;
-    check('app window can\'t leave the app or open popups', where === 'file:' && pages === 1, `${where} ${pages} page(s)`);
-    await popoutChecks(A, PA);
-
-    const { version } = require('../package.json');
-    const shown = await A(`return [...document.querySelectorAll('.version')].map((e) => e.textContent)`);
-    check('version shown on the connect card and in the footer', shown.length === 2 && shown.every((v) => v === `v${version}`), shown.join());
-    const [ready, joined, hidden] = await A(`renderUpdate({ current: '${version}', state: 'ready', next: '9.9.9' });
-      const t = [...document.querySelectorAll('.update')].map((e) => e.textContent);
-      let submitted = false; $('connect-form').addEventListener('submit', (e) => { submitted = true; e.preventDefault(); e.stopImmediatePropagation(); }, { capture: true, once: true });
-      document.querySelector('.card .update button').click(); // the card is a form: the button must not submit it (join)
-      renderUpdate({ current: '${version}' }); return [t, !submitted, [...document.querySelectorAll('.update')].every((e) => e.hidden)];`);
-    check('a downloaded update shows restart buttons, gone when none', ready.every((t) => t === 'Restart to update to 9.9.9') && joined && hidden, ready.join());
-
-    // Windows lists one mic as default, communications and its own name (same groupId): "Add input" must skip all three
-    const picked = await A(`$('mixer').showModal(); await fillDevices();
-      state.devices = [['default', 'hw1'], ['communications', 'hw1'], ['mic-a', 'hw1'], ['mic-b', 'hw2']]
-        .map(([deviceId, groupId]) => ({ kind: 'audioinput', deviceId, groupId, label: deviceId }));
-      renderMixer(); document.querySelector('.strip.add').click(); $('add-dialog').querySelector('[autofocus]').click();
-      const id = rtc.inputs[1]?.id; rtc.inputs.splice(1); saveInputs(); $('mixer').close(); return id;`);
-    check('add input skips a mic already in the mix', picked === 'mic-b', picked);
-    // Add input's presets: the guess from the next unused device is focused (Enter or one click adds it); each sets the input's
-    // usual fields. A virtual cable guesses DAW / Music (stereo, no voice processing, music mode), a mic Voice; no cable: DAW
-    // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
-    const presets = await A(`$('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
-      const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
-      const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
-        return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset,
-          uses: Object.fromEntries([...d.querySelectorAll('[data-preset]')].map((b) => [b.dataset.preset, b.querySelector('small').textContent])), about: d.querySelector('[data-preset="daw"] span')?.textContent }; };
-      const add = (key) => { const r = open(); d.querySelector(key ? \`[data-preset="\${key}"]\` : '[autofocus]').click(); r.closed = !d.open;
-        const x = rtc.inputs.at(-1); r.input = { id: x.id, type: x.type, channel: x.channel, ns: x.ns, nsMusic: x.nsMusic, gate: x.gate, name: x.name, color: x.color, music: x.music }; return r; };
-      rtc.nativeOk = false; rtc.inputs = [{ id: '', gain: 1, muted: false }];
-      state.devices = [mic('cable', 'CABLE Output (VB-Audio Virtual Cable)'), mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
-      const r = { daw: add() }; await rtc.rebuilding; r.stereo = rtc.stereo; r.saved = JSON.parse(localStorage.inputs).at(-1).music;
-      // the DAW help opens on the new strip: its signal check waits for sound, then a tone into the strip turns it ✓
-      r.check = { open: await until(() => $('daw-help').open, 3000, 50), shown: !$('daw-check').hidden, text: $('daw-check-text').textContent, links: !$('daw-get').hidden, hear: $('daw-hear').textContent, listen: rtc.inputs.at(-1).listen };
-      const tone = new OscillatorNode(rtc.actx, { frequency: 440 }); tone.connect(rtc.part(rtc.inputs.at(-1)).gain); tone.start();
-      r.check.ok = await until(() => /^✓ Got it: your DAW is coming through/.test($('daw-check-text').textContent), 3000, 50); r.check.meter = $('daw-meter').value; tone.stop(); tone.disconnect(); $('daw-help').close();
-      r.voice = add(); r.vocal = add('vocal'); await rtc.rebuilding;
-      open(); d.querySelector('[aria-label="How to send your DAW here"]').click(); r.help = { open: $('daw-help').open, links: !$('daw-get').hidden }; $('daw-help').close(); d.close();
-      rtc.inputs = [{ id: '', gain: 1, muted: false }]; state.devices = [mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
-      const none = open(); d.querySelector('[data-preset="daw"]').click(); r.none = { ...none, added: rtc.inputs.length, help: $('daw-help').open, links: !$('daw-get').hidden, still: d.open }; $('daw-help').close(); d.close();
-      // a Focusrite's loopback (no cable): guessed as DAW, never a mic's source; Hear off (the interface plays it), and turned on the strip warns
-      rtc.inputs = [{ id: '', gain: 1, muted: false }]; state.devices = [mic('loop', 'Loopback 1 + 2 (Focusrite USB Audio)'), mic('analogue', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
-      r.loop = add(); await rtc.rebuilding; r.loop.help = await until(() => $('daw-help').open, 3000, 50); r.loop.hear = $('daw-hear').textContent; r.loop.listen = rtc.inputs.at(-1).listen; $('daw-help').close();
-      rtc.setListen(1, true); renderMixer(); r.loop.twice = $('strips').querySelector('section[aria-label="Input 2"] .strip-alert')?.textContent; rtc.setListen(1, false); rtc.inputs = [{ id: '', gain: 1, muted: false }];
-      rtc.nativeOk = true; nativeState.devices = [{ type: 'null', name: 'Null' }]; state.devices = [mic('focusrite', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
-      r.iface = open(); d.close(); // Cancel: nothing added
-      r.cancelled = rtc.inputs.length;
-      rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
-    check('add input: a DAW strip opens its help with a signal check ("Press play…", ✓ once a tone plays) and Hear on for a cable; an interface\'s loopback guesses DAW, never a mic\'s source, Hear off and a warning when turned on',
-      presets.check.open && presets.check.shown && presets.check.text === 'Press play in your DAW…' && !presets.check.links && presets.check.listen === true && /^Hear is on: you hear your DAW through Ping Floyd/.test(presets.check.hear)
-        && presets.check.ok && presets.check.meter > -50
-        && presets.loop.guess === 'daw' && presets.loop.input.id === 'loop' && /^Your interface's loopback: no virtual cable needed/.test(presets.loop.about) && presets.loop.uses.vocal === 'Uses Analogue 1 + 2 (Focusrite USB Audio)' && presets.loop.uses.voice === 'Uses Analogue 1 + 2 (Focusrite USB Audio)'
-        && presets.loop.help && presets.loop.listen === false && /^Hear is off: your interface already plays your DAW/.test(presets.loop.hear) && presets.loop.twice === 'Heard twice? Turn Hear off', JSON.stringify({ check: presets.check, loop: presets.loop }));
-    check('add input presets: a virtual cable guesses DAW / Music (stereo, no processing, music mode on and saved), a mic Voice (Standard), Vocal no suppression; the DAW help, with download links only when no cable is found; an interface guesses Instrument',
-      presets.daw.open && presets.daw.closed && presets.daw.guess === 'daw' && presets.daw.focused === 'daw' && presets.daw.keys === 'voice,vocal,daw'
-        && JSON.stringify(presets.daw.input) === JSON.stringify({ id: 'cable', channel: null, ns: 'off', nsMusic: 'off', gate: false, name: 'DAW', color: 'purple', music: true }) && presets.stereo && presets.saved === true
-        && presets.voice.guess === 'voice' && presets.voice.input.id === 'realtek' && presets.voice.input.ns === 'standard' && !presets.voice.input.type
-        && presets.vocal.input.ns === 'off' && presets.vocal.input.nsMusic === 'off' && presets.vocal.input.gate === false && !presets.vocal.input.type
-        && presets.help.open && !presets.help.links && presets.none.guess === 'voice' && presets.none.added === 1 && presets.none.help && presets.none.links && presets.none.still
-        && presets.iface.guess === 'instrument' && presets.iface.keys === 'voice,instrument,vocal,daw' && presets.cancelled === 1 && !presets.after && !presets.box, JSON.stringify(presets));
-    const lone = await A(`const keep = rtc.inputs; rtc.inputs = [{ id: '', gain: 1, muted: false }, { id: '', app: 'Nope', gain: 0.5, muted: true }];
-      changeInputs(() => rtc.inputs.splice(0, 1)); const r = { ...rtc.inputs[0] }; rtc.inputs = keep; saveInputs(); return r`);
-    check('a lone app strip keeps its fader and Mute when the other strip goes', lone.app === 'Nope' && lone.muted && lone.gain === 0.5, JSON.stringify(lone));
-
-    A(`$('voice-channel').click()`);
-    B(`$('voice-channel').click()`); // both at once: the case that used to hang
-    const t0 = Date.now();
-    await connected(A);
-    const ms = Date.now() - t0;
-    check('voice connects fast', ms < 3000, `${ms} ms`);
-
-    await A(`$('stereo').click();`);
-    await sleep(1000);
-    await A(TONE);
-    await sleep(2500);
-    const audio = (await B(INBOUND('audio'))).find((a) => !a.guitar);
-    check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
-    // Noise processing on A's mic, through the mixer's controls. A speech-like signal (140 Hz sawtooth, 4 Hz syllables)
-    // stands in for the nearly silent fake mic; RNNoise lets it through. Stereo is on here, so Strong is picked explicitly.
-    const gained = gainedOn(B);
-    const noisePick = (value) => `const pick = $('strips').querySelector('[aria-label="Input 1 noise suppression"]');
-      pick.value = '${value}'; pick.dispatchEvent(new Event('change')); await rtc.rebuilding; await wait(100);`;
-    const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
-    const strong = await A(`window.realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { type: 'sawtooth', frequency: 140 });
-      const am = new GainNode(c, { gain: 0 }); const lfo = new OscillatorNode(c, { frequency: 4 }); lfo.connect(am.gain); const d = c.createMediaStreamDestination();
-      o.connect(am).connect(new GainNode(c, { gain: 0.5 })).connect(d); o.start(); lfo.start(); window.speech = d.stream;
-      rtc.openInput = async () => new MediaStream([speech.getAudioTracks()[0].clone()]);
-      $('mixer').showModal(); await fillDevices(); ${REOPEN} ${noisePick('strong')}
-      return { error: rtc.noiseError, rnnoise: rtc.mixParts[0]?.rnnoise instanceof AudioWorkletNode, sent: ${sentIsMic} }`);
-    const strongEnergy = await gained();
-    check('Strong noise suppression: the mic goes through RNNoise and audio still arrives', !strong.error && strong.rnnoise && strong.sent && strongEnergy > 0.005,
-      `${JSON.stringify(strong)} energy +${strongEnergy.toFixed(4)}`);
-    const gated = await A(`$('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await wait(100);
-      const slider = $('strips').querySelector('[aria-label="Input 1 gate threshold"]'); slider.value = 0; slider.dispatchEvent(new Event('input'));
-      return { gate: rtc.mixParts[0]?.gate?.parameters.get('threshold').value, sent: ${sentIsMic} }`);
-    await sleep(1500); // the gate's HOLD (250 ms) and RELEASE (80 ms) plus B's jitter buffer: 500 ms let a loaded Mac runner count the tail (+0.03)
-    const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
-    check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
-    const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}
-      const t = rtc.mic.getAudioTracks()[0]; $('mixer').close();
-      return { sent: ${sentIsMic}, label: t.label, webAudio: !!rtc.mixParts[0].meter, ns: t.getSettings().noiseSuppression, saved: JSON.parse(localStorage.inputs)[0] }`);
-    check('both off: the mic track itself is sent (direct, no Web Audio)', direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false
-      && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
-
-    await voiceChecks(A); // ends back on a lone voice input
-    await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys (none) as they were
-    await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
-    await connected(A);
-    await togetherChecks(A, B);
-    await clipChecks(A, B);
-
-    // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
-    const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');
-      const own = [...$('voice-members').children].find((li) => li.children[1].textContent === 'bob');
-      const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
-      const slider = () => $('ears-chans').querySelector('[aria-label="alice\\'s voice volume"]');
-      const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
-      row.click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
-      slider().value = 50; slider().dispatchEvent(new Event('input'));
-      renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('ears-pop').open;
-      r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
-      $('ears-pop').close(); openPerson(el.peerId ?? [...state.media.values()].find((m) => m.el === el).peerId);
-      $('person-mute').click(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; $('person-mute').click(); r.unmuted = !el.muted && el.volume === 0.5;
-      $('person-dialog').close();
-      $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === 0.5;
-      row.click(); slider().value = 100; slider().dispatchEvent(new Event('input')); r.full = el.volume; $('ears-pop').close(); return r`);
-    check('per-person volume and mute, only for you, saved; Deafen still wins',
-      mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
-    const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
-    check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
-    await A(LR_TONE);
-    await sleep(2500);
-    const lr = await B(LR_HEARD('alice'));
-    check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
-    await A(TONE);
-    await sleep(2500);
-    check('latency readout shown', /\d+ ms/.test(await B(`return $('voice-members').textContent`)));
-    await sleep(2500);
-    const graph = await B(`openPerson([...state.latencyLog.keys()][0]); const svg = $('person-graph').querySelector('svg'), r = svg.getBoundingClientRect();
-      const g = { shown: !$('person-graph').hidden, points: $('person-line').getAttribute('points').split(' ').length, summary: $('person-graph-text').textContent };
-      svg.dispatchEvent(new PointerEvent('pointermove', { clientX: r.right - 1, clientY: r.top + 10 })); g.hover = $('person-graph-text').textContent;
-      svg.dispatchEvent(new PointerEvent('pointerleave')); g.back = $('person-graph-text').textContent === g.summary;
-      const real = state.latencyLog.get(personId), fake = (...ms) => { state.latencyLog.set(personId, ms.map((v) => ({ t: Date.now(), ms: v }))); showPerson(); };
-      fake(80); g.tip = !$('person-tip').hidden; fake(40, 40, 56); g.noTip = $('person-tip').hidden; state.latencyLog.set(personId, real);
-      $('person-dialog').close(); return g`);
-    check('latency graph in the person dialog, value under the pointer; the jam tip past 50 ms', graph.shown && graph.points >= 2 && /^Last 2 min: low \d+/.test(graph.summary) && /^\d+ ms, \d+ s ago$/.test(graph.hover) && graph.back && graph.tip && graph.noTip, JSON.stringify(graph));
-
-    // Listen / Solo route the strip to your own output. A tone into the strip, since the fake mic only beeps now and then.
-    const heard = `const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); rtc.monitor.connect(a); const b = new Float32Array(2048); let peak = 0;
-      for (let i = 0; i < 6; i++) { await wait(50); a.getFloatTimeDomainData(b); for (const v of b) peak = Math.max(peak, Math.abs(v)); }
-      rtc.monitor.disconnect(a); return peak;`;
-    await A(`window.probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start(); rtc.applyMonitor();`);
-    const off = await A(heard);
-    await A(`rtc.setListen(0, true)`);
-    const on = await A(heard);
-    await A(`rtc.setListen(0, false); rtc.setSolo(0, true)`);
-    const solo = await A(heard);
-    await A(`rtc.setSolo(0, false); probe.stop(); probe.disconnect();`);
-    check('listen / solo monitor yourself, silent when off', off === 0 && on > 0 && solo > 0, `off ${off} listen ${on.toFixed(4)} solo ${solo.toFixed(4)}`);
-
-    try {
-      const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
-      if (!src) throw new Error('no screen sources (screen-capture permission?)');
-      await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
-      await sleep(5000);
-      const [video] = await B(INBOUND('video'));
-      check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
-      if (process.platform !== 'linux') { // Linux shares video only
-        const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0' && !a.guitar); // mid 0 is the mic; the guitar track (nativeChecks) stays
-        const via = (await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`));
-        check('share sound is sent', shareAudio.some((a) => a.bytes > 0), via);
-      }
-      await A(`rtc.stopShare()`);
-      await sleep(2500);
-      check('share tile removed after stop', (await B(`return document.querySelectorAll('.tile').length`)) === 0);
-    } catch (e) {
-      check('screen share', false, e.message);
-    }
-
-    // camera: the dialog (preview, device list) through main's camera-access, then B sees it labelled as a camera
-    if (process.env.CI && process.platform === 'darwin') console.log('SKIP  camera (nobody answers macOS\'s camera prompt on a CI runner)');
-    else {
-      const cam = await A(`const r = { access: await window.pingFloyd.cameraAccess() }; $('camera-btn').click();
-        await until(() => !$('camera-start').disabled, 4000);
-        r.devices = $('camera-device').options.length; r.error = $('camera-error').textContent; $('camera-start').click(); r.on = !!rtc.camera; return r`);
-      check('camera: allowed, dialog lists devices, goes live', cam.access === true && cam.devices >= 1 && !cam.error && cam.on, JSON.stringify(cam));
-      let camTile = null;
-      for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
+      // Sign in with Discord: main opens only Discord's authorize page in the browser (a test copy notes it instead)
+      const dcUrl = 'https://discord.com/oauth2/authorize?client_id=1&response_type=code&state=x';
+      const dcIpc = await A(`for (const u of ['https://evil.example/oauth2/authorize?x', 'https://discord.com.evil.example/oauth2/authorize?x', 'file:///etc/passwd', 42]) window.pingFloyd.openDiscord(u);
+        await wait(300); const before = (await window.pingFloyd.alertTest()).discord ?? null;
+        window.pingFloyd.openDiscord('${dcUrl}'); await wait(300); return { before, after: (await window.pingFloyd.alertTest()).discord }`);
+      check('Discord sign-in: main takes only https://discord.com/oauth2/authorize?…', dcIpc.before === null && dcIpc.after === dcUrl, JSON.stringify(dcIpc));
+      // main's 127.0.0.1 answer page: only GET /discord with a proof-shaped value, nothing echoed, closed once it has one
+      const dcPort = await A(`return window.pingFloyd.discordPort()`), dcProof = 'p'.repeat(43), dcAt = (p) => `http://127.0.0.1:${dcPort}${p}`;
+      const dcBad = await Promise.all(['/?proof=' + dcProof, '/discord?proof=short', '/discord?proof=' + 'x<'.repeat(21) + 'x'].map((p) => fetch(dcAt(p)).then((r) => r.text())));
+      const dcNone = await A(`return window.pingFloyd.discordProof()`);
+      const dcPage = await fetch(dcAt('/discord?proof=' + dcProof)).then((r) => r.text());
+      const dcGot = await A(`return window.pingFloyd.discordProof()`);
+      const dcClosed = await fetch(dcAt('/discord?proof=' + dcProof)).then(() => false, () => true);
+      check('Discord sign-in: the 127.0.0.1 page takes only GET /discord?proof=…, echoes nothing, then closes',
+        dcNone === null && dcGot === dcProof && dcClosed && ![...dcBad, dcPage].some((t) => t.includes(dcProof.slice(0, 20)) || t.includes('x<')),
+        JSON.stringify({ dcNone, dcGot, dcClosed }));
+      // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
+      const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
+      await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
+      // polled: macOS CI's VM answered later than 300 ms
+      let menu = [];
+      for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(process.platform === 'linux' && menu.length); k++) {
+        for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
         await sleep(500);
-        camTile = await B(`const t = voiceTiles.get(state.members.find((x) => x.name === 'alice').id);
-          return t?.tile.classList.contains('has-video') && { frames: t.video.getVideoPlaybackQuality().totalVideoFrames, grid: !$('call-grid').hidden }`);
+        menu = (await A(`return window.pingFloyd.alertTest()`)).menu ?? [];
       }
-      check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
-      await A(`$('camera-btn').click()`);
+      await A(`$('chat-input').value = ''`);
+      check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
+        ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
+
+      // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
+      await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
+      await sleep(400);
+      const typed = await B(`setView('call'); return $('typing').textContent`);
+      await A("$('chat-input').value = '**hey** @Bob see https://example.com/x or http://example.org/y. `code`'; $('chat-form').requestSubmit();");
+      await sleep(400);
+      const fmt = await B(`const li = [...$('messages').children].at(-1); const p = li.querySelector('p');
+        return { bold: p.querySelector('b')?.textContent, link: p.querySelector('a')?.target, links: [...p.querySelectorAll('a')].map((a) => a.href).join(), code: p.querySelector('code')?.textContent, chip: p.querySelector('.mention.me')?.textContent,
+          mentioned: li.classList.contains('mentioned'), badge: document.querySelector('#channels .unread .badge')?.textContent, title: document.title, typing: $('typing').textContent }`);
+      const read = await B(`document.querySelector('#channels .channel').click(); return { title: document.title, unread: !!document.querySelector('#channels .unread'), vis: document.visibilityState }`);
+      check('typing shown; bold, link (new window), code, @mention chip; unread badge and title until the channel is opened',
+        typed === 'alice is typing…' && fmt.bold === 'hey' && fmt.link === '_blank' && fmt.links === 'https://example.com/x,http://example.org/y' && fmt.code === 'code' && fmt.chip === '@Bob' && fmt.mentioned
+          && fmt.badge === '1' && fmt.title === '(1) Your hosted room · Ping Floyd' && !fmt.typing && read.title === 'Your hosted room · Ping Floyd' && !read.unread, JSON.stringify({ typed, fmt, read }));
+      await B(`$('search-btn').click(); $('search-input').value = 'HEY'; $('search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
+      await sleep(400);
+      const found = await B(`const hits = [...$('search-results').children]; const r = { open: $('search-dialog').open, hits: hits.length, first: hits[0]?.querySelector('p').textContent };
+        hits[0]?.querySelector('.search-go').click(); r.closed = !$('search-dialog').open; r.flash = !!$('messages').querySelector('.flash'); return r`);
+      check('search finds the message; a result opens it highlighted', found.open && found.hits === 1 && found.first?.startsWith('hey @Bob') && found.closed && found.flash, JSON.stringify(found));
+
+      // Notifications: bob's window "in the background" (hasFocus false) on the call view; Notification is a recorder, so no
+      // real toast. A mention badges, flashes and notifies; the channel set to Nothing doesn't; Do Not Disturb keeps only the badge.
+      await B(`window.toasts = []; window.Notification = class { constructor(t) { toasts.push(t); } static permission = 'granted'; };
+        document.hasFocus = () => false; setView('call');`);
+      const alertStep = async (text, setup) => {
+        const before = await B(`${setup ?? ''}; return window.pingFloyd.alertTest()`);
+        await A(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await sleep(500);
+        return B(`const t = await window.pingFloyd.alertTest(); return { count: t.count, flashed: t.flashes - ${before.flashes}, toasts: toasts.splice(0).length, unread: !!document.querySelector('#channels .unread') }`);
+      };
+      const mention = await alertStep('@bob ping');
+      const nothing = await alertStep('@bob again', `levels.general = 'none'; paintUnread()`);
+      const dnd = await alertStep('@bob third', `levels.general = 'mentions'; $('dnd-btn').click()`);
+      const cleared = await B(`$('dnd-btn').click(); document.hasFocus = () => true; setView('chat'); document.querySelector('#channels .channel').click(); await wait(300);
+        return { count: (await window.pingFloyd.alertTest()).count, dnd: localStorage.dnd ?? null, bell: $('notify-btn').getAttribute('aria-label') }`);
+      check('notifications: a mention in the background badges (1), flashes and notifies; Nothing: no badge, flash or toast; Do Not Disturb: the badge (3) only; reading clears it',
+        mention.count === 1 && mention.flashed === 1 && mention.toasts === 1 && nothing.count === 0 && nothing.flashed === 0 && nothing.toasts === 0 && nothing.unread
+          && dnd.count === 3 && dnd.flashed === 0 && dnd.toasts === 0 && cleared.count === 0 && cleared.dnd === null && /#general: Only @mentions/.test(cleared.bell), JSON.stringify({ mention, nothing, dnd, cleared }));
+
+      const dpr = await A(`return devicePixelRatio`);
+      await A(`$('zoom').value = '1.25'; $('zoom').dispatchEvent(new Event('change'));`);
+      const zoomed = (await until(async () => { const z = await A(`return devicePixelRatio`); return z !== dpr && z; }, 3000) || dpr) / dpr;
+      check('zoom scales the UI', Math.abs(zoomed - 1.25) < 0.01, `x${zoomed.toFixed(2)}`);
+      // the footer at 150%: one line (picture, name and status, buttons) where the name still gets the room (it was squeezed to "Mr A…");
+      // the version and Zoom live in User settings (the gear)
+      await A(`setZoom(1.5)`);
+      await sleep(300);
+      // a window under 1050 px (macOS CI's 1024 × 768 screen) is the phone layout at 150%: your row is on the People tab there
+      const meRow = await A(`const phone = phoneLayout.matches; if (phone) showTab('people');
+        const n = $('me-name').getBoundingClientRect(), g = $('me-settings').getBoundingClientRect(); if (phone) showTab('chat');
+        return { line: Math.abs(n.top + n.height / 2 - (g.top + g.height / 2)) < 12, name: Math.round(n.width), zoom: !!$('zoom').closest('#user-settings'), version: !!document.querySelector('#user-settings .version')?.textContent, ...(phone && { phone: innerWidth }) }`);
+      check('the footer at 150%: your name and the gear on one line, the name still readable; Zoom and the version in User settings', meRow.line && meRow.name >= 80 && meRow.zoom && meRow.version, JSON.stringify(meRow));
+      await A(`setZoom(1)`);
+
+      // A remote page in the app window would get window.pingFloyd: navigation and popups must be refused (issue #5).
+      await A(`setTimeout(() => { location.href = 'https://example.com/'; }, 0); window.open('http://example.com/?popup');`); // (an https popup would open in the browser: that's how chat links open)
       await sleep(1500);
-      check('stop camera: back to her initial; the grid stays while in voice, like Discord', await B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`));
-    }
+      const where = await A(`return location.protocol`);
+      const pages = (await (await fetch(`http://127.0.0.1:${PA}/json`)).json()).filter((t) => t.type === 'page').length;
+      check('app window can\'t leave the app or open popups', where === 'file:' && pages === 1, `${where} ${pages} page(s)`);
+      await popoutChecks(A, PA);
 
-    // The fallback (an older room server, whose welcome has no resume, or a refused resume): a dropped connection reloads
-    // and rejoins under a new id. Mute, Deafen and Listen stay as they were (friends must not suddenly hear you) and the
-    // mixer opens again in its own window (the old one closed).
-    const deaf0 = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
-      await wait(500); window.idOld = state.me; return rtc.monitor.gain.value`);
-    await B(`state.resume = null; state.ws.close()`);
-    await sleep(2000);
-    B = await page(PB);
-    let old = null;
-    for (let i = 0; i < 80 && !old; i++, await sleep(250)) {
-      old = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && [...rtc.peers.values()][0]?.pc.connectionState === 'connected' && {
-        reloaded: window.idOld === undefined, mixer: $('mixer').open, popped: $('mixer').ownerDocument !== document, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened,
-        sending: rtc.mic.getAudioTracks()[0].enabled, listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
-    }
-    if (old) old.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the old page's mixer window closed
-    if (old) old.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
-    check('the reconnect fallback (no resume: reload and rejoin) keeps Mute, Deafen, Listen and the open mixer (in its own window, the old one closed); Deafen silences Listen',
-      deaf0 === 0 && old?.reloaded && old.mixer && old.popped && old.pages === 2 && old.audio === 'running' && old.muted && old.deafened && old.sending === false && old.listen
-      && old.monitor === 0 && old.muteBtn === 'true' && old.undeafened.join() === '1,true', JSON.stringify({ deaf0, old }));
+      const { version } = require('../package.json');
+      const shown = await A(`return [...document.querySelectorAll('.version')].map((e) => e.textContent)`);
+      check('version shown on the connect card and in the footer', shown.length === 2 && shown.every((v) => v === `v${version}`), shown.join());
+      const [ready, joined, hidden] = await A(`renderUpdate({ current: '${version}', state: 'ready', next: '9.9.9' });
+        const t = [...document.querySelectorAll('.update')].map((e) => e.textContent);
+        let submitted = false; $('connect-form').addEventListener('submit', (e) => { submitted = true; e.preventDefault(); e.stopImmediatePropagation(); }, { capture: true, once: true });
+        document.querySelector('.card .update button').click(); // the card is a form: the button must not submit it (join)
+        renderUpdate({ current: '${version}' }); return [t, !submitted, [...document.querySelectorAll('.update')].every((e) => e.hidden)];`);
+      check('a downloaded update shows restart buttons, gone when none', ready.every((t) => t === 'Restart to update to 9.9.9') && joined && hidden, ready.join());
 
-    // A dropped connection comes back in the same page (seamless reconnect): no reload, the same id, the call's same peer
-    // connection still connected, Mute, Deafen and Listen as they were (friends must not suddenly hear you) and the mixer's
-    // own window simply staying open. Deafen silences Listen too.
-    // (the fallback's check just closed the mixer: its close event docks it from the mixer's window a moment later)
-    const deaf = await B(`await until(() => !mixWin, 5000);
-      $('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
-      await until(() => rtc.holds.has('mixer'), 5000); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return [rtc.monitor.gain.value, mixWin ? (mixWin.closed ? 'closed' : 'open') : null]`);
-    // A's rosters from here to the Leave (time, id:voice, A's ghosts after it), printed with the Leave check
-    await A(`window.rlog = []; const h = handle; handle = (msg) => { const r = h(msg); if (msg.t === 'members') rlog.push([Math.round(performance.now()), msg.members.map((m) => m.id + ':' + m.voice).join(' '), [...state.ghosts.keys()].join()]); return r; }`);
-    // until its onclose has run, the page still reads as before the close and the check below passed at once (about half
-    // the Linux CI runs): its Leave then went on the dead socket, so A kept B's ghost and the call (the Leave check failed)
-    const closing = await B(`state.ws.close(); await until(() => state.reconnecting, 2000, 20); return state.reconnecting`);
-    let back = null;
-    for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
-      back = await B(`const pc = [...rtc.peers.values()][0]?.pc; return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0 && rtc.holds.has('mixer') && {
-        mark: window.pageMark, sameId: state.me === window.idWas, samePc: !!pc && pc === window.pcWas, pc: pc?.connectionState, mixer: $('mixer').open, sameWin: !!mixWin && mixWin === window.mixWas && !mixWin.closed,
-        audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
-        listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
-    }
-    if (!back) back = { why: await B(`return { mark: window.pageMark, reconnecting: state.reconnecting, me: state.me, idWas: window.idWas, resume: !!state.resume, joined: state.joined,
-      raw: state.rawMembers?.map((m) => [m.id, m.voice]), ghosts: [...(state.ghosts ?? new Map()).keys()], holds: [...rtc.holds], mixer: $('mixer').open, mixWin: mixWin ? (mixWin.closed ? 'closed' : 'open') : null,
-      peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState]), error: $('connect-error').textContent }`).catch((e) => 'threw: ' + e.message) };
-    if (back) back.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
-    if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
-    check('a reconnect in the same page (no reload, same id, the call\'s peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer\'s own window open; Deafen silences Listen',
-      closing >= 1 && deaf.join() === '0,open' && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
-      && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ closing, deaf, back }));
+      // Windows lists one mic as default, communications and its own name (same groupId): "Add input" must skip all three
+      const picked = await A(`$('mixer').showModal(); await fillDevices();
+        state.devices = [['default', 'hw1'], ['communications', 'hw1'], ['mic-a', 'hw1'], ['mic-b', 'hw2']]
+          .map(([deviceId, groupId]) => ({ kind: 'audioinput', deviceId, groupId, label: deviceId }));
+        renderMixer(); document.querySelector('.strip.add').click(); $('add-dialog').querySelector('[autofocus]').click();
+        const id = rtc.inputs[1]?.id; rtc.inputs.splice(1); saveInputs(); $('mixer').close(); return id;`);
+      check('add input skips a mic already in the mix', picked === 'mic-b', picked);
+      // Add input's presets: the guess from the next unused device is focused (Enter or one click adds it); each sets the input's
+      // usual fields. A virtual cable guesses DAW / Music (stereo, no voice processing, music mode), a mic Voice; no cable: DAW
+      // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
+      const presets = await A(`$('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
+        const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
+        const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
+          return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset,
+            uses: Object.fromEntries([...d.querySelectorAll('[data-preset]')].map((b) => [b.dataset.preset, b.querySelector('small').textContent])), about: d.querySelector('[data-preset="daw"] span')?.textContent }; };
+        const add = (key) => { const r = open(); d.querySelector(key ? \`[data-preset="\${key}"]\` : '[autofocus]').click(); r.closed = !d.open;
+          const x = rtc.inputs.at(-1); r.input = { id: x.id, type: x.type, channel: x.channel, ns: x.ns, nsMusic: x.nsMusic, gate: x.gate, name: x.name, color: x.color, music: x.music }; return r; };
+        rtc.nativeOk = false; rtc.inputs = [{ id: '', gain: 1, muted: false }];
+        state.devices = [mic('cable', 'CABLE Output (VB-Audio Virtual Cable)'), mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
+        const r = { daw: add() }; await rtc.rebuilding; r.stereo = rtc.stereo; r.saved = JSON.parse(localStorage.inputs).at(-1).music;
+        // the DAW help opens on the new strip: its signal check waits for sound, then a tone into the strip turns it ✓
+        r.check = { open: await until(() => $('daw-help').open, 3000, 50), shown: !$('daw-check').hidden, text: $('daw-check-text').textContent, links: !$('daw-get').hidden, hear: $('daw-hear').textContent, listen: rtc.inputs.at(-1).listen };
+        const tone = new OscillatorNode(rtc.actx, { frequency: 440 }); tone.connect(rtc.part(rtc.inputs.at(-1)).gain); tone.start();
+        r.check.ok = await until(() => /^✓ Got it: your DAW is coming through/.test($('daw-check-text').textContent), 3000, 50); r.check.meter = $('daw-meter').value; tone.stop(); tone.disconnect(); $('daw-help').close();
+        r.voice = add(); r.vocal = add('vocal'); await rtc.rebuilding;
+        open(); d.querySelector('[aria-label="How to send your DAW here"]').click(); r.help = { open: $('daw-help').open, links: !$('daw-get').hidden }; $('daw-help').close(); d.close();
+        rtc.inputs = [{ id: '', gain: 1, muted: false }]; state.devices = [mic('realtek', 'Microphone (Realtek(R) Audio)')]; renderMixer();
+        const none = open(); d.querySelector('[data-preset="daw"]').click(); r.none = { ...none, added: rtc.inputs.length, help: $('daw-help').open, links: !$('daw-get').hidden, still: d.open }; $('daw-help').close(); d.close();
+        // a Focusrite's loopback (no cable): guessed as DAW, never a mic's source; Hear off (the interface plays it), and turned on the strip warns
+        rtc.inputs = [{ id: '', gain: 1, muted: false }]; state.devices = [mic('loop', 'Loopback 1 + 2 (Focusrite USB Audio)'), mic('analogue', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
+        r.loop = add(); await rtc.rebuilding; r.loop.help = await until(() => $('daw-help').open, 3000, 50); r.loop.hear = $('daw-hear').textContent; r.loop.listen = rtc.inputs.at(-1).listen; $('daw-help').close();
+        rtc.setListen(1, true); renderMixer(); r.loop.twice = $('strips').querySelector('section[aria-label="Input 2"] .strip-alert')?.textContent; rtc.setListen(1, false); rtc.inputs = [{ id: '', gain: 1, muted: false }];
+        rtc.nativeOk = true; nativeState.devices = [{ type: 'null', name: 'Null' }]; state.devices = [mic('focusrite', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
+        r.iface = open(); d.close(); // Cancel: nothing added
+        r.cancelled = rtc.inputs.length;
+        rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
+      check('add input: a DAW strip opens its help with a signal check ("Press play…", ✓ once a tone plays) and Hear on for a cable; an interface\'s loopback guesses DAW, never a mic\'s source, Hear off and a warning when turned on',
+        presets.check.open && presets.check.shown && presets.check.text === 'Press play in your DAW…' && !presets.check.links && presets.check.listen === true && /^Hear is on: you hear your DAW through Ping Floyd/.test(presets.check.hear)
+          && presets.check.ok && presets.check.meter > -50
+          && presets.loop.guess === 'daw' && presets.loop.input.id === 'loop' && /^Your interface's loopback: no virtual cable needed/.test(presets.loop.about) && presets.loop.uses.vocal === 'Uses Analogue 1 + 2 (Focusrite USB Audio)' && presets.loop.uses.voice === 'Uses Analogue 1 + 2 (Focusrite USB Audio)'
+          && presets.loop.help && presets.loop.listen === false && /^Hear is off: your interface already plays your DAW/.test(presets.loop.hear) && presets.loop.twice === 'Heard twice? Turn Hear off', JSON.stringify({ check: presets.check, loop: presets.loop }));
+      check('add input presets: a virtual cable guesses DAW / Music (stereo, no processing, music mode on and saved), a mic Voice (Standard), Vocal no suppression; the DAW help, with download links only when no cable is found; an interface guesses Instrument',
+        presets.daw.open && presets.daw.closed && presets.daw.guess === 'daw' && presets.daw.focused === 'daw' && presets.daw.keys === 'voice,vocal,daw'
+          && JSON.stringify(presets.daw.input) === JSON.stringify({ id: 'cable', channel: null, ns: 'off', nsMusic: 'off', gate: false, name: 'DAW', color: 'purple', music: true }) && presets.stereo && presets.saved === true
+          && presets.voice.guess === 'voice' && presets.voice.input.id === 'realtek' && presets.voice.input.ns === 'standard' && !presets.voice.input.type
+          && presets.vocal.input.ns === 'off' && presets.vocal.input.nsMusic === 'off' && presets.vocal.input.gate === false && !presets.vocal.input.type
+          && presets.help.open && !presets.help.links && presets.none.guess === 'voice' && presets.none.added === 1 && presets.none.help && presets.none.links && presets.none.still
+          && presets.iface.guess === 'instrument' && presets.iface.keys === 'voice,instrument,vocal,daw' && presets.cancelled === 1 && !presets.after && !presets.box, JSON.stringify(presets));
+      const lone = await A(`const keep = rtc.inputs; rtc.inputs = [{ id: '', gain: 1, muted: false }, { id: '', app: 'Nope', gain: 0.5, muted: true }];
+        changeInputs(() => rtc.inputs.splice(0, 1)); const r = { ...rtc.inputs[0] }; rtc.inputs = keep; saveInputs(); return r`);
+      check('a lone app strip keeps its fader and Mute when the other strip goes', lone.app === 'Nope' && lone.muted && lone.gain === 0.5, JSON.stringify(lone));
 
-    // right after that reconnect, a deliberate Leave hangs up at once for the others (never kept as reconnecting)
-    await B(`$('leave-btn').click()`);
-    await sleep(800);
-    const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
-      bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
-    check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
+    } },
+    { name: 'voice', cost: 14, need: '', run: async () => {
+      // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
+      // that ends the run (macOS CI once found no #voice-channel here)
+      const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
+      for (const [X, who] of [[A, 'alice'], [B, 'bob']]) X(VOICE).then((d) => d && check(`${who} finds the voice channel to join`, false, d), (e) => check(`${who} joins voice`, false, e.message));
+      const t0 = Date.now();
+      await connected(A);
+      const ms = Date.now() - t0;
+      check('voice connects fast', ms < 5000, `${ms} ms`); // the hang this guards against waits out the 10 s watchdog; ~1 s alone, 3.4 s seen with 3 shards starting at once
 
-    // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
-    const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
-    await A(`admin('newvoice', { name: 'Jam' })`); // alice hosts: she's the admin
-    await sleep(500);
-    await B(tap('Jam'));
-    await sleep(2000);
-    const apart = await B(`return { peers: rtc.peers.size, list: $('voice-channels').textContent, title: $('call-title').textContent, mine: $('voice-members').textContent }`);
-    apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
-      handle({ t: 'signal', from: bob, data: { description: { type: 'offer', sdp: 'v=0' } } }); await wait(300); return rtc.peers.size`);
-    check('different voice channels: no call, a forged offer is ignored; the sidebar shows who is where', apart.peers === 0 && apart.alicePeers === 0
-      && /Lounge.*alice.*Jam.*bob/s.test(apart.list) && apart.title === 'Jam' && /bob/.test(apart.mine) && !/alice/.test(apart.mine), JSON.stringify(apart));
-    const t1 = Date.now();
-    await A(tap('Jam'));
-    await connected(A);
-    check('switching into the same channel connects', (await A(STATE)) === 'connected', `${Date.now() - t1} ms`);
-    await A(tap('Lounge'));
-    await sleep(1500);
-    check('switching away hangs up', (await A(`return rtc.peers.size + ':' + state.voice`)) === '0:lounge' && (await B(`return rtc.peers.size`)) === 0);
-    await A(`admin('deletevoice', { name: 'jam' })`);
-    await sleep(800);
-    check('deleting a voice channel takes its people out of voice', !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)));
-    await riffChecks(A, B);
-    await anytimeChecks(A, B);
-    await jamPopChecks(A, PA);
-    await jamChecks(A, B, procs[0].dir);
+      await A(`$('stereo').click();`);
+      await sleep(1000);
+      await A(TONE);
+      await sleep(2500);
+      const audio = (await B(INBOUND('audio'))).find((a) => !a.guitar);
+      check('voice audio arrives', audio?.energy > 0.5, `energy ${audio?.energy?.toFixed(2)}`);
+      // Noise processing on A's mic, through the mixer's controls. A speech-like signal (140 Hz sawtooth, 4 Hz syllables)
+      // stands in for the nearly silent fake mic; RNNoise lets it through. Stereo is on here, so Strong is picked explicitly.
+      const gained = gainedOn(B);
+      const noisePick = (value) => `const pick = $('strips').querySelector('[aria-label="Input 1 noise suppression"]');
+        pick.value = '${value}'; pick.dispatchEvent(new Event('change')); await rtc.rebuilding; await wait(100);`;
+      const sentIsMic = `[...rtc.peers.values()][0].micSender.track === rtc.mic.getAudioTracks()[0]`;
+      const strong = await A(`window.realOpen = rtc.openInput; const c = new AudioContext(); const o = new OscillatorNode(c, { type: 'sawtooth', frequency: 140 });
+        const am = new GainNode(c, { gain: 0 }); const lfo = new OscillatorNode(c, { frequency: 4 }); lfo.connect(am.gain); const d = c.createMediaStreamDestination();
+        o.connect(am).connect(new GainNode(c, { gain: 0.5 })).connect(d); o.start(); lfo.start(); window.speech = d.stream;
+        rtc.openInput = async () => new MediaStream([speech.getAudioTracks()[0].clone()]);
+        $('mixer').showModal(); await fillDevices(); ${REOPEN} ${noisePick('strong')}
+        return { error: rtc.noiseError, rnnoise: rtc.mixParts[0]?.rnnoise instanceof AudioWorkletNode, sent: ${sentIsMic} }`);
+      const strongEnergy = await gained();
+      check('Strong noise suppression: the mic goes through RNNoise and audio still arrives', !strong.error && strong.rnnoise && strong.sent && strongEnergy > 0.005,
+        `${JSON.stringify(strong)} energy +${strongEnergy.toFixed(4)}`);
+      const gated = await A(`$('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await wait(100);
+        const slider = $('strips').querySelector('[aria-label="Input 1 gate threshold"]'); slider.value = 0; slider.dispatchEvent(new Event('input'));
+        return { gate: rtc.mixParts[0]?.gate?.parameters.get('threshold').value, sent: ${sentIsMic} }`);
+      await sleep(1500); // the gate's HOLD (250 ms) and RELEASE (80 ms) plus B's jitter buffer: 500 ms let a loaded Mac runner count the tail (+0.03)
+      const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
+      check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
+      const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}
+        const t = rtc.mic.getAudioTracks()[0]; $('mixer').close();
+        return { sent: ${sentIsMic}, label: t.label, webAudio: !!rtc.mixParts[0].meter, ns: t.getSettings().noiseSuppression, saved: JSON.parse(localStorage.inputs)[0] }`);
+      check('both off: the mic track itself is sent (direct, no Web Audio)', direct.sent && direct.label !== 'MediaStreamAudioDestinationNode' && !direct.webAudio && direct.ns === false
+        && direct.saved.nsMusic === 'off' && direct.saved.gate === false, JSON.stringify(direct));
+
+      await voiceChecks(A); // ends back on a lone voice input
+      await keyChecks(A); // leaves Mute, Deafen, the view and the hotkeys (none) as they were
+    } },
+    { name: 'native', cost: 86, need: 'AB', run: async () => {
+      await nativeChecks(A, B, procs[0].pid, procs[0].dir); // ends back on a lone voice input
+      await connected(A);
+      await togetherChecks(A, B);
+      await clipChecks(A, B);
+
+    } },
+    { name: 'call', cost: 25, need: 'AB', run: async () => {
+      // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
+      const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');
+        const own = [...$('voice-members').children].find((li) => li.children[1].textContent === 'bob');
+        const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
+        const slider = () => $('ears-chans').querySelector('[aria-label="alice\\'s voice volume"]');
+        const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
+        row.click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
+        slider().value = 50; slider().dispatchEvent(new Event('input'));
+        renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('ears-pop').open;
+        r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
+        $('ears-pop').close(); openPerson(el.peerId ?? [...state.media.values()].find((m) => m.el === el).peerId);
+        $('person-mute').click(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; $('person-mute').click(); r.unmuted = !el.muted && el.volume === 0.5;
+        $('person-dialog').close();
+        $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === 0.5;
+        row.click(); slider().value = 100; slider().dispatchEvent(new Event('input')); r.full = el.volume; $('ears-pop').close(); return r`);
+      check('per-person volume and mute, only for you, saved; Deafen still wins',
+        mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1, JSON.stringify(mix));
+      const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
+      check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
+      await A(LR_TONE);
+      await sleep(2500);
+      const lr = await B(LR_HEARD('alice'));
+      check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
+      await A(TONE);
+      check('latency readout shown', await until(async () => /\d+ ms/.test(await B(`return $('voice-members').textContent`)), 8000));
+      await until(() => B(`return [...state.latencyLog.values()][0]?.length >= 2`), 8000); // the graph needs two samples (one per 2 s)
+      const graph = await B(`openPerson([...state.latencyLog.keys()][0]); const svg = $('person-graph').querySelector('svg'), r = svg.getBoundingClientRect();
+        const g = { shown: !$('person-graph').hidden, points: $('person-line').getAttribute('points').split(' ').length, summary: $('person-graph-text').textContent };
+        svg.dispatchEvent(new PointerEvent('pointermove', { clientX: r.right - 1, clientY: r.top + 10 })); g.hover = $('person-graph-text').textContent;
+        svg.dispatchEvent(new PointerEvent('pointerleave')); g.back = $('person-graph-text').textContent === g.summary;
+        const real = state.latencyLog.get(personId), fake = (...ms) => { state.latencyLog.set(personId, ms.map((v) => ({ t: Date.now(), ms: v }))); showPerson(); };
+        fake(80); g.tip = !$('person-tip').hidden; fake(40, 40, 56); g.noTip = $('person-tip').hidden; state.latencyLog.set(personId, real);
+        $('person-dialog').close(); return g`);
+      check('latency graph in the person dialog, value under the pointer; the jam tip past 50 ms', graph.shown && graph.points >= 2 && /^Last 2 min: low \d+/.test(graph.summary) && /^\d+ ms, \d+ s ago$/.test(graph.hover) && graph.back && graph.tip && graph.noTip, JSON.stringify(graph));
+
+      // Listen / Solo route the strip to your own output. A tone into the strip, since the fake mic only beeps now and then.
+      const heard = `const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); rtc.monitor.connect(a); const b = new Float32Array(2048); let peak = 0;
+        for (let i = 0; i < 6; i++) { await wait(50); a.getFloatTimeDomainData(b); for (const v of b) peak = Math.max(peak, Math.abs(v)); }
+        rtc.monitor.disconnect(a); return peak;`;
+      await A(`window.probe = new OscillatorNode(rtc.actx); probe.connect(rtc.mixParts[0].gain); probe.start(); rtc.applyMonitor();`);
+      const off = await A(heard);
+      await A(`rtc.setListen(0, true)`);
+      const on = await A(heard);
+      await A(`rtc.setListen(0, false); rtc.setSolo(0, true)`);
+      const solo = await A(heard);
+      await A(`rtc.setSolo(0, false); probe.stop(); probe.disconnect();`);
+      check('listen / solo monitor yourself, silent when off', off === 0 && on > 0 && solo > 0, `off ${off} listen ${on.toFixed(4)} solo ${solo.toFixed(4)}`);
+
+      try {
+        const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
+        if (!src) throw new Error('no screen sources (screen-capture permission?)');
+        await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
+        const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
+        check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
+        if (process.platform !== 'linux') { // Linux shares video only
+          const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0' && !a.guitar); // mid 0 is the mic; the guitar track (nativeChecks) stays
+          const via = (await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`));
+          check('share sound is sent', shareAudio.some((a) => a.bytes > 0), via);
+        }
+        await A(`rtc.stopShare()`);
+        check('share tile removed after stop', await until(async () => (await B(`return document.querySelectorAll('.tile').length`)) === 0, 5000));
+      } catch (e) {
+        check('screen share', false, e.message);
+      }
+
+      // camera: the dialog (preview, device list) through main's camera-access, then B sees it labelled as a camera
+      if (process.env.CI && process.platform === 'darwin') console.log('SKIP  camera (nobody answers macOS\'s camera prompt on a CI runner)');
+      else {
+        const cam = await A(`const r = { access: await window.pingFloyd.cameraAccess() }; $('camera-btn').click();
+          await until(() => !$('camera-start').disabled, 4000);
+          r.devices = $('camera-device').options.length; r.error = $('camera-error').textContent; $('camera-start').click(); r.on = !!rtc.camera; return r`);
+        check('camera: allowed, dialog lists devices, goes live', cam.access === true && cam.devices >= 1 && !cam.error && cam.on, JSON.stringify(cam));
+        let camTile = null;
+        for (let i = 0; i < 20 && !(camTile?.frames > 0); i++) {
+          await sleep(500);
+          camTile = await B(`const t = voiceTiles.get(state.members.find((x) => x.name === 'alice').id);
+            return t?.tile.classList.contains('has-video') && { frames: t.video.getVideoPlaybackQuality().totalVideoFrames, grid: !$('call-grid').hidden }`);
+        }
+        check("camera arrives in alice's tile; the grid shows above the chat", camTile?.frames > 0 && camTile.grid, JSON.stringify(camTile));
+        await A(`$('camera-btn').click()`);
+        check('stop camera: back to her initial; the grid stays while in voice, like Discord', await until(() => B(`return !$('call-grid').querySelector('.has-video') && !$('call-grid').hidden && !$('call').hidden`)));
+      }
+
+    } },
+    { name: 'reconnect', cost: 11, need: 'AB', run: async () => {
+      // The fallback (an older room server, whose welcome has no resume, or a refused resume): a dropped connection reloads
+      // and rejoins under a new id. Mute, Deafen and Listen stay as they were (friends must not suddenly hear you) and the
+      // mixer opens again in its own window (the old one closed).
+      const deaf0 = await B(`$('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
+        await wait(500); window.idOld = state.me; return rtc.monitor.gain.value`);
+      await B(`state.resume = null; state.ws.close()`);
+      await sleep(2000);
+      B = await page(PB);
+      let old = null;
+      for (let i = 0; i < 80 && !old; i++, await sleep(250)) {
+        old = await B(`return state.inVoice && rtc.mixParts.length > 0 && rtc.holds.has('mixer') && [...rtc.peers.values()][0]?.pc.connectionState === 'connected' && {
+          reloaded: window.idOld === undefined, mixer: $('mixer').open, popped: $('mixer').ownerDocument !== document, audio: rtc.actx.state, muted: state.muted, deafened: state.deafened,
+          sending: rtc.mic.getAudioTracks()[0].enabled, listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
+      }
+      if (old) old.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the old page's mixer window closed
+      if (old) old.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
+      check('the reconnect fallback (no resume: reload and rejoin) keeps Mute, Deafen, Listen and the open mixer (in its own window, the old one closed); Deafen silences Listen',
+        deaf0 === 0 && old?.reloaded && old.mixer && old.popped && old.pages === 2 && old.audio === 'running' && old.muted && old.deafened && old.sending === false && old.listen
+        && old.monitor === 0 && old.muteBtn === 'true' && old.undeafened.join() === '1,true', JSON.stringify({ deaf0, old }));
+
+      // A dropped connection comes back in the same page (seamless reconnect): no reload, the same id, the call's same peer
+      // connection still connected, Mute, Deafen and Listen as they were (friends must not suddenly hear you) and the mixer's
+      // own window simply staying open. Deafen silences Listen too.
+      // (the fallback's check just closed the mixer: its close event docks it from the mixer's window a moment later)
+      const deaf = await B(`await until(() => !mixWin, 5000);
+        $('mute-btn').click(); $('deafen-btn').click(); rtc.setListen(0, true); $('mixer-open').click();
+        await until(() => rtc.holds.has('mixer'), 5000); window.pageMark = 1; window.mixWas = mixWin; window.pcWas = [...rtc.peers.values()][0]?.pc; window.idWas = state.me; return [rtc.monitor.gain.value, mixWin ? (mixWin.closed ? 'closed' : 'open') : null]`);
+      // A's rosters from here to the Leave (time, id:voice, A's ghosts after it), printed with the Leave check
+      await A(`window.rlog = []; const h = handle; handle = (msg) => { const r = h(msg); if (msg.t === 'members') rlog.push([Math.round(performance.now()), msg.members.map((m) => m.id + ':' + m.voice).join(' '), [...state.ghosts.keys()].join()]); return r; }`);
+      // until its onclose has run, the page still reads as before the close and the check below passed at once (about half
+      // the Linux CI runs): its Leave then went on the dead socket, so A kept B's ghost and the call (the Leave check failed)
+      const closing = await B(`state.ws.close(); await until(() => state.reconnecting, 2000, 20); return state.reconnecting`);
+      let back = null;
+      for (let i = 0; i < 60 && !back; i++, await sleep(250)) {
+        back = await B(`const pc = [...rtc.peers.values()][0]?.pc; return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0 && rtc.holds.has('mixer') && {
+          mark: window.pageMark, sameId: state.me === window.idWas, samePc: !!pc && pc === window.pcWas, pc: pc?.connectionState, mixer: $('mixer').open, sameWin: !!mixWin && mixWin === window.mixWas && !mixWin.closed,
+          audio: rtc.actx.state, muted: state.muted, deafened: state.deafened, sending: rtc.mic.getAudioTracks()[0].enabled,
+          listen: !!rtc.inputs[0].listen, monitor: rtc.monitor.gain.value, muteBtn: $('mute-btn').getAttribute('aria-pressed') }`).catch(() => null);
+      }
+      if (!back) back = { why: await B(`return { mark: window.pageMark, reconnecting: state.reconnecting, me: state.me, idWas: window.idWas, resume: !!state.resume, joined: state.joined,
+        raw: state.rawMembers?.map((m) => [m.id, m.voice]), ghosts: [...(state.ghosts ?? new Map()).keys()], holds: [...rtc.holds], mixer: $('mixer').open, mixWin: mixWin ? (mixWin.closed ? 'closed' : 'open') : null,
+        peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState]), error: $('connect-error').textContent }`).catch((e) => 'threw: ' + e.message) };
+      if (back) back.pages = (await (await fetch(`http://127.0.0.1:${PB}/json`)).json()).filter((t) => t.type === 'page').length; // the page and the mixer's window, no more
+      if (back) back.undeafened = await B(`$('mixer').close(); $('deafen-btn').click(); const m = rtc.monitor.gain.value; $('mute-btn').click(); rtc.setListen(0, false); return [m, rtc.mic.getAudioTracks()[0].enabled]`);
+      check('a reconnect in the same page (no reload, same id, the call\'s peer connection kept and connected) keeps Mute, Deafen, Listen and the mixer\'s own window open; Deafen silences Listen',
+        closing >= 1 && deaf.join() === '0,open' && back?.mark === 1 && back.sameId && back.samePc && back.pc === 'connected' && back.mixer && back.sameWin && back.pages === 2 && back.audio === 'running'
+        && back.muted && back.deafened && back.sending === false && back.listen && back.monitor === 0 && back.muteBtn === 'true' && back.undeafened.join() === '1,true', JSON.stringify({ closing, deaf, back }));
+
+      // right after that reconnect, a deliberate Leave hangs up at once for the others (never kept as reconnecting)
+      await B(`$('leave-btn').click()`);
+      await until(() => A(`return rtc.peers.size === 0`), 3000);
+      const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
+        bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
+      check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
+
+      // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
+      const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
+      await A(`admin('newvoice', { name: 'Jam' })`); // alice hosts: she's the admin
+      await until(() => B(`return [...document.querySelectorAll('.voice-channel')].some((b) => b.textContent === 'Jam')`), 3000);
+      await B(tap('Jam'));
+      await sleep(2000);
+      const apart = await B(`return { peers: rtc.peers.size, list: $('voice-channels').textContent, title: $('call-title').textContent, mine: $('voice-members').textContent }`);
+      apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
+        handle({ t: 'signal', from: bob, data: { description: { type: 'offer', sdp: 'v=0' } } }); await wait(300); return rtc.peers.size`);
+      check('different voice channels: no call, a forged offer is ignored; the sidebar shows who is where', apart.peers === 0 && apart.alicePeers === 0
+        && /Lounge.*alice.*Jam.*bob/s.test(apart.list) && apart.title === 'Jam' && /bob/.test(apart.mine) && !/alice/.test(apart.mine), JSON.stringify(apart));
+      const t1 = Date.now();
+      await A(tap('Jam'));
+      await connected(A);
+      check('switching into the same channel connects', (await A(STATE)) === 'connected', `${Date.now() - t1} ms`);
+      await A(tap('Lounge'));
+      check('switching away hangs up', await until(async () => (await A(`return rtc.peers.size + ':' + state.voice`)) === '0:lounge' && (await B(`return rtc.peers.size`)) === 0, 3000));
+      await A(`admin('deletevoice', { name: 'jam' })`);
+      check('deleting a voice channel takes its people out of voice', await until(async () => !(await B(`return state.inVoice || !$('voice-bar').hidden`)) && (await A(`return state.inVoice`)), 3000));
+    } },
+    { name: 'riff', cost: 3, need: 'A', run: async () => {
+      await riffChecks(A, B);
+    } },
+    { name: 'anytime', cost: 33, need: 'A', run: async () => {
+      await anytimeChecks(A, B);
+    } },
+    { name: 'jampop', cost: 3, need: 'A', run: async () => {
+      await jamPopChecks(A, PA);
+    } },
+    { name: 'jam', cost: 136, need: 'A', run: async () => {
+      await A(`$('mixer').showModal(); await fillDevices(); $('mixer').close()`); // its strips drawn once, as the groups before it leave them
+      await jamChecks(A, B, procs[0].dir);
+    } },
+    ];
+    for (const [i, g] of groups.entries()) if (shardOf(groups.map((x) => x.cost), n)[i] === k - 1) { await voiceAs(g.need); await g.run(); }
   } catch (e) {
     check('run', false, e.message);
   } finally {
     await Promise.all(procs.map(stop));
-    fs.rmSync(wav, { force: true });
+    fs.rmSync(path.dirname(wav), { recursive: true, force: true });
     fs.rmSync(process.env.PF_EXPORT_DIR, { recursive: true, force: true });
   }
   console.log(failures() ? `\n${failures()} check(s) failed` : '\nall checks passed');
   process.exit(failures() ? 1 : 0);
-})();
+}
+
+// Each group's shard (0-based): the costliest first onto the least loaded shard
+function shardOf(costs, n) {
+  const load = Array(n).fill(0), out = [];
+  for (const i of costs.map((_, i) => i).sort((a, b) => costs[b] - costs[a])) { const s = load.indexOf(Math.min(...load)); out[i] = s; load[s] += costs[i]; }
+  return out;
+}
+
+const [shardK, shardN] = (process.env.E2E_SHARD ?? '').split('/').map(Number);
+if (shardK >= 1 && shardK <= shardN) runShard(shardK, shardN); else if (!runShards(__filename, PORTS.e2e.step, 3)) runShard(1, 1); // npm run e2e: every shard at once (PF_PORT_OFFSETs 2 apart), one summary

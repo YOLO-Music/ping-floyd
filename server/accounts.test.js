@@ -329,19 +329,23 @@ test('every account call is rationed per address (60 a minute)', async () => {
 
 // ---------- Sign in with Discord (accounts.js discordCallback), against the fake Discord (scripts/fake-discord.js)
 // One round trip as the browser makes it: the app starts, Discord approves, the browser comes back to /oauth/discord;
-// finish() is the app picking it up.
+// finish() is the app picking it up with the proof the callback sent to its port (desktop) or page (web); finish(other)
+// with another proof or none.
+const PORT = 54321; // the desktop app's 127.0.0.1 port (main.js discord-port)
 async function viaDiscord(ip, { token, web, state, error } = {}) {
-  const s = await call('discord/start', { device: 'Test app', ...(token && { link: true, token }), ...(web && { web: true }) }, ip);
+  const s = await call('discord/start', { device: 'Test app', ...(token && { link: true, token }), ...(web ? { web: true } : { port: PORT }) }, ip);
   const q = new URL(s.url ?? 'http://x').searchParams;
   const back = new URLSearchParams(error ? { error, state: state ?? q.get('state') } : { code: dc.approve(s.url), state: state ?? q.get('state') });
   const res = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?${back}`, { headers: { 'CF-Connecting-IP': ip }, redirect: 'manual' });
   const page = { status: res.status, text: await res.text(), csp: res.headers.get('Content-Security-Policy'), location: res.headers.get('Location') };
-  return { s, q, page, finish: () => call('discord/finish', { flow: s.flow }, ip) };
+  const proof = page.location && new URL(page.location, 'http://x').searchParams.get(web ? 'discord' : 'proof');
+  return { s, q, page, proof, finish: (p = proof) => call('discord/finish', { flow: s.flow, proof: p }, ip) };
 }
 
 test('Discord: on when both secrets exist; the authorize URL is fixed server-side (identify only, PKCE S256, a random state)', async () => {
   assert.deepStrictEqual(await (await fetch(`http://127.0.0.1:${worker.port}/account/discord`)).json(), { on: true });
-  const s = await call('discord/start', { device: 'Test app' }, '10.2.0.1');
+  assert.equal((await call('discord/start', { device: 'Test app' }, '10.2.0.1')).status, 400, 'desktop: its port is needed');
+  const s = await call('discord/start', { device: 'Test app', port: PORT }, '10.2.0.1');
   const u = new URL(s.url), q = u.searchParams;
   assert.equal(`${u.origin}${u.pathname}`, `${dc.url}/oauth2/authorize`);
   assert.deepStrictEqual([q.get('client_id'), q.get('response_type'), q.get('scope'), q.get('redirect_uri'), q.get('code_challenge_method'), q.get('prompt')],
@@ -358,10 +362,9 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   const ip = '10.2.1.1';
   dc.user = { id: '1111111111111111', username: 'Nelly.Nel' };
   const a = await viaDiscord(ip);
-  assert.equal(a.page.status, 200);
-  assert.match(a.page.text, /Signed in\. You can close this tab and go back to Ping Floyd\./);
-  assert.match(a.page.csp, /^default-src 'none'/);
-  assert.doesNotMatch(a.page.text, new RegExp(`${a.s.flow}|dsecret|refresh-secret|code=`));
+  assert.equal(a.page.status, 302);
+  assert.match(a.page.location, new RegExp(`^http://127\\.0\\.0\\.1:${PORT}/discord\\?proof=[\\w-]{43}$`), 'the proof goes to the app\'s own port');
+  assert.doesNotMatch(a.page.location + a.page.text, new RegExp(`${a.s.flow}|dsecret|refresh-secret|code=`));
   const first = await a.finish();
   assert.equal(first.status, 200);
   assert.equal(first.user, 'nelly.nel'); // Discord's username, lowercased, as our allowed characters
@@ -391,7 +394,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   assert.equal((await call('recover', { user: 'nelly.nel', code: 'AAAA-AAAA-AAAA-AAAA-AAAA', password: 'any password at all' }, '10.2.1.4')).status, 403);
 });
 
-test('Discord: a bad or reused state is refused, a declined consent says so, an expired flow is gone, the web goes back only to /?discord=<flow>', async () => {
+test('Discord: a bad or reused state is refused, a declined consent says so, an expired flow is gone, the web goes back only to /?discord=<proof>', async () => {
   const ip = '10.2.2.1';
   dc.user = { id: '4444444444444444', username: 'stater' };
   const bad = await viaDiscord(ip, { state: 'A'.repeat(43) });
@@ -408,14 +411,17 @@ test('Discord: a bad or reused state is refused, a declined consent says so, an 
   assert.equal(no.page.status, 400);
   assert.deepStrictEqual(await no.finish(), { status: 400, cors: '*', error: 'Discord was not linked: access was declined.' });
   // ran out: neither the callback nor the app gets anything, and the row goes
-  const late = await call('discord/start', {}, ip);
+  const late = await call('discord/start', { port: PORT }, ip);
   await call('peek', { expire: late.flow }, ip);
   const cb = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?code=${dc.approve(late.url)}&state=${new URL(late.url).searchParams.get('state')}`);
   assert.equal(cb.status, 400);
   assert.equal((await call('discord/finish', { flow: late.flow }, ip)).status, 410);
   // the web page started it: the callback sends it back to its own origin, with only the flow
   const web = await viaDiscord(ip, { web: true });
-  assert.deepStrictEqual([web.page.status, web.page.location], [302, `/?discord=${web.s.flow}`]);
+  assert.deepStrictEqual([web.page.status, web.page.location], [302, `/?discord=${web.proof}`]);
+  assert.match(web.proof, /^[\w-]{43}$/);
+  const webNo = await viaDiscord(ip, { web: true, error: 'access_denied' }); // a failure goes back to the page too, with no proof
+  assert.deepStrictEqual([webNo.page.status, webNo.page.location, (await webNo.finish()).status], [302, '/?discord=', 400]);
   assert.equal((await web.finish()).user, 'stater');
 });
 
@@ -425,7 +431,7 @@ test('Discord: link to a password account (consent asked), refused when another 
   dc.user = { id: '5555555555555555', username: 'LinkMe' };
   const link = await viaDiscord(ip, { token: pw.token });
   assert.equal(link.q.get('prompt'), 'consent');
-  assert.match(link.page.text, /Discord is linked/);
+  assert.equal(link.page.status, 302);
   assert.deepStrictEqual(await link.finish(), { status: 200, cors: '*', linked: true, name: 'LinkMe' });
   assert.equal((await call('devices', { token: pw.token }, ip)).discord, true);
   assert.equal((await call('discord/start', { link: true, token: 'z'.repeat(43) }, ip)).status, 401);
@@ -434,7 +440,7 @@ test('Discord: link to a password account (consent asked), refused when another 
   // another account can't take it
   const other = await call('signup', { user: 'linker2', password: 'linker2 password' }, '10.2.3.2');
   const taken = await viaDiscord('10.2.3.2', { token: other.token });
-  assert.equal(taken.page.status, 400);
+  assert.equal(taken.page.status, 302); // Discord approved: the refusal comes with the result
   assert.deepStrictEqual([(await taken.finish()).error, (await call('devices', { token: other.token }, '10.2.3.2')).discord],
     ['That Discord account is already linked to another Ping Floyd account.', false]);
   // a Discord-only account can't unlink (it would be locked out) until it sets a password, without a current one
@@ -452,6 +458,29 @@ test('Discord: link to a password account (consent asked), refused when another 
   assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.3')).ok, true);
   assert.equal((await call('devices', { token: only.token }, '10.2.3.3')).discord, false);
   assert.match((await (await viaDiscord('10.2.3.3')).finish()).user, /^onlydiscord-[a-z0-9]{4}$/, 'unlinked: that Discord user is someone new');
+});
+
+test('Discord: a sign-in or link someone sends you gives them nothing (login CSRF): only the device that started it gets the proof', async () => {
+  const ip = '10.2.4.1', victimIp = '10.2.4.9';
+  dc.user = { id: '7777777777777777', username: 'victim' };
+  await (await viaDiscord(victimIp)).finish(); // the victim signed in with Discord before: Discord now approves at once
+  // the attacker starts a sign-in and sends its Discord link; the victim's browser approves it and goes to 127.0.0.1 (theirs)
+  const atk = await viaDiscord(ip);
+  assert.equal(atk.page.status, 302);
+  for (const p of [null, undefined, 'A'.repeat(43), 5]) assert.deepStrictEqual(await atk.finish(p ?? null), { status: 200, cors: '*', waiting: true }, 'no or a wrong proof: no token');
+  // the victim's own app gets that proof on its port, but hands it in with its own flow: nothing either
+  const own = await call('discord/start', { port: PORT }, victimIp);
+  assert.equal((await call('discord/finish', { flow: own.flow, proof: atk.proof }, victimIp)).waiting, true);
+  // the same through the web: the attacker's web flow, the victim's browser comes back with the proof, the attacker has none
+  const atkWeb = await viaDiscord(ip, { web: true });
+  assert.equal((await atkWeb.finish(null)).waiting, true);
+  // a link: the attacker, signed in, sends their Link Discord to the victim, who approves: nothing linked without the proof
+  const acc = await call('signup', { user: 'attacker', password: 'attacker password' }, ip);
+  const link = await viaDiscord(ip, { token: acc.token });
+  assert.equal((await link.finish(null)).waiting, true);
+  assert.equal((await call('devices', { token: acc.token }, ip)).discord, false, 'the victim\'s Discord is not linked to the attacker');
+  // the device that holds the proof gets the result (here, the victim's own account)
+  assert.equal((await atk.finish()).user, 'victim');
 });
 
 test('Discord: no secrets configured: off, and the callback is a clean "not set up" page', async () => {

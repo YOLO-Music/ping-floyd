@@ -95,7 +95,7 @@ async function tab(port) {
   throw new Error(`chrome on ${port} did not start`);
 }
 const shot = async (t, name) => {
-  if (!SHOTS) return;
+  if (!SHOTS || check.quiet) return; // a muted replay saves nothing
   await sleep(250); // past the appear animations (200 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
@@ -182,11 +182,11 @@ const stopWrangler = (w) => {
 const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) return true; } catch {} await sleep(500); } return false; };
 
 (async () => {
-  let wrangler = startWrangler();
+  let wrangler = startWrangler(), st = '';
   dc = await dcReady;
   const procs = [];
   try {
-    await siteUp();
+    if (!(await siteUp())) throw new Error('wrangler dev did not come up');
     for (const port of [CHROME_A, CHROME_B]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
@@ -431,10 +431,13 @@ if (mine('chat')) { check.quiet = false;
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);
-      const at = await B.run(`const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
+      // the easter egg's test message stays out of the pictures (the README uses this one)
+      const at = await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;
+        const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
         li.scrollIntoView({ block: 'center' }); const b = li.getBoundingClientRect(); return { x: b.left + 300, y: b.top + 16 }`);
       await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
       await sleep(400); await shot(B, 'web-0b-chat-computer.png');
+      await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
       await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     }
     check('the reply is gone for the phone too', await A.run(`return !document.querySelector('.reply-quote') && !$('messages').textContent.includes('same here')`));
@@ -658,7 +661,7 @@ if (mine('call')) { check.quiet = false;
     await sleep(1500);
     const eGap = await B.run(BIN);
     wrangler = startWrangler();
-    await siteUp();
+    if (!(await siteUp())) throw new Error('wrangler dev did not come back up');
     const backBoth = `return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0`;
     await waitFor(A, backBoth, 60000); await waitFor(B, backBoth, 60000);
     const back = {};
@@ -772,7 +775,7 @@ if (mine('phone')) { check.quiet = false;
       heard.sounds.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && !heard.chat, JSON.stringify(heard));
     const edit = await B.run(`$('sound-btn').click(); const r = { tab: $('sound-tab-board').getAttribute('aria-selected') }; $('sound-edit').click();
       const x = document.querySelector('#sound-board .sound-remove'); r.shown = getComputedStyle(x).display !== 'none'; r.label = $('sound-edit').textContent; x.click(); return r`);
-    await sleep(700);
+    await waitFor(A, `return !state.board.length`, 4000); await sleep(100); // the removal reaches A (was one 700 ms wait; flaked once under shard load)
     const after = await A.run(`const r = { board: state.board.length, buttons: document.querySelectorAll('#sound-board .sound-play').length,
       add: $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent }; $('sound-dialog').close(); return r`);
     await B.run(`$('sound-dialog').close()`);
@@ -1781,6 +1784,10 @@ if (mine('mixer')) { check.quiet = false;
         renderMixer();
         window.unfake = () => { delete window.pingFloyd; rtc.inputs.splice(-2); rtc.part = was.part; rtc.nativeOk = false; for (const k in nativeState) delete nativeState[k]; Object.assign(nativeState, was.ns); };`);
       await sleep(300); await shot(B, 'web-5d-mixer-low-latency-computer.png');
+      // the README's mixer: the same without the failed strip
+      await B.run(`[...$('strips').children].find((x) => x.querySelector('.strip-alert')).style.display = 'none'`);
+      await sleep(300); await shot(B, 'web-5h-mixer-readme-computer.png');
+      await B.run(`for (const x of $('strips').children) x.style.display = ''`);
       await B.run(`$('strips').querySelector('[aria-label="Input 2 low latency settings"]').click()`);
       await sleep(300); await shot(B, 'web-5f-mixer-low-latency-settings-computer.png');
       // the mixer as its own window (desktop's pop-out, emulated: body.mixer-window with the node alone on the page), resizable:
@@ -2195,7 +2202,7 @@ if (mine('signin')) { check.quiet = false;
       return { shown: !h.hidden && r.height > 0, label: h.getAttribute('aria-label'), focus: h.contains(document.activeElement), modal: !!document.querySelector('dialog[open]'),
         inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, aboveTabs: !tabs?.height || r.bottom <= tabs.top + 1, tall: Math.min(...[...h.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height)) }`);
     for (const [T, size] of [[B, 'computer'], [A, 'phone']]) {
-      await hintBack(T, `delete localStorage.signinHinted`);
+      await hintBack(T, `delete localStorage.signinHinted; delete sessionStorage.left`); // B left its room above (no auto-join this session)
       await waitFor(T, `return !$('signin-hint').hidden`, 5000); // the card comes just after the join (flaked read at once, on a busy machine and before sharding)
       const h = await hintOf(T);
       check(`sign-in hint (${size}): a returning guest gets the card after joining, labelled, not modal, focus left alone, on screen${size === 'phone' ? ' above the tabs, 44 px buttons' : ''}`,
@@ -2410,7 +2417,8 @@ if (mine('status')) { check.quiet = false;
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
-    check('run', false, e.message); if (process.env.E2E_DEBUG) console.log(e.stack);
+    check.quiet = false; check('run', false, e.message); // a replay that threw is no muted pass
+    if (process.env.E2E_DEBUG) console.log(e.stack);
   } finally {
     procs.forEach((p) => p.kill());
     klipy.close();
