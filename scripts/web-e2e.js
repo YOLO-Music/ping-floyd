@@ -1289,6 +1289,7 @@ if (mine('jam2')) { quiet = false;
     // the playhead (#301) over a long made-up song (12 tracks × 120 regions): ~2 s of frames as jam-play.js's frame() paints
     // them (paintHead, followHead); CDP's style recalc and layout counts and times over them. It once set --ph on #jam-tracks
     // every frame, which every lane inherited: a restyle of the whole timeline per frame. Now one element moves by a transform.
+    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
     await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
       const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
         clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
@@ -1301,12 +1302,13 @@ if (mine('jam2')) { quiet = false;
       await new Promise((done) => { const f = () => { jam.pos += 800; paintHead(); followHead(jam.pos); n++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); });
       const box = $('jam-tracks'), lane = document.querySelector('#jam-rows .jam-lane').getBoundingClientRect(), x = lane.left + px(jam.pos);
       const at = (e) => { if (!e) return false; const q = e.getBoundingClientRect(); return Math.abs(q.left + q.width / 2 - x) < 1.5; };
-      return { n, moved: box.scrollLeft > 0, noVar: !box.style.getPropertyValue('--ph'), line: at($('jam-ph')), top: at($('jam-ph-top')) }`);
+      const w = document.querySelector('#jam-rows .jam-clipw'); w.querySelector('.jam-clip').focus({ preventScroll: true }); const over = +getComputedStyle(w).zIndex < +getComputedStyle($('jam-ph').parentNode).zIndex; // a focused region stays under the line
+      return { n, moved: box.scrollLeft > 0, noVar: !box.style.getPropertyValue('--ph'), line: at($('jam-ph')), top: at($('jam-ph-top')), over }`);
     const p1 = await perf(), per = (k) => (p1[k] - p0[k]) / ran.n;
     const playhead = { frames: ran.n, styles: +per('RecalcStyleCount').toFixed(2), layouts: +per('LayoutCount').toFixed(2), styleMs: +(per('RecalcStyleDuration') * 1000).toFixed(3), layoutMs: +(per('LayoutDuration') * 1000).toFixed(3) };
     console.log('info  playhead per frame, 12 × 120 regions', JSON.stringify(playhead));
-    check('jam playhead: one element moved by a transform (no --ph on #jam-tracks), in step with the lanes and the ruler while it plays and the view follows; over a long song a frame restyles in under 4 ms (21 ms with --ph on a Mac, 0.15 with the transform)',
-      ran.moved && ran.noVar && ran.line && ran.top && playhead.styleMs < 4, JSON.stringify({ ...ran, ...playhead }));
+    check('jam playhead: one element moved by a transform (no --ph on #jam-tracks), in step with the lanes and the ruler while it plays and the view follows, over a focused region, none on an empty song; over a long song a frame restyles in under 4 ms (21 ms with --ph on a Mac, 0.15 with the transform)',
+      ran.moved && ran.noVar && ran.line && ran.top && ran.over && emptyPh && playhead.styleMs < 4, JSON.stringify({ ...ran, emptyPh, ...playhead }));
     // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
     const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 300));
       const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;

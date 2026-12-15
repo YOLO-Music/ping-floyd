@@ -1381,6 +1381,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-zoom .btn-icon { width: 28px; height: 28px; border-radius: var(--r-2); }
 .jam-zoom .icon { width: 16px; height: 16px; }
 .jam:has(.jam-empty-card) .jam-zoom { display: none; } /* nothing to zoom; it covered the drop zone's corner */
+#jam-tracks:has(.jam-empty-card) > .jam-ph { display: none; } /* the line crossed the empty song's card */
 .jam-pop { margin: 0; inset: auto; position-area: bottom span-left; margin-top: 6px; width: 300px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--r-4); background: var(--surface); color: var(--text); box-shadow: var(--e-3); }
 .jam-pop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: var(--fs-md); color: var(--muted); }
 .jam-pop-row > span:first-child { flex: 1; }
@@ -1527,7 +1528,7 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 
 /* regions: rounded, the track's color, a name strip, the waveform a darker shade of it (jam-timeline.js) */
 .jam-clipw { position: absolute; top: 5px; height: calc(var(--rh) - 10px); left: calc(var(--x) * var(--pps) * 1px); width: max(2px, calc(var(--w) * var(--pps) * 1px)); display: flex; flex-direction: column; gap: 2px; }
-.jam-clipw:hover, .jam-clipw:focus-within { z-index: 2; }
+.jam-clipw:hover, .jam-clipw:focus-within { z-index: 1; } /* under the playhead (.jam-ph, 2) */
 .jam-clip { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: var(--r-2); cursor: grab; touch-action: pan-y;
   background: color-mix(in srgb, var(--c) 64%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 70%, #000); }
 .jam-clip:active { cursor: grabbing; }
