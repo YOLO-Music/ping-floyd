@@ -4090,10 +4090,20 @@ const siteUp = async () => {
         await shot(B, `web-5m-mixer-friends-${w}.png`);
         await B.run(`mixerTab('inputs'); $('mixer').close()`);
       }
+      // resized while on Friends: the height follows the window (as tall as Inputs at the new size), the friend still whole
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 560, deviceScaleFactor: 1, mobile: false });
+      fr.resized =
+        await B.run(`await wait(300); const H = () => Math.round($('mixer').getBoundingClientRect().height), p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip');
+        const whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5; };
+        const friends = H(), ok = !!s && [s, ...s.querySelectorAll('.lamp')].every(whole); mixerTab('inputs'); await wait(300); const inputs = H(); $('mixer').close();
+        return { inputs, friends: [friends, ok].join() }`);
+      fr.resized.reopened = fr.resized.friends;
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       check(
-        "mixer Friends view at 1440×900 and 390×844: as tall as Inputs, the Output row and the first friend's strip whole on screen, also when it opens on Friends",
-        Object.values(fr).every((x) => x.friends === `${x.inputs},true,true` && x.reopened === x.friends),
+        "mixer Friends view at 1440×900 and 390×844, and resized while open on it: as tall as Inputs, the first friend's strip whole on screen (the Output row too where checked), also when it opens on Friends",
+        Object.entries(fr).every(([k, x]) => x.friends === (k === 'resized' ? `${x.inputs},true` : `${x.inputs},true,true`) && x.reopened === x.friends),
         JSON.stringify(fr)
       );
       if (SHOTS) {

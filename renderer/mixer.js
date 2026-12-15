@@ -906,11 +906,11 @@ for (const d of ['mixer', 'jam-dialog']) $(d).addEventListener('toggle', nativeM
 // strip scrolls. Up to 320 px in the web dialog, 560 px in the mixer's own window, which the user sizes; at least 48 (a
 // window shorter than POPS' minimum).
 const NUM_PRIO = [0, -60, 18, 6, -12, -24, -36, -6]; // which dB numbers survive a short fader
-function fitFaders() {
+function fitFaders(hiddenToo = false) {
   const m = $('mixer'),
     lane = $('strips'),
     h = (e) => e.getBoundingClientRect().height; // fractional: whole px (offsetHeight) left a strip 0.28 px short
-  if (!m.open || mixerView !== 'inputs') return; // the Inputs view measures when it shows (mixerTab)
+  if (!m.open || (mixerView !== 'inputs' && !hiddenToo)) return; // the Inputs view measures when it shows (mixerTab)
   m.classList.add('measuring');
   m.style.setProperty('--fh', '120px');
   const cs = getComputedStyle(lane),
@@ -939,7 +939,13 @@ const placeOpen = () => {
   if (pop) placePop(pop);
 };
 const fitMixer = () => {
-  fitFaders();
+  if ($('mixer').open && mixerView !== 'inputs') {
+    // resized on Friends: show Inputs for one synchronous measure (no paint between), so --mixh follows the window
+    const shown = $(`mixer-${mixerView}`);
+    [shown.hidden, $('mixer-inputs').hidden] = [true, false];
+    fitFaders(true);
+    [shown.hidden, $('mixer-inputs').hidden] = [false, true];
+  } else fitFaders();
   placeOpen();
 };
 addEventListener('resize', fitMixer);
