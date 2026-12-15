@@ -51,6 +51,9 @@ if [ -z "$wt" ]; then
   fi
 fi
 echo "worktree: $wt${temp:+ (temporary)}"
+# never merge in the main checkout: it may be running tests or the app
+[ "$(cd "$wt" 2>/dev/null && pwd -P)" != "$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)" ] ||
+  die "#$pr's branch $head is checked out in the main checkout ($wt): switch that back to main and re-run"
 if [ -d "$wt" ]; then
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "$wt has uncommitted changes"
   at=$(git -C "$wt" rev-parse HEAD)

@@ -18,7 +18,7 @@ EOF
 
 case ${1:-} in -h|--help|'') usage; [ -n "${1:-}" ]; exit ;; esac
 v=${1#v}
-repo=awgibson/ping-floyd
+repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) # gh's default repo, as the other scripts use
 dir=$(mktemp -d)
 cleanup() {
   local m

@@ -131,7 +131,8 @@ do_rm() {
     if [ -L "$wt/$l" ]; then rm "$wt/$l"; fi # the link only: never rm -r, never a trailing slash
   done
   git worktree remove "$wt"
-  if [ -n "$br" ]; then git branch -d "$br"; fi
+  # -d can refuse a branch merged into origin/main but not the local main: the worktree is gone either way
+  if [ -n "$br" ]; then git branch -d "$br" || echo "kept the branch $br: git branch -D $br once you're sure" >&2; fi
   echo "removed $wt"
 }
 

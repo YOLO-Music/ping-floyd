@@ -32,7 +32,10 @@ head=$(git rev-parse origin/main)
 echo "main is at ${head:0:7}: $(git log -1 --format=%s "$head")"
 
 record="$(git rev-parse --path-format=absolute --git-common-dir)/pf-release-dispatched"
-if grep -q "^$head " "$record" 2>/dev/null; then die "already dispatched for ${head:0:7}: $(grep "^$head " "$record")"; fi
+if grep -q "^$head " "$record" 2>/dev/null; then
+  die "already dispatched for ${head:0:7}: $(grep "^$head " "$record")
+  If Actions shows no release.yml run for it (the dispatch itself failed), delete those lines from $record and re-run."
+fi
 prior=$(gh run list -w release.yml -e workflow_dispatch -L 20 --json databaseId,headSha,status,conclusion \
   --jq ".[] | select(.headSha == \"$head\") | \"\(.databaseId) \(.status) \(.conclusion)\"")
 [ -z "$prior" ] || die "release.yml was already dispatched on ${head:0:7} (run $prior): gh run rerun <id> --failed, never again"
@@ -50,6 +53,8 @@ echo "$frags changes/ fragment(s)"
 
 if [ -n "$dry" ]; then echo "would run: gh workflow run release.yml -f bump=$bump, then gh run watch"; exit 0; fi
 
+git fetch -q origin # main may have moved during the checks: --ref main would release a commit nobody checked
+[ "$(git rev-parse origin/main)" = "$head" ] || die "main moved past ${head:0:7} during the checks: run again"
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 echo "$head $bump pending $since" >>"$record" # before the dispatch: a crash after it must not allow a second
 gh workflow run release.yml --ref main -f "bump=$bump"
