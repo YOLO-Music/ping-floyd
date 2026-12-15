@@ -1749,3 +1749,4 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .rail-room.muted .avatar, .channel.muted { opacity: .45; }
 .jam-menu-h { padding: 6px 12px 2px; font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu button:not(.jam-swatch)[aria-checked="true"]::before { content: "\2713\00a0"; }
+.channel.draft::after { content: "✎"; float: right; margin-left: 6px; font-size: 12px; opacity: .7; }

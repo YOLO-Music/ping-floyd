@@ -2367,6 +2367,16 @@ if (mine('late')) { quiet = false;
       for (let i = 0; i < 50 && !t.value; i++) await new Promise((res) => setTimeout(res, 100)); const r = t.value; t.value = ''; t.dispatchEvent(new Event('input')); return r`);
     check('chat: a half-typed message and its channel survive a reload; a "Slow down" refusal puts the text back', draft?.text === 'half typed' && draft.channel === 'random' && slow === 'burst 12',
       JSON.stringify({ draft, slow }));
+    // a draft per channel (#281): kept across switches, marked in the list, stored per room, none older than 7 days, never synced
+    const drafts = await B.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + n)).click();
+      const type = (t) => { $('chat-input').value = t; $('chat-input').dispatchEvent(new Event('input')); };
+      go('general'); type('in general'); go('random'); type('in random'); const r = { random: $('chat-input').value }; go('general'); r.general = $('chat-input').value;
+      r.marked = [...$('channels').querySelectorAll('.channel.draft')].map((b) => b.textContent).join();
+      const key = Object.keys(localStorage).find((k) => k.startsWith('drafts:')); const d = JSON.parse(localStorage[key]); r.stored = Object.keys(d).sort().join(); r.keys = !!key && !isSynced(key) && !sessionStorage.length;
+      d.general.at = Date.now() - 8 * 864e5; localStorage[key] = JSON.stringify(d); go('random'); go('general'); r.old = $('chat-input').value; r.oldMarked = $('channels').querySelectorAll('.channel.draft').length;
+      go('random'); $('chat-form').requestSubmit(); r.sent = localStorage[key] ?? null; return r`);
+    check('chat: each channel keeps its own draft (marked in the list, stored per room, not synced); one past 7 days is dropped; sending clears it',
+      drafts.random === 'in random' && drafts.general === 'in general' && drafts.marked === '# general,# random' && drafts.stored === 'general,random' && drafts.keys && drafts.old === '' && drafts.oldMarked === 1 && drafts.sent === null, JSON.stringify(drafts));
     const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
       state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
       $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
