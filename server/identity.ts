@@ -3,7 +3,7 @@
 // and a token given to one origin is no use at another. Plain WebCrypto: the room server and Node (tests, hosts) alike.
 // The token: base64url(JSON payload) + '.' + base64url(signature over that first part).
 const enc = new TextEncoder();
-const b64u = (bytes: Uint8Array) =>
+export const b64u = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')

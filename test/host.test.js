@@ -199,6 +199,11 @@ test('invite links: the room and password from the fragment, only a room name, t
   assert.equal(inviteLink('https://ping.shittydev.com', 'band', 'x y'), 'https://ping.shittydev.com/#join=band&pw=x+y');
   for (const pasted of ['Join us: https://ping.shittydev.com/#join=band&pw=x+y see you', 'https://ping.shittydev.com/#join=band&pw=x+y \n'])
     assert.deepEqual(inviteOf(pasted), { address: 'band', password: 'x y' }); // text after the link isn't the password
+  // #545: a code instead of the password
+  const code = 'aB3_-'.repeat(4) + 'zz';
+  assert.equal(inviteLink('https://ping.shittydev.com', 'band', 'secret', code), `https://ping.shittydev.com/#join=band&inv=${code}`); // never the password
+  assert.deepEqual(inviteOf(`Come: https://ping.shittydev.com/#join=Band&inv=${code} ok`), { address: 'band', password: '', inv: code });
+  for (const bad of ['short', code + 'x', 'a'.repeat(21) + '!', '']) assert.equal(inviteOf(`#join=band&inv=${encodeURIComponent(bad)}`), null, bad);
 });
 
 test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.js reads the env only then)', () => {

@@ -28,7 +28,8 @@ const DIFFERENT = {
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
   // access by who (#544) is the room server's: a hosted room keeps its password (it listens on every network, #549)
   grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'Access given.' },
-  access: { host: 'notice', worker: 'access' }
+  access: { host: 'notice', worker: 'access' },
+  link: { host: 'A hosted room uses its password: share it to invite someone.', worker: undefined } // worker: a code, no error
   // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
   // Rate limits: host.js exempts its own loopback admin (on host.js every test socket is loopback), so a case that leans
   // on a limit sends as a non-admin (adminAndMember's bob). The room server's per-room search cap is its own.
@@ -827,12 +828,16 @@ const cases = {
     a.send({ t: 'admin', do: 'password', password: 'pw' }); // the same password: later cases' joins stay valid
     assert.equal((await a.next('notice')).text, D.password);
   },
-  'access by who: what each server says to a grant and to the access list (DIFFERENT: the room server keeps grants)': async (s, D) => {
+  'access by who: what each server says to a grant, the access list and an invite link (DIFFERENT: the room server keeps grants)': async (s, D) => {
     const a = await member(s, 'alice'); // admin on both
     a.send({ t: 'grant', who: 'g:0123456789abcdef' });
     assert.equal((await a.next('notice')).text, D.grant);
     a.send({ t: 'admin', do: 'access' });
     assert.ok(await a.next(D.access));
+    a.send({ t: 'link' }); // invite links (#545)
+    const l = await a.next('link');
+    assert.equal(l.error, D.link);
+    assert.equal(/^[\w-]{22}$/.test(l.code), !D.link);
   },
   "GIF search: an error that says why (DIFFERENT: the key is the room server's)": async (s, D) => {
     const a = await member(s, 'alice');

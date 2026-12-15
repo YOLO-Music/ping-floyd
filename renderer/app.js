@@ -378,11 +378,13 @@ autofill('address', 'password');
 
 // Invite links (invite.js). Pasted into a Room box: its room and password (the desktop app's way in). In the web app's
 // address: taken out at once (replaceState: not left in the address bar or history), then joined (boot.js launch).
+// A link's code (#545) waits in state.inv for that room's next join, which uses it up.
 const pasted = (box, pw) => {
   const inv = box.value.includes('#join=') && inviteOf(box.value);
   if (inv) {
     box.value = inv.address;
     pw.value = inv.password;
+    state.inv = inv.inv && { address: inv.address, code: inv.inv };
   }
   return inv;
 };
@@ -401,18 +403,31 @@ addEventListener('hashchange', () => {
   if (!location.hash.startsWith('#join=')) return;
   if (!state.joined) return location.reload(); // boot.js's launch takes it
   const inv = takeInvite();
-  if (inv && inv.address !== roomId(state.address)) switchRoom(inv.address, inv.password);
+  if (inv && inv.address !== roomId(state.address)) switchRoom(inv.address, inv.password, inv.inv);
 });
-const copied = (link, ok, fail) => navigator.clipboard.writeText(link).then(ok, fail);
-$('invite-btn').onclick = () =>
-  copied(
-    inviteLink(SERVER.replace(/^ws/, 'http'), roomId(state.address), savedRoom(state.address)?.password ?? $('password').value),
-    () => notice('Invite link copied. It carries the room password: share it only with friends.'),
-    () => notice("Couldn't copy the invite link.")
+// link: a string, or a promise of one, given to the clipboard at once: Safari lets a click write it only while handling it
+const copied = (link, ok, fail) =>
+  (typeof link === 'string' ? navigator.clipboard.writeText(link) : navigator.clipboard.write([new ClipboardItem({ 'text/plain': link.then((t) => new Blob([t], { type: 'text/plain' })) })])).then(
+    ok,
+    fail
   );
+// a single-use code from the room (#545), so the link never carries the password; its refusal says why
+$('invite-btn').onclick = () => {
+  let why = "Couldn't copy the invite link.";
+  const link = new Promise((res, rej) => {
+    state.linked = (m) => (m.code ? res(inviteLink(SERVER.replace(/^ws/, 'http'), roomId(state.address), '', m.code)) : rej((why = m.error ?? why)));
+    if (!send({ t: 'link' })) rej();
+    setTimeout(rej, 5000);
+  });
+  copied(
+    link,
+    () => notice('Invite link copied. It works once, for one person, for 7 days.'),
+    () => notice(why)
+  );
+};
 $('invite-app').onclick = () =>
   copied(
-    inviteLink(location.origin, roomId($('address').value), $('password').value),
+    inviteLink(location.origin, roomId($('address').value), $('password').value, state.inv?.address === roomId($('address').value) && state.inv.code),
     () => showConnectError("Copied: paste it into the desktop app's Room box."),
     () => showConnectError("Couldn't copy the invite.")
   );
@@ -432,6 +447,7 @@ function connect(address) {
         JSON.stringify({
           t: 'join',
           v: 2, // the protocol we speak (#544: an invite-only room tells older apps to update)
+          ...(state.inv?.address === roomId(address) && { inv: state.inv.code }), // an invite link's code (#545)
           name: $('name').value.trim(),
           password: $('password').value,
           key: localStorage[keyFor(address)],
@@ -520,6 +536,8 @@ function handle(msg) {
     case 'open':
       state.open = msg.open === true;
       return;
+    case 'link': // an invite link's code for the Invite button (#545), or why not
+      return state.linked?.(msg);
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
@@ -541,6 +559,7 @@ function handle(msg) {
         return location.reload();
       }
       state.reconnecting = 0;
+      state.inv = null; // used up: we have access now
       state.room = state.ws; // our joined socket (pagehide; state.ws is nulled before some reloads)
       $('reconnecting').hidden = true;
       state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
@@ -881,10 +900,10 @@ const railLabel = (address) =>
     .map((w) => [...w][0])
     .join('')
     .toUpperCase() + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
-function switchRoom(address, password) {
+function switchRoom(address, password, inv) {
   const go = () => {
     localStorage.address = address; // the join screen shows this room if the switch fails
-    sessionStorage.retry = JSON.stringify({ address, password, voice: false, n: 0, switch: true });
+    sessionStorage.retry = JSON.stringify({ address, password, inv, voice: false, n: 0, switch: true }); // inv: a link's code (#545)
     state.ws = null; // so this room's socket closing during the reload doesn't rejoin it (ws.onclose)
     location.reload();
   };
@@ -936,7 +955,7 @@ $('room-form').onsubmit = (e) => {
   const address = $('room-address').value.trim();
   const bad = addressError(address) || (roomId(address) === roomId(state.address) ? "You're in this room already." : '');
   if (bad) $('room-error').textContent = bad;
-  else switchRoom(address, $('room-password').value);
+  else switchRoom(address, $('room-password').value, state.inv?.address === roomId(address) ? state.inv.code : undefined);
 };
 
 function el(tag, props = {}, ...children) {

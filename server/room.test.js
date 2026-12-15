@@ -24,7 +24,7 @@ test.before(async () => {
     ip: '127.0.0.1',
     persist: false,
     logLevel: 'error',
-    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20), CHAT_KEEP: '5', BUSY_CACHE_MS: '0' }, // a small jam cap, to reach it; the chat trim keeps 5 (each 50th message); /busy asks every time
+    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20), CHAT_KEEP: '5', BUSY_CACHE_MS: '0', LINK_MS: '1500' }, // a small jam cap, to reach it; the chat trim keeps 5 (each 50th message); /busy asks every time; invite links last 1.5 s
     experimental: { disableExperimentalWarning: true }
   });
 });
@@ -3483,4 +3483,58 @@ test('access by who (#544): a member gives access at most 20 times a day', async
     said.push((await b.next('notice')).text);
   }
   assert.deepStrictEqual([said.filter((t) => t === 'Access given.').length, said[20]], [20, "Slow down: you've given access to a lot of people today."]);
+});
+
+test('invite links (#545): one use, a grant for whoever redeems it, never after it ends; a used or guessed code is a wrong password; a link never makes a room', async () => {
+  const room = 'links-room';
+  const BAD = 'That invite link was used already or has expired. Ask for a new one.';
+  const whoOf = (name) => 'g:' + require('crypto').createHash('sha256').update(`who:${room}:${name}-owner-key-0123456789`).digest('hex').slice(0, 16);
+  const join = async (name, more, ip, at = room) => {
+    const c = client(at, { ip });
+    await c.send({ t: 'join', v: 2, name, password: '', ownerKey: `${name}-owner-key-0123456789`, ...more });
+    const w = await Promise.race([c.next('welcome'), c.next('error')]);
+    return Object.assign(c, w.t === 'welcome' ? { id: w.id } : { error: w.msg });
+  };
+  const linkOf = async (c) => {
+    c.send({ t: 'link' });
+    return c.next('link');
+  };
+  const alice = await join('alice', { password: 'pw' }, '10.2.0.1');
+  alice.send({ t: 'admin', do: 'password', password: '' }); // invite-only: a link is the only way in for someone new
+  await noticeLike(alice, /removed the room password/);
+  const { code } = await linkOf(alice);
+  assert.match(code, /^[\w-]{22}$/);
+  let bob = await join('bob', { inv: code }, '10.2.0.2');
+  assert.ok(bob.id, 'in by the link, with no password');
+  bob.ws.close();
+  bob = await join('bob', {}, '10.2.0.2'); // the grant is bob's: back without it
+  assert.ok(bob.id);
+  alice.send({ t: 'admin', do: 'access' });
+  assert.deepStrictEqual(
+    (await alice.next('access')).grants.filter((g) => g.who === whoOf('bob')).map((g) => g.by),
+    [whoOf('alice')]
+  ); // given by alice
+  // used up: carol can't use it, nor a guess; each counts toward the lockout like a wrong password
+  assert.equal((await join('carol', { inv: code }, '10.2.0.3')).error, BAD);
+  for (let i = 0; i < 4; i++) assert.equal((await join('carol', { inv: 'A'.repeat(21) + i }, '10.2.0.3')).error, BAD);
+  assert.equal((await join('carol', { inv: 'B'.repeat(22) }, '10.2.0.3')).error, 'Too many wrong passwords. Wait a minute, then try again.');
+  // a member gives one too (invites: members), and it ends after LINK_MS (1.5 s here; 7 days for real)
+  const late = await linkOf(bob);
+  await sleep(1600);
+  assert.equal((await join('dan', { inv: late.code }, '10.2.0.4')).error, BAD);
+  // revoking someone, or everyone, ends the links not used yet
+  const fresh = await linkOf(bob);
+  alice.send({ t: 'admin', do: 'revoke', who: whoOf('bob') });
+  await noticeLike(alice, /access is removed/);
+  assert.equal((await join('dan', { inv: fresh.code }, '10.2.0.4')).error, BAD);
+  const mine = await linkOf(alice);
+  alice.send({ t: 'admin', do: 'revokeall' });
+  await noticeLike(alice, /removed everyone's access/);
+  assert.equal((await join('dan', { inv: mine.code }, '10.2.0.4')).error, BAD);
+  alice.send({ t: 'admin', do: 'invites', invites: 'admins' });
+  await noticeLike(bob, /only admins/);
+  assert.deepStrictEqual(await linkOf(bob), { t: 'link', error: 'Only room admins can give access here.' });
+  // a link never makes a room: a name nobody made stays free (on a private server only approved accounts make rooms)
+  assert.equal((await join('erin', { inv: code }, '10.2.0.5', 'links-nowhere')).error, BAD);
+  assert.ok((await join('erin', { password: 'pw' }, '10.2.0.5', 'links-nowhere')).id, 'still made by its first password join');
 });

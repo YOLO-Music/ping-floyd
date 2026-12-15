@@ -26,6 +26,8 @@ function launch() {
   }
   const last = !sessionStorage.left && localStorage.name && isRoom(localStorage.address ?? '') && savedRoom(localStorage.address ?? '');
   const resume = storedJson('retry', null, sessionStorage) ?? (last && { address: last.address, password: last.password, n: 0 });
+  const inv = resume?.inv ? resume : invite?.inv && invite; // an invite link's code (#545), kept for that room's join
+  if (inv) state.inv = { address: inv.address, code: inv.inv };
   $('connect').classList.toggle('joining', !!resume);
   if (resume) {
     sessionStorage.retry = JSON.stringify(resume);

@@ -1608,13 +1608,16 @@ const siteUp = async () => {
       // (and offers the link to the desktop app), a tab already in a room switches, with a saved name it joins at once.
       // B ends back in webtest with its rooms as they were.
       const bRooms = await B.run('return localStorage.rooms');
-      const CLIP = `window.copiedText = ''; navigator.clipboard.writeText = async (t) => { window.copiedText = t; };`;
-      const inv = await B.run(`${CLIP} const shown = !$('invite-btn').hidden; $('invite-btn').click(); await new Promise((r) => setTimeout(r, 100));
+      // the Invite button's link comes from the room (#545): the clipboard gets it as a promise (ClipboardItem)
+      const CLIP = `window.copiedText = ''; navigator.clipboard.writeText = async (t) => { window.copiedText = t; };
+      navigator.clipboard.write = async ([item]) => { window.copiedText = await (await item.getType('text/plain')).text(); };`;
+      const inv = await B.run(`${CLIP} const shown = !$('invite-btn').hidden; $('invite-btn').click();
+      for (let i = 0; i < 40 && !window.copiedText; i++) await new Promise((r) => setTimeout(r, 50));
       $('room-address').value = '${SITE}/#join=Paste-Me&pw=p%20w'; $('room-address').dispatchEvent(new Event('input'));
       return { shown, link: window.copiedText, paste: [$('room-address').value, $('room-password').value] }`);
       check(
-        "Invite people copies the room's link, the password in its fragment; pasted in a Room box it fills the room and password",
-        inv.shown && inv.link === `${SITE}/#join=webtest&pw=pw` && inv.paste.join() === 'paste-me,p w',
+        "Invite people copies the room's link with a single-use code, never the password; an older link pasted in a Room box fills the room and password",
+        inv.shown && new RegExp(`^${SITE}/#join=webtest&inv=[\\w-]{22}$`).test(inv.link) && inv.paste.join() === 'paste-me,p w',
         JSON.stringify(inv)
       );
       await B.cdp('Network.enable');
@@ -1690,6 +1693,33 @@ const siteUp = async () => {
           seenNow['webtest-inv2'] === false &&
           strangerSays.join() === '403,No.',
         JSON.stringify({ dots, peeks, seenNow, strangerSays })
+      );
+      await away();
+      // an invite-only room (#545), after the unread dots (a peek is cached for a minute): olga (a socket from here) makes
+      // it, removes its password and makes a link; B, who never made a room there, opens it with a saved name and is in at
+      // once, with no password asked
+      const olga = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-only`),
+        olgaGot = (t) => new Promise((r) => olga.on('message', (d) => JSON.parse(d).t === t && r(JSON.parse(d))));
+      await new Promise((r) => olga.once('open', r));
+      olga.send(JSON.stringify({ t: 'join', v: 2, name: 'olga', password: 'pw5', ownerKey: 'olga-owner-key-0123456789' }));
+      await olgaGot('welcome');
+      olga.send(JSON.stringify({ t: 'admin', do: 'password', password: '' })); // answered in order: before the link
+      olga.send(JSON.stringify({ t: 'link' }));
+      const { code } = await olgaGot('link');
+      await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-only&inv=${code}` });
+      const viaLink = await waitFor(
+        B,
+        `return document.readyState === 'complete' && typeof state === 'object' && state.me && $('room-name').textContent === 'webtest-only' && { href: location.href, password: $('password').value, inv: state.inv }`,
+        15000
+      );
+      await away();
+      olga.close();
+      await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest&pw=pw` }); // back to webtest for the rail
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.me && $('room-name').textContent === 'webtest'`, 15000);
+      check(
+        'an invite link to an invite-only room: joined at once by someone who never made it, no password asked, the code gone from the address bar and used up',
+        viaLink?.href === `${SITE}/` && viaLink.password === '' && !viaLink.inv,
+        JSON.stringify({ viaLink, code })
       );
       // switching rooms from the rail (#484): the app stays up, never the join card, with a "Connecting to …" pill until the
       // welcome; then that room's chat (carl's news) and nothing of the room left (B's line in webtest); and back again (B's line, no news)
