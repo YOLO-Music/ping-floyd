@@ -21,7 +21,7 @@ test.before(async () => {
       DISCORD_CLIENT_SECRET: 'dsecret',
       DISCORD_AUTH: `${dc.url}/oauth2/authorize`,
       DISCORD_API: `${dc.url}/api`,
-      DISCORD_REDIRECT: 'http://127.0.0.1/oauth/discord'
+      DISCORD_REDIRECT: 'http://127.0.0.1/auth/discord'
     },
     experimental: { disableExperimentalWarning: true }
   });
@@ -32,9 +32,15 @@ test.after(() => {
 });
 
 // POST /account/<what> as the app sends it (text/plain JSON), from an address (each test its own: the rations are per address)
-async function call(what, body, ip, raw) {
-  const res = await fetch(`http://127.0.0.1:${worker.port}/account/${what}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: raw ?? JSON.stringify(body) });
-  return { status: res.status, cors: res.headers.get('Access-Control-Allow-Origin'), ...(await res.json()) };
+// cookie: sent as the browser would (the web's Discord proof); a Set-Cookie in the answer comes back as setCookie
+async function call(what, body, ip, raw, cookie) {
+  const res = await fetch(`http://127.0.0.1:${worker.port}/account/${what}`, {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': ip, ...(cookie && { Cookie: cookie }) },
+    body: raw ?? JSON.stringify(body)
+  });
+  const setCookie = res.headers.get('Set-Cookie');
+  return { status: res.status, cors: res.headers.get('Access-Control-Allow-Origin'), ...(setCookie && { setCookie }), ...(await res.json()) };
 }
 
 test('wrangler.toml: Accounts is a new SQLite class in migration v2, after v1 (Room)', () => {
@@ -442,22 +448,31 @@ test('every account call is rationed per address (60 a minute)', async () => {
 });
 
 // ---------- Sign in with Discord (accounts.js discordCallback), against the fake Discord (scripts/fake-discord.js)
-// One round trip as the browser makes it: the app starts, Discord approves, the browser comes back to /oauth/discord;
+// One round trip as the browser makes it: the app starts, Discord approves, the browser comes back to /auth/discord;
 // finish() is the app picking it up with what the callback gave only the browser that approved it: the web page's proof
-// (/?discord=<proof>) or the 6-digit code on the desktop's page, typed in the app; finish(other) with another or none.
-async function viaDiscord(ip, { token, web, state, error } = {}) {
+// (the callback's cookie) or the 6-digit code on the desktop's page, typed in the app; finish(other) with another or none.
+// path: the callback Discord sends the browser to; approveAs: the redirect_uri the flow started with (an older flow's)
+async function viaDiscord(ip, { token, web, state, error, path = '/auth/discord', approveAs } = {}) {
   const s = await call('discord/start', { device: 'Test app', ...(token && { link: true, token }), ...(web && { web: true }) }, ip);
   const q = new URL(s.url ?? 'http://x').searchParams;
-  const back = new URLSearchParams(error ? { error, state: state ?? q.get('state') } : { code: dc.approve(s.url), state: state ?? q.get('state') });
-  const res = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?${back}`, { headers: { 'CF-Connecting-IP': ip }, redirect: 'manual' });
-  const page = { status: res.status, text: await res.text(), csp: res.headers.get('Content-Security-Policy'), location: res.headers.get('Location') };
+  const authorize = new URL(s.url ?? 'http://x');
+  if (approveAs) authorize.searchParams.set('redirect_uri', approveAs);
+  const back = new URLSearchParams(error ? { error, state: state ?? q.get('state') } : { code: dc.approve(authorize.href), state: state ?? q.get('state') });
+  const res = await fetch(`http://127.0.0.1:${worker.port}${path}?${back}`, { headers: { 'CF-Connecting-IP': ip }, redirect: 'manual' });
+  const page = { status: res.status, text: await res.text(), csp: res.headers.get('Content-Security-Policy'), location: res.headers.get('Location'), cookie: res.headers.get('Set-Cookie') };
   const proof = web
-    ? page.location && new URL(page.location, 'http://x').searchParams.get('discord')
+    ? page.cookie?.match(/^pf_discord=([\w-]*);/)?.[1]
     : page.text
         .match(/code in Ping Floyd: (\d{3}) (\d{3})/)
         ?.slice(1)
         .join('');
-  return { s, q, page, proof, finish: (p = proof) => call('discord/finish', { flow: s.flow, [web ? 'proof' : 'code']: p }, ip) };
+  return {
+    s,
+    q,
+    page,
+    proof,
+    finish: (p = proof) => (web ? call('discord/finish', { flow: s.flow }, ip, undefined, p ? `pf_discord=${p}` : undefined) : call('discord/finish', { flow: s.flow, code: p }, ip))
+  };
 }
 
 test('Discord: on when both secrets exist; the authorize URL is fixed server-side (identify only, PKCE S256, a random state)', async () => {
@@ -470,7 +485,7 @@ test('Discord: on when both secrets exist; the authorize URL is fixed server-sid
   assert.equal(`${u.origin}${u.pathname}`, `${dc.url}/oauth2/authorize`);
   assert.deepStrictEqual(
     [q.get('client_id'), q.get('response_type'), q.get('scope'), q.get('redirect_uri'), q.get('code_challenge_method'), q.get('prompt')],
-    ['dcid', 'code', 'identify', 'http://127.0.0.1/oauth/discord', 'S256', 'none']
+    ['dcid', 'code', 'identify', 'http://127.0.0.1/auth/discord', 'S256', 'none']
   );
   assert.match(q.get('state'), /^[\w-]{43}$/);
   assert.match(q.get('code_challenge'), /^[\w-]{43}$/);
@@ -518,7 +533,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   assert.equal((await call('recover', { user: 'nelly.nel', code: 'AAAA-AAAA-AAAA-AAAA-AAAA', password: 'any password at all' }, '10.2.1.4')).status, 403);
 });
 
-test('Discord: a bad or reused state is refused, a declined consent says so, an expired flow is gone, the web goes back only to /?discord=<proof>', async () => {
+test('Discord: a bad or reused state is refused, a declined consent says so, an expired flow is gone, the web goes back only to /?discord=1 with the proof in a cookie', async () => {
   const ip = '10.2.2.1';
   dc.user = { id: '4444444444444444', username: 'stater' };
   const bad = await viaDiscord(ip, { state: 'A'.repeat(43) });
@@ -527,7 +542,7 @@ test('Discord: a bad or reused state is refused, a declined consent says so, an 
   assert.equal((await bad.finish()).waiting, true, 'a wrong state leaves the real flow waiting');
   // the right state once; the same callback again is refused
   const ok = await viaDiscord(ip);
-  const replay = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?code=${dc.approve(ok.s.url)}&state=${ok.q.get('state')}`, { headers: { 'CF-Connecting-IP': ip } });
+  const replay = await fetch(`http://127.0.0.1:${worker.port}/auth/discord?code=${dc.approve(ok.s.url)}&state=${ok.q.get('state')}`, { headers: { 'CF-Connecting-IP': ip } });
   assert.equal(replay.status, 400);
   assert.equal((await ok.finish()).status, 200);
   // declined on Discord's screen: the app hears why, once
@@ -537,16 +552,40 @@ test('Discord: a bad or reused state is refused, a declined consent says so, an 
   // ran out: neither the callback nor the app gets anything, and the row goes
   const late = await call('discord/start', {}, ip);
   await call('peek', { expire: late.flow }, ip);
-  const cb = await fetch(`http://127.0.0.1:${worker.port}/oauth/discord?code=${dc.approve(late.url)}&state=${new URL(late.url).searchParams.get('state')}`);
+  const cb = await fetch(`http://127.0.0.1:${worker.port}/auth/discord?code=${dc.approve(late.url)}&state=${new URL(late.url).searchParams.get('state')}`);
   assert.equal(cb.status, 400);
   assert.equal((await call('discord/finish', { flow: late.flow }, ip)).status, 410);
-  // the web page started it: the callback sends it back to its own origin, with only the flow
+  // the web page started it: the callback sends it back to its own origin with a flag only (#556: no secret in any URL);
+  // the proof is a cookie only discord/finish gets, for 2 minutes, and that call clears it
   const web = await viaDiscord(ip, { web: true });
-  assert.deepStrictEqual([web.page.status, web.page.location], [302, `/?discord=${web.proof}`]);
+  assert.deepStrictEqual([web.page.status, web.page.location], [302, '/?discord=1']);
   assert.match(web.proof, /^[\w-]{43}$/);
-  const webNo = await viaDiscord(ip, { web: true, error: 'access_denied' }); // a failure goes back to the page too, with no proof
-  assert.deepStrictEqual([webNo.page.status, webNo.page.location, (await webNo.finish()).status], [302, '/?discord=', 400]);
-  assert.equal((await web.finish()).user, 'stater');
+  assert.equal(web.page.cookie, `pf_discord=${web.proof}; Path=/account/discord/finish; Max-Age=120; HttpOnly; Secure; SameSite=Lax`);
+  const webNo = await viaDiscord(ip, { web: true, error: 'access_denied' }); // a failure goes back to the page too, and clears the cookie
+  assert.deepStrictEqual([webNo.page.status, webNo.page.location, webNo.page.cookie], [302, '/?discord=1', 'pf_discord=; Path=/account/discord/finish; Max-Age=0; HttpOnly; Secure; SameSite=Lax']);
+  assert.equal((await webNo.finish()).status, 400);
+  // no cookie, a wrong one, or the proof in the body instead: waiting, nothing handed over
+  assert.equal((await web.finish(null)).waiting, true);
+  assert.equal((await web.finish('B'.repeat(43))).waiting, true);
+  assert.equal((await call('discord/finish', { flow: web.s.flow, proof: web.proof }, ip)).waiting, true, 'a proof in the body is ignored');
+  const got = await web.finish();
+  assert.deepStrictEqual([got.user, got.setCookie], ['stater', 'pf_discord=; Path=/account/discord/finish; Max-Age=0; HttpOnly; Secure; SameSite=Lax']);
+  assert.equal((await web.finish()).status, 410, 'once');
+});
+
+test('Discord: the new callback /auth/discord and the old /oauth/discord both finish; the token exchange uses the path the flow came back to', async () => {
+  const ip = '10.2.2.5';
+  dc.user = { id: '4545454545454545', username: 'pather' };
+  const old = await viaDiscord(ip, { web: true, path: '/oauth/discord', approveAs: 'http://127.0.0.1/oauth/discord' }); // a flow started before the switch
+  assert.deepStrictEqual([old.page.status, old.page.location], [302, '/?discord=1']);
+  assert.equal((await old.finish()).user, 'pather');
+  const oldDesk = await viaDiscord(ip, { path: '/oauth/discord', approveAs: 'http://127.0.0.1/oauth/discord' });
+  assert.equal((await oldDesk.finish()).user, 'pather');
+  // Discord approved /oauth/discord but the browser lands on /auth/discord: the exchange sends /auth/discord, Discord refuses
+  const mixed = await viaDiscord(ip, { approveAs: 'http://127.0.0.1/oauth/discord' });
+  assert.deepStrictEqual([mixed.page.status, /Discord sign-in failed/.test(mixed.page.text)], [400, true]);
+  const fresh = await viaDiscord(ip, { web: true });
+  assert.equal((await fresh.finish()).user, 'pather');
 });
 
 test('Discord: link to a password account (consent asked), refused when another account has it; unlink only with a password; a Discord-only account sets one', async () => {
@@ -608,6 +647,7 @@ test('Discord: a sign-in or link someone sends you gives them nothing (login CSR
   // the same through the web: the attacker's web flow, the victim's browser comes back with the proof, the attacker has none
   const atkWeb = await viaDiscord(ip, { web: true });
   assert.equal((await atkWeb.finish(null)).waiting, true);
+  assert.ok(!atkWeb.page.location.includes(atkWeb.proof), 'the proof never goes in a Location');
   assert.deepStrictEqual(await call('discord/finish', { flow: atkWeb.s.flow, code: '123456' }, ip), { status: 200, cors: '*', waiting: true }, 'a web flow takes no code (nor counts it)');
   // a link: the attacker, signed in, sends their Link Discord to the victim, who approves: nothing linked without the code
   const acc = await call('signup', { user: 'attacker', password: 'attacker password' }, ip);
