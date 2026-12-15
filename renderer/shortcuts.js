@@ -167,7 +167,7 @@ function renderSwitcher() {
   $('switcher-list').replaceChildren(...found.map((p, i) => {
     const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, switchMark(p), el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
     li.setAttribute('aria-selected', i === swPick);
-    li.onclick = () => go(p);
+    li.onclick = () => go(p); // keyboard: the field's ↑ ↓ and Enter (aria-activedescendant)
     return li;
   }));
   const input = $('switcher-input');

@@ -19,11 +19,19 @@ document.body.dataset.tab = 'chat';
 const showTab = (tab) => document.querySelector(`.tabs [data-tab="${tab}"]`).click(); // phones; it also closes the drawer
 // Phones, like Discord's app: a drawer with your rooms (the rail) and the channel list (style.css, body.drawer-open).
 // ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
+// Open, what's behind it is inert and the focus goes into it; closed with the focus inside, the focus goes back to ☰.
 function openDrawer(open) {
+  const at = document.activeElement, inside = document.body.classList.contains('drawer-open') && (!at || at === document.body || at.closest('#rail, #drawer')); // body: a pick redrew its list (showChannel)
   if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
+  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => { /** @type {HTMLElement} */ (x).inert = open; });
+  if (open) $('rail').querySelector('button')?.focus();
+  else if (inside) $('menu-btn').focus();
 }
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('drawer-open') && !document.querySelector('dialog:modal')) openDrawer(false);
+});
 $('menu-btn').onclick = () => openDrawer(true);
 $('scrim').onclick = () => openDrawer(false);
 let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
@@ -42,7 +50,7 @@ document.addEventListener('pointerdown', () => rtc.asleep || rtc.actx?.resume())
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
-document.addEventListener('keydown', () => document.documentElement.classList.remove('by-pointer'), true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Tab' || !(/** @type {Element} */ (e.target)).closest?.('.composer')) document.documentElement.classList.remove('by-pointer'); }, true); // typing a message isn't moving by keyboard
 
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
@@ -392,7 +400,7 @@ function handle(msg) {
       $('connect').hidden = true;
       showConnectError(''); // its "Connecting…" (the card is hidden; a reconnect left it there)
       $('app').hidden = false;
-      $('me-name').textContent = $('name').value.trim();
+      showMyName($('name').value.trim());
       paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
@@ -472,6 +480,7 @@ function handle(msg) {
       const li = here && appendMessage(msg.msg);
       if (li) { $('messages').querySelector('.arrive')?.classList.remove('arrive'); li.classList.add('arrive'); } // it rises in (live only; one at a time, so showing the list again replays none but the last)
       if (li && !atBottom()) { below++; stuck = false; paintJump(); } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
+      if (li) sayChat(msg.msg);
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
       return;
@@ -764,15 +773,17 @@ function iconOf(name) {
 }
 function setIcon(btn, name, label) {
   btn.replaceChildren(iconOf(name));
-  btn.dataset.title = label; // placeVoice puts it back out of the dock
+  btn.dataset.title = btn.dataset.tip = label; // placeVoice puts the title back out of the dock; tip: the dock's tooltip (style.css)
   if (!btn.closest('.call-dock')) btn.title = label; // the dock has its own tooltips (placeVoice)
   btn.setAttribute('aria-label', label);
   return btn;
 }
-// For call controls: the icon and label show what the button does now; aria-pressed shows the state.
-function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
+// For toggles: a fixed name (the off one's: "Mute") with aria-pressed for the state; the icon and tooltip show what a click does now
+function setToggle(btn, on, [onIcon, onTitle], [offIcon, offTitle], label = offTitle) {
   setPressed(btn, on);
-  setIcon(btn, on ? onIcon : offIcon, on ? onLabel : offLabel);
+  setIcon(btn, on ? onIcon : offIcon, label);
+  btn.dataset.title = btn.dataset.tip = on ? onTitle : offTitle; // what a click does, the dock's tooltip too
+  if (!btn.closest('.call-dock')) btn.title = btn.dataset.title;
 }
 // your own Mute: a jam take's end no longer undoes it
 function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }

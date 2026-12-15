@@ -96,6 +96,35 @@ const checks = {
     if (!docs) return console.warn('warning: no "index.html\'s order: …" list in .claude/CLAUDE.md or .claude/notes/architecture.md: the script order is unchecked');
     const listed = docs[1][1].split(/,\s*/).join(', '), real = files.map((f) => f.replace(/\.js$/, '')).join(', ');
     if (listed !== real) throw new Error(`${path.relative(path.join(__dirname, '..'), docs[0])} lists the scripts as\n  ${listed}\nbut index.html loads\n  ${real}`);
+  },  // screen readers and keyboards: the chat lists are refilled on every switch, so they aren't live regions (chat.js sayChat
+  // says new messages); a row that does something is a button inside its li, so Tab reaches it (an li's click is only a
+  // pointer shortcut, its line saying how the keyboard gets there: "keyboard: …"); the app has one h1 (the channel)
+  a11y() {
+    fail('live regions refilled on every switch', ['messages', 'jam-chat-list'].filter((id) => new RegExp(`<[^>]*\\bid="${id}"[^>]*\\baria-live=`).test(html)));
+    fail('clickable li with no button (Tab never reaches it)', js.split('\n').filter((l) => /\bli\.(onclick\s*=|addEventListener\(\s*['"]click)/.test(l) && !/keyboard: /.test(l)).map((l) => l.trim().slice(0, 80)));
+    const shell = html.slice(html.indexOf('<div id="app"'), html.indexOf('<div id="audio-sink"')), h1s = shell.match(/<h1\b/g)?.length ?? 0;
+    if (h1s !== 1) throw new Error(`the app shell (#app) has ${h1s} <h1>: it needs one, the channel's title`);
+  },
+  // WCAG AA (4.5:1) for text whose colors were fixed for it: style.css's rules, var(--…) from :root
+  contrast() {
+    const root = Object.fromEntries([...css.match(/^:root \{([^}]*)\}/m)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+    const value = (sel, prop) => {
+      const rule = css.match(new RegExp(`^${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`, 'm'))?.[1] ?? '';
+      let v = rule.match(new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+)`))?.[1].trim();
+      while (v?.startsWith('var(')) v = root[v.slice(4, -1)];
+      if (!/^#[\da-f]{3}([\da-f]{3})?$/i.test(v ?? '')) throw new Error(`style.css: no hex ${prop} in "${sel}" (${v})`);
+      return v;
+    };
+    const lum = (hex) => (hex.length === 4 ? [1, 2, 3].map((i) => parseInt(hex[i] + hex[i], 16)) : [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)))
+      .map((c) => c / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((s, c, i) => s + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+    const white = value('button', 'color'), pairs = [
+      ['GIF on the message box', value('.gif-btn:not(:hover)', 'color'), value('.composer', 'background')],
+      ['Update on its button', white, value('.update button', 'background')],
+      ['the web app\'s update pill', white, value('.web-update', 'background')],
+      ['the soundboard\'s ✓ Added on its card', value('.sb-add.added, .sb-add:disabled', 'color'), value('.card', 'background')],
+    ];
+    fail('text under 4.5:1', pairs.filter(([, fg, bg]) => ratio(fg, bg) < 4.5).map(([what, fg, bg]) => `${what} (${fg} on ${bg}: ${ratio(fg, bg).toFixed(2)}:1)`));
   },
 };
 module.exports = { checks };

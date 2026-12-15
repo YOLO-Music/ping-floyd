@@ -244,7 +244,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     b.click(); r.off = [state.guitarsOff, b.getAttribute('aria-pressed'), silent(el), same(), localStorage.guitarsOff].join();
     b.click(); r.on = [state.guitarsOff, b.getAttribute('aria-pressed'), !silent(el), same()].join();
     openEars(x); const n = nameOf(x), q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`), t = q(\`Mute \${n}'s instrument\`), s = q(\`\${n}'s instrument volume\`); r.row = !!s;
-    t.click(); r.pm = [person(n).guitarMuted, t.getAttribute('aria-label') === \`Unmute \${n}'s instrument\`, silent(el), same()].join();
+    t.click(); r.pm = [person(n).guitarMuted, t.getAttribute('aria-label') === \`Mute \${n}'s instrument\` && t.getAttribute('aria-pressed') === 'true', silent(el), same()].join();
     t.click(); s.value = 40; s.dispatchEvent(new Event('input')); r.pv = [el.el.volume, same()].join();
     s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(n).guitarMuted, !silent(el), el.el.volume].join(); $('ears-pop').close();
     $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); await new Promise((ok) => setTimeout(ok, 500)); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
@@ -949,7 +949,7 @@ async function jamChecks(A, B, hostDir) {
     $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); $('jam-loop').click();
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(500); await until(() => $('jam-bar').textContent === 'count-in', 2000); // the bar's text follows on a frame
     const r = { state: jam.rec?.state, mine: myLock()?.recTracks?.length === 0, counting: $('jam-bar').textContent, banner: $('jam-lock').textContent, label: $('jam-rec').textContent,
-      muted: state.muted, button: $('mute-btn').getAttribute('aria-label') };
+      muted: state.muted, button: ['aria-label', 'aria-pressed'].map((a) => $('mute-btn').getAttribute(a)).join() };
     const old = sessionStorage.retry; saveRetry(state.address); r.saved = JSON.parse(sessionStorage.retry).muted; // a reconnect now: not saved as her own mute
     if (old === undefined) sessionStorage.removeItem('retry'); else sessionStorage.retry = old;
     return r`);
@@ -964,7 +964,7 @@ async function jamChecks(A, B, hostDir) {
   const during = await gained(2400 + 2400 * 2.5 - 500); // the rest of the take: the song and her guitar both play
   const take = await A(`$('jam-rec').click(); await until(() => jam.song.tracks.length === 2 && !jam.uploading.size, 20000); const t = jam.song.tracks[1], c = t?.clips[0];
     const r = { by: c?.by, ext: c?.ext, lanes: c?.lanes?.length, lane: c?.lane, start: c?.start, length: c?.length, status: $('jam-status').textContent, banner: $('jam-lock').textContent, rec: !!jam.rec };
-    r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; r.muted = state.muted; r.button = $('mute-btn').getAttribute('aria-label'); return r`);
+    r.cached = !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length; r.muted = state.muted; r.button = ['aria-label', 'aria-pressed'].map((a) => $('mute-btn').getAttribute(a)).join(); return r`);
   check('jam: Stop ends the take; it uploads as a FLAC clip on a new track with a lane per loop pass (the last full pass playing), placed in the loop; the lock goes',
     take.by === 'alice' && take.ext === 'flac' && take.lanes >= 2 && take.lane >= take.lanes - 2 && take.start >= 0 && take.start < 4800 && Math.abs(take.length - 115200) < 4800
       && !take.rec && take.banner === '' && take.cached === 1 && take.status === '', JSON.stringify(take));
@@ -972,8 +972,8 @@ async function jamChecks(A, B, hostDir) {
   await B(`$('leave-btn').click()`);
   await A('rtc.setGain(0, 1)');
   check('jam: a take mutes alice in voice from Record (count-in too): bob hears nothing of her guitar or the song, her Mute shows it, a reconnect wouldn\'t keep it; the take unmutes her and bob hears her again',
-    !before.muted && before.heard > 0.005 && started.muted && started.button === 'Unmute' && /muted in voice while recording/.test(started.banner) && started.saved === false
-      && during < 0.001 && !take.muted && take.button === 'Mute' && after > 0.005, JSON.stringify({ before, started, during, take, after }));
+    !before.muted && before.heard > 0.005 && started.muted && started.button === 'Mute,true' && /muted in voice while recording/.test(started.banner) && started.saved === false
+      && during < 0.001 && !take.muted && take.button === 'Mute,false' && after > 0.005, JSON.stringify({ before, started, during, take, after }));
   const lanes = await B(`await until(() => jam.song.tracks[1]?.clips.length && !$('jam-lock').textContent && document.querySelector('#jam-rows .jam-fold'), 10000);
     const row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
     const r = { fold: row().querySelector('.jam-fold').textContent, banner: $('jam-lock').textContent, status: $('jam-status').textContent, rec: !!document.querySelector('#jams .jam-rec-dot') };
@@ -1869,12 +1869,12 @@ async function runShard(k, n) {
     } },
     { name: 'call', cost: 25, need: 'AB', run: async () => {
       // your own mix: B turns A down and mutes A, only on B's side; Deafen still wins; saved by name
-      const mix = await B(`const row = [...$('voice-members').children].find((li) => li.children[1].textContent === 'alice');
-        const own = [...$('voice-members').children].find((li) => li.children[1].textContent === 'bob');
+      const mix = await B(`const row = [...$('voice-members').children].find((li) => li.querySelector('.avatar + span').textContent === 'alice');
+        const own = [...$('voice-members').children].find((li) => li.querySelector('.avatar + span').textContent === 'bob');
         const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'alice' && m.el).el;
         const slider = () => $('ears-chans').querySelector('[aria-label="alice\\'s voice volume"]');
         const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
-        row.click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
+        r.ownHidden &&= !own.querySelector('.row-btn'); /* its LIVE pill is a button, hidden */ row.querySelector('button').click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
         slider().value = 50; slider().dispatchEvent(new Event('input'));
         renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('ears-pop').open;
         r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;

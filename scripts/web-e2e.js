@@ -373,6 +373,14 @@ if (mine('chat')) { check.quiet = false;
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
     await waitFor(A, `return !!document.querySelector('#messages .spoiler')`);
+    const said = await A.run(`const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1);
+      return { said: $('chat-said').textContent, role: $('chat-said').getAttribute('role'), hid: sp.getAttribute('aria-label') + ',' + sp.firstChild.getAttribute('aria-hidden'),
+        live: [...document.querySelectorAll('#messages, #jam-chat-list, #typing')].filter((x) => x.hasAttribute('aria-live')).map((x) => x.id).join() }`);
+    said.row = await A.run(`const b = [...document.querySelectorAll('#members .row-btn')].find((x) => x.textContent.includes('bob')); b.focus(); renderMembers(); const f = document.activeElement;
+      return [f !== b && f.matches('#members .row-btn') && f.textContent.includes('bob'), f.querySelector('.avatar')?.getAttribute('aria-hidden')].join()`);
+    check('screen readers: B\'s new message is said once in A\'s announcer (its spoiler not given away); the message lists aren\'t live regions',
+      said.said === 'bob: spoiler for @ann' && said.role === 'status' && said.hid === 'Spoiler,true' && said.live === '', JSON.stringify(said));
+    check('screen readers: a member row is named without its avatar\'s letter, and keeps the focus when the roster redraws', said.row === 'true,true', JSON.stringify(said));
     const dotted = await A.run(`const tab = document.querySelector('.tabs [data-tab="chat"]'); const r = { dot: tab.classList.contains('unread'), title: document.title };
       const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1); r.hidden = getComputedStyle(sp).color === 'rgba(0, 0, 0, 0)'; sp.click(); r.shown = sp.classList.contains('shown');
       const menuDot = () => getComputedStyle($('menu-btn'), '::after').content !== 'none'; renderDms(); r.menu = menuDot(); // renderDms (any roster change) used to clear it
@@ -401,12 +409,18 @@ if (mine('chat')) { check.quiet = false;
     const picked = await A.run(`${ON} $('scrim').click(); await wait(400); const r = { scrim: !isOpen() && !on($('drawer')) && !on($('rail')) };
       $('menu-btn').click(); await wait(400); [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random')).click(); await wait(400);
       Object.assign(r, { closed: !isOpen() && !on($('drawer')), tab: document.body.dataset.tab, title: $('channel-title').textContent, box: on($('chat-form')) });
-      $('menu-btn').click(); await wait(400); $('channels').querySelector('.channel').click(); await wait(400); r.back = $('channel-title').textContent; return r`);
+      $('menu-btn').click(); await wait(400); const g = $('channels').querySelector('.channel'); g.focus(); g.click(); await wait(400); r.back = $('channel-title').textContent; r.focus = document.activeElement === $('menu-btn'); return r`);
     check('phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (with Jams) like a computer\'s, inside the screen, tap targets ≥ 40 px',
       drawer.closed && drawer.menu && drawer.open === 'all on screen' && drawer.heads === 'Text channels,Voice channels,Jams' && drawer.taps && drawer.rail === 72 && drawer.right <= 390 - 48
         && drawer.expanded === 'true' && drawer.room === 'webtest' && drawer.label === 'W', JSON.stringify(drawer));
-    check('phone: the scrim closes the drawer; picking a channel there closes it and shows that channel on the Chat tab',
-      picked.scrim && picked.closed && picked.tab === 'chat' && picked.title === '# random' && picked.box && picked.back === '# general', JSON.stringify(picked));
+    check('phone: the scrim closes the drawer; picking a channel there closes it and shows that channel on the Chat tab; a keyboard pick leaves the focus on ☰ (the list redrew under it)',
+      picked.scrim && picked.closed && picked.tab === 'chat' && picked.title === '# random' && picked.box && picked.back === '# general' && picked.focus, JSON.stringify(picked));
+    const esc = await A.run(`${ON} $('menu-btn').focus(); $('menu-btn').click(); await wait(400);
+      return { first: document.activeElement === $('rail').querySelector('button'), inert: document.querySelector('.main').inert && document.querySelector('.tabs').inert, scrim: $('scrim').getAttribute('aria-hidden') }`);
+    for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    Object.assign(esc, await A.run(`${ON} await wait(400); return { closed: !isOpen() && !on($('drawer')), back: document.activeElement === $('menu-btn'), live: !document.querySelector('.main').inert }`));
+    check('phone: the drawer takes the focus (its first room) with what\'s behind it inert; Escape closes it, the focus back on ☰',
+      esc.first && esc.inert && esc.scrim === 'true' && esc.closed && esc.back && esc.live, JSON.stringify(esc));
     // keybinds (shortcuts.js), real keys: Ctrl/⌘ + K opens the quick switcher (a listbox), typing ranks, Enter goes there; Escape
     // closes it; Alt + ↑ is the previous channel
     const press = async (key, code, vk, modifiers = 0, text) => {
@@ -1127,10 +1141,13 @@ if (mine('phone')) { check.quiet = false;
     const ios = await A.run(`const remote = () => [...state.media.values()].find((x) => x.peerId !== state.me);
       const m = remote(); const r = { iphone, button: !$('speaker-btn').hidden, webAudio: !!m.gain, audioElements: $('audio-sink').children.length, ctx: rtc.actx.state };
       $('deafen-btn').click(); r.deaf = m.gain.gain.value; $('deafen-btn').click(); r.undeaf = m.gain.gain.value;
+      const mb = $('mute-btn'), said = () => [mb.getAttribute('aria-label'), mb.getAttribute('aria-pressed'), mb.title].join();
+      mb.click(); r.mute = said(); mb.click(); r.unmute = said();
       $('speaker-btn').click(); r.earpiece = { el: !!remote().el, gain: !!remote().gain, audioElements: $('audio-sink').children.length, saved: localStorage.speaker };
       $('speaker-btn').click(); r.back = { gain: !!remote().gain, audioElements: $('audio-sink').children.length, pressed: $('speaker-btn').getAttribute('aria-pressed') };
       return r`);
     console.log('info  iPhone', JSON.stringify(ios));
+    check('Mute keeps its name ("Mute") after a click: aria-pressed and the tooltip change', ios.mute === 'Mute,true,Unmute' && ios.unmute === 'Mute,false,Mute', JSON.stringify(ios));
     check('iPhone: Speaker button shown, friends play through Web Audio (loudspeaker)', ios.iphone && ios.button && ios.webAudio && ios.audioElements === 0 && ios.ctx === 'running');
     check('iPhone: Deafen silences it, and undeafen restores it', ios.deaf === 0 && ios.undeaf === 1);
     check('iPhone: Speaker off switches to <audio> (earpiece) and is saved', ios.earpiece.el && !ios.earpiece.gain && ios.earpiece.audioElements === 1 && ios.earpiece.saved === 'off');
@@ -1491,6 +1508,16 @@ if (mine('jam2')) { check.quiet = false;
       $('jam-dialog').append(host); const k = host.firstChild; k.focus(); const r = k.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }`);
     const kkey = async (key, code, vk, modifiers = 0) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, modifiers }); };
     const kread = () => B.run(`const k = document.querySelector('#knob-test .jam-pan'); return [k.getAttribute('aria-valuenow'), k.getAttribute('aria-valuetext'), kt.pan * 100].join('|')`);
+    // the ruler is the playhead's slider: → a beat, Shift + → a bar, Home the start (the made-up song: 4 beats, at bar 7 beat 3)
+    const rulerRead = () => B.run(`const r = $('jam-ruler-canvas'); return [r.getAttribute('aria-valuetext'), Math.round(jam.pos / beat())].join('|')`);
+    const rk = [await B.run(`const r = $('jam-ruler-canvas'); r.focus(); return [r.getAttribute('role'), r.tabIndex, r.getAttribute('aria-label'), r.getAttribute('aria-valuetext')].join('|')`)];
+    await kkey('ArrowRight', 'ArrowRight', 39); rk.push(await rulerRead());
+    await kkey('ArrowRight', 'ArrowRight', 39, 8); rk.push(await rulerRead());
+    await kkey('ArrowLeft', 'ArrowLeft', 37); rk.push(await rulerRead());
+    await kkey('Home', 'Home', 36); rk.push(await rulerRead());
+    await B.run(`jam.pos = 6.5 * bar(); paintHead(); $('knob-test').firstChild.focus()`);
+    check('jam: the ruler is the playhead\'s slider: focused, → a beat, Shift + → a bar, ← a beat, Home the start; said as bar and beat',
+      rk.join() === 'slider|0|Playhead|bar 7, beat 3,bar 7, beat 4|27,bar 8, beat 1|28,bar 7, beat 4|27,bar 1, beat 1|0', JSON.stringify(rk));
     const ks = [];
     await kkey('ArrowUp', 'ArrowUp', 38); ks.push(await kread());
     await kkey('ArrowLeft', 'ArrowLeft', 37); await kkey('ArrowLeft', 'ArrowLeft', 37); await kkey('ArrowDown', 'ArrowDown', 40, 8); ks.push(await kread()); // 5, then 0, -5 and Shift: -1
@@ -1819,7 +1846,7 @@ if (mine('tabs')) { check.quiet = false;
       vol.value = 40; vol.dispatchEvent(new Event('input'));
       r.gain = (el.gain?.gain ?? el.el).value ?? el.el.volume; r.out = vol.parentNode.querySelector('output').textContent;
       q("Mute bob's voice").click(); r.badge = !bob.querySelector('.muted-badge').hidden; r.muted = (el.gain?.gain.value ?? el.el.volume) === 0;
-      q("Unmute bob's voice").click(); vol.value = 100; vol.dispatchEvent(new Event('input'));
+      q("Mute bob's voice").click(); vol.value = 100; vol.dispatchEvent(new Event('input'));
       r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob;
       await new Promise((ok) => setTimeout(ok, 300)); // past its rise animation
       const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
@@ -1917,7 +1944,7 @@ if (mine('guitar')) { check.quiet = false;
       openEars(g.peerId, voiceTiles.get(g.peerId).tile); const q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`);
       const vol = q("bob's instrument volume"), t = q("Mute bob's instrument"); r.row = !!vol && !!q("bob's voice volume");
       vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), vol.parentNode.querySelector('output').textContent].join();
-      t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), person('bob').guitarMuted].join(); t.click();
+      t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), t.getAttribute('aria-pressed'), person('bob').guitarMuted].join(); t.click();
       vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join();
       $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), vol.parentNode.classList.contains('off')].join();
       $('mixer-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
@@ -1969,7 +1996,7 @@ if (mine('guitar')) { check.quiet = false;
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
     check('guitar track: its own Instrument fader and mute in the quick popover (on screen at 390 px), and Mute friends\' instruments (the mixer; the popover shows it off), leave B\'s voice alone',
-      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === "0,1,Unmute bob's instrument,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen, JSON.stringify(gtr));
+      gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === "0,1,Mute bob's instrument,true,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen, JSON.stringify(gtr));
     check('My ears: each friend\'s fader changes only its own stream (energy after each gain: voice to 0 leaves the guitar, instrument to 0 leaves the voice); both meters read their stream; his speaking ring lights from his voice\'s meter',
       gtr.both[0] > 0.1 && gtr.both[1] > 0 && gtr.voiceOff[1] === 0 && gtr.voiceOff[0] > gtr.both[0] / 2 && gtr.guitarOff[0] === 0 && gtr.guitarOff[1] > 0
         && gtr.meters === 'true,true' && gtr.speaking && /^scaleX\(.*scaleX\(/.test(gtr.drawn), JSON.stringify({ both: gtr.both, voiceOff: gtr.voiceOff, guitarOff: gtr.guitarOff, meters: gtr.meters, drawn: gtr.drawn, speaking: gtr.speaking }));
@@ -2537,6 +2564,19 @@ if (mine('late')) { check.quiet = false;
     Object.assign(dk, await B.run(`const r = { clicked: $('profile-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('profile-dialog').close(); return r`));
     check('dialogs: Enter opens with focus on the × (its ring shown), Escape closes and focus goes back to the opener, the × closes; a click opens with focus on the × and no ring',
       dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.clicked && !dk.clickRing, JSON.stringify(dk));
+    // the Online list by keyboard: Tab from its heading reaches a member (a button in the row), Enter opens their card
+    await B.run(`setView('chat'); const h = $('members-title'); h.tabIndex = -1; h.focus()`); // the call view has no member list
+    const tabbed = [];
+    for (let i = 0; i < 3 && !tabbed.includes('ann'); i++) { await keyB('Tab', 'Tab', 9); tabbed.push(await B.run(`return document.activeElement.closest('#members li')?.querySelector('.member-name').textContent ?? document.activeElement.id`)); }
+    await keyB('Enter', 'Enter', 13); await sleep(300);
+    const memberCard = await B.run(`const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); $('members-title').removeAttribute('tabindex'); return r`);
+    check('keyboard: Tab reaches a member in the Online list, Enter opens their card', tabbed.includes('ann') && memberCard.open && memberCard.name === 'ann', JSON.stringify({ tabbed, ...memberCard }));
+    // and the mouse anywhere on the row: its right edge (past the tags) opens the card too
+    const edge = await B.run(`const li = [...$('members').children].find((x) => x.querySelector('.member-name').textContent === 'ann'), r = li.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 }`);
+    for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: edge.x, y: edge.y, button: 'left', clickCount: 1 });
+    await sleep(300);
+    const edgeCard = await B.run(`const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); setView('call'); return r`);
+    check('mouse: a click at a member row\'s right edge (past its tags) opens their card', edgeCard.open && edgeCard.name === 'ann', JSON.stringify({ edge, ...edgeCard }));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;
@@ -2544,8 +2584,8 @@ if (mine('late')) { check.quiet = false;
       return r`);
     await shot(B, 'web-6-share-dialog-computer.png');
     await B.run(`$('share-start').click()`); await sleep(3000);
-    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').getAttribute('aria-label'), icon: $('share-btn').querySelector('use').getAttribute('href') }`));
-    check('browser on a computer: Share → browser picker → live (its icon still the screen, the label Stop sharing)', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing' && share.icon === '#i-screen-share', JSON.stringify(share));
+    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').dataset.title, pressed: $('share-btn').getAttribute('aria-pressed'), icon: $('share-btn').querySelector('use').getAttribute('href') }`));
+    check('browser on a computer: Share → browser picker → live (its icon still the screen)', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing' && share.pressed === 'true' && share.icon === '#i-screen-share', JSON.stringify(share));
     // Watch (like Discord's Go Live): the phone gets a card, not the share; bob's share sender sends it nothing (stats: bytes
     // stop) until ann clicks Watch, and again after Stop watching; bob's tile lists who watches
     const shareBytes = `let n = 0; for (const p of rtc.peers.values()) for (const s of p.shareSenders) if (s.track?.kind === 'video') (await s.getStats()).forEach((r) => { if (r.type === 'outbound-rtp') n += r.bytesSent; }); return n`;
@@ -2594,7 +2634,7 @@ if (mine('late')) { check.quiet = false;
     await shot(B, 'web-7-camera-dialog-computer.png');
     check('computer: Camera opens a dialog with a preview and the device list', camB.dialog && camB.preview && camB.options.length >= 1 && !camB.error && !camB.starting, JSON.stringify(camB));
     await B.run(`$('camera-start').click()`);
-    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').getAttribute('aria-label'), dialog: $('camera-dialog').open, own: voiceTiles.get(state.me)?.tile.classList.contains('has-video'), mirror: voiceTiles.get(state.me)?.tile.classList.contains('mirror'), grid: !$('call-grid').hidden, saved: localStorage.camera }`);
+    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').dataset.title, dialog: $('camera-dialog').open, own: voiceTiles.get(state.me)?.tile.classList.contains('has-video'), mirror: voiceTiles.get(state.me)?.tile.classList.contains('mirror'), grid: !$('call-grid').hidden, saved: localStorage.camera }`);
     check('computer: Turn on sends the camera, shown (mirrored) in your own tile; the grid appears above the chat', sentB.on && sentB.label === 'Stop camera' && !sentB.dialog && sentB.own && sentB.mirror && sentB.grid, JSON.stringify(sentB));
     const seenOnA = await waitFrames(A, 'bob');
     check('the phone sees bob\'s camera in his tile (a camera, not a screen share)', seenOnA?.frames > 0 && seenOnA.camera && (await A.run(`return !document.querySelector('#stage video')`)), JSON.stringify(seenOnA));
@@ -2658,13 +2698,14 @@ if (mine('late')) { check.quiet = false;
         avatar: !!row.querySelector('.dm .avatar'), xInside: x.left >= b.left && x.right <= b.right && x.top >= b.top - 1 && x.bottom <= b.bottom + 1 }`);
     check('DM: Message on a person opens @ann, its top (her picture and name) says DMs aren\'t saved, shows the sent copy; the DM row has her picture and its × inside the row',
       dmSent.title === '@ann' && dmSent.start === 'ann' && dmSent.avatar && dmSent.xInside && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
-    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread .dm-name')?.textContent };
+    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { said: $('chat-said').textContent, tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread .dm-name')?.textContent };
       $('menu-btn').click(); await wait(400); const b = document.querySelector('#dms .dm').getBoundingClientRect(); r.inDrawer = on(document.querySelector('#dms .dm'));
       document.querySelector('#dms .dm').click(); await wait(400);
       return Object.assign(r, { closed: !isOpen(), tab: document.body.dataset.tab, title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,
         read: !chatTab.classList.contains('unread') && !document.querySelector('#dms .unread'), onScreen: b.right <= 390 && b.bottom <= innerHeight })`);
     await shot(A, 'web-9-dm-phone.png');
-    check('DM: the phone gets a dot on the Chat tab, ☰ and @bob (in the drawer); opening it closes the drawer, shows the message and clears them', dmGot.tabDot && dmGot.menuDot && dmGot.inDrawer && dmGot.closed && dmGot.tab === 'chat' && dmGot.pill === 'bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
+    check('DM: the phone gets a dot on the Chat tab, ☰ and @bob (in the drawer); opening it closes the drawer, shows the message and clears them; screen readers: A\'s announcer says "DM from bob: …"',
+      dmGot.said === 'DM from bob: psst https://example.com/dm' && dmGot.tabDot && dmGot.menuDot && dmGot.inDrawer && dmGot.closed && dmGot.tab === 'chat' && dmGot.pill === 'bob' && dmGot.title === '@bob' && dmGot.last.endsWith('psst https://example.com/dm') && dmGot.link === '_blank' && dmGot.read && dmGot.onScreen, JSON.stringify(dmGot));
     // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
     await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
     await sleep(700);

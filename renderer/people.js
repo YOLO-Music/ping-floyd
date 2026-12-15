@@ -9,19 +9,21 @@ function tagIcon(name, label, className = '') {
   return tag;
 }
 function renderMembers() {
+  const focused = document.activeElement?.closest('#members li')?.dataset.id; // the roster redraws: the focus stays on that person
   $('members').replaceChildren(...state.members.map((m) => {
-    const av = paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id));
+    const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
     if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
-    const li = el('li', {}, av, el('span', { className: 'member-who' },
+    const who = el('button', { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) }, av, el('span', { className: 'member-who' }, // volume; kick for admins
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-      el('span', { className: 'member-status', textContent: statusLine(m) })), // textContent: their own words
-      el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
+      el('span', { className: 'member-status', textContent: statusLine(m) }))); // textContent: their own words
+    const li = el('li', {}, who, el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
         m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)));
     if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
     li.className = 'tappable';
-    li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
+    li.dataset.id = m.id;
     return li;
   }));
+  if (focused) $('members').querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)?.focus();
   $('members-title').textContent = `Online — ${state.members.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
@@ -46,7 +48,7 @@ function paintAvatar(av, name, pic = null) {
   return av;
 }
 const phoneLayout = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // as in style.css
-phoneLayout.addEventListener?.('change', () => renderVoice());
+phoneLayout.addEventListener?.('change', () => { renderVoice(); if (!phoneLayout.matches) openDrawer(false); }); // a wider window has no drawer: nothing stays inert
 const mutedBadge = () => setIcon(el('span', { className: 'muted-badge' }), 'volume-x', 'Muted for you');
 
 // ---------- profile picture
@@ -143,6 +145,11 @@ function showProfileOf(m) { // in the person card, under their name
   styleName($('person-name'), m.id, m.name);
   $('person-about').textContent = profiles.get(m.id)?.about ?? '';
   $('person-about').hidden = !$('person-about').textContent;
+}
+// your name by the me-panel; its label starts with the name it shows (WCAG's label in name)
+function showMyName(name) {
+  $('me-name').textContent = name;
+  $('me-name').setAttribute('aria-label', `${name}, change your name`);
 }
 function gotProfiles(all) { // welcome
   profiles.clear();
@@ -319,6 +326,7 @@ function gotDm(m) {
   c.msgs.push(m);
   if (m.fwd && m.from === state.me) notice(`Forwarded to @${c.name}.`);
   if (state.dm === peer) appendDm(m);
+  if (m.from === peer) sayChat({ ...m, name: `DM from ${m.name}` }); // #messages isn't a live region: said once, open or not
   if (!dmVisible(peer) && m.from === peer) c.unread = (c.unread || 0) + 1; // how many: the badge's number
   renderDms();
   if (m.from === peer) raise(m, { dm: true, here: dmVisible(peer) && !away(), title: `${m.name} (direct message)`, tag: `dm-${peer}`, open: () => openDm(peer) });
@@ -426,7 +434,7 @@ function rosterChanged(members) {
     voiceRows.delete(m.id); // their name is drawn once per row and tile
     voiceTiles.delete(m.id);
     queueMicrotask(() => state.media.forEach(applyVolume)); // once state.members has the new name (handle stores it next)
-    if (m.id === state.me) { localStorage.name = $('name').value = $('me-name').textContent = m.name; paintOwnAvatar(); }
+    if (m.id === state.me) { localStorage.name = $('name').value = m.name; showMyName(m.name); paintOwnAvatar(); }
     else if (people[old.name] && !people[m.name]) {
       people[m.name] = people[old.name];
       delete people[old.name];
