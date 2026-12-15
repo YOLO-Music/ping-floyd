@@ -5,16 +5,17 @@ const assert = require('node:assert');
 const P = require('./renderer/presets.js');
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const mic = { id: 'abc', label: 'USB Mic', gain: 1.5, muted: false, send: true, channel: null, name: 'Vox', color: 'red', ns: 'strong', gate: true, threshold: -40, trim: 3, agc: false };
+const mic = { id: 'abc', label: 'USB Mic', gain: 1.5, muted: false, send: true, channel: null, name: 'Vox', color: 'red', ns: 'strong', gate: true, threshold: -40, trim: 3, pan: -0.4, agc: false };
 const guitar = { id: '', gain: 2, muted: false, send: true, channel: 1, type: 'guitar', key: 'k-gtr', trim: -2, native: { type: 'ASIO', device: 'Focusrite USB ASIO', buffer: 64 } };
 
 test('inputOf: known keys only, numbers clamped, strings capped, enums checked; Listen and Solo never kept', () => {
-  const i = P.inputOf({ ...mic, listen: true, solo: true, evil: '<script>', gain: 1e9, trim: -99, threshold: 5, ns: 'max', name: 'x'.repeat(99), channel: 7.6, color: 5 });
-  assert.equal(i.gain, 8); assert.equal(i.trim, -24); assert.equal(i.threshold, 0); assert.equal(i.channel, 8);
+  const i = P.inputOf({ ...mic, listen: true, solo: true, evil: '<script>', gain: 1e9, trim: -99, pan: -7, threshold: 5, ns: 'max', name: 'x'.repeat(99), channel: 7.6, color: 5 });
+  assert.equal(i.gain, 8); assert.equal(i.trim, -24); assert.equal(i.pan, -1); assert.equal(i.threshold, 0); assert.equal(i.channel, 8);
   assert.equal(i.name.length, 24);
   for (const k of ['listen', 'solo', 'evil', 'ns', 'color']) assert.ok(!(k in i), k);
   assert.equal(P.inputOf({ channel: null }).channel, null); // In 1 + 2
   assert.equal(P.inputOf({ gain: NaN, trim: Infinity, muted: 'yes' }).gain, undefined);
+  assert.ok(!('pan' in P.inputOf({ pan: NaN })) && !('pan' in P.inputOf({ pan: '0.5' })), 'a pan is a number');
   assert.equal(P.inputOf('x'), null);
   assert.deepStrictEqual(P.inputOf(guitar).native, guitar.native);
   assert.ok(!('native' in P.inputOf({ native: { device: 'x' } })), 'a device only on a Low latency strip');
@@ -39,9 +40,11 @@ test('scenesFrom/presetsFrom: junk is nothing, bad entries dropped, ids unique, 
   assert.deepStrictEqual(Object.keys(p.strip).sort(), ['gain', 'key', 'name', 'trim', 'type'].sort(), 'its source (device, channel) is never kept');
 });
 
-test('mixSig: the same mix whatever its keys, Listen or order of saving; another trim differs', () => {
+test('mixSig: the same mix whatever its keys, Listen or order of saving; another trim or pan differs', () => {
   assert.equal(P.mixSig([{ ...guitar, listen: true }], true), P.mixSig([{ ...guitar, key: 'other' }], true));
   assert.notEqual(P.mixSig([guitar], true), P.mixSig([{ ...guitar, trim: 0 }], true));
+  assert.notEqual(P.mixSig([guitar], true), P.mixSig([{ ...guitar, pan: 0.3 }], true));
+  assert.equal(P.sceneOf({ id: id(1), name: 'S', inputs: [mic] }).inputs[0].pan, -0.4, 'a scene keeps the pan');
   assert.notEqual(P.mixSig([guitar], true), P.mixSig([guitar], false));
 });
 
@@ -65,21 +68,21 @@ test('recallScene: devices by id, then by name, else kept; fresh rack keys; what
 test('presetOnto: the strip keeps its source, takes the processing; a Low latency rack only onto a Low latency strip', () => {
   const live = { ...mic, ns: 'off', gate: false, key: 'mine' };
   const voice = { id: id(7), name: 'Talk', strip: P.presetFrom({ ...mic, gain: 4 }, false) };
-  assert.ok(!('gain' in voice.strip) && !('name' in voice.strip) && !('id' in voice.strip));
+  assert.ok(!('gain' in voice.strip) && !('pan' in voice.strip) && !('name' in voice.strip) && !('id' in voice.strip));
   const { input, racks } = P.presetOnto(live, voice, () => 'never');
-  assert.equal(input.id, 'abc'); assert.equal(input.name, 'Vox'); assert.equal(input.gain, 1.5);
+  assert.equal(input.id, 'abc'); assert.equal(input.name, 'Vox'); assert.equal(input.gain, 1.5); assert.equal(input.pan, -0.4, 'its own pan stays');
   assert.equal(input.ns, 'strong'); assert.equal(input.gate, true); assert.equal(input.agc, false);
   assert.equal(input.key, 'mine', 'a browser strip keeps its own key');
   assert.deepStrictEqual(racks, []);
   // agc unset in the preset: the strip's own Off goes (on by default)
   assert.ok(!('agc' in P.presetOnto({ ...mic }, { id: id(8), name: 'x', strip: { ns: 'off' } }, () => 'k').input));
-  const amp = { id: id(9), name: 'Amp', strip: P.presetFrom({ ...guitar, name: 'Lead', gain: 3 }, true) };
+  const amp = { id: id(9), name: 'Amp', strip: P.presetFrom({ ...guitar, name: 'Lead', gain: 3, pan: 0.5 }, true) };
   assert.equal(P.presetOnto(live, amp, () => 'k'), null, 'not onto a strip with Low latency off');
   assert.equal(P.presetOnto({ ...guitar, app: 'x' }, amp, () => 'k'), null);
   const other = { ...guitar, key: 'g2', channel: 3, native: { type: 'ASIO', device: 'Other ASIO', buffer: 128 } };
   const on = P.presetOnto(other, amp, () => 'g3');
   assert.equal(on.input.channel, 3); assert.equal(on.input.native.device, 'Other ASIO');
-  assert.equal(on.input.name, 'Lead'); assert.equal(on.input.gain, 3); assert.equal(on.input.trim, -2);
+  assert.equal(on.input.name, 'Lead'); assert.equal(on.input.gain, 3); assert.equal(on.input.trim, -2); assert.equal(on.input.pan, 0.5, 'the pan with the looks');
   assert.equal(on.input.key, 'g3');
   assert.deepStrictEqual(on.racks, [['k-gtr', 'g3', 'g2']], 'its rack onto the new key, the old strip\'s channels kept');
 });

@@ -592,7 +592,7 @@ function noiseSaved(i) {
   const ns = (v) => (['off', 'standard', 'strong'].includes(v) ? v : undefined);
   const db = i?.threshold == null ? NaN : Number(i.threshold);
   return { ns: ns(i?.ns), nsMusic: ns(i?.nsMusic), gate: i?.gate === true, threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined,
-    trim: trimOf(i?.trim) || undefined, agc: i?.agc === false ? false : undefined }; // the input trim and Auto level (on unless turned off)
+    trim: trimOf(i?.trim) || undefined, pan: panOf(i?.pan) || undefined, agc: i?.agc === false ? false : undefined }; // the input trim, pan and Auto level (on unless turned off)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 

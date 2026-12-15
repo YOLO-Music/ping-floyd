@@ -553,6 +553,20 @@ async function multiChecks(X, Y, xPid) {
   await sends([false, false]); const none = await gained();
   check('guitar strips: both reach the other copy, and each strip\'s Send takes exactly it out (energy adds up; all off is silence)',
     only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005, JSON.stringify({ both, only1, only2, none }));
+  // the pan (pf-host's mix {pan}): strip 1 alone, hard left, reaches Y on the left of its guitar track only; centre, both
+  // sides alike. Y's left and right RMS (dB) of the received guitar stream, through a splitter
+  await sends([true, false]);
+  const sides = () => Y(`${WAIT} const g = [...state.media.values()].find((m) => m.guitar), c = new AudioContext(), sp = new ChannelSplitterNode(c, { numberOfOutputs: 2 });
+    const ms = c.createMediaStreamSource(g.stream); ms.connect(sp); const an = [0, 1].map((k) => { const a = new AnalyserNode(c, { fftSize: 2048 }); sp.connect(a, k); return a; });
+    const sum = [0, 0]; for (let n = 0; n < 20; n++) { await wait(50); an.forEach((a, k) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); for (const v of b) sum[k] += v * v; }); }
+    c.close(); return sum.map((s) => +(10 * Math.log10(s / 40960 || 1e-12)).toFixed(1))`);
+  await X(`${PRE} rtc.setPan(0, -1); renderMixer();`); await sleep(1000);
+  const left = await sides();
+  await X(`${PRE} rtc.setPan(0, 0); renderMixer();`); await sleep(1000);
+  const centre = await sides();
+  await sends([false, false]); // as the loopback strip below expects
+  check('guitar strips: a Low latency strip panned hard left reaches the other copy on the left only (pf-host\'s pan); centre, on both sides',
+    left[0] > -60 && left[1] < left[0] - 30 && Math.abs(centre[0] - centre[1]) < 1 && centre[0] > -60, JSON.stringify({ left, centre }));
   // the loopback strip: what the monitor outputs play, sent to Y
   const loop = await X(`${PRE} q('Add input to the mix').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; q('Input 3 low latency').click(); await until(() => rtc.part(rtc.inputs[2])?.native?.rack); await rtc.rebuilding;
     const c = rtc.inputs[2]; await set('Input 3 input channels', '2', () => rtc.part(c).native.rack.inputs.join() === '2'); rtc.setGain(2, fromDb(18));

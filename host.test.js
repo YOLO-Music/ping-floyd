@@ -658,7 +658,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 
 test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the Song\'s Plays for sets the track\'s Send', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs, trimOf } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf })`,
+  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf, panOf, balance })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -682,7 +682,7 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.deepEqual([web.gain.to.length, web.pre.to.length], [0, 0]);
   assert.ok(near(web.level().peak, -12.04) && near(web.level().rms, -12.04));
   calls.length = 0; rtc.setGain(1, 1);
-  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: 0 }]]); // the app's Mute is pf-host's send
+  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: 0, pan: 0 }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
   // the track bus's Send: the Song's Plays for Into the call only (rtc.playsFor), never the guitars' sends
   calls.length = 0; rtc.setInputMuted(1, false);
@@ -703,13 +703,29 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.ok(near(web.trim.gain.value, 1.995) && web.trim.gain.glided, 'live, glides');
   assert.ok(near(web.inLevel().raw, -6.02) && near(web.inLevel().peak, -0.02), JSON.stringify(web.inLevel()));
   calls.length = 0; rtc.setTrim(1, -3.2);
-  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3 }]);
+  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3, pan: 0 }]);
   levels.g = { peak: -3, rms: -9, in: -1 };
   assert.deepEqual(nat.inLevel(), { raw: -1, peak: -4 });
   rtc.setTrim(0, 0);
   assert.strictEqual(voice.trim, undefined, 'unset at 0: saved as nothing');
+  // the pan: hundredths within ±1 (junk: centre), a balance (pf-host's law: unity on both sides at centre), live and
+  // gliding on a web strip's side gains, in pf-host's mix; Listen hears it (after the fader and pan); unset at centre
+  assert.deepEqual([panOf(0.333), panOf(-3), panOf(2), panOf('0.5'), panOf('x'), panOf(null), panOf(undefined), panOf(Infinity)], [0.33, -1, 1, 0.5, 0, 0, 0, 0]);
+  assert.deepEqual([balance(0), balance(-1), balance(1), balance(-0.5), balance(0.25)], [[1, 1], [1, 0], [0, 1], [1, 0.5], [0.75, 1]]);
+  web.pan = { l: node(), r: node(), merge: node(), nodes: [] };
+  rtc.setPan(0, -1);
+  assert.deepEqual([web.pan.l.gain.value, web.pan.r.gain.value, web.pan.r.gain.glided, voice.pan], [1, 0, true, -1]);
+  calls.length = 0; rtc.setPan(1, 0.25);
+  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3, pan: 0.25 }]);
+  guitar.solo = false; web.set();
+  assert.deepEqual([web.pan.merge.to, web.gain.to], [[rtc.monitor], []], 'Listen after the pan');
+  rtc.setPan(0, 0);
+  assert.deepEqual([web.pan.l.gain.value, web.pan.r.gain.value, voice.pan], [1, 1, undefined], 'centre: unity, saved as nothing');
   rtc.inputs = [{ id: '', gain: 1 }];
   assert.strictEqual(rtc.direct(), true);
+  rtc.inputs[0].pan = 0.5;
+  assert.strictEqual(rtc.direct(), false, 'a pan needs Web Audio');
+  delete rtc.inputs[0].pan;
   rtc.inputs[0].trim = 2;
   assert.strictEqual(rtc.direct(), false, 'a trim needs Web Audio');
   assert.deepEqual(rtc.strip({ input: {} }).inLevel(), null, 'no raw tap: no input level');
