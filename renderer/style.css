@@ -279,6 +279,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .ptile figcaption { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 52px); display: flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-2); background: rgba(0,0,0,.65); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; }
 .ptile figcaption > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .ptile .flip { position: absolute; right: 6px; bottom: 6px; padding: 6px 8px; background: rgba(0,0,0,.7); }
+@media (pointer: coarse) { .ptile .flip { min-width: 44px; min-height: 44px; display: grid; place-items: center; } } /* a finger's target */
 .ptile figcaption :is(.muted-badge, .mic-badge) { margin-left: 0; }
 .you-tag { color: var(--text-2); font-weight: 400; }
 /* call states (voice.js renderVoice): a call not up yet is dimmed and says so; a new tile fades in, a leaving one out (opacity and
@@ -351,21 +352,30 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .voice-bar .buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(28px, 1fr)); gap: 6px; }
 /* the call controls (wherever placeVoice put them): ghost icons; on: a red tint (muted, deafened), live: the accent (sharing,
    camera), Leave: solid red. Beside the status and your name they are --btn-icon squares; in the call's dock, 44 px circles */
-.call-btn { padding: 7px 4px; background: none; color: var(--text); border-radius: var(--r-2); }
+.call-btn { padding: 7px 4px; background: none; color: var(--text); border-radius: var(--r-2); transition: background-color var(--t-2) var(--ease), transform var(--t-1) var(--ease); }
+.call-btn:active { transform: scale(.94); } /* press feedback (reduced motion: it snaps) */
 .call-btn:hover { background: var(--hover); filter: none; }
 :is(.voice-head, .me-row) .call-btn { width: var(--btn-icon); height: var(--btn-icon); padding: 0; flex: none; }
 /* in the call's column under the grid (or the share strip), never over it: narrow, it wraps and the grid refits above it */
-.call-dock { align-self: center; flex: none; max-width: 100%; display: block; text-align: center; text-wrap: balance; font-size: 0; padding: 3px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-rise var(--t-3) var(--ease); }
+.call-dock { align-self: center; flex: none; max-width: 100%; display: block; text-align: center; text-wrap: balance; font-size: 0; padding: 3px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-dock var(--t-3) var(--ease); }
+@keyframes pf-dock { from { opacity: 0; transform: translateY(8px); } }
 .call-dock .call-btn { width: 44px; height: 44px; margin: 3px; padding: 0; vertical-align: top; border-radius: 50%; background: var(--raised); } /* margins: the 6 px gap */
 .call-dock .call-btn:not([aria-pressed="true"]):hover { background: var(--raised-hover); }
 .call-dock #leave-btn { margin-left: 11px; } /* apart from the toggles, like Discord */
+/* the dock's tooltips: its label, after 300 ms (placeVoice drops the native title there; the dock's font-size is 0) */
+.call-dock .call-btn { position: relative; }
+.call-dock .call-btn::after { content: attr(aria-label); position: absolute; bottom: calc(100% + 8px); left: 50%; translate: -50% 4px; padding: 4px 8px; border-radius: var(--r-2); background: var(--panel); box-shadow: var(--e-2); color: var(--text); font-size: var(--fs-sm); font-weight: 400; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--t-2) var(--ease), translate var(--t-2) var(--ease); }
+.call-dock .call-btn:is(:hover, :focus-visible)::after { opacity: 1; translate: -50% 0; transition-delay: 300ms; }
 .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
-:is(#share-btn, #camera-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live, not a warning */
+/* on a raised button (the dock, the phone bar, the panel's row), muted must not read as disabled */
+:is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 28%, var(--raised)); color: #fff; }
+:is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--red) 38%, var(--raised)); }
+:is(#share-btn, #camera-btn, #clipbuf-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live (the clip buffer on too), not a warning */
 #leave-btn { background: var(--red); color: #fff; }
 #leave-btn:hover { filter: brightness(1.1); }
 #voice-head #leave-btn { background: none; color: var(--danger-text); }
 #voice-head #leave-btn:hover { background: color-mix(in srgb, var(--red) 15%, transparent); filter: none; }
-#speaker-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
+#speaker-btn[aria-pressed="true"] { background: var(--raised); color: var(--text); } /* the loudspeaker is the default, not an alert: its icon says which */
 /* User settings (the gear by your name): one card per section, a row per setting with its control on the right */
 .us-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
 .us-row + .us-row { border-top: 1px solid var(--line); }
@@ -681,9 +691,11 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   .gif-results { grid-template-columns: repeat(4, 1fr); }
   /* in a call, the controls stay at the bottom on every tab */
   #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: #232428; }
-  .voice-bar .buttons { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); } /* one row: Mute, Deafen, Camera, (Speaker,) Soundboard, Mixer, Leave */
-  .voice-bar button { padding: 11px 4px; }
+  /* one row: Mute, Deafen, Camera, (Speaker,) Soundboard, Mixer, Leave; raised circles like the computer's dock */
+  .voice-bar .buttons { display: flex; justify-content: space-between; gap: 6px; }
+  .voice-bar .call-btn { flex: 0 1 48px; aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--raised); }
   .voice-bar .icon { width: 22px; height: 22px; }
+  #voice-bar #leave-btn { background: var(--red); }
   body:not([data-tab="voice"]) #mixer-btn { display: none; }
 
   .tabs { order: 6; display: flex; background: var(--bg-3); padding-bottom: env(safe-area-inset-bottom); }
@@ -702,6 +714,10 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   body[data-view="call"] :is(#channel-title, #channel-topic, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
+  /* the chat view's voice panel: Share, Camera… as a row of small filled tiles, like Discord's */
+  .me-panel .voice-bar .buttons:not(.call-dock) .call-btn { height: 32px; padding: 0; border-radius: var(--r-2); }
+  .me-panel .voice-bar .buttons:not(.call-dock) .call-btn:not([aria-pressed="true"]) { background: var(--raised); }
+  .me-panel .voice-bar .buttons:not(.call-dock) .call-btn:not([aria-pressed="true"]):hover { background: var(--raised-hover); }
   .server-name { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
 }
 
