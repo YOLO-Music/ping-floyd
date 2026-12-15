@@ -32,8 +32,8 @@ const jam = {
   fetches: 0, // downloads from the room server (tests: a reopened song comes from the local cache)
   pps: phoneLayout.matches ? 24 : 40, pos: 0, playing: null, timer: 0,
   click: localStorage.jamClick === 'on', countIn: Number(localStorage.jamCountIn ?? 1), snap: true, solo: new Set(),
-  arms: new Set(), // the strips (armKey) a take records, each to its own track; none picked: the first
-  armed: new Map(), // where a strip's take lands (armKey -> track id, a track's R; jam-play.js routeOf); none: a new track. Local, per open song
+  arms: new Set(), // the strips (their rtc.inputs objects: Low latency on/off edits one in place) a take records, each to its own track; none picked: the first
+  armed: new Map(), // where a strip's take lands (input -> track id, a track's R; jam-play.js routeOf); none: a new track. Local, per open song
   loop: { on: false, from: 1, to: 5 },
   punch: { on: false, from: 4, to: 8 }, // auto punch: in and out in beats from 0 (yours, like the loop)
   eng: null, // pf-host's player: { key (the clips it has), pos, playing, recording, at (when pos was true) }
@@ -364,7 +364,7 @@ async function bytesOf(c) {
 }
 function bufferOf(c) {
   if (!jam.buffers.has(c.blob)) {
-    const p = bytesOf(c).then((b) => decodeJam(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))).then((buf) => {
+    const p = bytesOf(c).then(decodeJam).then((buf) => {
       jam.peaks.set(c.blob, peaksOf(buf));
       if (engineOn()) jam.buffers.delete(c.blob); // pf-host plays it: only the waveform stays (decoded on demand for Web Audio)
       return buf;
@@ -556,7 +556,7 @@ const stampOf = (ctx = rtc.actx) => { const s = ctx.getOutputTimestamp?.(); retu
 async function startWeb(rec, inputs) {
   if (!inputs.length) return;
   const ctx = rtc.audio();
-  await (rtc.recWorklet ??= ctx.audioWorklet.addModule(workletUrl('jam-rec.js')));
+  await rtc.module('jam-rec.js');
   rec.web = [];
   for (const input of inputs) {
     const part = rtc.part(input), n = rtc.inputs.indexOf(input) + 1;
@@ -649,7 +649,7 @@ async function saveTake(p, m) {
     let { place, lanes, lane } = takePlace(p.passes, m?.punch), bytes;
     if (p.crashed) { // no passes: its length from the file
       bytes = await jamFile('take', { take: p.take, ext });
-      ({ place } = takePlace([{ start: m?.start ?? 0, in: 0, length: (await decodeJam(bytes.slice().buffer)).length }], m?.punch));
+      ({ place } = takePlace([{ start: m?.start ?? 0, in: 0, length: (await decodeJam(bytes)).length }], m?.punch));
     }
     if (!(place?.length >= RATE / 10)) { // stopped during the count-in
       await jamFile('drop', { take: p.take });
@@ -738,15 +738,19 @@ async function roomAsk(msg, ms = 15000) {
   return out;
 }
 // src: the file main has ({ take, ext } or { blob, ext }), and its bytes when read already
-async function upload(song, meta, { file, bytes }) {
-  let ticket;
-  for (let tries = 0; ; tries++) { // the room's upload ration (10 tickets a minute per address): wait it out, as moves do
-    try { ticket = await roomAsk({ do: 'upload', song, ...meta }); break; } catch (e) {
-      if (!/Slow down/.test(e.message) || tries >= 6) throw e;
+// An upload ticket, waiting out the room's upload ration (10 tickets a minute per address): up to 6 tries, or (a move to
+// Drive) until cancelled() says stop
+async function ticketFor(msg, cancelled) {
+  for (let tries = 0; ; tries++) {
+    try { return await roomAsk({ do: 'upload', ...msg }); } catch (e) {
+      if (!/Slow down/.test(e.message) || (cancelled ? cancelled() : tries >= 6)) throw e;
       jamStatus('Waiting for the room\'s upload limit…');
-      await new Promise((r) => setTimeout(r, 10000));
+      await sleep(10000);
     }
   }
+}
+async function upload(song, meta, { file, bytes }) {
+  const ticket = await ticketFor({ song, ...meta });
   if (ticket.drive) { // the room's Google Drive: main PUTs it there from disk (no CORS in main), then the room checks the file
     const id = await drivePut(ticket, file);
     return (await roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: id }, 30000)).blob;
@@ -898,14 +902,7 @@ $('jam-move-go').onclick = async () => {
 };
 async function moveTake(song, t, c, f, m) { // f: one of c's files (filesOf)
   await cacheOf(f); // downloaded first if this computer doesn't have it
-  let ticket;
-  for (;;) { // the room's upload ration (10 a minute): wait it out
-    try { ticket = await roomAsk({ do: 'upload', song, track: t.id, clip: c.id, blob: f.blob, name: t.name }); break; } catch (e) {
-      if (m.cancel || !/Slow down/.test(e.message)) throw e;
-      jamStatus('Waiting for the room\'s upload limit…');
-      await new Promise((r) => setTimeout(r, 10000));
-    }
-  }
+  const ticket = await ticketFor({ song, track: t.id, clip: c.id, blob: f.blob, name: t.name }, () => m.cancel);
   const file = { blob: f.blob, ext: f.ext }, id = await drivePut(ticket, file);
   // the cached file and the waveform under the new id before the room answers: its jamSong comes first
   const renamed = await jamFile('move', { ...file, to: id }).then(() => true, () => false); // in use (pf-host): downloaded again
@@ -931,7 +928,7 @@ async function importFile(file, track, start = 0) {
   if (file.size > max) throw new Error(`${file.name} is over ${max / 2 ** 20} MB, too big to import here.`);
   jamStatus('Checking the file…');
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const buf = await decodeJam(bytes.slice().buffer).catch(() => { throw new Error(`${file.name} doesn't play here.`); });
+  const buf = await decodeJam(bytes).catch(() => { throw new Error(`${file.name} doesn't play here.`); });
   const check = () => { if (jam.song?.id !== song) throw new Error(`The song changed while ${file.name} was loading, so it wasn't imported.`); }; // also stops a multi-file drop
   check();
   jamStatus('Uploading…');
@@ -980,7 +977,7 @@ async function importMid(file, track, start = 0) {
   if (msgs.some((m) => m.start + m.length > RATE * 3600)) throw new Error(`${file.name} runs past the song's hour.`);
   if (bpm !== s.bpm || beats !== s.beats) editSong({ bpm, beats });
   for (const [i, m] of msgs.entries()) { // the room takes 20 changes per 10 s: one per half second never meets "Slow down"
-    if (i || bpm !== s.bpm || beats !== s.beats) await new Promise((r) => setTimeout(r, 500));
+    if (i || bpm !== s.bpm || beats !== s.beats) await sleep(500);
     if (jam.song?.id !== s.id) { jamStatus(`Import stopped: ${i} of ${msgs.length} parts arrived.`); return; } // closed or switched meanwhile
     if (msgs.length > 1) jamStatus(`Importing ${file.name}: part ${i + 1} of ${msgs.length}…`);
     send({ t: 'jam', do: 'midi', song: s.id, ...m });

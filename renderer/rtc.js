@@ -247,13 +247,28 @@ const rtc = {
   // Another app's sound (by process name) as a Web Audio node, fed by the main process. Windows 11 only.
   // name null: every sound except Ping Floyd's own.
   async openApp(name) {
-    await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
-    const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
-    const key = `app${++this.appKeys}`;
-    const stop = await this.pcmInto(node, key, () => window.pingFloyd.startAppAudio(key, name)).catch((e) => { node.port.postMessage('close'); throw e; }); // its worklet ends
+    const { node, out: stop } = await this.pcmNode('app', (key) => window.pingFloyd.startAppAudio(key, name));
     return { node, stop: () => { stop(); node.port.postMessage('close'); node.disconnect(); } }; // 'close': the worklet ends
   },
   appKeys: 0,
+  // An app-audio worklet node fed by main: start(key) makes main post on key's port (float: pf-host's float32, else
+  // 16-bit). -> { node, out: what start resolved to }; a failure closes the node
+  async pcmNode(kind, start, float) {
+    await this.module('app-audio.js');
+    const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], ...(float && { processorOptions: { float: true } }) });
+    const key = `${kind}${++this.appKeys}`;
+    const out = await this.pcmInto(node, key, () => start(key)).catch((e) => { node.port.postMessage('close'); throw e; }); // its worklet ends
+    return { node, out };
+  },
+  // An AudioWorklet module on ctx, loaded once per context; a failed load is tried again next time (a cached rejection
+  // failed every later Add app or Low latency open until a reload)
+  modules: new WeakMap(),
+  module(file, ctx = this.audio()) {
+    const has = this.modules.get(ctx) ?? new Map();
+    this.modules.set(ctx, has);
+    if (!has.has(file)) has.set(file, ctx.audioWorklet.addModule(workletUrl(file)).catch((e) => { has.delete(file); throw e; }));
+    return has.get(file);
+  },
   // Main's PCM stream key straight into node's worklet (preload passes its MessagePort on by window.postMessage), so a
   // stall of this thread can't starve the worklet. start() makes main send it; resolves to what start resolves to.
   async pcmInto(node, key, start) {
@@ -816,6 +831,7 @@ const rtc = {
 // that's the price. RNNoise adds 992 frames, 20.7 ms (measured: the worklet's 512-frame buffer plus RNNoise's own 10 ms
 // frame), on top of the Web Audio hop the mixer pays too. With both off a lone input stays direct.
 // vendor/noise/ is @sapphi-red/web-noise-suppressor's dist copied as is (devDependency; host.test.js checks the copy).
+// Its version is pinned: a bump updates that copy and vendor/noise/LICENSE together.
 Object.assign(rtc, {
   noiseError: null, // why the worklets couldn't load here; Strong then falls back to Standard and the gate to off
 
@@ -877,8 +893,6 @@ Object.assign(rtc, {
 // second call bus, which comes in as its own PCM node onto the voice bus (rtc.bus): friends' Mute guitars never mutes
 // singing. main.js keeps each strip's rack per input.key.
 Object.assign(rtc, {
-  legacyState: async () => null, // (input) -> a state saved before main.js kept them; native-strip.js sets it
-  legacyDone: () => {}, // the old states moved: native-strip.js deletes them
   wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; native-strip.js sets it (the same hint during a jam take)
   wasapiSharedSent: undefined, // the hint the open device got (undefined: none open)
   nativeOk: false, // pf-host is in this build (native-strip.js asks main.js)
@@ -896,7 +910,7 @@ Object.assign(rtc, {
   mainNative(inputs) {
     const has = inputs.filter((i) => i.native?.device), { key, device } = this.natOpen ?? {};
     const pick = (ok) => has.find((i) => ok(i) && i.key === key) ?? has.find((i) => ok(i) && i.native.device === device) ?? has.find(ok);
-    return (pick((i) => i.native.type === 'ASIO') ?? pick((i) => !i.vocal) ?? pick((i) => INTERFACE.test(i.native.device)) ?? pick(() => true))?.native; // INTERFACE: mixer.js
+    return (pick((i) => i.native.type === 'ASIO') ?? pick((i) => !i.vocal) ?? pick((i) => INTERFACE.test(i.native.device)) ?? pick(() => true))?.native; // INTERFACE: native-pick.js
   },
   async openNatives(inputs, was) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
@@ -929,24 +943,9 @@ Object.assign(rtc, {
       else await native.call('aux', { off: true }); // none any more: the mic is let go
       const live = on.filter((i) => !errors.has(i));
       const { strips } = await native.call('strips', { list: live.map((i) => ({ key: i.key, channel: i.channel, ...(i.native.device === aux && { aux: true }), ...(i.vocal && { vocal: true }) })) });
-      let moved = false;
-      for (const i of live) {
-        const s = strips[i.key];
-        const old = !s.restored && !s.missing && !s.error && await this.legacyState(i).catch(() => null);
-        if (old) { await native.call('setState', { key: i.key, state: old }); moved = true; }
-      }
-      if (moved) this.legacyDone(); // once, after every strip here moved (deleted at the first, the others' never did)
-      if (!pcm.node) {
-        await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
-        pcm.node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
-        const key = `native${++this.appKeys}`;
-        await this.pcmInto(pcm.node, key, () => native.pcm(key, 0));
-      }
+      pcm.node ??= (await this.pcmNode('native', (key) => native.pcm(key, 0), true)).node;
       if (!pcm.vnode && live.some((i) => i.vocal)) { // the voice bus, once a vocal strip needs it (silent while it's on the guitar track)
-        const v = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
-        const key = `native${++this.appKeys}`;
-        await this.pcmInto(v, key, () => native.pcm(key, 1));
-        pcm.vnode = v; // only once it's fed: a failure tries again next time
+        pcm.vnode = (await this.pcmNode('native', (key) => native.pcm(key, 1), true)).node; // only once it's fed: a failure tries again next time
       }
       return { pcm, node: pcm.node, vnode: pcm.vnode, open, strips, errors };
     } catch (e) {

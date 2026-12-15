@@ -12,7 +12,6 @@ try {
   }
 } catch {} // bad saved value: keep the default input
 const saveInputs = () => { localStorage.inputs = JSON.stringify(rtc.inputs); };
-delete localStorage.trackSend; // the old track Send (2026-12): the Song's Plays for (rtc.playsFor) is never saved
 // Protect from clipping (rtc.protect, the master strip's lamp): saved, on unless turned off
 rtc.protect = localStorage.protect !== 'off';
 setPressed($('protect'), rtc.protect);
@@ -49,18 +48,15 @@ const hasFaders = () => rtc.inputs.length > 1 || rtc.inputs.some((x) => x.app ||
 // A strip made Guitar never starts muted: an old Mute carried through left friends hearing nothing. Its ASIO driver is
 // picked now (the other guitar strips' interface: one at a time), or by listNative once one is listed. A new one starts
 // on the next input after the other guitar strips' (main.js falls back to the first if the interface has fewer).
-const GUITARS = 16; // pf-host's strips
 // Stored as type 'guitar' (older versions read it): "Low latency" in the UI, any source on the engine's device
 const asVoice = (input) => { delete input.type; input.channel = null; }; // keeps its key: back on finds its rack; a voice's channel pick is opt-in
-// What a new input starts as: an interface's input (by its name) runs in pf-host, a mic you talk into in the browser
-const INTERFACE = /focusrite|scarlett|clarett|audient|evo\b|motu|presonus|behringer|umc|steinberg|universal audio|apollo|volt\b|ssl\b|rme|babyface|fireface|quad cortex|helix|line ?6|boss|tascam|roland|m-audio|komplete|arturia|minifuse|irig|apogee|antelope|zoom [a-z]?\d|analogue|analog \d|instrument|hi-?z|\d ?\+ ?\d/i;
+// What a new input starts as: an interface's input (by its name, native-pick.js INTERFACE) runs in pf-host, a mic you talk into in the browser
 const lowLatencyFirst = (label) => rtc.nativeOk && !!nativeState.devices?.length && INTERFACE.test(label ?? ''); // an ASIO/CoreAudio device is listed
 // A strip's name (its own, else from its source) and color (a small fixed palette; none: the console's gray)
 const STRIP_COLORS = { red: '#f23f43', orange: '#f0883e', yellow: '#f2c94c', green: '#3ecf6e', teal: '#2dbdb6', blue: '#00a8fc', purple: '#a970ff', pink: '#ec6cb9' };
 function sourceName(input) {
   if (input.app) return state.apps.find((a) => a.name === input.app)?.label ?? input.app;
-  const mic = state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label;
-  return shortLabel((input.type && input.native?.device) || mic || 'Input');
+  return shortLabel((input.type && input.native?.device) || micLabel(input) || 'Input');
 }
 const asGuitar = (input) => {
   // the first input no other Low latency strip uses (null: the pair In 1 + 2)
@@ -87,20 +83,20 @@ function lowLatencyHelp(from) {
 // virtual cable: DAW / Music; an interface: Instrument; else Voice), so Enter or one click adds it. A preset only sets the
 // input's usual fields (Low latency, channel, noise, gate, name, color, music): all stay editable on the strip and its row.
 function choosePreset(mics, unusedMic) {
-  const labelOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.label ?? '';
+  const micName = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.label ?? '';
   const isInterface = (l) => INTERFACE.test(l) && !dawSource(l);
   const fits = rtc.nativeOk && rtc.inputs.filter((x) => x.type).length < GUITARS;
   // Low latency at once when it's an interface, another input of the interface pf-host already has open, or nothing but
   // that interface is left (id '', on the next free input of it)
-  const open = rtc.inputs.find((x) => x.type && x.native?.device)?.native.device;
-  const lowFirst = (id) => fits && ((open && (!id || brandWords(open).some((w) => brandWords(labelOf(id)).includes(w)))) || lowLatencyFirst(labelOf(id)));
+  const open = rtc.mainNative(rtc.inputs.filter((x) => x.type === 'guitar'))?.device;
+  const lowFirst = (id) => fits && ((open && (!id || brandWords(open).some((w) => brandWords(micName(id)).includes(w)))) || lowLatencyFirst(micName(id)));
   const realMic = () => unusedMic((l) => !dawSource(l)); // a mic or interface, never a virtual cable or a loopback
   const onInterface = () => unusedMic(isInterface) || (open ? '' : realMic()); // an instrument or a sung mic: the interface first
   const off = { ns: 'off', nsMusic: 'off', gate: false }; // nothing that eats music
   const talkers = rtc.inputs.some((x) => !x.type && !x.app && !x.music); // mics that lose echo cancelling in music mode
   // a DAW's source: the open interface's loopback pair in pf-host (its channel names), else an unused cable or loopback input
   const nat = rtc.mixParts.find((p) => p.native?.rack)?.native, loop = fits && open ? loopbackPair(nat?.rack.inputNames ?? nat?.inputNames) : null;
-  const dawId = loop != null ? '' : unusedMic(dawSource), viaLoop = loop != null || isLoopback(labelOf(dawId));
+  const dawId = loop != null ? '' : unusedMic(dawSource), viaLoop = loop != null || isLoopback(micName(dawId));
   const presets = [
     { key: 'voice', title: 'Voice', about: rtc.stereo ? 'A mic you talk into: noise suppression. Music mode is on, so no echo cancelling: wear headphones.' : 'A mic you talk into: noise suppression and echo cancelling.', id: () => realMic() || unusedMic((l) => !isLoopback(l)),
       set: (input) => Object.assign(input, { ns: 'standard', nsMusic: 'standard', gate: false }) },
@@ -113,18 +109,18 @@ function choosePreset(mics, unusedMic) {
     (desktop || mics.some((d) => dawSource(d.label))) && { key: 'daw', title: 'DAW / Music', about: `${viaLoop ? 'Your interface\'s loopback: no virtual cable needed. Stereo' : 'Your DAW or a music app through a virtual cable: stereo'}, no voice processing.${talkers && !rtc.stereo ? ' It turns on music mode, so your talking mic loses echo cancelling: wear headphones.' : ''}`, id: () => dawId,
       set: (input) => {
         // Hear on unless you already hear the DAW another way (dawHear): never twice, and never a loopback fed back into itself
-        Object.assign(input, off, { channel: null, name: 'DAW', color: 'purple', music: true, listen: dawHear(loop != null ? 'Loopback' : labelOf(input.id), systemOut()).listen });
+        Object.assign(input, off, { channel: null, name: 'DAW', color: 'purple', music: true, listen: dawHear(loop != null ? 'Loopback' : micName(input.id), systemOut()).listen });
         if (loop != null) asGuitar(input).channel = loop; // routed as the pair once open (dawRoute)
-        else if (fits && !open && dawLowLatency(labelOf(input.id), nativeState.devices ?? [])) asGuitar(input).channel = null; // Voicemeeter's ASIO driver: In 1 + 2 (dawRoute)
+        else if (fits && !open && dawLowLatency(micName(input.id), nativeState.devices ?? [])) asGuitar(input).channel = null; // Voicemeeter's ASIO driver: In 1 + 2 (dawRoute)
       } },
   ].filter(Boolean);
   const first = unusedMic();
-  const guess = dawSource(first && labelOf(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
+  const guess = dawSource(first && micName(first)) ? 'daw' : lowFirst(first) ? 'instrument' : 'voice'; // DAW shows when a cable is listed; lowFirst needs pf-host
   $('add-presets').replaceChildren(...presets.map((p) => {
     const id = p.id(), none = p.key === 'daw' && !id && loop == null; // no unused virtual cable or loopback: how to get one instead of a strip on a mic
     const b = el('button', { type: 'button', className: 'preset', autofocus: p.key === guess },
       el('b', { textContent: p.title }), el('span', { textContent: p.about }),
-      el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${p.key === 'daw' && loop != null ? `${shortLabel(open)}'s loopback` : shortLabel(id === '' && open && ['instrument', 'vocal'].includes(p.key) ? open : labelOf(id) || 'the default mic')}` }));
+      el('small', { textContent: none ? 'No virtual cable found: see how to set one up' : `Uses ${p.key === 'daw' && loop != null ? `${shortLabel(open)}'s loopback` : shortLabel(id === '' && open && ['instrument', 'vocal'].includes(p.key) ? open : micName(id) || 'the default mic')}` }));
     b.dataset.preset = p.key;
     b.onclick = () => {
       if (none) return dawHelp(b);
@@ -183,7 +179,7 @@ async function dawRoute(input) {
 // A DAW strip's source as dawHear reads it: pf-host's channel when it records the interface's loopback, else its device
 const dawLabel = (input) => {
   const r = rtc.part(input)?.native?.rack, ch = r?.inputNames?.[r.inputs?.[0]];
-  return isLoopback(ch) ? ch : labelOf('audioinput', input.id || 'default') ?? input.label ?? '';
+  return isLoopback(ch) ? ch : micLabel(input) ?? '';
 };
 // The system's output and the one friends play through (a Mac's Multi-Output Device plays the DAW already)
 const systemOut = () => state.devices.filter((d) => d.kind === 'audiooutput' && [state.outputId || 'default', 'default'].includes(d.deviceId)).map((d) => d.label).join(' | ');
@@ -217,7 +213,7 @@ function changeInputs(edit) {
   if (!rtc.inputs.length) rtc.inputs.push({ id: '', gain: 1, muted: false }); // a lone app strip removed: the default mic
   if (!hasFaders()) Object.assign(rtc.inputs[0], { gain: 1, muted: false });
   if (!rtc.inputs.some((x) => x.type)) rtc.inputs.forEach((x) => { x.gain = Math.min(x.gain, 2); }); // faders stop at +6 dB without a guitar
-  rtc.inputs.forEach((x) => { x.label = state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === x.id)?.label ?? x.label; }); // the device's name finds it on another port
+  rtc.inputs.forEach((x) => { if (x.id) x.label = micLabel(x); }); // the device's name finds it on another port (the default's isn't kept)
   saveInputs();
   renderMixer();
   return swapMic(() => rtc.restartMic()).then(renderMixer);
@@ -226,7 +222,7 @@ function changeInputs(edit) {
 const toDb = (gain) => (gain <= 0.001 ? -60 : 20 * Math.log10(gain));
 const fromDb = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
 const dbText = (db) => (db <= -60 ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`);
-const shortLabel = (label) => label.replace(/^(Default|Communications) - /, '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '').replace(/\s*\((Built-in|Virtual|Bluetooth|Aggregate)\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, '');
+const shortLabel = (label) => plainName(label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '')).replace(/\s*\(Bluetooth\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, ''); // native-pick.js plainName, then a USB id, (Bluetooth), Mic
 
 let meters = []; // [{ el, level }] while the mixer is open; level() -> { peak, rms } dBFS
 
@@ -459,7 +455,7 @@ function moveInput(input, to) {
   to = Math.max(0, Math.min(rtc.inputs.length - 1, to));
   if (from < 0 || to === from) return;
   const label = doc.activeElement?.getAttribute('aria-label'), mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
-  if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(armKey(x)));
+  if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
   rtc.inputs = rtc.inputs.filter((x) => x !== input);
   rtc.inputs.splice(to, 0, input);
   saveInputs();

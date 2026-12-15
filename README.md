@@ -5,15 +5,15 @@
 <p align="center"><b>Voice, chat and a jam room for a few musician friends.</b><br>Like Discord, but with a real mixer, low-latency guitar and a shared song timeline.</p>
 
 <p align="center">
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/awgibson/ping-floyd?label=release"></a>
-  <a href="https://github.com/awgibson/ping-floyd/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/awgibson/ping-floyd/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/YOLO-Music/ping-floyd?label=release"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/YOLO-Music/ping-floyd/actions/workflows/ci.yml/badge.svg"></a>
   <a href="#license"><img alt="pf-host: AGPL-3.0" src="https://img.shields.io/badge/pf--host-AGPL--3.0-blue"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-5865F2?style=for-the-badge"></a>
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/badge/Download-Mac-5865F2?style=for-the-badge"></a>
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-5865F2?style=for-the-badge"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-5865F2?style=for-the-badge"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/badge/Download-Mac-5865F2?style=for-the-badge"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-5865F2?style=for-the-badge"></a>
   <a href="https://ping.shittydev.com"><img alt="Open in a browser" src="https://img.shields.io/badge/Open-in_a_browser-23A55A?style=for-the-badge"></a>
 </p>
 
@@ -25,7 +25,7 @@ Voice and video go straight between your computers. Everyone types the same **ro
 
 ## Install
 
-Get the file for your computer from the **[latest release](https://github.com/awgibson/ping-floyd/releases/latest)** (under *Assets*). No GitHub account needed.
+Get the file for your computer from the **[latest release](https://github.com/YOLO-Music/ping-floyd/releases/latest)** (under *Assets*). No GitHub account needed.
 
 | Computer | File | Notes |
 |---|---|---|

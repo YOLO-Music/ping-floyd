@@ -313,4 +313,4 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { encodeMp3 };
+if (typeof module !== 'undefined') module.exports = { encodeMp3, HUFF };

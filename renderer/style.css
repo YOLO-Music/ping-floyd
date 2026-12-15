@@ -95,6 +95,20 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 .account-link { white-space: normal; text-align: center; color: var(--link); } /* optional, but a link to follow: not grey like Host */
 .account-link:hover { background: none; color: var(--link); text-decoration: underline; }
 .account-link strong { font-weight: 600; }
+.acct-line { margin: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 4px; }
+/* who you are (account.js paintAccount): .pick, before a name or a guest choice, shows only Continue with Discord (large,
+   Discord's blurple), what it gives, then the quieter username and guest choices; a remembered guest gets one quiet line */
+.who { display: grid; gap: 10px; justify-items: center; text-align: center; }
+.who-note { margin: -2px 0 0; font-size: var(--fs-md); color: var(--text-2); }
+.who-more { margin: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 8px; color: var(--text-2); }
+.connect.pick form > :not(h1, .tagline, .who, #host-btn, #connect-error, .update, .version) { display: none; } /* Host stays: hosting on your network needs no account */
+.connect:not(.pick) .who { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 8px; }
+.connect:not(.pick) .who :is(.who-note, #who-guest) { display: none; }
+.connect:not(.pick) .who .who-more::before { content: '·'; color: var(--text-2); }
+.connect:not(.pick) .who .who-sep { display: none; }
+.connect:not(.pick) #who-discord { width: auto; min-height: 0; padding: 2px 0; gap: 6px; background: none; color: var(--link); font-size: var(--fs-md); font-weight: 500; }
+.connect:not(.pick) #who-discord:hover:not(:disabled) { background: none; text-decoration: underline; }
+.connect:not(.pick) #who-discord .discord-mark { width: 16px; height: 16px; color: #5865f2; }
 /* ---------- the account dialog (account.js): one column like a product's sign-in, on the app's tokens. Signed out: a title
    and a line, Continue with Discord (Discord's blurple and mark), "or", labels above fields with a helper line, the
    primary full width, quiet text links; the browser wait and the recovery code take the form's place */
@@ -518,6 +532,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   body.typing-open .tabs, body.typing-open .voice-bar { display: none; }
   :where(body:not(.mixer-window)) :is(input, select) { font-size: 16px; } /* smaller text makes iPhones zoom in on focus (not the narrow mixer window) */
   #connect-form { width: min(400px, calc(100vw - 24px)); padding: 24px 20px; }
+  .who .text-link, .connect:not(.pick) #who-discord, .acct-line button { min-height: 44px; } /* finger-sized */
 
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
