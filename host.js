@@ -7,7 +7,7 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
@@ -24,6 +24,7 @@ const requirePassword = (p) => {
 };
 
 const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
+const TOPICS = '!topics'; // channel topics, likewise
 const JAMS = '!jam'; // the jam room's songs, likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
@@ -49,6 +50,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   }
   let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
   delete history[BOARD];
+  let topics = history[TOPICS] && typeof history[TOPICS] === 'object' && !Array.isArray(history[TOPICS]) ? topicsOf(Object.keys(history), history[TOPICS]) : {};
+  delete history[TOPICS];
   // jam songs (rules.js) under "!jam"; their audio as files in a jam folder beside chat.json, named by blob id
   let jams = Array.isArray(history[JAMS]) ? history[JAMS].filter((s) => s?.id && Array.isArray(s.tracks)) : [];
   delete history[JAMS];
@@ -56,7 +59,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // Saves never block Electron main (it forwards call audio): one async write at a time, and whatever changed meanwhile is
   // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.
   // shortcut: still the whole file (several MB) per write, fine for a few friends; move to sqlite if it gets busy
-  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }) });
+  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(Object.keys(topics).length && { [TOPICS]: topics }), ...(jams.length && { [JAMS]: jams }) });
   let saving = null, dirty = false, closed = false, failed = false; // failed: the last write didn't land
   const save = () => {
     if (closed) return;
@@ -269,10 +272,18 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (msg.do === 'newchannel' || msg.do === 'deletechannel') {
       const change = channelChange(texts(), msg);
       if (change.error) return notice(me.ws, change.error);
-      if (msg.do === 'newchannel') history[change.name] = []; else { freeRiffs(history[change.name]); delete history[change.name]; }
+      if (msg.do === 'newchannel') history[change.name] = []; else { freeRiffs(history[change.name]); delete history[change.name]; delete topics[change.name]; }
       save();
-      broadcast({ t: 'channels', channels: change.channels });
+      broadcast({ t: 'channels', channels: change.channels, topics });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
+    }
+    if (msg.do === 'topic') {
+      const change = topicChange(texts(), topics, msg);
+      if (change.error) return notice(me.ws, change.error);
+      topics = change.topics;
+      save();
+      broadcast({ t: 'channels', channels: texts(), topics });
+      return broadcast({ t: 'notice', text: `${me.name} ${change.text ? 'set' : 'cleared'} the topic of #${change.name}.` });
     }
     if (msg.do === 'newvoice' || msg.do === 'deletevoice') {
       const change = channelChange(voiceChannels, msg);
@@ -356,7 +367,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }),
           ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
         send(ws, {
-          t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), voiceChannels,
+          t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), topics, voiceChannels,
           ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song
           jams: jamList(jams), jamKey,
         });
