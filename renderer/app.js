@@ -427,7 +427,7 @@ function connect(address) {
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () =>
-    roomKeys(address).then(([own, ...old]) =>
+    Promise.all([roomKeys(address), identityFor(urlFor(address))]).then(([[own, ...old], identity]) =>
       ws.send(
         JSON.stringify({
           t: 'join',
@@ -436,6 +436,7 @@ function connect(address) {
           key: localStorage[keyFor(address)],
           ownerKey: own,
           ...(old.length && { ownerKeysOld: old }),
+          ...(identity && { identity }), // signed in: who we are (#541)
           ...(state.reconnecting && { resume: state.resume })
         })
       )

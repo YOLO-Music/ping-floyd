@@ -18,6 +18,7 @@ import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { page } from './drive.js';
+import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
 
 // Passwords: Argon2id at OWASP's minimum (19 MiB, 2 passes, 1 lane, a 16-byte salt, a 32-byte hash) by @phi-ag/argon2
 // (MIT; the reference phc-winner-argon2 C, CC0/Apache-2.0, built to WASM). Its .wasm is bundled as a module (workerd
@@ -229,9 +230,9 @@ const sixDigits = () => {
 };
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
-const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
+export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink'];
+const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity'];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
 // GET /auth/discord (/oauth/discord for flows started before #556): Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
@@ -262,6 +263,7 @@ export async function accountHttp(req, env) {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' } });
   const path = new URL(req.url).pathname;
   if (path === '/account/discord' && req.method === 'GET') return out(200, { on: discordOn(env) }); // the app shows its buttons only then
+  if (path === '/account/identity-key' && req.method === 'GET') return out(200, await accounts(env).identityKey(), { 'Cache-Control': 'public, max-age=3600' }); // public: checks signed identities (#541)
   const what = path.match(/^\/account\/([a-z]{1,20}(?:\/[a-z]{1,10})?)$/)?.[1];
   if (!(ACTIONS.includes(what) || (what === 'peek' && env.ACCOUNTS_TEST)) || req.method !== 'POST') return out(404, { error: 'Not found.' });
   const body = await readJson(req);
@@ -306,6 +308,8 @@ export class Accounts extends DurableObject {
   declare dailyAll: Times;
   declare busyFlows: Set<string>;
   declare dummy: string;
+  declare signer: Promise<any>;
+  declare idCalls: Times;
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, user TEXT UNIQUE, pass TEXT, recovery TEXT, settings TEXT, created INTEGER);
@@ -337,10 +341,13 @@ export class Accounts extends DurableObject {
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
     // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day. The
     // app polls discord/finish every 1.5 s, so that has its own ration (a 128-bit id can't be guessed; each try reads a row)
+    // A signed identity (#541) comes with joins, so it has its own too: a household's reconnects never starve a sign-in.
     const slow =
       what === 'discord/finish'
         ? limited((this.polls ??= new Map()), ip, { n: 90, ms: 60000, error: 'Slow down: too many Discord checks.' })
-        : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
+        : what === 'identity'
+          ? limited((this.idCalls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many identity requests.' })
+          : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
     if (slow) return { status: 429, error: slow };
     if (OPEN.includes(what)) return this[what](body, ip);
     const me = await this.session(body.token);
@@ -494,6 +501,28 @@ export class Accounts extends DurableObject {
     else if (body.device !== undefined) this.sql('DELETE FROM devices WHERE account = ? AND id = ?', me.account, String(body.device).slice(0, 20));
     else this.sql('DELETE FROM devices WHERE hash = ?', me.hash);
     return { ok: true };
+  }
+  // ---------- signed identities (#541, server/identity.ts): the key pair is made once (one write, ever); a token reads
+  // the session and writes nothing. aud: the room's origin, so a token a friend's host gets is no use anywhere else.
+  idKey() {
+    return (this.signer ??= (async () => {
+      let k: any = await this.ctx.storage.get('idkey');
+      if (!k) await this.ctx.storage.put('idkey', (k = await newIdentityKey()));
+      return k;
+    })().catch((e) => {
+      this.signer = undefined; // a failure tries again next time
+      throw e;
+    }));
+  }
+  async identityKey() {
+    const { kid, key } = await this.idKey();
+    return { kid, key };
+  }
+  async identity(body: Untrusted, ip, me) {
+    const aud = audOf(str(body.aud, 1, 200));
+    if (!aud) return { status: 400, error: 'Bad request.' };
+    const now = Date.now();
+    return { identity: await signIdentity(await this.idKey(), me.account, aud, now), exp: now + IDENTITY_MS };
   }
   devices(body: Untrusted, ip, me) {
     // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)
