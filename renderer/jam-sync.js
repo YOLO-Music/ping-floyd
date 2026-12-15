@@ -69,8 +69,8 @@ function decimate(x) {
 }
 
 // Where `x` (a take window) sits in `ref` (longer, the search range): { lag, conf } at 16 kHz, x[0] heard ref[lag]
-// (fractional); conf: the peak over the highest value outside ±1 ms of it (and of the highest, a reflection). null with
-// nothing heard.
+// (fractional); conf: the peak over the highest value outside ±1 ms of it (and of the highest, a reflection; 0 when the
+// range has none: nothing to compare). null with nothing heard.
 function syncLag(x, ref) {
   let n = 1;
   while (n < ref.length) n *= 2; // ≥ ref: the lags 0..ref.length - x.length don't wrap
@@ -113,7 +113,7 @@ function syncLag(x, ref) {
     m = c[at],
     r = c[at + 1],
     d = l - 2 * m + r;
-  return { lag: at + (at > 0 && at < c.length - 1 && d < 0 ? (l - r) / (2 * d) : 0), conf: next > 0 ? m / next : Infinity };
+  return { lag: at + (at > 0 && at < c.length - 1 && d < 0 ? (l - r) / (2 * d) : 0), conf: next > 0 ? m / next : 0 };
 }
 
 const median = (v) => {
@@ -161,4 +161,4 @@ class SyncTake {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { fft, decimate, syncLag, findSong, SyncTake, SYNC_WINDOW, SYNC_EVERY };
+if (typeof module !== 'undefined') module.exports = { decimate, syncLag, findSong, SyncTake, SYNC_WINDOW, SYNC_EVERY };
