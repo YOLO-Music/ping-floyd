@@ -663,6 +663,12 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .db { margin-top: auto; align-self: center; min-width: 60px; padding: 2px 8px; border-radius: 999px; background: var(--well); color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
 .db + .strip-body { margin-top: 0; }
 .strip-error { margin: 0; font-size: 11px; line-height: 1.35; color: #fa777c; }
+.peak { align-self: center; margin-top: auto; width: 52px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: var(--fs-xs); line-height: 16px; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; } /* the highest peak above the meter */
+.peak:hover { background: var(--well); }
+.peak.warn { color: #ffc966; }
+.peak.hot { color: #fa777c; }
+.db + .peak, .pan-zone + .peak, .peak + .strip-body { margin-top: 0; }
+.peak.idle { visibility: hidden; }
 .db.direct { margin-bottom: 0; cursor: help; } /* a lone input's state (its title says it) where the fader's readout would be */
 
 /* meter: a smooth scale, a cover (b) hiding the unlit part and the peak line (u) moved by drawMeters' transforms; the clip LED is the dot on top */
@@ -679,14 +685,17 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .meter.clip::before { background: var(--led-red); }
 
 /* fader: a slim well with 6 dB ticks (from max down to -60) and 0 dB brighter, a flat cap with a centre line */
-.fader-slot { display: flex; justify-content: center; }
+.fader-slot { position: relative; display: flex; justify-content: center; --max: 6; --span: 66; --step: calc((var(--fh) - var(--th)) / var(--span)); } /* --step: px per dB along the cap's travel */
+.fader-slot.hi { --max: 18; --span: 78; } /* every fader goes to +18 while a guitar is in the mix */
+/* the dB numbers beside the ticks (aria-hidden; fitFaders adds .off to those that would touch) */
+.fader-scale span { position: absolute; left: calc(50% + 17px); top: calc(var(--th) / 2 + var(--step) * (var(--max) - var(--db))); transform: translateY(-50%); font-size: var(--fs-xs); line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.fader-scale span.zero { color: var(--text); }
+.fader-scale span.off { display: none; }
 .fader {
-  --max: 6; --span: 66; --step: calc((var(--fh) - var(--th)) / var(--span)); /* px per dB along the cap's travel */
   writing-mode: vertical-lr; direction: rtl; appearance: none; width: 30px; height: 100%; padding: 0; margin: 0; border-radius: 0; cursor: grab;
   background: linear-gradient(var(--line-2), var(--line-2)) center calc(var(--th) / 2 + var(--step) * var(--max)) / 18px 1px no-repeat,
     repeating-linear-gradient(180deg, var(--line) 0 1px, transparent 1px calc(var(--step) * 6)) center calc(var(--th) / 2) / 12px calc(100% - var(--th) + 1px) no-repeat;
 }
-.fader[max="18"] { --max: 18; --span: 78; } /* every fader goes to +18 while a guitar is in the mix */
 .fader::-webkit-slider-runnable-track { width: 4px; border-radius: 2px; background: var(--well); box-shadow: inset 0 0 0 1px var(--line); }
 .fader::-webkit-slider-thumb {
   appearance: none; width: 30px; height: var(--th); margin-left: -13px; border-radius: 4px;
@@ -962,6 +971,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
   .slot-led, .slot-menu, .amp-menu, .track-btn { min-width: 40px; }
   .fader { width: 40px; }
+  .fader-scale span { left: calc(50% + 24px); }
   .fader::-webkit-slider-thumb { width: 40px; margin-left: -18px; }
   .gate-level, .track-seek { height: 40px; }
   .gate-level input::-webkit-slider-thumb { height: 40px; }
