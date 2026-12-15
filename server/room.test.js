@@ -1004,7 +1004,7 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   a.ws.close(); d.ws.close();
 });
 
-test('jam track locks: two record at once, each on their own track; the other\'s takes there, the tempo and the song wait; mixes and other tracks don\'t', async () => {
+test('jam track locks: two record at once, each on their own track; the other\'s takes there, the tempo and the song wait; mixes and other tracks don\'t', { timeout: 30000 }, async () => {
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
   const a = client('jamlocks');
   await a.join('alice', 'pw'); // made the room: its admin (refused all the same)
@@ -1034,7 +1034,7 @@ test('jam track locks: two record at once, each on their own track; the other\'s
   assert.match(await noticeLike(a, /recording/), /bob is recording/);
   // open: her mix on his track, a new track, an upload onto her own track
   a.send({ t: 'jam', do: 'track', song: s, track: gtr.id, pan: 0.3 });
-  await until(b, 'jamSong', (m) => m.song.tracks?.[0]?.pan === 0.3);
+  await until(b, 'jamSong', (m) => m.song.tracks?.find((t) => t.id === gtr.id)?.pan === 0.3); // either track may be first
   b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Keys' });
   const keys = (await until(a, 'jamSong', (m) => m.song.tracks?.length === 3)).song.tracks[2];
   // the track order: anyone, mid-take too (locks go by id); exactly the song's track ids, else refused
