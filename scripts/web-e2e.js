@@ -1542,6 +1542,35 @@ const siteUp = async () => {
         viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed,
         JSON.stringify(viewer)
       );
+      // #535: a click shows actual size, the wheel zooms around the pointer, 0 fits again, a right-click opens the link, Esc closes
+      await A.run(`const c = document.createElement('canvas'); c.width = 1600; c.height = 1200; const g = c.getContext('2d'); g.fillStyle = '#3a7'; g.fillRect(0, 0, 1600, 1200);
+      viewImage({ src: c.toDataURL('image/png'), link: 'https://example.com/big.png', gif: false })`);
+      const zoom = await waitFor(
+        A,
+        `const img = $('viewer-img'), box = $('viewer'), w = () => img.getBoundingClientRect().width;
+      if (!img.style.width) return null;
+      const r = { fit: Math.round(w()) };
+      const at = img.getBoundingClientRect(); img.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: at.left + at.width / 2, clientY: at.top + at.height / 2 }));
+      r.actual = w() === img.naturalWidth;
+      const x = 100, y = 300, before = img.getBoundingClientRect(), fx = (x - before.left) / before.width;
+      const wheel = new WheelEvent('wheel', { deltaY: -200, clientX: x, clientY: y, bubbles: true, cancelable: true }); img.dispatchEvent(wheel);
+      const after = img.getBoundingClientRect();
+      r.grew = after.width > before.width && wheel.defaultPrevented; r.kept = Math.abs(after.left + fx * after.width - x) < 2;
+      r.shown = $('viewer-zoom').textContent;
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true })); r.refit = Math.round(w()) === r.fit && r.fit < innerWidth;
+      const open = window.open; let opened = null; window.open = (u) => (opened = u);
+      img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); window.open = open; r.opened = opened;
+      return r`
+      );
+      await shot(A, 'web-2c-picture-viewer-phone.png');
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      const closed = await A.run(`return !$('viewer').open`);
+      check(
+        'picture viewer: a click shows actual size, the wheel zooms around the pointer, 0 fits again, a right-click opens its link, Esc closes',
+        zoom?.actual && zoom.grew && zoom.kept && /^\d+%$/.test(zoom.shown) && zoom.refit && zoom.opened === 'https://example.com/big.png' && closed,
+        JSON.stringify({ ...zoom, closed })
+      );
       await shot(A, 'web-2c-gif-in-chat-phone.png');
       // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
       await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);

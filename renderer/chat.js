@@ -339,18 +339,93 @@ function fillPreview(card, p, grew) {
   grew();
 }
 
-// Tap a picture: full size (fit to the window), with its link to copy. Tap anywhere or Esc to close.
+// Tap a picture: fitted to the window, with its link to copy (#535). A click on it toggles fit / actual size (a small one: 200%);
+// the wheel, a pinch or + − 0 1 zoom around the pointer (fit to 800%); a drag pans; a right-click opens a linked one in the
+// browser. A click beside it, × or Esc closes.
+const view = { scale: 1, fit: 1, link: '', pts: new Map(), down: null, moved: false, pinch: 0, t: 0 };
 function viewImage(pic) {
   $('viewer-img').src = pic.src;
   $('viewer-img').alt = pic.gif ? 'GIF' : 'Image';
-  $('viewer-link').textContent = pic.link;
+  $('viewer-link').textContent = view.link = pic.link;
   $('viewer').showModal();
 }
+// scale s, the picture's point under (x, y) kept there
+function viewZoom(s, x = innerWidth / 2, y = innerHeight / 2) {
+  const img = $('viewer-img'),
+    box = $('viewer'),
+    r = img.getBoundingClientRect();
+  const fx = r.width ? (x - r.left) / r.width : 0.5,
+    fy = r.height ? (y - r.top) / r.height : 0.5;
+  view.scale = Math.min(Math.max(8, view.fit), Math.max(view.fit, s));
+  img.style.cssText = `width: ${img.naturalWidth * view.scale}px; max-width: none; max-height: none`;
+  const n = img.getBoundingClientRect();
+  box.scrollLeft += n.left + fx * n.width - x;
+  box.scrollTop += n.top + fy * n.height - y;
+  box.classList.toggle('zoomed', view.scale > view.fit);
+  $('viewer-zoom').textContent = `${Math.round(view.scale * 100)}%`;
+  $('viewer-zoom').classList.add('on');
+  clearTimeout(view.t);
+  view.t = setTimeout(() => $('viewer-zoom').classList.remove('on'), 1000);
+}
+$('viewer-img').onload = (e) => {
+  const img = e.target,
+    box = $('viewer');
+  view.fit = Math.min(1, (box.clientWidth * 0.94) / img.naturalWidth, (box.clientHeight * 0.86) / img.naturalHeight); // never upscaled
+  viewZoom(view.fit);
+};
 $('viewer').onclick = (e) => {
-  if (e.target !== $('viewer-link')) $('viewer').close();
+  if (view.moved || e.target === $('viewer-link')) return; // the end of a drag or pinch; the link is there to copy
+  if (e.target !== $('viewer-img')) return $('viewer').close();
+  viewZoom(view.scale > view.fit ? view.fit : view.fit < 1 ? 1 : 2, e.clientX, e.clientY);
+};
+$('viewer').onwheel = (e) => {
+  e.preventDefault(); // a trackpad pinch is ctrl + wheel in Chromium
+  viewZoom(view.scale * Math.exp(-e.deltaY / 400), e.clientX, e.clientY);
+};
+$('viewer').onkeydown = (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl/⌘ + = - 0 zoom the app (app.js zoomKeys)
+  const s = { '+': view.scale * 1.25, '=': view.scale * 1.25, '-': view.scale / 1.25, '−': view.scale / 1.25, 0: view.fit, 1: 1 }[e.key];
+  if (s === undefined) return;
+  e.preventDefault();
+  viewZoom(s);
+};
+// one finger or the mouse pans (the dialog is touch-action: none, so a pinch zooms the picture, not the page); two pinch
+$('viewer').onpointerdown = (e) => {
+  const box = $('viewer');
+  if (e.button || e.target === $('viewer-link') || e.clientX >= box.clientWidth || e.clientY >= box.clientHeight) return; // not on a scroll bar
+  if (!view.pts.size) [view.down, view.moved] = [e, false];
+  view.pts.set(e.pointerId, e);
+  view.pinch = 0;
+};
+$('viewer').onpointermove = (e) => {
+  const last = view.pts.get(e.pointerId);
+  if (!last) return;
+  view.pts.set(e.pointerId, e);
+  if (Math.hypot(e.clientX - view.down.clientX, e.clientY - view.down.clientY) > 5) view.moved = true;
+  if (view.pts.size === 1) {
+    $('viewer').scrollLeft -= e.clientX - last.clientX;
+    $('viewer').scrollTop -= e.clientY - last.clientY;
+    return;
+  }
+  const [a, b] = view.pts.values(),
+    d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  if (view.pinch) viewZoom((view.scale * d) / view.pinch, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+  view.pinch = d;
+};
+$('viewer').onpointerup = $('viewer').onpointercancel = (e) => {
+  view.pts.delete(e.pointerId);
+  view.pinch = 0;
+};
+$('viewer-img').oncontextmenu = (e) => {
+  // a sent picture (data:) has no web address, and a phone's long press keeps its own menu
+  if (e.pointerType === 'touch' || !view.link.startsWith('https://')) return;
+  e.preventDefault();
+  window.open(view.link, '_blank', 'noopener'); // the desktop app's main.js sends it to the browser (shell.openExternal), never navigates
 };
 $('viewer').onclose = () => {
   $('viewer-img').removeAttribute('src');
+  $('viewer-img').removeAttribute('style');
+  view.pts.clear();
 };
 
 const gifCache = new Map(); // search + page -> { results, next }, for this session
