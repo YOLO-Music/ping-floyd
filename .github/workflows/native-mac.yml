@@ -4,10 +4,22 @@
 # Never releases: that is release.yml's job.
 name: Native engine (macOS)
 
+# PRs and main when pf-host or what drives it changes (a path filter is fine here: not a required check). Both the
+# current paths and #231's (native-monitor/ -> native/, native-host.js -> desktop/native-host.js) until it lands.
 on:
   workflow_dispatch:
+  pull_request:
+    paths: &native-paths
+      - 'native-monitor/**'
+      - 'native/**' # after #231
+      - 'native-host.js'
+      - 'desktop/native-host.js' # after #231
+      - 'renderer/native-pick.js'
+      - '.github/workflows/native-mac.yml'
+      - '.github/actions/pf-host/**'
   push:
-    branches: [mac-native]
+    branches: [main]
+    paths: *native-paths
 
 permissions:
   contents: read

@@ -1,4 +1,4 @@
-# Builds the installers on Windows, macOS and Linux runners and publishes a GitHub Release when:
+# Builds the installers on Windows and macOS runners and publishes a GitHub Release when:
 # - you click "Run workflow" (Actions -> Release) on main with patch/minor/major, or run
 #   `gh workflow run release.yml -f bump=patch`: the usual way. It bumps package.json, writes the release notes
 #   (scripts/changelog.js: `## Unreleased` plus the changes/*.md fragments, which it deletes), commits "Release x.y.z"
@@ -112,7 +112,7 @@ jobs:
         # macos-26 (arm64, what macos-latest is today) pinned: a silent move of macos-latest brings a new Xcode, so pf-host
         # rebuilds from scratch mid-release; bump it on purpose. (macos-15 sat unacquired for 15 min, twice, while
         # macos-latest got runners.) A mac job that never gets a runner is re-run by rerun-unacquired.yml.
-        os: [windows-latest, macos-26, ubuntu-latest]
+        os: [windows-latest, macos-26]
     # MAC_SIGN_P12/MAC_SIGN_PASSWORD live only in the "mac-signing" environment (deployment policy: branch main and tags
     # v*), so only the mac build of a main or v* run can read the signing key; elsewhere no environment, no key, ad-hoc.
     environment: ${{ matrix.os == 'macos-26' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'mac-signing' || '' }}
@@ -126,7 +126,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # Electron's and electron-builder's downloads (the Electron zips, NSIS, the AppImage tools), keyed by their versions
+      # Electron's and electron-builder's downloads (the Electron zips, NSIS), keyed by their versions
       - id: electron
         shell: bash
         run: echo "v=$(node -p "const p = require('./package-lock.json').packages; p['node_modules/electron'].version + '-' + p['node_modules/electron-builder'].version")" >> "$GITHUB_OUTPUT"
@@ -141,13 +141,11 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: electron-${{ runner.os }}-${{ steps.electron.outputs.v }}
       - run: npm ci
-      # the native guitar engine (extraResources in package.json); Linux has none
-      - if: runner.os != 'Linux'
-        uses: ./.github/actions/pf-host
+      # the native guitar engine (extraResources in package.json)
+      - uses: ./.github/actions/pf-host
       - run: npm test # includes pf-host's protocol tests on its null device where it was built
       # electron-builder only warns about a missing extraResources file, so check: never ship without the engine
       - name: pf-host is built
-        if: runner.os != 'Linux'
         shell: bash
         run: ls -l native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host${{ runner.os == 'Windows' && '.exe' || '' }}
       # The mac app is signed with the self-signed certificate in MAC_SIGN_P12 (scripts/mac-sign-cert.sh made it): one
@@ -182,7 +180,6 @@ jobs:
           path: |
             dist/*.exe
             dist/*.dmg
-            dist/*.AppImage
             dist/latest*.yml
 
   # The room server and the web app go live before the GitHub release exists, right away (owner: "I don't care if
@@ -220,7 +217,7 @@ jobs:
           # this version's section of CHANGELOG.md (## <version>), then the install line
           awk -v v="## ${TAG#v}" '$0 == v || index($0, v " ") == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md || true
           [ -s notes.md ] || echo "::warning::No '## ${TAG#v}' section in CHANGELOG.md; the release notes are just the install line."
-          printf '\nInstallers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README.\n' >> notes.md
+          printf '\nInstallers for Windows and Mac (Apple Silicon and Intel); on Linux or a phone, use the web app. Install steps are in the README.\n' >> notes.md
           printf '\nLive on ping.shittydev.com and the desktop update feed since %s.\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" >> notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."

@@ -1,8 +1,10 @@
 # Builds the native guitar engine (pf-host) with npm run native:build: Windows x64 (MSVC, Ninja), macOS universal.
 # The finished binary is cached by its sources, so a release that doesn't touch the engine skips the build (2–6.5 min).
 # Otherwise the CMake build dir (JUCE's checkout, its compiled modules and the incremental LTO state included) is
-# restored, so a rebuild compiles pf-host.cpp and re-optimizes only what changed (CMakeLists.txt) in the link. Used by
-# release.yml and native-mac.yml (they share both caches); run it after actions/checkout and npm ci.
+# restored (an older one when CMakeLists.txt changed: restore-keys), so a rebuild compiles pf-host.cpp and re-optimizes
+# only what changed in the link. The build dir is saved even when the build or a later step fails (restore and save
+# are separate steps; plain actions/cache saves only on success). Used by release.yml and native-mac.yml (they share
+# both caches); run it after actions/checkout and npm ci.
 name: pf-host
 description: Build pf-host (Windows or macOS), or restore it when its sources are unchanged
 runs:
@@ -10,7 +12,7 @@ runs:
   steps:
     # pf-host.cpp, CMakeLists.txt (the JUCE version, flags) and the build scripts: everything the binary is made from
     - id: bin
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # the binary only: MSVC's incremental link state beside it (pf-host.iobj/.ipdb, ~150 MB) goes in the build dir's cache
         path: |
@@ -30,11 +32,29 @@ runs:
       run: |
         if [ "$RUNNER_OS" = Windows ]; then cc="msvc-${VCToolsVersion:?msvc-dev-cmd sets it}"; else cc=$(clang --version | sed -n 1p); fi
         echo "id=$ImageOS-${cc//[^A-Za-z0-9.]/-}" >> "$GITHUB_OUTPUT"
-    - if: steps.bin.outputs.cache-hit != 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - id: dir
+      if: steps.bin.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: native-monitor/engine/build/out
         key: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}
-    - if: steps.bin.outputs.cache-hit != 'true'
+        restore-keys: pf-host-${{ steps.cc.outputs.id }}- # same compiler, older CMakeLists.txt: JUCE's objects mostly reused
+    - id: build
+      if: steps.bin.outputs.cache-hit != 'true'
       shell: bash
       run: npm run native:build
+    # Saved on failure too (a failed run's compiled JUCE isn't lost), not on cancel (a killed compiler's half-written
+    # objects). A key is saved once: an exact hit leaves it as it is.
+    - if: ${{ !cancelled() && steps.dir.outcome == 'success' && steps.dir.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native-monitor/engine/build/out
+        key: ${{ steps.dir.outputs.cache-primary-key }}
+    # the binary only after a good build: the restored build dir may hold an older one
+    - if: steps.build.outcome == 'success'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
+          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe
+        key: ${{ steps.bin.outputs.cache-primary-key }}

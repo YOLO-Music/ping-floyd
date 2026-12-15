@@ -1,0 +1,1 @@
+- Linux desktop builds are no longer made; use the web app
