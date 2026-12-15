@@ -4,6 +4,17 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.5.1 (2026-12-15)
+
+### Better
+- In the jam room, a take recorded through the guitar engine lands right after you stop: it is saved as you play instead of being converted afterwards (a few seconds less wait with many strips recording)
+- Opening the mixer without a Low latency strip no longer keeps the Low latency engine running for 30 seconds: it lists your devices and quits within 5 seconds (a little less CPU and battery).
+
+### Fixed
+- Signing in with Discord from the desktop app no longer bounces through a page Chrome can flag as dangerous. The browser tab now shows a 6-digit code: type it into Ping Floyd to finish (it keeps a sign-in link someone sends you from giving them your account).
+- A room you host no longer loses its chat history if the file is busy when hosting starts (for example a virus scanner is checking it): hosting asks you to try again instead
+- One person sending messages non-stop can no longer stop everyone from joining any room for the rest of the day. Each connection now has a daily limit in each room, far above what friends use, and can make at most 5 new rooms every few months
+
 ## 0.5.0 (2026-12-15)
 
 ### New

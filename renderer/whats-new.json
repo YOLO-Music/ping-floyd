@@ -1,5 +1,20 @@
 [
  {
+  "version": "0.5.1",
+  "date": "2026-12-15",
+  "groups": {
+   "Better": [
+    "In the jam room, a take recorded through the guitar engine lands right after you stop: it is saved as you play instead of being converted afterwards (a few seconds less wait with many strips recording)",
+    "Opening the mixer without a Low latency strip no longer keeps the Low latency engine running for 30 seconds: it lists your devices and quits within 5 seconds (a little less CPU and battery)."
+   ],
+   "Fixed": [
+    "Signing in with Discord from the desktop app no longer bounces through a page Chrome can flag as dangerous. The browser tab now shows a 6-digit code: type it into Ping Floyd to finish (it keeps a sign-in link someone sends you from giving them your account).",
+    "A room you host no longer loses its chat history if the file is busy when hosting starts (for example a virus scanner is checking it): hosting asks you to try again instead",
+    "One person sending messages non-stop can no longer stop everyone from joining any room for the rest of the day. Each connection now has a daily limit in each room, far above what friends use, and can make at most 5 new rooms every few months"
+   ]
+  }
+ },
+ {
   "version": "0.5.0",
   "date": "2026-12-15",
   "groups": {
@@ -167,97 +182,6 @@
     "Deafen pauses a playing riff again, and stops soundboard sounds that are playing",
     "On a short window the join screen scrolls all the way up to your name",
     "What you type on the join screen looks like typed text, not like its label"
-   ]
-  }
- },
- {
-  "version": "0.3.0",
-  "date": "2026-12-15",
-  "groups": {
-   "New": [
-    "Optional sign-in with a username and password, so your settings follow you between computers. Guests work as before.",
-    "You get a recovery code when you sign up. Keep it: it lets you set a new password if you forget yours.",
-    "Your saved room passwords and admin keys are encrypted, so only your own computers can read them.",
-    "Audio quality: Max (the default), High or Data saver. Set it on the mixer's To call strip or in User settings. With Max, your voice goes out at the same top quality as your music.",
-    "If friends are losing parts of your audio, a hint suggests High or Data saver.",
-    "Adding a DAW strip checks that your DAW's sound is coming in: press play and it says when it hears it.",
-    "Steps for your DAW: the app finds the DAW you have open and shows where to pick its output.",
-    "An interface's Loopback input is picked as the DAW source for you, so no virtual cable is needed.",
-    "Sign in with Discord: one click, no new password to remember. You can also link Discord to an account you already have.",
-    "Already use Ping Floyd as a guest? A small card after you join says sign-in is here; Not now hides it for good.",
-    "Signing in keeps your rooms, room passwords and admin keys, and signing out never takes away an admin key your account doesn't have.",
-    "Every mixer strip has a Trim to turn a quiet or loud input up or down. Its meter turns amber when the input runs hot.",
-    "A strip warns you when your interface is clipping, so you know to turn its gain knob down.",
-    "Auto level (on by default for talking) can be turned off for each mic.",
-    "Every jam song has its own chat: press Chat in the song to talk about it.",
-    "Markers on a song's ruler: double-click the strip under the bar numbers (or press M) to add one, drag it, name it, and click it to jump there.",
-    "Share a spot of a song in chat: the link opens the song at that bar for everyone.",
-    "Jam room: + Track can make an instrument track (Keys, Bass, Pad or Drums). Drop or import a MIDI file to bring in its parts, and drag a MIDI region out as a .mid.",
-    "Jam room: instrument tracks play. When you change one, your desktop app turns its MIDI into audio a moment later (\"Bouncing…\" on the track) and everyone hears it, the web app too. A region's menu has Bounce now.",
-    "Songs have notes for lyrics, chords and structure (in the gear menu).",
-    "Duplicate song makes a copy, so you can try an idea without wrecking the original.",
-    "An armed track shows a little input meter, so you can see your mic or guitar is coming in before a take.",
-    "Export can raise the song to just under the loudest it can go (normalize).",
-    "Every jam song has its own voice channel: open the song and press Join jam voice to talk and play with whoever is working on it.",
-    "In a jam voice, Play starts the song for everyone, friends who join later hear it from where it is, and your takes are heard live.",
-    "A new message sound, \"Uh-oh\", and you can pick the classic one or your own sound file in Settings › Notifications.",
-    "Click a friend's tile or their name in the voice list to turn their voice and their instrument up or down, just for you. Each has its own mute and a live level.",
-    "The mixer has a My ears side: every friend in your call with their Voice and Instrument faders, your Output, Instr. off and Deafen.",
-    "Notification settings like Discord: turn pop-ups, the badge, taskbar flashing and each sound on or off, set a room's default, and mute a room or channel for a while.",
-    "A song's chat now notifies for every message unless you change it: User settings > Notifications > Song chats (or the bell in the song's chat).",
-    "Low latency strips have built-in effects: Reverb, Delay, EQ and Compressor, at the top of the + list. No plug-ins to install.",
-    "Click an effect's name to set it with sliders; your settings are saved with the strip.",
-    "Scenes: save your whole mixer (every input, its settings and effects) under a name and load it back in one click, from the Scenes button on the mixer.",
-    "Strip presets: save one input's settings and effects, then load them onto any other input from its settings.",
-    "Signed in, your scenes and presets follow you to your other computers; plug-in settings stay on the computer that saved them.",
-    "Protect (on the To call strip, on by default) turns loud peaks down before friends hear them, so a loud guitar or a shout doesn't distort. It adds no delay.",
-    "Put the mixer's strips in any order: drag one by its grip (or press the arrow keys on it). Nothing you or friends hear changes.",
-    "Put a jam song's tracks in any order: drag a track by its grip, or use its Move up / Move down. Everyone sees the new order.",
-    "A Song strip in the mixer holds the backing track and the open jam song. They play for you even with every Hear off.",
-    "Plays for: Just me, Into the call or Everyone. It starts on Just me, so a private song never goes out by itself.",
-    "A pan dial on every mixer strip: put your guitar a little left and your voice in the middle, for friends and in your own ears.",
-    "Vocal: sing into a mic on another input device (Other input) while a Low latency interface carries your instrument. Your voice goes to friends as voice, so Instr. off never mutes your singing.",
-    "Jam takes record that mic together with the interface's inputs."
-   ],
-   "Better": [
-    "Opening a busy channel is faster.",
-    "Your audio now goes out at exactly the quality you picked, the whole call. On a weak upload it may break up instead of getting duller: pick High or Data saver there.",
-    "The mixer reads like a DAW: dB numbers on every fader's scale and a peak number above each meter (click it to reset).",
-    "The mixer uses less CPU on 120 Hz screens (MacBook Pro).",
-    "The mixer uses plainer words: To call (what friends get from you), Hear (what you hear), Output (where you hear friends) and Instrument (instead of Guitar).",
-    "Turning off Hear on your guitar no longer silences the backing track, the jam song or the click.",
-    "One metronome: Click for everyone waits while a song plays for everyone, and in a jam voice it follows the song's tempo.",
-    "Pan is a dial on each jam track, like in a DAW: drag up or down, or double-click to centre.",
-    "Smaller downloads: the installers leave out languages and files the app never uses, and pack the rest tighter.",
-    "Cleaner look: no overlapping buttons in the jam bar, mixer strips that fit at small window sizes, and tidier dialogs."
-   ],
-   "Fixed": [
-    "Your instrument track no longer sends anything when there is nothing to send, which frees up your upload.",
-    "If another app changes your audio interface's sample rate, or its driver restarts and can't reopen it, Ping Floyd now stops it and tells you, so you can pick it again instead of sending friends broken sound.",
-    "A noise gate threshold you move while the mixer is updating is no longer lost.",
-    "Install free effects no longer hangs when the download stalls.",
-    "A take you armed but never recorded no longer comes back as a recovered take, and a working effect is no longer sometimes left out of the effects list after a scan.",
-    "Hosting on your computer: chat written just as you quit is no longer lost, and friends whose connection dropped leave the room instead of staying listed.",
-    "Reacting to or editing an older message no longer shows it under the wrong name.",
-    "A file dropped on a song no longer lands in a different song if you switch songs while it loads.",
-    "A friend whose download never starts can no longer block others from downloading your files.",
-    "Only a room's admins can make someone an admin.",
-    "A second input (like a vocal mic on another device) no longer slowly slips out of time with your interface over a long session.",
-    "The song's Record button is back in its top bar (the \"Just me\" picker had stretched over it).",
-    "After recording a take, the song played nothing until the app restarted.",
-    "Recording in a song you hadn't played yet started from the wrong place instead of where you clicked.",
-    "If the song's sound output stops while playing, the song now says so (press Stop, then Play).",
-    "On a Mac, ⌘R no longer reloads the app and drops you from the call, and the menu's own zoom can't fight the app's zoom anymore.",
-    "On a Mac, a hotkey macOS already uses (like ⌘Space for Spotlight or ⌘⇧3 for screenshots) now says so in Keyboard shortcuts instead of silently never working.",
-    "On a Mac, sharing with computer sound says how to allow it when macOS blocks it.",
-    "Shared computer sound (music, a game) no longer goes through the voice filters.",
-    "macOS no longer asks for the microphone again after every update (after one last time).",
-    "On a Mac, clicking the menu bar icon only opens its menu: Ping Floyd's window no longer pops up from the tray at the same time.",
-    "Friends now hear your stereo as stereo. Before, everyone heard it in mono, so music mode, a DAW or a guitar lost its left and right.",
-    "A free-effects download that stops partway no longer leaves a leftover folder next to your plug-ins.",
-    "A recording upload to a room you host that stops at once no longer leaves a stray file on your disk.",
-    "The mixer's own window shows your strips and Add input first.",
-    "Song track names show in full (M, S and R moved beside the volume), and who made a track is a small note after its name instead of a line of its own."
    ]
   }
  }
