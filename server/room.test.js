@@ -646,6 +646,45 @@ test('oversized and junk messages are dropped without taking the room down', asy
   d.ws.close();
 });
 
+test('junk frames of every type (wrong types, huge strings, missing fields, nested junk) never throw or close anyone, and the room still answers', async () => {
+  const logged = []; // the worker logs an uncaught throw (it keeps running, so a socket check alone would miss it)
+  const spy = (w) => (chunk, ...rest) => { logged.push(String(chunk)); return w(chunk, ...rest); };
+  const [out, err] = [process.stdout.write, process.stderr.write];
+  process.stdout.write = spy(out.bind(process.stdout)); process.stderr.write = spy(err.bind(process.stderr));
+  const a = client('junk2', { ip: '10.9.0.1' }), b = client('junk2', { ip: '10.9.0.2' });
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const types = ['chat', 'forward', 'voice', 'mic', 'hand', 'clip', 'status', 'avatar', 'profile', 'time', 'click', 'play', 'signal', 'admin', 'drive', 'gifs', 'preview', 'search',
+    'edit', 'delete', 'react', 'pins', 'sounds', 'event', 'board', 'emoji', 'sound', 'dm', 'ring', 'jam', 'rename', 'join', 'nope', '', 5, null, { toString: 1 }];
+  const fields = ['channel', 'text', 'do', 'id', 'name', 'to', 'url', 'q', 'song', 'clip', 'key', 'blob', 'ext', 'on', 'n', 'tracks', 'reply', 'msgs', 'title', 'when', 'going', 'emoji', 'data', 'sdp', 'ice', 'kind', 'a', 'b', 'at', 'track', 'lane', 'password', 'pos', 'has', 'from', 'in', 'before', 'after', 'ticket', 'file', 'pic', 'topic', 'secret'];
+  const nested = (n) => (n ? { a: nested(n - 1), toString: 1, 0: [n] } : 'end'); // 40 deep
+  const junk = [{ toString: 1 }, 5, -1, null, true, [], [[{}]], {}, 'x'.repeat(5000), nested(40), 'general', '\0\u{1F600}'];
+  for (const t of types) {
+    a.send({ t }); // no other field
+    a.send(JSON.stringify({ t, x: 1, toString: 1 }));
+    for (const v of junk) a.send(JSON.stringify({ t, ...Object.fromEntries(fields.map((f) => [f, v])) }));
+    for (const v of junk) a.send(JSON.stringify({ t, do: v, channel: 'general', id: v }));
+  }
+  for (const t of ['chat', 'dm', 'forward', 'gifs', 'event', 'jam', 'sounds', 'sound', 'search', 'profile', 'rename', 'status']) {
+    for (const f of ['text', 'name', 'url', 'q', 'title']) a.send(JSON.stringify({ t, [f]: 'x'.repeat(200 * 1024), channel: 'general' })); // one huge string, under the cap
+  }
+  for (const raw of ['', ' ', '[]', '[1,2]', '"str"', '42', 'true', '{', '{"t":', '\u0000', '{"t":"chat","text":"\ud800"}', '{"__proto__":{"t":"chat"}}']) a.send(raw);
+  await sleep(500); // the room handles them in turn
+  [process.stdout.write, process.stderr.write] = [out, err];
+  assert.deepEqual(logged.filter((l) => /Uncaught/.test(l)), [], 'no frame throws');
+  assert.equal(a.ws.readyState, 1, 'the sender stays connected');
+  assert.equal(b.ws.readyState, 1, 'a friend is never closed by it');
+  // still answers a valid message, to both, from a fresh address
+  const c = client('junk2', { ip: '10.9.0.3' });
+  await c.join('cy', 'pw');
+  assert.ok((await c.next('welcome')).id);
+  c.send({ t: 'chat', channel: 'general', text: 'still here' });
+  for (const x of [a, b, c]) { let m; do m = (await x.next('chat')).msg; while (m.text !== 'still here'); } // junk with a valid shape may have been posted: skip it
+  for (const x of [a, b, c]) x.ws.close();
+});
+
 test('the web app is served at /, beside /room/<name>; other paths are 404', async () => {
   const url = (p) => `http://127.0.0.1:${worker.port}${p}`;
   const page = await fetch(url('/'));

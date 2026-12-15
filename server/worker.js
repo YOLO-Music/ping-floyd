@@ -5,7 +5,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, joinName, jamUsed } from '../rules.js';
-import { isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
+import { plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
 import { eventChange, eventsFor } from '../rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
@@ -358,8 +358,7 @@ export class Room extends DurableObject {
     } else if (msg.t === 'drive') {
       await driveMessage(this, ws, me, msg); // drive: status (anyone), link and unlink (admins)
     } else if (msg.t === 'gifs') {
-      const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
-      const pos = String(msg.pos ?? '').slice(0, 200);
+      const q = plain(msg.q, 50).toLowerCase(), pos = plain(msg.pos, 200); // never String(): {toString: 1} throws
       // rationed per address: a stranger's many sockets share one ration
       this.send(ws, { t: 'gifs', q, pos, ...(await this.searchOnce('gifs', me.ip, `${q}\n${pos}`, LIMITS.gifs, () => searchGifs(this.env, q, pos))) });
     } else if (msg.t === 'preview') {
@@ -377,7 +376,7 @@ export class Room extends DurableObject {
     } else if (isMessageChange(msg, await this.chats(msg.channel)) || (msg.t === 'pins' && (await this.chats(msg.channel)).includes(msg.channel))) {
       await this.messageChange(ws, me, msg);
     } else if (msg.t === 'sounds') {
-      const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
+      const q = plain(msg.q, 50).toLowerCase();
       this.send(ws, { t: 'sounds', q, ...(await this.searchOnce('sounds', me.ip, q, LIMITS.sounds, () => searchSounds(q, this.env.MYINSTANTS))) });
     } else if (msg.t === 'event') { // scheduled jams (rules.js eventChange): one storage value, written on a change
       const error = limited(this.eventTimes ??= new Map(), me.ip, LIMITS.event);
@@ -518,9 +517,9 @@ export class Room extends DurableObject {
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
   // at most every stored message (KEEP per channel).
   search(s) {
-    const esc = (v) => `%${v.replace(/[\\%_]/g, '\\$&')}%`, where = [`json_extract(msg, '$.text') IS NOT NULL`], args = [];
+    const where = [`json_extract(msg, '$.text') IS NOT NULL`], args = [];
     const add = (sql, ...a) => { where.push(sql); args.push(...a); };
-    if (s.q) add(`json_extract(msg, '$.text') LIKE ? ESCAPE '\\'`, esc(s.q));
+    if (s.q) add(`instr(lower(json_extract(msg, '$.text')), lower(?)) > 0`, s.q); // not LIKE: the DO's SQLite refuses a pattern over 50 bytes
     if (s.from) add(`json_extract(msg, '$.name') = ? COLLATE NOCASE`, s.from);
     if (s.in) add(`channel = ? COLLATE NOCASE`, s.in);
     if (s.before) add(`json_extract(msg, '$.ts') < ?`, s.before);

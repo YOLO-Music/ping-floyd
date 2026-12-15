@@ -317,7 +317,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey, joinName };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey, joinName, plain };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -326,7 +326,7 @@ const BOARD_MAX = 48;
 const SOUND_RESULTS = 36; // one MyInstants page
 // { name, url } with a MyInstants sound URL and a 1–40 character name, or null
 function soundOf(s) {
-  const name = String(s?.name ?? '').trim().slice(0, 40);
+  const name = plain(s?.name, 40); // never String(): {toString: 1} throws
   return name && typeof s?.url === 'string' && SOUND_URL.test(s.url) ? { name, url: s.url } : null;
 }
 // { t: 'board', do: 'add'|'remove', name, url } (anyone in the room may edit): { board } with the new list, or { error }
@@ -384,7 +384,7 @@ const emojiOf = (e) => (typeof e?.name === 'string' && /^[a-z0-9_]{2,32}$/.test(
 // { t: 'emoji', do: 'add'|'remove', name, pic? } by member me (admins only): { emoji } the new list, or { error }
 function emojiChange(list, msg, me) {
   if (!me.admin) return { error: 'Only room admins can change the room emoji.' };
-  const name = String(msg.name ?? '').slice(0, 32), has = list.some((e) => e.name === name);
+  const name = plain(msg.name, 32), has = list.some((e) => e.name === name);
   if (msg.do === 'remove') return has ? { emoji: list.filter((e) => e.name !== name) } : { error: `There's no :${name}:.` };
   if (msg.do !== 'add') return { error: 'Unknown emoji change.' };
   const e = emojiOf(msg);
@@ -406,7 +406,7 @@ const isTyping = (msg, channels) => msg.t === 'typing' && channels.includes(msg.
 const SEARCH_MAX = 50;
 const SEARCH_PER_MINUTE = 10; // per address, on the room server: each search reads rows
 LIMITS.search = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // chat search
-const searchQuery = (q) => { const s = String(q ?? '').trim().slice(0, 100); return s.length >= 2 ? s : null; };
+const searchQuery = (q) => { const s = plain(q, 100); return s.length >= 2 ? s : null; };
 // Filters (renderer/alerts.js `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
 // timestamps, exclusive). searchSpec validates a whole message: { q, from?, in?, has?, before?, after? } or null; q may be ''
 // when a filter is there. searchMatch is the same test for host.js (the room server does it in SQL).
