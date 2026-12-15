@@ -97,16 +97,16 @@ dialog h2 { font-size: var(--fs-xl); font-weight: 600; line-height: var(--lh-tig
 /* motion (#292): dialogs and popovers come in (--t-3, popovers --t-2) and go out (--t-out). Going out, one stays laid out
    --t-out after it closed: display and overlay wait, only where overlay can (elsewhere it would leave the top layer first).
    Popovers move 4px from their anchor: from above under it, from below over it (--from). Never .no-popover (old Safari). */
-dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) {
-  opacity: 0; transition: var(--t-out) var(--ease-out); transition-property: opacity, translate; }
+dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { /* going out it takes no clicks: a double-click doesn't press a button twice */
+  opacity: 0; pointer-events: none; transition: var(--t-out) var(--ease-out); transition-property: opacity, translate; }
 @supports (overlay: auto) {
   dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
 }
 dialog.card { translate: 0 4px; }
 :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { translate: 0 var(--from, -4px); }
 .person-menu, .together-pop { --from: 4px; }
-dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
-:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 1; translate: none; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
+dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
+:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
 @starting-style {
   dialog.card[open], dialog.card[open]::backdrop { opacity: 0; }
   dialog.card[open] { translate: 0 var(--rise); }

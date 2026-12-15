@@ -401,7 +401,7 @@ if (mine('chat')) { quiet = false;
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
     // a dialog rises in over 240 ms and stays laid out while it fades out (140 ms), then is gone
     const dialogMotion = `const d = $('confirm-dialog'); d.showModal(); const r = { in: getComputedStyle(d).transitionDuration }; d.close();
-      r.leaving = d.checkVisibility(); await new Promise((ok) => setTimeout(ok, 300)); r.gone = !d.checkVisibility(); return r`;
+      r.leaving = d.checkVisibility() && getComputedStyle(d).pointerEvents === 'none'; await new Promise((ok) => setTimeout(ok, 300)); r.gone = !d.checkVisibility(); return r`;
     const motion = { normal: await B.run(tools), dialogIn: await B.run(dialogMotion) };
     await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     motion.reduced = await B.run(tools);
@@ -2214,7 +2214,7 @@ if (mine('late')) { quiet = false;
     check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
-    await waitFor(B, `return document.readyState === 'complete' && !!$('connect-error').textContent`); // the reload, polled
+    await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
     check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
     // phones: the same rail, in the drawer
