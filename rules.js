@@ -134,7 +134,7 @@ const LIMITS = {
   message: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' }, // DMs; chat on the room server (each its own count)
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
-  state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer
+  state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, status
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
   open: { n: 10, ms: 60000, error: 'too many' }, // never said: the song still comes, its chat as {t:'jamChat', rationed: true} (no history)
   // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
