@@ -63,7 +63,7 @@ function start(...args) { // '--test': load {path} takes any file as the amp
   const feed = async (ms) => { takePcm(); await sleep(ms); return takePcm(); };
   // the next event after the one under way (older ones are dropped): it covers only what happened from now on
   const fresh = async (name) => { for (let i; (i = events.findIndex((x) => x.event === name)) >= 0;) events.splice(i, 1); await event(name); return event(name); };
-  return { p, send, event, takePcm, feed, fresh };
+  return { p, send, event, events, takePcm, feed, fresh };
 }
 
 // a channel of the float32 PCM (4 channels: bus 0 L R, bus 1 L R) as numbers, in 16-bit units (full scale 32768) so thresholds read as 16-bit
@@ -163,6 +163,7 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     for (const f of ['a.wav', 'b.wav']) {
       const loaded = await h.send('track', { load: path.join(dir, f), volume: 1, loop: true, seek: 0 });
       assert.ok(loaded.ok && loaded.name === f && Math.abs(loaded.dur - 3) < 0.01 && !loaded.playing, JSON.stringify(loaded));
+      await h.feed(100); // a load while playing fades the old track's last block out; its PCM may come after the reply, so it's dropped here
       assert.ok((await h.send('track', { play: true })).ok);
       const b = await h.feed(1500);
       const at = clicks(side(b, 0));
@@ -205,6 +206,63 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     await h.send('track', { unload: true });
     await h.send('monitor', { on: false });
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  // the timer's stats events from here on (each reads and resets the callback count: a stats command in between would cut one short),
+  // waited for until there is one: they come every 20 ticks of a 50 ms JUCE timer, which a loaded machine (macOS CI) runs late,
+  // so none may land inside a 1.5 s window; the first after it still counts the callbacks from before the window began
+  const statsFrom = () => {
+    const stats = () => h.events.filter((x) => x.event === 'stats');
+    for (let i; (i = h.events.findIndex((x) => x.event === 'stats')) >= 0;) h.events.splice(i, 1);
+    return async () => { for (const t = Date.now(); !stats().length && Date.now() - t < 10000;) await sleep(50); return stats(); };
+  };
+  await t.test('backing track: a stalled disk (its reader asleep 500 ms) never stalls the callback: the block rate holds, the track plays on in time', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 's.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('track', { load: path.join(dir, 's.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+    await sleep(300);
+    const u0 = (await h.fresh('stats')).trackUnderruns;
+    const during = statsFrom();
+    assert.ok((await h.send('trackStall', { ms: 500 })).ok);
+    const t0 = Date.now(), b = await h.feed(1500), ms = Date.now() - t0;
+    const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]);
+    assert.ok(frames > ms * 48 * 0.9, `PCM kept flowing: ${frames} frames in ${ms} ms`);
+    assert.ok(gaps.length >= 12 && gaps.every((g) => g === 4800), `the track played on in time: ${gaps}`);
+    const st = await during();
+    assert.ok(st.length && st.every((x) => x.callbacks > 600), `the block rate (750 a second at 64) held: ${st.map((x) => x.callbacks)}`);
+    assert.strictEqual((await h.send('stats')).trackUnderruns, u0, 'the read-ahead covered the stall');
+    assert.ok((await h.send('track', { unload: true })).ok);
+  });
+
+  await t.test('backing track: a stall past the read-ahead (4 s) is silence, counted, then the track comes back exactly in time (what it missed skipped)', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-stall4-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 's.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('track', { load: path.join(dir, 's.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+    const u0 = (await h.fresh('stats')).trackUnderruns;
+    assert.ok((await h.send('trackStall', { ms: 4000 })).ok);
+    const t0 = Date.now(), b = await h.feed(6500), ms = Date.now() - t0;
+    const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]), gap = Math.max(...gaps), k = gaps.indexOf(gap);
+    assert.ok(frames > ms * 48 * 0.9, `the callback ran on: ${frames} frames in ${ms} ms`);
+    assert.ok(gap >= 48000 && k >= 10 && gaps.length - k >= 10, `clicks, then silence once the ~2.7 s read-ahead ran out, then clicks again: ${gaps}`);
+    assert.ok(at.every((p) => (p - at[0]) % 4800 === 0), `every click after the gap on the same grid as before it (nothing slipped): ${at}`);
+    assert.ok((await h.send('stats')).trackUnderruns > u0, 'the underruns are counted');
+    assert.ok((await h.send('track', { unload: true })).ok);
+  });
+
+  await t.test('call PCM: while nobody reads stdout, blocks are dropped and counted (pcmDropped), never waited for; it flows again after', async () => {
+    const d0 = (await h.fresh('stats')).pcmDropped;
+    const during = statsFrom();
+    h.p.stdout.pause(); // the pipe fills, then pf-host's 1 s FIFO
+    await sleep(1500);
+    const ev = await during(), st = await h.send('stats'); // still not reading: the event covers the paused time
+    h.p.stdout.resume();
+    assert.ok(st.pcmDropped > d0, `dropped: ${d0} -> ${st.pcmDropped}`);
+    assert.ok(ev.length && ev.every((x) => x.callbacks > 500), `the callbacks kept counting: ${ev.map((x) => x.callbacks)}`);
+    await h.feed(300); // the backlog
+    const b = await h.feed(500);
+    assert.ok(b.length / 16 > 24000 * 0.6 && hz(side(b, 0)) === 110, `PCM flows again: ${b.length / 16} frames`);
   });
 
   await t.test('jam room: the timeline plays, and a take recorded to it lands sample-accurately (a take of a take too, a 44.1 kHz clip, punch in)', async () => {
@@ -893,6 +951,23 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
 const scanned = existsSync(EXE) ? execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.plugin).map((x) => x.plugin) : [];
 const fxs = scanned.filter((x) => !x.inst), insts = scanned.filter((x) => x.inst);
 const fx2 = fxs.find((e) => e.name !== 'TONE3000') ?? fxs[0];
+test('rack: a plug-in with a sidechain gets 2 channels (its main bus stereo, the sidechain off)', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fxs.length && 'no VST3 effect installed') }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  const likely = (e) => (/comp/i.test(e.name) ? 2 : 0) + (/dynamics/i.test(e.category) ? 1 : 0); // compressors have sidechains
+  let found;
+  for (const e of [...fxs].sort((a, b) => likely(b) - likely(a)).slice(0, 4)) { // loading every plug-in would take long
+    const a = await h.send('add', { side: 'pre', index: 0, file: e.file, uid: e.uid });
+    if (a.ok && a.inputBuses > 1) { found = e; break; }
+    if (a.ok) await h.send('remove', { slot: a.slot });
+  }
+  if (!found) return t.skip('none of the first 4 effects tried has a sidechain');
+  const [slot] = (await h.send('rack')).pre;
+  assert.strictEqual(slot.channels, 2, `${found.name}: ${JSON.stringify(slot)}`);
+  assert.ok((await h.feed(500)).length > 48000 * 16 * 0.3, 'PCM flows through it');
+});
 test('console: each strip has its own rack; a strip keeps it when its id survives', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fx2 && 'no VST3 effect installed') }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
@@ -942,6 +1017,25 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   const { outPeaks } = await h.fresh('stats');
   assert.ok(outPeaks.slice(0, 2).every((x) => x > 0.99 && x <= 1), `outputs 1 + 2 clamped at full scale: ${outPeaks}`);
   assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
+});
+
+test('console: meters {on: false} stops the levels events (on by default), on brings them back', NATIVE, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  let levels = 0;
+  h.p.stdio[3].on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok);
+  assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
+  assert.ok((await h.fresh('levels')).strips.a.peak > -60, 'levels flow by default');
+  assert.ok((await h.send('meters', { on: false })).ok);
+  levels = 0;
+  await sleep(400);
+  assert.strictEqual(levels, 0, 'no levels events while off');
+  assert.ok((await h.feed(100)).length > 0, 'the engine itself goes on');
+  assert.ok((await h.send('meters', { on: true })).ok);
+  assert.ok((await h.fresh('levels')).strips.a.peak > -60, 'levels again once on');
 });
 
 test('console: 16 strips record 5 s with nothing dropped', NATIVE, async (t) => {

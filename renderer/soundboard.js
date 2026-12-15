@@ -9,10 +9,10 @@ function playCue(kind, ctx) {
     ctx = cueCtx ??= new AudioContext();
     if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
     ctx.resume();
-    clearTimeout(cueIdle); // one idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s)
-    cueIdle = setTimeout(() => { if (!state.inVoice) cueCtx.suspend(); }, 2000); // no audio clock left running for chat-only readers
+    cueRest();
   }
   const t = ctx.currentTime + 0.03;
+  if (kind === 'ring') return ringtone(ctx, t);
   if (kind === 'beth') fanfare(ctx, t);
   else if (kind === 'message') msgCue(ctx, t);
   else if (STATE_CUES[kind]) STATE_CUES[kind].forEach((freq, i) => blip(ctx, t + i * 0.09, freq));
@@ -28,6 +28,20 @@ const STATE_CUES = { mute: [660, 440], unmute: [440, 660], deafen: [440, 294, 22
 // Deafened hears only the deafen cue itself
 function stateCue(kind) {
   if (localStorage.soundMute !== 'off' && (state.inVoice || kind === 'disconnect') && (!state.deafened || kind === 'deafen') && !jamTaking()) playCue(kind); // never into a take (a speaker blip reaches the mic)
+}
+// One idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s, a ring 20 s). No
+// audio clock left running for chat-only readers.
+function cueRest() {
+  clearTimeout(cueIdle);
+  cueIdle = setTimeout(() => { if (!state.inVoice && !ringing) cueCtx?.suspend(); }, 2000);
+}
+// A friend ringing you (people.js ring): a soft two-note trill every 3 s for RING_MS, scheduled at once on one gain, which
+// stopRing disconnects
+function ringtone(ctx, t) {
+  const out = new GainNode(ctx);
+  out.connect(ctx.destination);
+  for (let at = 0; at < RING_MS / 1000; at += 3) for (let i = 0; i < 10; i++) blip(ctx, t + at + i * 0.1, i % 2 ? 831 : 659, out);
+  return out;
 }
 // The message sound by the saved choice (msg-sound.js): Uh-oh, Classic's soft two-note ping, or the person's own file
 let customBuf = null, soundHas = false; // the decoded file; whether this device has one
@@ -68,13 +82,13 @@ async function loadCustom(ctx) {
 soundGet().then((rec) => { soundHas = !!rec; if (rec?.name) $('us-snd-note').textContent = `Using ${String(rec.name).slice(0, 80)}. It stays on this device only.`; if (typeof paintSwitches === 'function') paintSwitches(); });
 
 // A sine with a 5 ms attack and a quick decay (the message sound: chat.js raise)
-function blip(ctx, t, freq) {
+function blip(ctx, t, freq, to = ctx.destination) {
   const g = new GainNode(ctx, { gain: 0 });
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(0.12, t + 0.005);
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
   const o = new OscillatorNode(ctx, { frequency: freq });
-  o.connect(g).connect(ctx.destination);
+  o.connect(g).connect(to);
   o.start(t);
   o.stop(t + 0.3);
 }
@@ -107,7 +121,7 @@ function bethParty(li) {
   const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: '🏳️‍🌈 BETH IS GAY 🏳️‍🌈' }));
   party.setAttribute('aria-hidden', 'true'); // the message itself is already in the chat
   const colors = ['#e40303', '#ff8c00', '#ffed00', '#008026', '#004dff', '#750787'];
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) for (let i = 0; i < 90; i++) {
+  if (!reducedMotion.matches) for (let i = 0; i < 90; i++) {
     const bit = el('i');
     bit.style.left = `${Math.random() * 100}%`;
     bit.style.background = colors[i % colors.length];
@@ -162,6 +176,7 @@ const playing = new Set();
 let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 0.5;
 function playSound(url, name) {
   if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
+  /** @type {HTMLAudioElement & { url?: string, timer?: any }} */
   const audio = new Audio(url);
   audio.url = url; // .src may be normalized
   audio.volume = soundVolume;
@@ -196,7 +211,7 @@ function gotSound(msg) {
   playSound(msg.url, msg.name);
 }
 $('leave-btn').addEventListener('click', stopSounds);
-$('deafen-btn').addEventListener('click', () => state.deafened && stopSounds()); // after its own handler flipped it
+$('deafen-btn').addEventListener('click', () => state.deafened && ringing?.tone?.disconnect()); // after its own handler flipped it (voice.js stops the sounds); a ring rings on, silent
 
 let soundEditing = false;
 function renderBoard() {
@@ -207,12 +222,13 @@ function renderBoard() {
   $('sound-board').replaceChildren(...state.board.map((s) => {
     const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
     play.dataset.url = s.url;
-    play.style.setProperty('--c', colorOf(s.name));
     play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
     const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
     remove.setAttribute('aria-label', remove.title);
     remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
-    return el('div', { className: 'sound' }, play, remove);
+    const tile = el('div', { className: 'sound' }, play, remove);
+    tile.style.setProperty('--c', colorOf(s.name)); // the tile's and its playing ring's color
+    return tile;
   }));
   if (!state.board.length) {
     soundEditing = false;
@@ -241,7 +257,6 @@ $('sound-edit').onclick = () => { soundEditing = !soundEditing; renderBoard(); }
 
 const soundCache = new Map(); // search -> results, for this session
 let soundQuery = null;
-let soundTimer = 0;
 let shownSounds = null; // the results on screen
 function findSounds(q) {
   soundQuery = q;
@@ -292,18 +307,4 @@ $('sound-volume').oninput = () => {
   playing.forEach((a) => { a.volume = soundVolume; });
 };
 $('sound-stop').onclick = stopSounds;
-// wait for a pause in typing: searches are rationed on the room server
-$('sound-search').oninput = () => {
-  clearTimeout(soundTimer);
-  const q = $('sound-search').value.trim().toLowerCase();
-  soundTimer = setTimeout(() => findSounds(q.length >= 2 ? q : ''), 600);
-};
-$('sound-search').onkeydown = (e) => {
-  if (e.key !== 'Enter') return;
-  e.preventDefault(); // the dialog form would close
-  clearTimeout(soundTimer);
-  const q = $('sound-search').value.trim().toLowerCase();
-  findSounds(q.length >= 2 ? q : '');
-};
-
-// Every strip has a fader and its own Mute, except a lone plain input: it is sent as-is
+searchBox($('sound-search'), () => { const q = $('sound-search').value.trim().toLowerCase(); findSounds(q.length >= 2 ? q : ''); }, 600);

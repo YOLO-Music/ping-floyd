@@ -1,4 +1,4 @@
-# Builds the installers on Windows, macOS and Linux runners and publishes a GitHub Release when:
+# Builds the installers on Windows and macOS runners and publishes a GitHub Release when:
 # - you click "Run workflow" (Actions -> Release) on main with patch/minor/major, or run
 #   `gh workflow run release.yml -f bump=patch`: the usual way. It bumps package.json, writes the release notes
 #   (scripts/changelog.js: `## Unreleased` plus the changes/*.md fragments, which it deletes), commits "Release x.y.z"
@@ -112,7 +112,7 @@ jobs:
         # macos-26 (arm64, what macos-latest is today) pinned: a silent move of macos-latest brings a new Xcode, so pf-host
         # rebuilds from scratch mid-release; bump it on purpose. (macos-15 sat unacquired for 15 min, twice, while
         # macos-latest got runners.) A mac job that never gets a runner is re-run by rerun-unacquired.yml.
-        os: [windows-latest, macos-26, ubuntu-latest]
+        os: [windows-latest, macos-26] # Linux dropped (owner, 2026-12-15)
     # MAC_SIGN_P12/MAC_SIGN_PASSWORD live only in the "mac-signing" environment (deployment policy: branch main and tags
     # v*), so only the mac build of a main or v* run can read the signing key; elsewhere no environment, no key, ad-hoc.
     environment: ${{ matrix.os == 'macos-26' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'mac-signing' || '' }}
@@ -166,8 +166,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false # never a certificate found by itself (build.mac.identity "-")
           MAC_SIGN_P12: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_P12 || '' }}
           MAC_SIGN_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_PASSWORD || '' }}
-      # the unpacked app electron-builder leaves beside the installer must start (Windows only: the Linux runner has no
-      # display set up and the mac app is signed for its own keychain; ci.yml's "packaged" job covers Linux)
+      # the unpacked app electron-builder leaves beside the installer must start (Windows only: the mac app is signed for its own keychain)
       - if: runner.os == 'Windows'
         run: node scripts/smoke-packaged.js
       # with the secret, every app must carry the certificate's requirement: a silent ad-hoc build would be refused by
@@ -175,10 +174,10 @@ jobs:
       - if: runner.os == 'macOS'
         env:
           CERT: ${{ secrets.MAC_SIGN_P12 != '' }}
-        # pf-host --scan runs the shipped (thinned, stripped) binary itself; the x64 one through Rosetta
+        # pf-host --scan runs the shipped (thinned, stripped) binary itself; the x64 one through Rosetta; build.electronFuses flipped
         run: |
           for app in dist/mac*/*.app; do
-            codesign --verify --deep --strict --verbose=2 "$app" && codesign -d -r- "$app" && test -x "$app/Contents/Resources/pf-host"  && { [ "$CERT" != true ] || codesign -d -r- "$app" 2>&1 | grep -q 'certificate leaf = H"'; }  && perl -e 'alarm 120; exec @ARGV' "$app/Contents/Resources/pf-host" --scan | grep '"done"' >/dev/null  || { echo "::error::$app failed the signature or pf-host check"; exit 1; }
+            codesign --verify --deep --strict --verbose=2 "$app" && codesign -d -r- "$app" && test -x "$app/Contents/Resources/pf-host"  && { [ "$CERT" != true ] || codesign -d -r- "$app" 2>&1 | grep -q 'certificate leaf = H"'; }  && npx @electron/fuses read --app "$app" | grep -q 'RunAsNode is Disabled'  && perl -e 'alarm 120; exec @ARGV' "$app/Contents/Resources/pf-host" --scan | grep '"done"' >/dev/null  || { echo "::error::$app failed the signature, fuses or pf-host check"; exit 1; }
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -187,7 +186,6 @@ jobs:
           path: |
             dist/*.exe
             dist/*.dmg
-            dist/*.AppImage
             dist/latest*.yml
 
   # The room server and the web app go live before the GitHub release exists, right away (owner: "I don't care if
@@ -225,7 +223,7 @@ jobs:
           # this version's section of CHANGELOG.md (## <version>), then the install line
           awk -v v="## ${TAG#v}" '$0 == v || index($0, v " ") == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md || true
           [ -s notes.md ] || echo "::warning::No '## ${TAG#v}' section in CHANGELOG.md; the release notes are just the install line."
-          printf '\nInstallers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README.\n' >> notes.md
+          printf '\nInstallers for Windows and Mac (Apple Silicon and Intel). Install steps are in the README.\n' >> notes.md
           printf '\nLive on ping.shittydev.com and the desktop update feed since %s.\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" >> notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."

@@ -10,7 +10,7 @@ function nowPos() {
   if (engPlaying()) {
     let p = jam.eng.pos + ((performance.now() - jam.eng.at) * RATE) / 1000;
     const l = jam.eng.loop;
-    if (l && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start));
+    if (l && jam.eng.pos < l.end && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start)); // pf-host wraps only from before the loop's end: past it, it plays on
     return p;
   }
   if (engHas() && !jam.playing) return jam.eng.pos;
@@ -53,7 +53,7 @@ function seek(pos) {
   jam.pos = pos;
   if (engHas()) eng(async () => engState(await ncall('jam.seek', { pos: Math.round(pos) }))).catch(engError);
   else if (jam.playing) browserPlay(pos);
-  paintHead();
+  paintHead(true);
 }
 $('jam-play').onclick = togglePlay;
 $('jam-start').onclick = () => !jam.rec && seek(jam.loop.on ? loopRange().start : 0);
@@ -178,11 +178,20 @@ function frame() {
   if ((jamPlaying() || jam.rec) && $('jam-dialog').open) jam.raf = jview().requestAnimationFrame(frame);
 }
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
-function paintHead() {
+function paintHead(seeked = false) {
   const pos = Math.max(0, nowPos());
-  $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
-  $('jam-time').textContent = jamClock(pos / RATE);
-  $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+  // a transform only: a custom property here was inherited by every lane, a whole-timeline restyle each frame (style.css .jam-ph)
+  $('jam-ph').style.transform = $('jam-ph-top').style.transform = `translateX(${px(pos)}px)`;
+  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; }; // the same text again still lays out
+  set('jam-time', jamClock(pos / RATE));
+  set('jam-bar', (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`);
+  const said = `bar ${Math.floor(pos / bar()) + 1}, beat ${Math.floor((pos % bar()) / beat()) + 1}`, ruler = $('jam-ruler-canvas'); // the playhead's slider (jam-timeline.js)
+  if (jamPlaying() && !seeked) return; // playing, the slider's value is left alone (it'd be said twice a second): a seek or the stop sets it
+  if (ruler.getAttribute('aria-valuetext') === said) return;
+  const now = Math.floor(pos / beat());
+  ruler.setAttribute('aria-valuenow', now);
+  ruler.setAttribute('aria-valuemax', Math.max(now, Math.ceil(songEnd() / beat())));
+  ruler.setAttribute('aria-valuetext', said);
 }
 // A take mutes you in a voice channel (owner: friends shouldn't hear it; in the song's jam voice they do, live) the way the
 // master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear
@@ -288,6 +297,7 @@ function engState(r) {
   if (jam.rec?.clock && r.playing && Number.isFinite(r.pos)) jam.rec.clock.push({ t: performance.now(), pos: r.pos }); // a browser strip's take: pf-host's clock (pfOffset)
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
   paintTransport();
+  if (!jamPlaying()) paintHead(); // stopped: the playhead's slider catches up
 }
 function engError(e) { jamStatus(`Low latency engine: ${e.message}`); paintTransport(); }
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
@@ -366,6 +376,7 @@ function ctxOf() {
   // away while a take's mic opened a headset's hands-free side): a new one once stopped (a take's placement needs the old clock)
   if (jam.ctx?.failed && !jam.playing && !jam.rec) { resetChains(); jam.ctx.close().catch(() => {}); jam.ctx = null; }
   if (!jam.ctx) {
+    /** @type {AudioContext & { failed?: boolean }} */
     const ctx = jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
     ctx.onerror = () => { ctx.failed = true; jamStatus("The song's output stopped: press Stop, then Play."); }; // no auto-restart: a broken device would loop
     jam.master = new GainNode(jam.ctx);
@@ -476,5 +487,5 @@ function tick() {
       }
     }
   }
-  if (jam.loop.on && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in
+  if (jam.loop.on && !jam.rec && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in (not in a take: a punch past the loop plays on, as in pf-host)
 }

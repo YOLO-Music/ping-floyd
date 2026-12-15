@@ -9,17 +9,18 @@ const call = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
 ipcRenderer.on('pcm-port', (e, key) => window.postMessage({ pcmPort: key }, '*', e.ports));
 
 contextBridge.exposeInMainWorld('pingFloyd', {
-  listSources: () => ipcRenderer.invoke('list-sources'),
-  pickSource: (src) => ipcRenderer.invoke('pick-source', src),
+  listSources: () => call('list-sources'),
+  pickSource: (src) => call('pick-source', src),
   startHost: (password) => call('start-host', password),
   setZoom: (factor) => { webFrame.setZoomFactor(factor); ipcRenderer.send('zoom', factor); }, // main zooms the mixer's window too
-  cameraAccess: () => ipcRenderer.invoke('camera-access'), // macOS camera prompt (once); true elsewhere
-  micAccess: () => ipcRenderer.invoke('mic-access'), // macOS: false when the app's mic access is off; true elsewhere
+  cameraAccess: () => call('camera-access'), // macOS camera prompt (once); true elsewhere
+  micAccess: () => call('mic-access'), // macOS: false when the app's mic access is off; true elsewhere
   listApps: () => call('list-apps'),
   daws: () => call('daws'), // the DAWs running now, by name (main.js runningDaws)
+  idleTime: () => ipcRenderer.invoke('idle-time'), // seconds since the last keyboard or mouse input anywhere
   // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
-  onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
-  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); call('update-state').then(cb); },
+  installUpdate: () => call('install-update'),
   // The tray menu (main.js): cb('mute' | 'deafen') on its clicks; trayState tells it what Mute and Deafen show
   onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
   trayState: (s) => ipcRenderer.send('tray-state', s),
@@ -34,13 +35,13 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // the taskbar button / bounces the Dock. alertTest() answers only in test copies (--mute-audio): the last of both.
   badge: (b) => ipcRenderer.send('badge', b),
   attention: () => ipcRenderer.send('attention'),
-  alertTest: () => ipcRenderer.invoke('alert-test'),
+  alertTest: () => call('alert-test'),
   focusPop: (name) => ipcRenderer.send('focus-pop', name), // the mixer's or the song's own window ('pf-mixer', 'pf-jam') to the front (app.js popOut)
   // The native guitar engine (native-host.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; pcm(key, bus) has main post a MessagePort for a call bus (float32 stereo 48 kHz; bus 0 the guitar
   // track's, 1 the voice's) as { pcmPort: key }.
   native: {
-    available: () => ipcRenderer.invoke('native-available'),
+    available: () => call('native-available'),
     call: (cmd, args) => call('native-call', cmd, args),
     // Install free effects (main's pinned list) into the per-user VST3 folder: progress(text) as it goes; resolves to
     // { installed, skipped, failed }
@@ -63,6 +64,6 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // Its 16-bit stereo 48 kHz PCM comes on a MessagePort posted as { pcmPort: key }; resolves to a function that stops it
   startAppAudio: async (key, name) => {
     await call('start-app-audio', key, name);
-    return () => ipcRenderer.invoke('stop-app-audio', key);
+    return () => call('stop-app-audio', key);
   },
 });

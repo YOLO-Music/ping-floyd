@@ -1,4 +1,4 @@
-// Packaged-app smoke test (CI after `electron-builder --dir`, and release.yml): the app CI normally runs is the
+// Packaged-app smoke test (release.yml, after `electron-builder`): the app CI normally runs is the
 // unpackaged one, which hides bugs that exist only in the package (electron-builder strips `build` from package.json,
 // files left out of the asar). Checks the asar holds what main and the page need, launches the unpacked app muted with
 // a temp profile, and passes once the page reaches the join screen. `node scripts/smoke-packaged.js [unpacked-dir]`
@@ -19,7 +19,6 @@ const asarList = (file) => require('@electron/asar').listPackage(file).map((p) =
 function find(dir = DIST) {
   const mac = fs.existsSync(dir) && fs.readdirSync(dir).find((d) => /^mac/.test(d));
   const c = process.platform === 'win32' ? [['win-unpacked', 'Ping Floyd.exe', 'resources']]
-    : process.platform === 'linux' ? [['linux-unpacked', 'ping-floyd', 'resources'], ['linux-unpacked', 'Ping Floyd', 'resources']]
     : [[mac, 'Ping Floyd.app/Contents/MacOS/Ping Floyd', 'Ping Floyd.app/Contents/Resources']];
   for (const [d, exe, res] of c) if (d && fs.existsSync(path.join(dir, d, exe))) return { exe: path.join(dir, d, exe), res: path.join(dir, d, res) };
   throw new Error(`no unpacked app in ${dir} (run: npx electron-builder --dir --publish never)`);

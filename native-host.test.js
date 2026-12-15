@@ -8,7 +8,7 @@ const path = require('path');
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun } = require('./native-host');
+const { native, strand, writeJson, presetRun, jamWhole } = require('./native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
@@ -23,6 +23,13 @@ test('strand: a take cut short is offered (a FLAC at any size); an armed, never 
   assert.deepStrictEqual(native.takes.get('quiet'), { take: 'quiet', ext: 'flac', size: 200, crashed: true });
   assert.deepStrictEqual(['empty', 'none'].map((t) => native.takes.has(t)), [false, false]);
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quiet.flac', 'real.wav']);
+});
+
+test('jamWhole: a jam position the page sends is refused unless whole and in range (never replaced); a missing one takes its default only where it has one', () => {
+  assert.strictEqual(jamWhole(4800, 0, 9600, 'pos'), 4800);
+  for (const bad of [1.5, -1, 9601, '4800', NaN, null, undefined]) assert.throws(() => jamWhole(bad, 0, 9600, 'pos'), /pos must be a whole number, 0 to 9600/, String(bad));
+  assert.strictEqual(jamWhole(undefined, 0, 9600, 'pre', 24000), 24000);
+  assert.throws(() => jamWhole(0.5, 0, 9600, 'pre', 24000), /pre must be/);
 });
 
 test('writeJson: an unchanged value is not written again', (t) => {
@@ -47,4 +54,16 @@ test('presetRun load: a page-given `__proto__` key reads nothing inherited (no r
   assert.equal(Object.prototype.inputs, undefined);
   assert.deepStrictEqual(['fresh1', 'fresh2'].map((k) => fs.existsSync(path.join(userData, 'racks', `${k}.json`))), [false, false]);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')), { pre: [], inputs: [0, 1] });
+});
+
+test('rules.js jamInt/jamNum with ?? fallback give what jam-files.js\'s old 4-argument copies gave, for every kind of input', () => {
+  const { jamInt, jamNum } = require('./rules');
+  const oldInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback); // the copies this replaced
+  const oldNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
+  const inputs = [undefined, null, true, false, '', '5', '1e3', [], [3], {}, NaN, Infinity, -Infinity, -0, 0, 0.5, 1, 4, 12, 13, -1, -48000, 48000, 48001, 47952, 48048, 2 ** 53, -(2 ** 53), 1e10, 1e11, 3.7];
+  const ranges = [[0, 2, 1], [-1, 1, 0], [1, 12, 4], [0, 1e10, 0], [47952, 48048, 48000], [-48000, 48000, 0], [0, 15, -1]];
+  for (const v of inputs) for (const [lo, hi, fb] of ranges) {
+    assert.ok(Object.is(jamInt(v, lo, hi) ?? fb, oldInt(v, lo, hi, fb)), `jamInt(${String(v)}, ${lo}, ${hi})`);
+    assert.ok(Object.is(jamNum(v, lo, hi) ?? fb, oldNum(v, lo, hi, fb)), `jamNum(${String(v)}, ${lo}, ${hi})`);
+  }
 });

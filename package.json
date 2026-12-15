@@ -1,19 +1,24 @@
 {
   "name": "ping-floyd",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "license": "MIT",
   "main": "main.js",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit native-monitor/pf-host.protocol.test.js native-monitor/pf-host.aux.test.js native-monitor/pf-host.console.test.js host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js host-save.test.js jam-files.test.js export-write.test.js mac-update-stage.test.js scripts/changelog.test.js scripts/check-e2e.test.js scripts/smoke-packaged.test.js status.test.js",
+    "test": "node --test --test-force-exit native-monitor/pf-host.protocol.test.js native-monitor/pf-host.aux.test.js native-monitor/pf-host.console.test.js host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js host-save.test.js jam-files.test.js export-write.test.js mac-update-stage.test.js scripts/changelog.test.js scripts/check-e2e.test.js scripts/e2e-lib.test.js scripts/resources.test.js scripts/e2e-unrun.test.js scripts/smoke-packaged.test.js status.test.js",
     "dist": "electron-builder",
+    "typecheck": "node scripts/typecheck.js",
     "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
     "shots": "node scripts/shots.js",
     "latency": "node scripts/latency.js",
     "perf": "node scripts/perf.js",
+    "resources": "node scripts/resources.js",
     "monitor-latency": "node scripts/monitor-latency.js",
     "native:build": "node -e \"require('child_process').execSync(process.platform === 'win32' ? 'native-monitor\\\\engine\\\\build.cmd' : 'native-monitor/engine/build.sh', { stdio: 'inherit' })\""
   },
@@ -46,6 +51,13 @@
       "en"
     ],
     "afterPack": "build/thin-pf-host.js",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "publish": {
       "provider": "generic",
       "url": "https://ping.shittydev.com/update"
@@ -112,8 +124,10 @@
   "devDependencies": {
     "@electron/osx-sign": "1.3.3",
     "@sapphi-red/web-noise-suppressor": "0.4.2",
+    "@types/node": "^24.19.5",
     "electron": "^45.7.0",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2"
   },
   "allowScripts": {
     "electron-winstaller": false

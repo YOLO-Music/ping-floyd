@@ -11,6 +11,7 @@ const handlers = {};
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, shell: {}, nativeImage: {},
   ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on() {} }, MessageChannelMain: {} } };
 const { native, takeDone, strand } = require('./native-host');
+const { audioOk, JAM } = require('./rules');
 require('./jam-files').setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -61,4 +62,35 @@ test('strand: a take cut short is kept as crashed; its half-written FLAC is clea
   const list = await pending();
   assert.deepEqual(list.map((t) => t.take).sort(), ['a1', 'a2', 'c1', 'd1']); // a1, a2 left by the test above
   assert.equal((await pending()).length, 4, 'asked again: still once each');
+});
+
+test('put: a cached file must start the way its extension says (pf-host decodes it by extension): a .flac that is an executable is refused', async () => {
+  const put = (ext, head, n = head.length + 64) => { const bytes = new Uint8Array(n).fill(1); bytes.set(Buffer.from(head, 'latin1')); return handlers['jam-file']({}, 'put', { blob: `b-${ext}-${head.length}`, ext, bytes }); };
+  await assert.rejects(put('flac', 'MZ'), /isn't flac audio/);
+  await assert.rejects(put('wav', 'fLaC'), /isn't wav audio/);
+  await assert.rejects(put('mp3', 'MZ'), /isn't mp3 audio/);
+  assert.ok(!fs.existsSync(path.join(dir, 'jam-cache', 'b-flac-2.flac')));
+  const frame = '\xff\xfb\x90\x64'; // MPEG-1 Layer III, 128 kbps, 44.1 kHz
+  const tag = `ID3\x04\0\0\0\0\x01\0${'\0'.repeat(128)}`; // an ID3v2.4 tag of 128 bytes
+  for (const [ext, head] of [['flac', 'fLaC'], ['flac', 'ID3'], ['wav', 'RIFF\0\0\0\0WAVE'], ['wav', 'BW64\0\0\0\0WAVE'], ['aiff', 'FORM\0\0\0\0AIFC'], ['aif', 'FORM\0\0\0\0AIFF'], ['ogg', 'OggS'],
+    ['mp3', frame], ['mp3', `${'\0'.repeat(700)}${frame}`], ['mp3', `${tag}${'\0'.repeat(300)}${frame}`]]) { // zero padding before the first frame; a tag, then padding
+    await put(ext, head);
+    assert.ok(fs.existsSync(path.join(dir, 'jam-cache', `b-${ext}-${head.length}.${ext}`)), `${ext} ${JSON.stringify(head)}`);
+  }
+  await assert.rejects(put('mp3', `${tag}${'\0'.repeat(5000)}${frame}`, 6000), /isn't mp3 audio/); // no frame in the 4 KB after the tag
+  await assert.rejects(put('mp3', `${'\0'.repeat(500)}\xff\xfb\xf0\x00`), /isn't mp3 audio/); // a sync with a reserved bitrate
+  // a room's file from 0.3.0 (old: true): the frame may follow more than 4 KB of junk; other formats and no frame still fail
+  const late = (ext, old, head = `${'\0'.repeat(5000)}\xff\xfb\x90\x64`) => { const bytes = new Uint8Array(6000).fill(1); bytes.set(Buffer.from(head, 'latin1')); return handlers['jam-file']({}, 'put', { blob: `late-${ext}-${old}`, ext, bytes, old }); };
+  await assert.rejects(late('mp3', false), /isn't mp3 audio/);
+  await late('mp3', true);
+  assert.ok(fs.existsSync(path.join(dir, 'jam-cache', 'late-mp3-true.mp3')));
+  await assert.rejects(late('mp3', true, 'MZ'), /isn't mp3 audio/);
+  await assert.rejects(late('flac', true), /isn't flac audio/);
+  // the wide scan stops at the first MB (JAM.CHUNK): a big file of zeros can't stall the main thread
+  const frameAt = (at) => { const b = new Uint8Array(JAM.CHUNK + 4096); b.set([0xff, 0xfb, 0x90, 0x64], at); return audioOk('mp3', b, false, true); };
+  assert.deepEqual([frameAt(5000), frameAt(JAM.CHUNK + 100)], [true, false]);
+  // the servers see only the first 1 MB: a tag running past it (big cover art) passes there, never in the whole file
+  const big = Buffer.alloc(2000);
+  Buffer.from('ID3\x03\0\0\0\x7f\x7f\x7f', 'latin1').copy(big);
+  assert.deepEqual([audioOk('mp3', big, true), audioOk('mp3', big)], [true, false]);
 });
