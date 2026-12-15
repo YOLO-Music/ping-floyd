@@ -6,7 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -218,10 +218,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const me = { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; // who asked for it (they may have left since)
     const id = crypto.randomUUID(); // never reused
     const file = path.join(jamDir, id);
-    let got = 0;
+    let got = 0, first = Buffer.alloc(0); // its first bytes: audioOk
     // streamed to disk as it comes (unlisted until jamAdd), never whole in main's memory; any failure deletes it
     fs.mkdir(jamDir, { recursive: true }, () => {
       req.on('data', (c) => {
+        if (first.length < 12) first = Buffer.concat([first, c]).subarray(0, 12);
         if ((got += c.length) <= up.size) return;
         no(413, 'Bigger than announced.');
         req.destroy();
@@ -233,6 +234,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (out.closed) drop(); else out.once('close', drop); // a pipeline cut at once may end before the file is even open: its late open would outlive the unlink
           return no(...(e && req.complete ? [500, "Couldn't save the recording on the host."] : [400, 'The upload was cut short, or not the size announced.']));
         }
+        if (!audioOk(up.ext, first)) { fs.unlink(file, () => {}); return no(415, `That file isn't ${up.ext} audio.`); }
         // after the write: the songs (and riffs) as they are now
         const change = up.riff ? riffAdd(jams, up, id, me, chats(up.channel), { riffs: riffs() }) : jamAdd(jams, up, id, me, { riffs: riffs() });
         if (change.error) { fs.unlink(file, () => {}); return no(409, change.error); }

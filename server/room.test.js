@@ -6,6 +6,8 @@ const WS = require('ws'); // the built-in WebSocket can't set headers
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // the next notice matching re (others, e.g. "alice added #x", are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
+// a body that starts the way its extension says (rules.js audioOk), in place
+const audio = (b, ext = 'flac') => { b.set(Buffer.from({ flac: 'fLaC', mp3: 'ID3', wav: 'RIFF\0\0\0\0WAVE', aiff: 'FORM\0\0\0\0AIFF' }[ext]), 0); return b; };
 
 let worker;
 test.before(async () => {
@@ -847,7 +849,7 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   assert.match(await noticeLike(a, /recording/), /bob is recording/);
   assert.match((await ticket(a, 10)).error, /bob is recording/);
   const lanes = [0, 1].map((k) => ({ start: 48000, in: 128 + k * 96000, length: 96000 }));
-  const big = new Uint8Array(1.5 * 2 ** 20).map((_, i) => (i * 7) & 255); // two 1 MB rows
+  const big = audio(new Uint8Array(1.5 * 2 ** 20).map((_, i) => (i * 7) & 255)); // two 1 MB rows
   const { ticket: t1 } = await ticket(b, big.length, { track: gtr.id, lanes });
   b.send({ t: 'jam', do: 'unlock' });
   await until(a, 'members', (m) => !m.members.some((x) => x.rec));
@@ -875,8 +877,14 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   const { ticket: t4 } = await ticket(a, 1000, { name: 'Drums', ext: 'wav' }); // a longer body: 413, and its ticket is spent
   assert.equal((await http(`/jam/${t4}`, { method: 'POST', body: new Uint8Array(1001) })).status, 413);
   assert.equal((await http(`/jam/${t4}`, { method: 'POST', body: new Uint8Array(1000) })).status, 403);
+  // a .flac that is something else (an executable): refused and not stored, so pf-host never decodes it
+  const { ticket: t5 } = await ticket(a, 1000, { name: 'Exe' });
+  const mz = new Uint8Array(1000).fill(1);
+  mz.set([0x4d, 0x5a]); // MZ
+  const refused = await http(`/jam/${t5}`, { method: 'POST', body: mz });
+  assert.deepEqual([refused.status, (await refused.json()).error], [415, "That file isn't flac audio."]);
   const { ticket: t3 } = await ticket(a, 2 ** 20, { name: 'Drums', ext: 'wav' }); // an imported file: a new track
-  assert.equal((await http(`/jam/${t3}`, { method: 'POST', body: new Uint8Array(2 ** 20) })).status, 200);
+  assert.equal((await http(`/jam/${t3}`, { method: 'POST', body: audio(new Uint8Array(2 ** 20), 'wav') })).status, 200);
   const drums = (await until(a, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks[1];
   assert.deepEqual([drums.name, drums.by, drums.clips[0].ext], ['Drums', 'alice', 'wav']);
   assert.match((await ticket(a, 2 ** 20)).error, /room is full/); // 2.5 MB of 3 used
@@ -991,7 +999,7 @@ test('riffs: a ticket, the bytes post the chat message, download with the key; k
   const a = client('riffs', { ip: '198.51.100.40' });
   await a.join('alice', 'pw');
   const wa = await a.next('welcome');
-  const bytes = new Uint8Array(1.5 * 2 ** 20).map((_, i) => (i * 11) & 255); // two 1 MB rows, half the room's 3 MB
+  const bytes = audio(new Uint8Array(1.5 * 2 ** 20).map((_, i) => (i * 11) & 255), 'mp3'); // two 1 MB rows, half the room's 3 MB
   const ask = (size, req, more = {}) => { a.send({ t: 'jam', do: 'riff', req, channel: 'general', size, length: 42.04, peaks: [0.5, 9, -1], ...more }); return until(a, 'jamTicket', (m) => m.req === req); };
   assert.equal((await ask(3 * 2 ** 20, 1)).error, 'A riff can be up to 2 MB.');
   assert.equal((await ask(10, 2, { channel: 'nope' })).error, 'That channel is gone.');
@@ -1031,7 +1039,7 @@ test('riffs: a ticket, the bytes post the chat message, download with the key; k
 
   // the history trim (each 50th message; CHAT_KEEP 5 here) frees a trimmed riff's audio
   const { ticket: t2 } = await ask(1000, 7);
-  assert.equal((await http(`/jam/${t2}`, { method: 'POST', body: new Uint8Array(1000) })).status, 200);
+  assert.equal((await http(`/jam/${t2}`, { method: 'POST', body: audio(new Uint8Array(1000), 'mp3') })).status, 200);
   const m2 = (await until(a, 'chat', (m) => m.msg.riff)).msg;
   const blob2 = m2.riff.blob;
   assert.equal((await http(`/jam/blob/${blob2}?key=${wa.jamKey}`)).status, 200);
@@ -1040,7 +1048,7 @@ test('riffs: a ticket, the bytes post the chat message, download with the key; k
   assert.equal((await until(a, 'chat', (m) => m.msg.text === 'fake')).msg.riff, undefined);
   // a pinned riff outlives the trim, and so does its audio
   const { ticket: t3 } = await ask(1000, 8);
-  assert.equal((await http(`/jam/${t3}`, { method: 'POST', body: new Uint8Array(1000) })).status, 200);
+  assert.equal((await http(`/jam/${t3}`, { method: 'POST', body: audio(new Uint8Array(1000), 'mp3') })).status, 200);
   const m3 = (await until(a, 'chat', (m) => m.msg.riff && m.msg.id > m2.id)).msg;
   a.send({ t: 'pin', channel: 'general', id: m3.id, pinned: true });
   assert.equal((await until(a, 'update', (m) => m.msg.id === m3.id)).msg.pinned, true);
@@ -1062,7 +1070,7 @@ test('jam: split takes share their audio (counted once, kept until the last part
   a.send({ t: 'jam', do: 'new', name: 'Cut' });
   const s = (await a.next('jamSong')).song.id;
   const lanes = [0, 1].map((k) => ({ start: 48000, in: k * 96000, length: 96000 }));
-  const bytes = new Uint8Array(2 * 2 ** 20).map((_, i) => (i * 5) & 255); // 2 of the room's 3 MB
+  const bytes = audio(new Uint8Array(2 * 2 ** 20).map((_, i) => (i * 5) & 255)); // 2 of the room's 3 MB
   a.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: bytes.length, start: 48000, in: 96000, length: 96000, lanes, req: 1 });
   const { ticket } = await a.next('jamTicket');
   const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: bytes })).json();
@@ -1136,7 +1144,7 @@ test('jam MIDI: a worst-case song of notes stays under 256 KB; an instrument tra
 
   // a bounce: its file replaces the region's; the next one frees it (its rows go)
   const post = async (req, v, n) => {
-    const bytes = new Uint8Array(n).fill(req);
+    const bytes = audio(new Uint8Array(n).fill(req));
     a.send({ t: 'jam', do: 'upload', song: s, track, bounce: r.id, ext: 'flac', size: n, pre: 24000, tail: 4800, end: 30000, v, req });
     const { ticket, error } = await until(a, 'jamTicket', (m) => m.req === req);
     assert.ok(ticket, error);
@@ -1167,7 +1175,7 @@ test('jam: a take recorded over a clip goes into its folder (its own file), surv
     assert.ok(ticket, error);
     return (await (await http(`/jam/${ticket}`, { method: 'POST', body: bytes })).json()).blob;
   };
-  const one = new Uint8Array(1000).fill(1), two = new Uint8Array(2000).fill(2);
+  const one = audio(new Uint8Array(1000).fill(1)), two = audio(new Uint8Array(2000).fill(2));
   const lanes = [0, 1].map((k) => ({ start: 48000, in: k * 96000, length: 96000 }));
   const first = await take(1, one, { start: 48000, in: 96000, length: 96000, lanes });
   let song = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length)).song;
@@ -1286,7 +1294,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   // the upload streams in; someone joins meanwhile: its first row, not yet in any song, must stay
   let push;
   const body = new ReadableStream({ start: (c) => { push = c; } });
-  const bytes = new Uint8Array(size).map((_, i) => (i * 13) & 255);
+  const bytes = audio(new Uint8Array(size).map((_, i) => (i * 13) & 255), 'aiff');
   const up = http(`/jam/${ticket}`, { method: 'POST', body, duplex: 'half' });
   push.enqueue(bytes.slice(0, 2 ** 20 + 5));
   await sleep(300);
@@ -1468,7 +1476,7 @@ test('song chat: jam:<song> takes messages only while that song is in the room (
   // a riff into it: its ticket, then the message the bytes post
   a.send({ t: 'jam', do: 'riff', req: 1, channel: c, size: 1000, length: 1, peaks: [0.5] });
   const { ticket } = await until(a, 'jamTicket', (m) => m.req === 1);
-  const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: new Uint8Array(1000) })).json();
+  const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: audio(new Uint8Array(1000), 'mp3') })).json();
   assert.equal((await until(b, 'chat', (m) => m.msg.riff)).msg.channel, c);
 
   // a join: not a channel, no history of it (it comes with the song), and the orphan cleanup keeps its riff's audio

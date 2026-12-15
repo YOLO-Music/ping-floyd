@@ -821,7 +821,19 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
+// An upload's first bytes match its extension (pf-host picks its decoder by extension: never feed one another format,
+// or an executable). Lenient where real files vary: an ID3 tag before FLAC, RF64 WAVs, AIFC.
+const hasAt = (b, at, t) => [...t].every((c, i) => b[at + i] === c.charCodeAt(0));
+function audioOk(ext, b) {
+  if (!b || b.length < 12) return false;
+  if (ext === 'flac') return hasAt(b, 0, 'fLaC') || hasAt(b, 0, 'ID3');
+  if (ext === 'wav') return (hasAt(b, 0, 'RIFF') || hasAt(b, 0, 'RF64')) && hasAt(b, 8, 'WAVE');
+  if (ext === 'aif' || ext === 'aiff') return hasAt(b, 0, 'FORM') && (hasAt(b, 8, 'AIFF') || hasAt(b, 8, 'AIFC'));
+  if (ext === 'ogg') return hasAt(b, 0, 'OggS');
+  if (ext === 'mp3') return hasAt(b, 0, 'ID3') || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0); // a tag, or a frame's sync
+  return false;
+}
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, audioOk });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a

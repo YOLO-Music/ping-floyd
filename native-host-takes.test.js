@@ -62,3 +62,14 @@ test('strand: a take cut short is kept as crashed; its half-written FLAC is clea
   assert.deepEqual(list.map((t) => t.take).sort(), ['a1', 'a2', 'c1', 'd1']); // a1, a2 left by the test above
   assert.equal((await pending()).length, 4, 'asked again: still once each');
 });
+
+test('put: a cached file must start the way its extension says (pf-host decodes it by extension): a .flac that is an executable is refused', async () => {
+  const put = (ext, head) => { const bytes = new Uint8Array(64).fill(1); bytes.set(Buffer.from(head, 'latin1')); return handlers['jam-file']({}, 'put', { blob: `b-${ext}-${head.length}`, ext, bytes }); };
+  await assert.rejects(put('flac', 'MZ'), /isn't flac audio/);
+  await assert.rejects(put('wav', 'fLaC'), /isn't wav audio/);
+  assert.ok(!fs.existsSync(path.join(dir, 'jam-cache', 'b-flac-2.flac')));
+  for (const [ext, head] of [['flac', 'fLaC'], ['flac', 'ID3'], ['wav', 'RIFF\0\0\0\0WAVE'], ['aiff', 'FORM\0\0\0\0AIFC'], ['aif', 'FORM\0\0\0\0AIFF'], ['ogg', 'OggS'], ['mp3', 'ID3'], ['mp3', '\xff\xfb']]) {
+    await put(ext, head);
+    assert.ok(fs.existsSync(path.join(dir, 'jam-cache', `b-${ext}-${head.length}.${ext}`)), `${ext} ${JSON.stringify(head)}`);
+  }
+});

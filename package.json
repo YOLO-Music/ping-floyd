@@ -46,6 +46,13 @@
       "en"
     ],
     "afterPack": "build/thin-pf-host.js",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "publish": {
       "provider": "generic",
       "url": "https://ping.shittydev.com/update"
