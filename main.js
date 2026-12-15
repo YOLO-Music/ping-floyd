@@ -416,7 +416,7 @@ async function checkForUpdates() {
 
 // What the footer shows: this version, and an update on its way ('downloading', then 'ready'), or on mac 'available'.
 // Kept here so a page reload (reconnect) shows it again.
-let update = { current: app.getVersion() };
+let update = { current: app.getVersion(), dev: !app.isPackaged }; // dev: no What's new pill (app.js noteVersion)
 function setUpdate(changes) {
   update = { ...update, ...changes };
   BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));

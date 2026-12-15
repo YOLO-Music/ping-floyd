@@ -305,6 +305,25 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .card .version { margin: 0; text-align: center; }
 .update { color: var(--muted); font-size: var(--fs-sm); margin-bottom: 8px; }
 .update button { width: 100%; background: var(--green); font-weight: 600; }
+/* What's new (app.js noteVersion): a quiet pill over your row after an update, never a popup; its notes in a .dlg (a sheet on phones) */
+.whats-new-pill { display: flex; align-items: center; margin-bottom: 6px; border: 1px solid var(--line-2); border-radius: var(--r-pill); }
+.whats-new-pill[hidden] { display: none; }
+#whats-new-open { flex: 1; min-width: 0; padding: 4px 4px 4px 12px; background: none; color: var(--text-2); font-size: var(--fs-sm); font-weight: normal; text-align: left; border-radius: var(--r-pill); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#whats-new-open:hover { color: var(--text); filter: none; }
+#whats-new-x { width: 26px; height: 26px; border-radius: var(--r-pill); }
+#whats-new-x .icon { width: 14px; height: 14px; }
+.whats-new { width: min(520px, 94vw); }
+.whats-new-rel + .whats-new-rel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.whats-new-rel h3 { margin: 0; }
+.whats-new-rel h3 small { margin-left: 4px; color: var(--muted); font-size: var(--fs-sm); font-weight: normal; }
+.whats-new-rel h4 { margin: 12px 0 4px; color: var(--text-2); font-size: var(--fs-sm); }
+.whats-new-rel ul { margin: 0; padding-left: 20px; line-height: 1.45; }
+.whats-new-rel li + li { margin-top: 4px; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .whats-new { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; max-height: 92dvh; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  #whats-new-open { min-height: 40px; }
+  #whats-new-x { width: 40px; height: 40px; }
+}
 .web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: var(--green); font-weight: 600; box-shadow: var(--e-2); }
 .reconnecting { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; padding: 6px 14px; border-radius: var(--r-pill); background: var(--raised); color: var(--text); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); pointer-events: none; }
 .voice-bar { display: grid; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--bg-3); margin-bottom: 6px; }
