@@ -58,6 +58,7 @@ function fakeGoogle() {
     const f = g.files.get(id);
     if (!f) return json(404, { error: { code: 404, errors: [{ reason: 'notFound' }] } });
     if (req.method === 'DELETE') return json(500, { error: 'drive.js trashes, never deletes' });
+    if (req.method === 'PATCH' && g.refuseTrash?.delete(id)) return json(500, { error: { code: 500 } }); // once
     if (req.method === 'PATCH') { Object.assign(f, JSON.parse(body)); return json(200, { id, trashed: f.trashed }); }
     if (u.searchParams.get('alt') === 'media') {
       // in two parts, the second only after g.release(): a reader that gets the first part proves nothing was buffered
@@ -282,7 +283,7 @@ test('unlinked: a revoked token tells everyone and every call says relink; unlin
 test('in the room server: /oauth/google and { t: "drive" } (admins link and unlink, members see the status)', async () => {
   const worker = await unstable_dev('worker.js', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true },
-    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '1000', JAM_DRIVE_TICKET_MS: '1500' },
+    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '1000', JAM_DRIVE_TICKET_MS: '1500', CHAT_KEEP: '2' },
   });
   g.redirect = 'http://127.0.0.1:1/oauth/google';
   try {
@@ -468,6 +469,41 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     for (let i = 0; i < 50 && !g.files.get(k2.drive)?.trashed; i++) await sleep(20);
     assert.equal(g.files.get(k2.drive)?.trashed, true, 'trashed with its channel');
     assert.match((await b.next('notice')).text, /deleted #random/);
+    // more kept files than one trim trashes (#417): the history trim (CHAT_KEEP 2 here, at every 50th message) trashes
+    // 40 (TRASH_EACH); the rest, and one Google refused, wait in the list for the next trim
+    const ks = [];
+    for (let k = 0; k < 5; k++) ks.push(await client(`k${k}`, `203.0.113.${70 + k}`)); // each its own message and upload ration
+    let last = inRandom.id, sent = 0;
+    const say = async (text) => { // round-robin, and a pause every 25: 10 messages per 2 s per address
+      if (++sent % 25 === 0) await sleep(2100);
+      ks[sent % 5].send({ t: 'chat', channel: 'general', text });
+      return (last = (await b.next('chat')).msg.id);
+    };
+    const fillTo50 = async () => { do await say('filler'); while (last % 50); };
+    await fillTo50(); // a trim with no kept file in it: from here the next 45 messages are ours
+    await sleep(2100);
+    const kept45 = [];
+    for (let i = 0; i < 45; i++) {
+      const who = ks[i % 5];
+      who.send({ t: 'chat', channel: 'general', text: `📎 part${i}.pdf (3 KB)\n[file:0123456789abcdef]` });
+      const r = await keep(who.w.jamKey, (await b.next('chat')).msg.id);
+      assert.equal(r.status, 200);
+      kept45.push((await r.json()).drive);
+    }
+    const binned = () => kept45.filter((id) => g.files.get(id).trashed).length;
+    g.refuseTrash = new Set([kept45[0]]); // the fake's PATCH answers 500 once for it
+    await sleep(2100);
+    sent = 0;
+    await fillTo50();
+    for (let i = 0; i < 100 && binned() < 39; i++) await sleep(20);
+    await sleep(200);
+    assert.equal(binned(), 39, 'TRASH_EACH tried, one refused');
+    assert.ok(!g.files.get(kept45[0]).trashed);
+    await sleep(2100);
+    await fillTo50();
+    for (let i = 0; i < 100 && binned() < 45; i++) await sleep(20);
+    assert.equal(binned(), 45, 'the rest and the refused one went with the next trim');
+    ks.forEach((k) => k.ws.close());
     g.session = undefined;
 
     b.send({ t: 'drive', do: 'unlink' });
