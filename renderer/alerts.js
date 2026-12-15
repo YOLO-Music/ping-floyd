@@ -47,7 +47,8 @@ function searchFilters(raw) {
     if (k === 'has') { if (!HAS.includes(v.toLowerCase())) return all; f.has = v.toLowerCase(); } else if (k === 'from' || k === 'in') f[k] = k === 'in' ? v.replace(/^#/, '') : v;
     else {
       const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-      const t = d && new Date(+d[1], d[2] - 1, +d[3] + (k === 'after' ? 1 : 0)).getTime();
+      const day = d && new Date(+d[1], d[2] - 1, +d[3]);
+      const t = day && day.getMonth() === d[2] - 1 && day.getDate() === +d[3] && new Date(+d[1], d[2] - 1, +d[3] + (k === 'after' ? 1 : 0)).getTime(); // 2026-13-99 or 02-30: plain text
       if (!(t > 0)) return all;
       f[k] = t;
     }

@@ -285,9 +285,9 @@ const searchSpec = (msg) => {
   for (const k of Object.keys(spec)) if (spec[k] === undefined) delete spec[k];
   return q || Object.keys(spec).length > 1 ? spec : null;
 };
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp)/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif)/i;
 const searchMatch = (s, e) => !e.deleted && typeof e.text === 'string' && (!s.q || e.text.toLowerCase().includes(s.q.toLowerCase()))
-  && (!s.from || e.name?.toLowerCase() === s.from.toLowerCase()) && (!s.in || e.channel === s.in)
+  && (!s.from || e.name?.toLowerCase() === s.from.toLowerCase()) && (!s.in || e.channel.toLowerCase() === s.in.toLowerCase())
   && (!s.before || e.ts < s.before) && (!s.after || e.ts > s.after)
   && (!s.has || { link: () => /https?:\/\//i.test(e.text), file: () => e.text.includes('[file:'), image: () => !!e.image || IMAGE_EXT.test(e.text), riff: () => !!e.riff }[s.has]());
 const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts }); // no picture: results stay small

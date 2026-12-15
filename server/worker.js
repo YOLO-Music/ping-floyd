@@ -338,14 +338,14 @@ export class Room extends DurableObject {
     const add = (sql, ...a) => { where.push(sql); args.push(...a); };
     if (s.q) add(`json_extract(msg, '$.text') LIKE ? ESCAPE '\\'`, esc(s.q));
     if (s.from) add(`json_extract(msg, '$.name') = ? COLLATE NOCASE`, s.from);
-    if (s.in) add(`channel = ?`, s.in);
+    if (s.in) add(`channel = ? COLLATE NOCASE`, s.in);
     if (s.before) add(`json_extract(msg, '$.ts') < ?`, s.before);
     if (s.after) add(`json_extract(msg, '$.ts') > ?`, s.after);
     const text = "json_extract(msg, '$.text')";
     if (s.has === 'link') add(`(${text} LIKE '%http://%' OR ${text} LIKE '%https://%')`);
     if (s.has === 'file') add(`${text} LIKE '%[file:%'`);
     if (s.has === 'riff') add(`json_extract(msg, '$.riff') IS NOT NULL`);
-    if (s.has === 'image') add(`(json_extract(msg, '$.image') IS NOT NULL OR ${['.png', '.jpg', '.jpeg', '.gif', '.webp'].map((x) => `${text} LIKE '%${x}%'`).join(' OR ')})`);
+    if (s.has === 'image') add(`(json_extract(msg, '$.image') IS NOT NULL OR ${['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'].map((x) => `${text} LIKE '%${x}%'`).join(' OR ')})`);
     return { results: this.sql(`SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
       json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
       WHERE ${where.join(' AND ')} ORDER BY n DESC LIMIT ?`, ...args, SEARCH_MAX).map(searchHit) };

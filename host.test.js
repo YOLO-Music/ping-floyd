@@ -1086,6 +1086,7 @@ test('search filters: the box parses from:/in:/has:/before:/after:, the servers 
   assert.deepEqual(searchFilters('from:"Alex B" x'), { q: 'x', from: 'Alex B' });
   const d = (y, m, day) => new Date(y, m - 1, day).getTime();
   assert.deepEqual(searchFilters('before:2026-12-01 after:2026-11-01'), { q: '', before: d(2026, 12, 1), after: d(2026, 11, 2) });
+  assert.deepEqual(searchFilters('after:2026-13-99 before:2026-02-30 x'), { q: 'after:2026-13-99 before:2026-02-30 x' }); // impossible dates stay text
   assert.deepEqual(searchFilters('has:cat before:soon from:a from:b'), { q: 'has:cat before:soon from:b', from: 'a' }); // bad values and repeats stay text
   assert.equal(searchSpec({ t: 'search', q: 'x' }), null);
   assert.equal(searchSpec({ t: 'search', q: '', from: '  ' }), null);

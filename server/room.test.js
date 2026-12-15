@@ -707,7 +707,7 @@ test('chat search filters: from, in, has, before/after run in SQL inside the sam
   let turn = 0; // 10 searches a minute per address: alternate
   const ask = async (m) => { const c = turn++ % 2 ? a : b; c.send({ t: 'search', q: '', ...m }); return (await c.next('search')).results?.map((r) => r.text); };
   assert.deepEqual(await ask({ from: 'BOB' }), ['pic.PNG here', 'see https://y.be/x']);
-  assert.deepEqual(await ask({ from: 'bob', in: 'random' }), ['see https://y.be/x']);
+  assert.deepEqual(await ask({ from: 'bob', in: 'RANDOM' }), ['see https://y.be/x']);
   assert.deepEqual(await ask({ has: 'link' }), ['see https://y.be/x']);
   assert.deepEqual(await ask({ has: 'file' }), ['a [file:0123] 📎 song.wav']);
   assert.deepEqual(await ask({ has: 'image' }), ['pic.PNG here']);
