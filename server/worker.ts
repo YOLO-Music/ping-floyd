@@ -888,6 +888,7 @@ export class Room extends DurableObject {
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
     let key = null;
+    if (!stored && lite) return this.reject(ws, 'No such room.'); // a saved room deleted while idle: a lite join never makes one
     if (!stored) {
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
@@ -916,7 +917,7 @@ export class Room extends DurableObject {
     const who = owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16); // who this is (#551): per room, so rooms can't link a guest
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
     const name = nameFrom(msg.name) || 'anon';
-    const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
+    const clash = !resuming && joinName(name, lite ? this.members().filter((m) => m.lite) : this.members(), [byKey, ...byKeys], me.ip); // a lite join never replaces a full one (another device's call)
     if (clash?.error) return this.reject(ws, clash.error);
     if (clash?.ghost) {
       this.fold(clash.ghost);
@@ -975,10 +976,11 @@ export class Room extends DurableObject {
       // since) is looked for only among the newest LITE_SEND + 1, so a since of 0 or older than the channel reads ~50 rows, not all
       const after = (c) =>
         this.sql(
-          "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND n > IFNULL((SELECT n FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) WHERE json_extract(msg, '$.ts') <= ? ORDER BY n DESC LIMIT 1), 0) AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n",
+          "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND n > IFNULL((SELECT n FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) WHERE json_extract(msg, '$.ts') <= ? ORDER BY n DESC LIMIT 1), 0) AND json_extract(msg, '$.ts') > ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n",
           c,
           c,
           LITE_SEND + 1,
+          lite[c],
           lite[c],
           LITE_SEND
         ).map((r) => JSON.parse(r.msg));

@@ -624,7 +624,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const who = owner && 'g:' + hex(`who:${req.headers.host}:${owner}`).slice(0, 16); // who this is (#551): the room is the host's address
           // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
           const name = nameFrom(msg.name) || 'anon';
-          const clash = !resumeOk(asked) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
+          const clash =
+            !resumeOk(asked) &&
+            joinName(
+              name,
+              [...members.values()].filter((m) => !lite || m.lite),
+              [byKey, ...byKeys],
+              ip
+            ); // a lite join never replaces a full one (another device's call)
           if (clash?.error) {
             send(ws, { t: 'error', msg: clash.error });
             return ws.close();

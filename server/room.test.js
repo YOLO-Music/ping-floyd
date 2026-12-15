@@ -3372,13 +3372,9 @@ test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no
   // the room's rows (every table: chat, resumes, the kv, the alarm), each as text, read from workerd's SQLite file
   const rows = () => {
     const at = path.join(dir, 'v3/do/ping-floyd-Room');
-    const db = new DatabaseSync(
-      path.join(
-        at,
-        fs.readdirSync(at).find((f) => /^[0-9a-f]{64}\.sqlite$/.test(f))
-      ),
-      { readOnly: true }
-    );
+    const files = fs.readdirSync(at).filter((f) => /^[0-9a-f]{64}\.sqlite$/.test(f));
+    assert.equal(files.length, 1);
+    const db = new DatabaseSync(path.join(at, files[0]), { readOnly: true });
     const all = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all()
@@ -3400,7 +3396,7 @@ test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no
     return x.next('welcome');
   };
   try {
-    const a = c('198.51.100.90');
+    const a = c(undefined); // loopback: no quota object, so the room's is the only SQLite file
     open.push(a);
     await a.join('alice', 'pw'); // makes the room (and sets its alarm)
     await a.next('welcome');
@@ -3435,8 +3431,18 @@ test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no
       Array.from({ length: 50 }, (_, i) => `t${i + 5}`)
     );
     assert.deepEqual(wl.latest, { general: last.ts });
-    // loopback: it may make 10 rooms (ROOMS_MADE)
-    const rooms = await Promise.all(Array.from({ length: 10 }, async (_, i) => (await lite(c(undefined, `lite-${i}`), 'lee', {})).lite));
+    // a lite join never makes a room; 10 rooms (made by full joins from loopback: ROOMS_MADE) take lite joins from one address
+    const none = c('198.51.100.121', 'lite-none');
+    open.push(none);
+    await none.send({ t: 'join', name: 'lee', password: 'pw', lite: {} });
+    assert.equal((await none.next('error')).msg, 'No such room.');
+    for (let i = 0; i < 10; i++) {
+      const m = c(undefined, `lite-${i}`);
+      open.push(m);
+      await m.join('maker', 'pw');
+      await m.next('welcome');
+    }
+    const rooms = await Promise.all(Array.from({ length: 10 }, async (_, i) => (await lite(c('198.51.100.121', `lite-${i}`), 'lee', {})).lite));
     assert.deepEqual(rooms, Array(10).fill(true));
   } finally {
     for (const x of open) x.ws.close();

@@ -166,6 +166,16 @@ const cases = {
     );
     a.send({ t: 'chat', channel: 'general', text: 'four' });
     await until(b, 'chat', (m) => m.msg.text === 'four');
+    // the same name from the same address (another device of alice's): it never replaces her full socket
+    const a2 = await member(s, 'alice', { lite: {} });
+    assert.deepEqual(
+      (await roster(a, (m) => m.some((x) => x.id === a2.id))).map((x) => [x.name, x.lite]),
+      [
+        ['alice', undefined],
+        ['bob', true],
+        ['alice', true]
+      ]
+    );
   },
   'who (#551): the same install gets the same who in a room (rejoins too), another one in another room; no ownerKey, none': async (s) => {
     const key = 'k'.repeat(30);
