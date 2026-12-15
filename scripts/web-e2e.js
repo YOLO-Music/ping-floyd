@@ -153,7 +153,7 @@ async function tab(port) {
 }
 const shot = async (t, name) => {
   if (!SHOTS || quiet) return; // a muted replay saves nothing
-  await sleep(250); // past the appear animations (200 ms at most)
+  await sleep(250); // past the appear animations (240 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
 
@@ -399,12 +399,17 @@ if (mine('chat')) { quiet = false;
       jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
     // reduced motion: no animations (the message tools rise in otherwise)
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
-    const motion = { normal: await B.run(tools) };
+    // a dialog rises in over 240 ms and stays laid out while it fades out (140 ms), then is gone
+    const dialogMotion = `const d = $('confirm-dialog'); d.showModal(); const r = { in: getComputedStyle(d).transitionDuration }; d.close();
+      r.leaving = d.checkVisibility(); await new Promise((ok) => setTimeout(ok, 300)); r.gone = !d.checkVisibility(); return r`;
+    const motion = { normal: await B.run(tools), dialogIn: await B.run(dialogMotion) };
     await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     motion.reduced = await B.run(tools);
-    motion.dialog = await B.run(`$('confirm-dialog').showModal(); const n = getComputedStyle($('confirm-dialog')).animationName; $('confirm-dialog').close(); return n`);
+    motion.dialog = await B.run(dialogMotion);
     await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-rise' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
+    check('motion: a dialog comes in and goes out; reduced motion turns the animations and transitions off (message tools, dialogs)',
+      motion.normal === 'pf-rise' && motion.dialogIn.in === '0.24s' && motion.dialogIn.leaving && motion.dialogIn.gone
+      && motion.reduced === 'none' && motion.dialog.in === '0s' && !motion.dialog.leaving, JSON.stringify(motion));
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);

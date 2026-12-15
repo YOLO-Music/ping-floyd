@@ -24,18 +24,22 @@
   /* a light wash on hover (--wash-0 the faintest, a timeline's beat lines), and a dark chip over video or a region */
   --wash-0: rgba(255, 255, 255, .025); --wash-1: rgba(255, 255, 255, .04); --wash-2: rgba(255, 255, 255, .07); --chip: rgba(0, 0, 0, .7);
   --e-1: 0 1px 3px rgba(0, 0, 0, .3); --e-2: 0 4px 16px rgba(0, 0, 0, .4); --e-3: 0 12px 32px rgba(0, 0, 0, .5);
-  /* motion: opacity and transform only, once as something appears (never on a timer); none with reduced motion (below) */
-  --t-1: 80ms; --t-2: 120ms; --t-3: 200ms; --ease: cubic-bezier(.2, 0, 0, 1);
+  /* motion: opacity and transform only; in slower than out (--t-out, --ease-out); the only endless loops are the spinner,
+     typing dots, record blink and a playing sound's ring; none with reduced motion (below) */
+  --t-1: 120ms; --t-2: 180ms; --t-3: 240ms; --t-out: 140ms; --ease: cubic-bezier(.2, 0, 0, 1); --ease-emph: cubic-bezier(.05, .7, .1, 1); --ease-out: cubic-bezier(.3, 0, .8, .15); --rise: 8px;
   color-scheme: dark;
   overscroll-behavior-x: none; /* a sideways swipe is the drawer's: Chrome took it as Back and left the page */
   /* the system's UI font: San Francisco on a Mac, Segoe UI on Windows (named before system-ui, which some Windows locales map to another font) */
   font: var(--fs-base)/var(--lh) -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 }
-/* an animation restarts when its element goes from display: none to shown, so these play on appear with no JS */
+/* an animation restarts when its element goes from display: none to shown, so these play on appear with no JS;
+   translate (not transform), so they add to a translateX(-50%) */
 @keyframes pf-fade { from { opacity: 0; } }
-@keyframes pf-rise { from { opacity: 0; transform: translateY(4px); } }
+@keyframes pf-rise { from { opacity: 0; translate: 0 var(--rise); } }
+@keyframes pf-drop { from { opacity: 0; translate: 0 calc(-1 * var(--rise)); } }
+@keyframes pf-pop { from { scale: .6; } }
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { animation: none !important; transition-duration: 0s !important; scroll-behavior: auto !important; }
+  *, ::before, ::after, ::backdrop { animation: none !important; transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
   .messages li.flash { background: rgba(88, 101, 242, .3); } /* a jumped-to message still shows, without the fade */
 }
 * { box-sizing: border-box; }
@@ -46,7 +50,8 @@ body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; over
 h2 { font-size: var(--fs-sm); margin: 16px 8px 4px; }
 ul, ol { list-style: none; margin: 0; padding: 0; }
 button, input, select { font: inherit; color: inherit; }
-button { cursor: pointer; border: 0; border-radius: var(--btn-r); padding: var(--btn-pad); background: var(--accent); color: #fff; transition: background-color var(--t-2) var(--ease), color var(--t-2) var(--ease); }
+button { cursor: pointer; border: 0; border-radius: var(--btn-r); padding: var(--btn-pad); background: var(--accent); color: #fff;
+  transition: background-color var(--t-1) var(--ease), color var(--t-1) var(--ease), filter var(--t-1) var(--ease), scale var(--t-1) var(--ease); }
 button:hover { filter: brightness(1.1); }
 button:disabled { opacity: .5; cursor: default; }
 /* button variants: a plain button is primary (accent); .secondary and .danger are the older names of .btn-secondary and .btn-danger */
@@ -87,10 +92,37 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 /* connect screen */
 .connect { display: grid; place-items: center; height: 100vh; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; scrolls: ten saved rooms outgrow a short window */
 .card { background: var(--bg); border: 0; border-radius: var(--r-lg); padding: 32px; color: var(--text); box-shadow: var(--e-3); }
-/* dialogs: one title style, and a short rise as they open (translateY only: tests measure their width) */
+/* dialogs: one title style; they rise in and sink out (translate only, never scale: tests measure them; the motion block below) */
 dialog h2 { font-size: var(--fs-xl); font-weight: 600; line-height: var(--lh-tight); letter-spacing: -.01em; text-transform: none; color: var(--text); margin: 0 0 12px; }
-dialog.card[open] { animation: pf-rise var(--t-3) var(--ease); }
-dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
+/* motion (#292): dialogs and popovers come in (--t-3, popovers --t-2) and go out (--t-out). Going out, one stays laid out
+   --t-out after it closed: display and overlay wait, only where overlay can (elsewhere it would leave the top layer first).
+   Popovers move 4px from their anchor: from above under it, from below over it (--from). Never .no-popover (old Safari). */
+dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) {
+  opacity: 0; transition: var(--t-out) var(--ease-out); transition-property: opacity, translate; }
+@supports (overlay: auto) {
+  dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
+}
+dialog.card { translate: 0 4px; }
+:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { translate: 0 var(--from, -4px); }
+.person-menu, .together-pop { --from: 4px; }
+dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
+:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 1; translate: none; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
+@starting-style {
+  dialog.card[open], dialog.card[open]::backdrop { opacity: 0; }
+  dialog.card[open] { translate: 0 var(--rise); }
+  :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 0; translate: 0 var(--from, -4px); }
+}
+/* toasts and bars arrive (each shows by losing [hidden], which restarts its animation) */
+.signin-hint, .suggest { animation: pf-rise var(--t-2) var(--ease-emph); }
+.web-update, .reconnecting { animation: pf-drop var(--t-2) var(--ease-emph); }
+.sb-view { animation: pf-fade var(--t-2) var(--ease); }
+.reaction.pop { animation: pf-pop var(--t-2) var(--ease-emph); } /* your own click (chat.js), never someone else's */
+/* a press, and a lift on hover for clickable tiles only (never rows, lists or video) */
+:is(.acct-primary, .join-btn, .jam-key, .jam-rec, .dialog-buttons button):active:not(:disabled) { scale: .96; }
+@media (hover: hover) {
+  :is(.gif-pick, .source, .recent-go .avatar) { transition: var(--t-1) var(--ease); transition-property: background-color, color, filter, scale, translate, box-shadow; }
+  :is(.gif-pick, .source):hover, .recent-go:hover .avatar, .sound-grid:not(.editing) .sound-play:hover:not(.playing) { translate: 0 -1px; box-shadow: var(--e-2); }
+}
 #connect-form { width: 400px; display: grid; gap: var(--s-4); }
 #connect-form h1 { margin: 0; text-align: center; }
 /* labels in sentence case, like the dialogs (--text-2 is 7:1 on the card) */
@@ -221,7 +253,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .head-flask { display: inline-flex; margin-left: 4px; color: var(--led-amber); }
 .head-flask .icon { width: 14px; height: 14px; }
 .voice-members li { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 26px; color: var(--muted); font-size: 14px; }
-.voice-members .avatar.mini { width: 24px; font-size: 12px; transition: box-shadow .1s; }
+.voice-members .avatar.mini { width: 24px; font-size: 12px; transition: box-shadow var(--t-1); }
 .voice-members li.speaking { color: var(--text); }
 .voice-members li.speaking .avatar { box-shadow: 0 0 0 2px var(--green); } /* a ring, like the call tiles: no layout shift */
 /* your own mix: click a name for their volume (#person-dialog) */
@@ -388,7 +420,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 /* an empty channel says so */
 .messages:empty::before { content: "No messages yet. Say hi!"; display: block; padding: 24px 16px; color: var(--muted); text-align: center; }
 /* a message that just arrived (app.js .arrive, never the history) rises in */
-.messages li.arrive { animation: pf-rise var(--t-3) var(--ease); }
+.messages li.arrive { animation: pf-rise var(--t-2) var(--ease); }
 /* a file dragged over the window (files.js dropping): where it will go; it never takes the pointer */
 .dropping .main::after { content: "Drop to send it in " attr(data-drop); position: absolute; z-index: 30; inset: 8px; display: grid; place-items: center; padding: 24px; text-align: center;
   border: 2px dashed var(--accent); border-radius: var(--r-lg); background: rgba(30, 31, 34, .9); color: var(--text); font-size: var(--fs-lg); font-weight: 600; pointer-events: none; animation: pf-fade var(--t-2) var(--ease); }
@@ -514,13 +546,13 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 /* ---------- room switcher: your rooms in a rail at the far left, like Discord's servers (phones: in the drawer) ---------- */
 .rail { background: var(--bg-3); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; overflow-y: auto; min-height: 0; }
 .rail ul { display: grid; gap: 8px; }
-.rail-room, .rail-add { position: relative; width: 48px; height: 48px; padding: 0; border-radius: 50%; background: none; transition: border-radius .15s; }
+.rail-room, .rail-add { position: relative; width: 48px; height: 48px; padding: 0; border-radius: 50%; background: none; transition: border-radius var(--t-1) var(--ease); }
 .rail-room .avatar { width: 48px; font-size: 16px; border-radius: inherit; }
 .rail-room:hover, .rail-room[aria-current="true"] { border-radius: 16px; }
 /* the pill: a dot on hover, a bar for the room you're in */
-.rail-room::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 0; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--text); transform: translateY(-50%); transition: height .15s; }
-.rail-room:hover::before { height: 20px; }
-.rail-room[aria-current="true"]::before { height: 40px; }
+.rail-room::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 40px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--text); transform: translateY(-50%) scaleY(0); transition: transform var(--t-1) var(--ease); }
+.rail-room:hover::before { transform: translateY(-50%) scaleY(.5); }
+.rail-room[aria-current="true"]::before { transform: translateY(-50%) scaleY(1); }
 .rail-add { background: var(--bg); color: var(--green); }
 .rail-add .icon { width: 24px; height: 24px; }
 .rail-add:hover { background: var(--green); color: #fff; border-radius: 16px; }
@@ -562,12 +594,12 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   body[data-tab="voice"] .chat-head::after { content: "Voice"; }
   body[data-tab="people"] .chat-head::after { content: "People"; }
   /* the drawer (app.js body.drawer-open: ☰ or a swipe from the left edge): the rooms rail and the channel list, as on a computer */
-  .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform .2s ease-out, visibility .2s; }
-  .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; }
+  .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform var(--t-out) var(--ease-out), visibility var(--t-out); }
+  .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
   .rail { left: 0; width: 72px; padding-top: calc(12px + env(safe-area-inset-top)); }
   .drawer { left: 72px; width: min(300px, calc(100vw - 120px)); display: flex; flex-direction: column; overflow-y: auto; background: var(--bg-2); padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
-  .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .6); opacity: 0; pointer-events: none; transition: opacity .2s; }
-  .drawer-open .scrim { opacity: 1; pointer-events: auto; }
+  .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .6); opacity: 0; pointer-events: none; transition: opacity var(--t-out) var(--ease-out); }
+  .drawer-open .scrim { opacity: 1; pointer-events: auto; transition: opacity var(--t-3) var(--ease-emph); }
   .server-name { min-height: calc(52px + env(safe-area-inset-top)); padding: calc(6px + env(safe-area-inset-top)) 8px 6px 16px; }
   .drawer .channel { padding: 10px 8px; }
   .drawer .settings-btn { min-width: 40px; min-height: 40px; }
@@ -659,18 +691,21 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .sb-tabs button[aria-selected="true"] { background: var(--hover); color: var(--text); box-shadow: var(--e-1); }
 .sb-view { display: flex; flex-direction: column; height: min(360px, 52dvh); }
 .sound-grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); grid-auto-rows: 64px; gap: 8px; overflow-y: auto; padding: 8px; align-content: start; } /* room for Edit's × (6 px out) inside the scroll box */
-.sound { position: relative; min-width: 0; }
-.sound-play { --c: var(--accent); width: 100%; height: 100%; padding: 6px 10px; border-radius: var(--r-md); font-size: var(--fs-ui); font-weight: 600; line-height: var(--lh-tight);
+.sound { --c: var(--accent); position: relative; min-width: 0; } /* --c: the sound's color (soundboard.js), for its ring too */
+.sound-play { width: 100%; height: 100%; padding: 6px 10px; border-radius: var(--r-md); font-size: var(--fs-ui); font-weight: 600; line-height: var(--lh-tight);
   color: var(--text); background: color-mix(in srgb, var(--c) 22%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-align: center;
-  transition: transform .08s, background .15s, box-shadow .15s; }
+  transition: var(--t-1) var(--ease); transition-property: transform, translate, background-color, box-shadow; }
 .sound-play:hover { filter: none; background: color-mix(in srgb, var(--c) 34%, var(--surface)); }
 .sound-play:active { transform: scale(.96); }
-.sound-play.playing { background: color-mix(in srgb, var(--c) 55%, var(--surface)); box-shadow: 0 0 0 2px var(--c); animation: sb-pulse 1s ease-in-out infinite; }
-@keyframes sb-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 40%, transparent); } }
+.sound-play.playing { background: color-mix(in srgb, var(--c) 55%, var(--surface)); box-shadow: 0 0 0 2px var(--c); }
+/* a playing sound's ring breathes: opacity only (outside the tile, whose overflow is clipped) */
+.sound:has(.playing)::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-md); pointer-events: none;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 40%, transparent); opacity: 0; animation: sb-pulse 1s ease-in-out infinite; }
+@keyframes sb-pulse { 50% { opacity: 1; } }
 .sound-remove { display: none; position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; padding: 0; border-radius: 50%;
   background: var(--red); color: #fff; font-size: 16px; line-height: 24px; box-shadow: var(--e-1); }
-.sound-grid.editing .sound-remove { display: block; }
+.sound-grid.editing .sound-remove { display: block; animation: pf-pop var(--t-2) var(--ease); }
 .sound-grid.editing .sound-play { cursor: default; opacity: .75; }
 .sb-empty { grid-column: 1 / -1; display: grid; justify-items: center; gap: 10px; padding: 40px 0; color: var(--muted); }
 .sb-empty p { margin: 0; }
@@ -700,7 +735,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 /* it fits its window or the screen: the console takes the height left and each strip's processing zone gives way (it scrolls inside) */
 .mixer[open] { display: flex; flex-direction: column; }
 .mixer > .console { flex: 1 1 auto; min-height: 0; }
-.mixer :is(button, input, select, .lamp) { transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out, opacity .12s ease-out; }
+.mixer :is(button, input, select, .lamp) { transition: var(--t-1) var(--ease); transition-property: background-color, border-color, color, opacity; }
 .mixer-head { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--line); }
 .mixer-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-base); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
 .mixer-close { flex: none; width: 32px; height: 32px; padding: 0; border-radius: var(--r-md); background: none; color: var(--muted); font-size: var(--fs-xl); line-height: 1; }
@@ -925,8 +960,7 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; } /* clamped only where a click opens the whole (a mic's or app's error shows in full) */
 .strip-alert:hover { color: #ffa3a6; filter: none; }
 .strip-pop { position: fixed; inset: auto; box-sizing: border-box; width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); margin: 0; padding: 12px; overflow: auto;
-  border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); color: var(--text); font-size: var(--fs-md); box-shadow: var(--e-3); transition: opacity .1s ease-out, transform .1s ease-out; }
-@starting-style { .strip-pop:popover-open { opacity: 0; transform: translateY(2px); } }
+  border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); color: var(--text); font-size: var(--fs-md); box-shadow: var(--e-3); }
 .strip-pop:popover-open { display: grid; gap: 10px; align-content: start; }
 .strip-pop.no-popover:not([hidden]) { display: grid; gap: 10px; align-content: start; z-index: 10; } /* no Popover API: shown by mixer.js */
 .pop-head { display: flex; align-items: center; gap: 8px; }
@@ -1002,8 +1036,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .amp-menu:hover { background: var(--wash-2); }
 .amp-menu select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
 .amp-menu:has(select:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
-.slot-pop { position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 170px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); color: var(--text); box-shadow: var(--e-3); transition: opacity .1s ease-out, transform .1s ease-out; }
-@starting-style { .slot-pop:popover-open { opacity: 0; transform: translateY(2px); } } /* opens with a short fade and rise */
+.slot-pop { position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 170px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); color: var(--text); box-shadow: var(--e-3); }
 .slot-pop:popover-open { display: grid; }
 .slot-pop button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); text-align: left; font-size: var(--fs-md); background: none; color: var(--text); }
 .slot-pop button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: #fff; filter: none; }
@@ -1377,7 +1410,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 /* toggles and keys look like the mixer's lamps: an outline off, a tint of their color on (text 4.5:1 or more on the tint).
    .jam-pill and .jam-pop are also the voice bar's popovers' (#together-pop, #clip-pop) */
 .jam-pill, .jam-tog { --lc: var(--led-listen); --lt: var(--led-listen-text); border: 1px solid var(--line-2); background: none; color: var(--text-2); font-weight: 600; cursor: pointer;
-  transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out; }
+  transition: var(--t-1) var(--ease); transition-property: background-color, border-color, color, scale; }
 .jam-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--r-md); font-size: var(--fs-md); white-space: nowrap; }
 .jam-pill:hover, .jam-tog:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: var(--wash-1); filter: none; }
 :is(.jam-pill, .jam-tog)[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); border-color: color-mix(in srgb, var(--lc) 60%, transparent); color: var(--lt); }
