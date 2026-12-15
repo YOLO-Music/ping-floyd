@@ -1298,8 +1298,8 @@ async function jamChecks(A, B, hostDir) {
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
-    // a take with a pf-host part (its strips' takes, or pf-host's clock for a browser strip) still ends on it, saying so
-    r.pfEnds = [{ takes: [{ key: 'k', take: 'none' }] }, { clock: [] }].map((part) => { jam.rec = { state: 'recording', ...part }; gotJamEngine({ event: 'stopped' }); const out = [!!jam.rec, $('jam-status').textContent]; jamStatus(''); return out; });
+    // a take with a pf-host part (pf-host on as it began, or pf-host's clock for a browser strip) still ends on it, saying so
+    r.pfEnds = [{ host: true }, { clock: [] }].map((part) => { jam.rec = { state: 'recording', started: true, ...part }; gotJamEngine({ event: 'stopped' }); const out = [!!jam.rec, $('jam-status').textContent]; jamStatus(''); return out; });
     // then Play plays (a friend: nothing played after a take until a restart): the playhead moves and the song's output
     // has sound; again after its context's output failed (Chromium's error; closed here: a context that never plays again)
     const plays = async () => { seek(0); $('jam-play').click(); await wait(300); const a = new AnalyserNode(jam.ctx, { fftSize: 2048 }), d = new Float32Array(2048); jam.master.connect(a);
@@ -1335,7 +1335,7 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ ...web, want })
   );
   check(
-    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (its takes, or its clock) still ends, saying the engine stopped",
+    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (pf-host on as it began, or its clock) still ends, saying the engine stopped",
     web.idleQuit?.[0] === 'recording' &&
       !/engine stopped/.test(web.idleQuit[1]) &&
       web.length > 1.9 * 48000 &&
@@ -1423,6 +1423,14 @@ async function jamChecks(A, B, hostDir) {
     "jam: a never-played song sought to bar 2 records from bar 2 (not from pf-host's last song's playhead)",
     !fresh.loaded && fresh.lcd === '2.1' && fresh.at === fresh.bar && fresh.back && fresh.gone && fresh.open,
     JSON.stringify(fresh)
+  );
+  // pf-host stops while the take still arms (no clock or takes yet): it ends there and nothing records after (#471)
+  const prearm = await A(`$('jam-rec').click(); const r = { state: jam.rec?.state }; gotJamEngine({ event: 'stopped' }); r.said = $('jam-status').textContent;
+    r.after = (await until(() => jam.rec, 3000)) ? jam.rec.state : null; await jam.queue; await wait(300); r.lock = !!myLock(); jamStatus(''); return r`);
+  check(
+    "jam: pf-host stopping while a Low latency take arms ends it there, saying recording didn't start; nothing records after and the lock is let go",
+    prearm.state === 'locking' && /^The low latency engine stopped: recording didn't start/.test(prearm.said) && prearm.after === null && !prearm.lock,
+    JSON.stringify(prearm)
   );
   // main's trust boundary: the page names files only by blob or take id and a known extension, uploads only to Google's
   // upload API, and pf-host loads only files that are in the cache
