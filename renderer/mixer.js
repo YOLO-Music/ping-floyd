@@ -33,7 +33,7 @@ async function fillDevices() {
 // the default): either way, rebuild the mix. Also run when the mixer opens. On Linux the event can come before
 // PulseAudio/PipeWire has made the source, and no second one follows: so look once more 2 s later.
 navigator.mediaDevices.ondevicechange = async (e) => {
-  if (e) setTimeout(() => navigator.mediaDevices.ondevicechange(), 2000);
+  if (e) setTimeout(() => /** @type {any} */ (navigator.mediaDevices).ondevicechange(), 2000);
   await fillDevices();
   const stale = rtc.inputs.some((x) => {
     const track = rtc.part(x)?.stream?.getAudioTracks()[0];
@@ -157,11 +157,11 @@ function dawHelp(from, input) {
 // The signal check: the new strip's level (its part's level(), once a frame while the help is open), ✓ once it has been
 // over −50 dBFS for 300 ms
 function dawCheck(input) {
-  const d = $('daw-help'), w = d.ownerDocument.defaultView, say = $('daw-check-text'), run = (dawCheck.run = {});
+  const d = $('daw-help'), w = d.ownerDocument.defaultView, say = $('daw-check-text'), run = (/** @type {any} */ (dawCheck).run = /** @type {{ ok?: boolean }} */ ({}));
   let above = 0, then = 0;
   say.textContent = 'Press play in your DAW…';
   const frame = (now) => {
-    if (!d.open || dawCheck.run !== run) return;
+    if (!d.open || /** @type {any} */ (dawCheck).run !== run) return;
     const peak = rtc.part(input)?.level?.().peak ?? -100;
     $('daw-meter').value = Math.max(-60, peak);
     above = peak > -50 ? above + Math.min(100, now - (then || now)) : 0;
@@ -408,7 +408,7 @@ function renderMixer() {
 
   // Windows lists one mic as "default", "communications" and its own name: skip hardware already in the mix
   // (want: only devices whose label it accepts)
-  const unusedMic = (want = () => true) => {
+  const unusedMic = (/** @type {(label: string) => boolean} */ want = () => true) => {
     const groupOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.groupId;
     const used = new Set(rtc.inputs.map((x) => groupOf(x.id)).filter(Boolean));
     return mics.find((d) => !['default', 'communications'].includes(d.deviceId)
@@ -478,6 +478,7 @@ function moveInput(input, to) {
 // Dragging an item by its grip (mouse, pen or touch: the grip takes no scroll) along its list (a strip across the lane,
 // x; a jam track down the rows): a line where it would land, then drop(to) once let go elsewhere. Listened for on the
 // document and the items found again each move: a render mid-drag (a friend's edit) remakes them
+/** @param {any} e @param {any} grip @param {{ items: () => any[], isIt: (x: any) => boolean, scroller?: any, x?: boolean, drop: (to: any) => void }} opts */
 function dragOrder(e, grip, { items, isIt, scroller, x, drop }) {
   if (e.button) return;
   e.preventDefault();
@@ -589,7 +590,7 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
   if (mixWin) return window.pingFloyd.focusPop('pf-mixer'); // already open in its window: to the front
   rtc.audio().resume(); // inside the tap: Listen must be heard
   if (!desktop || !popMixer()) $('mixer').showModal();
-  await navigator.mediaDevices.ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
+  await /** @type {any} */ (navigator.mediaDevices).ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
   if ($('mixer').open) await swapMic(() => rtc.hold('mixer')); // after the devices: a guitar picks its interface first
   renderMixer();
   nextMeters();
@@ -603,7 +604,7 @@ function popMixer() {
 // (main keeps them off until told; a reload says off again)
 function nativeMeters() {
   const seen = (d) => d.open && !d.ownerDocument.hidden, on = seen($('mixer')) || seen($('jam-dialog'));
-  if (on !== nativeMeters.on) window.pingFloyd?.native?.call('meters', { on: nativeMeters.on = on }).catch(() => {});
+  if (on !== /** @type {any} */ (nativeMeters).on) window.pingFloyd?.native?.call('meters', { on: /** @type {any} */ (nativeMeters).on = on }).catch(() => {});
 }
 nativeMeters();
 document.addEventListener('visibilitychange', nativeMeters);

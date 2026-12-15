@@ -1,6 +1,6 @@
 // One protocol suite run against both room servers: host.js (inside the app, Node `ws`) and worker.js (local workerd).
 // Every case runs on both; DIFFERENT lists what differs on purpose, so any other drift fails here.
-// shortcut: room.test.js and host.test.js still test these too; a later PR deletes their duplicates once this is trusted.
+// room.test.js and host.test.js keep only what this suite does not check (their duplicates are gone).
 const { describe, test, before, after, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -438,13 +438,10 @@ const cases = {
     a.send({ t: 'admin', do: 'unban' });
     assert.equal(await noticeLike(a, /banned/), 'Everyone banned can join again.');
   },
-  'an unknown admin command is answered': {
-    todo: { worker: "a real difference: host.js says 'Unknown command.', the room server's admin() has no default and says nothing" },
-    run: async (s) => {
-      const a = await member(s, 'alice');
-      a.send({ t: 'admin', do: 'nope' });
-      assert.equal((await a.next('notice', 500))?.text, 'Unknown command.');
-    },
+  'an unknown admin command is answered': async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'admin', do: 'nope' });
+    assert.equal((await a.next('notice', 500))?.text, 'Unknown command.');
   },
   'admin and unadmin: everyone told, the roster shows it; a promoted member gets a key only on the room server': async (s, D) => {
     const [a, b] = await adminAndMember(s);

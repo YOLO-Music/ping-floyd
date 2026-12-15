@@ -347,20 +347,6 @@ test('hosting needs a password, and a new one replaces the old', async () => {
   await host.close();
 });
 
-test('5 wrong passwords lock that address out for a minute, even with the right one', async () => {
-  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'right', dataFile });
-  await host.ready;
-  for (let i = 0; i < 5; i++) {
-    const c = client();
-    await c.join('guess', `wrong${i}`);
-    assert.equal((await c.next('error')).msg, 'Wrong password');
-  }
-  const c = client();
-  await c.join('guess', 'right');
-  assert.match((await c.next('error')).msg, /Too many wrong passwords/);
-  await host.close();
-});
-
 // Joins from a made-up remote address: host.js reads req.socket.remoteAddress, which Node takes from _getpeername. A
 // server-side socket (it has .server) gets `peer` while it is set; the client's own sockets are left alone.
 const net = require('net');
