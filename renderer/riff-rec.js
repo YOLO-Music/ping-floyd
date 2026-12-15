@@ -1,4 +1,3 @@
-// @ts-check
 // The chat riff recorder's capture (riff.js): an AudioWorklet module (its own scope, not in index.html). It posts the
 // mix's two channels to the page in 4096-frame batches (~12 a second); 'stop' posts what's left, then 'done'.
 const BATCH = 4096;

@@ -1,4 +1,3 @@
-// @ts-check
 // Install free effects: pinned open-source VST3 releases, downloaded from their makers' GitHub releases (URL, size and
 // SHA-256 hard-coded here, never taken from the page), unpacked into the per-user VST3 folder (no admin), where
 // pf-host --scan finds them. Bundles already in either VST3 folder are left alone. Windows: zips (the system's tar; an

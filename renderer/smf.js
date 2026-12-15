@@ -1,4 +1,3 @@
-// @ts-check
 // Standard MIDI Files (.mid), our own, written from the public SMF 1.0 specification (the MIDI Association's "Standard
 // MIDI Files 1.0"): the jam room's MIDI import and export. Dual-format (a page script and a Node module, smf.test.js).
 // Notes come out as the jam room keeps them (rules.js notesOf): a flat [t, dur, key, vel, …] in ticks at SMF_PPQ (480)

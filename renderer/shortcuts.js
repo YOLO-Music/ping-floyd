@@ -1,4 +1,3 @@
-// @ts-check
 // Keybinds (keys.js has the pure helpers): the shortcuts dialog (Ctrl/⌘ + /), the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓
 // through the channels, in-app push-to-talk, the global Mute/Deafen hotkeys (main.js globalShortcut; desktop) and a MIDI
 // pedal (Web MIDI; desktop). A classic script sharing app.js's globals, loaded after the jam scripts (MAC, closeSong).

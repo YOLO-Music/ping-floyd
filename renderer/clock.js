@@ -1,4 +1,3 @@
-// @ts-check
 // The room clock (dual-format: the page and host.test.js). Each {t:'time'} round trip is a sample: c (sent, our clock),
 // s (the room server's Date.now()), r (answered, our clock). The answer is taken as made halfway, so the offset to add to
 // our clock is s − (c + r) / 2, wrong by at most rtt / 2 (the uncertainty shown as "in sync ±N ms"). The quickest round

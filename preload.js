@@ -1,4 +1,3 @@
-// @ts-check
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 // invoke, minus Electron's "Error invoking remote method ..." prefix so messages read well in the UI

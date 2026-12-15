@@ -1,4 +1,3 @@
-// @ts-check
 // One download to a file, for main's installers (mac-update.js, fx-install.js). fetch: Electron's net.fetch in the app
 // (it honours the system proxy; Node's fetch doesn't), Node's in tests. Refused past size bytes, then a size, sha512
 // (base64, electron-builder's) or sha256 (hex) mismatch; both are required. onProgress(percent). A download with no

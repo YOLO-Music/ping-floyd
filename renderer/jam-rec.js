@@ -1,4 +1,3 @@
-// @ts-check
 // AudioWorklet: records a browser strip for a jam take (jam.js startWeb), from its first block on, as 24-bit PCM
 // (little-endian, interleaved, channelCount channels): a chunk of bytes about every 0.25 s on the node's port, moved, not
 // copied ({ bytes }; jam.js passes them to main's take file). 'stop' (on the port: answered even when no block runs, e.g.

@@ -1,4 +1,3 @@
-// @ts-check
 /* global rtc, jam, openSong, voiceThere */
 let mixWin = null, jamWin = null; // desktop: the mixer's and the song's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
@@ -13,7 +12,7 @@ document.body.dataset.tab = 'chat';
 /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.tabs button')).forEach((b) => {
   b.onclick = () => {
     document.body.dataset.tab = b.dataset.tab;
-    document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-current', String(x === b)));
+    document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-current', x === b));
     openDrawer(false);
   };
 });

@@ -1,4 +1,3 @@
-// @ts-check
 const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');

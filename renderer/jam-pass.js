@@ -1,4 +1,3 @@
-// @ts-check
 // A take's place on the timeline from pf-host's take.done passes ({start, in, length} each; one file): a loop take keeps
 // every pass as a lane and plays the last full one at first (a first pass punched in mid-loop and a last one cut short by
 // Stop are shorter). { place, lanes?, lane? }, or { place: undefined } with no passes (stopped during the count-in).

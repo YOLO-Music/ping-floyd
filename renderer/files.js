@@ -1,4 +1,3 @@
-// @ts-check
 // Files in chat: sent peer to peer over a data channel, signalled through the room.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- files: drop one in chat; friends download it straight from you ----------

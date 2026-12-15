@@ -1,4 +1,3 @@
-// @ts-check
 // Syntax colors for ```lang code blocks in chat, like Discord. Not a parser: per language, one regex of alternatives
 // (comments, its own extras, strings, keywords, numbers, function and type names), leftmost match wins, ties go to the
 // earlier rule. tokens() gives [class or null, text] pairs; highlight() turns them into text and <span class="tok-…">

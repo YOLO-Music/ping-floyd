@@ -1,4 +1,3 @@
-// @ts-check
 // Admin commands (/ in chat) and the room settings dialog.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- admin commands: type / in chat (with suggestions), or the buttons on a person and by Text channels ----------

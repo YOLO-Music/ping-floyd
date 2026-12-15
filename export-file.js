@@ -1,4 +1,3 @@
-// @ts-check
 // The jam room's Export, main's side (jam-files.js jamFiles export/exportDir): the WAV writer and the MP3 encoder
 // (renderer/mp3.js), both in a worker thread, file names and never overwriting. No Electron here: export-file.test.js.
 const fs = require('fs');

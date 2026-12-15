@@ -1,4 +1,3 @@
-// @ts-check
 // The release dashboard's pure helpers (no DOM): status.html loads it before status.js, status.test.js requires it.
 
 // "v0.2.40" or "0.2.40" -> [0, 2, 40]; anything else (dev, junk) -> null

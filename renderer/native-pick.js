@@ -1,4 +1,3 @@
-// @ts-check
 // Which device a Low latency strip opens in pf-host, and how (desktop only). The page (native-strip.js) picks the device per strip:
 // its ASIO driver if it has one (CoreAudio on a Mac), else the same device through Windows audio (WASAPI). main.js opens
 // it: WASAPI tries exclusive mode (it takes the device over: the least delay) and falls back to shared mode. Loaded by

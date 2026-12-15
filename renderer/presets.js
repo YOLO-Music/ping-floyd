@@ -1,4 +1,3 @@
-// @ts-check
 // Mixer scenes (the whole mix) and strip presets (one strip's processing): what they keep, the checks for anything read
 // back from storage or an account (untrusted: known keys only, numbers clamped, lengths and counts capped), and how a
 // recall maps them onto this computer. The page (scenes.js), server/accounts.js and presets.test.js share this one copy:

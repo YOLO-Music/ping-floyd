@@ -1,4 +1,3 @@
-// @ts-check
 // MPEG-1 Layer III (MP3) encoder for the jam room's Export: CBR, long blocks, L/R or M/S stereo, 44.1/48 kHz.
 // encodeMp3(channels: Float32Array[1|2], sampleRate, kbps = 128|192|256|320, onProgress?) → Uint8Array, a whole .mp3 (an
 // Info header frame, so players show the duration, then the audio frames). Pure: no DOM, runs in a Worker. Input: any

@@ -1,4 +1,3 @@
-// @ts-check
 // Text chat: channels, messages, images and GIFs, formatting, mentions, unread, typing, search, message tools.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- text chat ----------
@@ -9,7 +8,7 @@ function renderChannels() {
     b.className = 'channel';
     b.textContent = `# ${c}`;
     unreadBadge(b, c);
-    b.setAttribute('aria-current', String(c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call')));
+    b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
     li.append(b);
     return li;

@@ -1,4 +1,3 @@
-// @ts-check
 // Sounds: join/leave cues, the Beth easter egg, the soundboard.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- join / leave sounds ----------

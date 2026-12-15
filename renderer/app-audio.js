@@ -1,4 +1,3 @@
-// @ts-check
 // AudioWorklet: plays another app's sound (16-bit stereo 48 kHz PCM chunks; float32 with processorOptions.float,
 // pf-host's unclamped call bus) into the mixer. The chunks come on main's MessagePort ({ pcm: port } on this node's
 // port, rtc.pcmInto), never through the page's main thread; 'close' closes it and ends the processor. Posts 'dry' when it runs dry.

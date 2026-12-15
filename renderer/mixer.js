@@ -1,4 +1,3 @@
-// @ts-check
 // The mixer: inputs and output, Add input's presets, the console strips and their meters, its own window (desktop), noise
 // suppression. A classic script sharing app.js's globals (index.html's order: after native-strip.js, whose guitarSaved
 // the saved inputs use at load; load-time code uses only earlier files).

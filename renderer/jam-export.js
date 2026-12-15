@@ -1,4 +1,3 @@
-// @ts-check
 /* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile, barOf, cacheOf, jamWin, state, rtc, writeMid, notesHeard */
 // ---------- the jam room's Export (desktop): the song mixed offline exactly as Web Audio plays it (playable(), the
 // same track chain, gains, fades, mute and your solo), then main encodes and saves it (jamFile export: WAV 24/16, MP3

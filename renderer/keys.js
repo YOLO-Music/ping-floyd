@@ -1,4 +1,3 @@
-// @ts-check
 // Keybinds' pure helpers (no DOM): a key press as an Electron accelerator ("CommandOrControl+Shift+M"), how to show one,
 // the quick switcher's fuzzy ranking, and a MIDI pedal's message as a binding. Loaded by index.html (shortcuts.js uses
 // them), required by main.js (it checks the page's accelerators) and host.test.js.

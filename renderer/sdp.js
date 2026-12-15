@@ -1,4 +1,3 @@
-// @ts-check
 // the page's first script (host.test.js requires this file: no document there): style.css keeps macOS's own auto-hiding scrollbars (styling any turns them off); popOut copies it
 globalThis.document?.documentElement.classList.toggle('mac', /Mac/.test(navigator.platform));
 

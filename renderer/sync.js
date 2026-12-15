@@ -1,4 +1,3 @@
-// @ts-check
 // Which settings follow a signed-in account (server/accounts.js keeps them; renderer/account.js syncs them): localStorage
 // keys by name or prefix, one value each, last write wins per key. Mixer scenes and strip presets sync (their devices are
 // found by name on another computer; their plug-in states stay in userData; presetsGone: the deleted ones' ids, so a

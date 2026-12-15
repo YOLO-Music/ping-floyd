@@ -1,4 +1,3 @@
-// @ts-check
 // Clip that (gap analysis #3; desktop): ✂ in the voice bar opens #clip-pop. With the clip buffer on (off by default,
 // each call: leaving voice turns it off), the app keeps the last 2–5 minutes of the call in memory: your own mix (what
 // friends hear: a clone of rtc.mic's track, silent while you're muted, as a riff) and each friend's received voice, a

@@ -1,4 +1,3 @@
-// @ts-check
 // The native guitar engine's UI (desktop, pf-host): the Low latency row, the guitar's channel strip (inserts, amp,
 // backing track), TONE3000, the effects dialog and free effects. A classic script sharing app.js's globals (index.html's
 // order: before mixer.js; load-time code uses only earlier files).

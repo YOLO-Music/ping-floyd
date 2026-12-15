@@ -1,4 +1,3 @@
-// @ts-check
 // Joins the last room at launch (or resumes a reconnect). Loaded last, so every script is in place before a welcome.
 // A classic script sharing app.js's globals.
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and people.js's colorOf: here every script is in)

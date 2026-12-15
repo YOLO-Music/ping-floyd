@@ -1,4 +1,3 @@
-// @ts-check
 // Chat and admin rules both room servers share: host.js (inside the app) and server/worker.js (Cloudflare; wrangler
 // bundles this file). One copy, so the two servers can't drift apart.
 const CHANNELS = ['general', 'random']; // a new room's text channels

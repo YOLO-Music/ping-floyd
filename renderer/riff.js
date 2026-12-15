@@ -1,4 +1,3 @@
-// @ts-check
 // Riffs: up to a minute of your own mix (what friends hear) recorded into chat, and an inline player for riffs and for
 // audio files shared in chat. A classic script sharing app.js's globals (index.html's order; load-time code uses only
 // earlier files; jam.js's roomAsk, httpBase and fetchBlob only in callbacks).

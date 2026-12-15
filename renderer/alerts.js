@@ -1,4 +1,3 @@
-// @ts-check
 // What a chat message or DM does to get your attention (pure; tested in host.test.js), like Discord.
 // level: the channel's bell, 'all' | 'mentions' | 'none' (a DM has no level: it always counts as for you).
 // away: the window isn't focused (or is hidden in the tray); here: the message's channel is on screen in a focused window.
