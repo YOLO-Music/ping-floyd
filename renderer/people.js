@@ -188,8 +188,6 @@ function openProfile() {
   $('profile-font').value = p.font ?? '';
   $('profile-about').value = p.about ?? '';
   $('chat-font').value = localStorage.chatFont ?? '';
-  $('msg-sound').checked = localStorage.msgSound !== 'off';
-  $('jam-alerts').checked = localStorage.jamAlerts !== 'off';
   previewProfile();
   $('profile-dialog').showModal();
 }
@@ -199,7 +197,6 @@ $('profile-dialog').oninput = () => { // kept as you go; sent when the dialog cl
   const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
   localStorage.profile = JSON.stringify(p);
   if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
-  for (const [id, key] of [['msg-sound', 'msgSound'], ['jam-alerts', 'jamAlerts']]) if ($(id).checked) delete localStorage[key]; else localStorage[key] = 'off';
   applyChatFont();
   previewProfile();
   if (state.joined) { profiles.set(state.me, p); restyleNames(); }
@@ -420,7 +417,7 @@ $('rename-input').onblur = () => endRename(true);
 
 // ---------- user settings: your own settings in one place (the gear by your name), like Discord's; the profile and keyboard
 // shortcuts dialogs stay their own and open from it
-$('me-settings').onclick = () => $('user-settings').showModal();
+$('me-settings').onclick = () => { paintSwitches(); $('user-settings').showModal(); };
 const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user-settings').close(); go?.(); });
 fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());

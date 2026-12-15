@@ -2305,6 +2305,29 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(badgeOf([['general', { n: 3, mentions: 0 }]], levelOf), { count: 0, dot: true });
   assert.deepEqual(badgeOf([['general', { n: 3, mentions: 1 }], ['quiet', { n: 9, mentions: 4 }]], levelOf, 2), { count: 3, dot: false });
   assert.deepEqual(badgeOf([['quiet', { n: 9, mentions: 4 }]], levelOf), { count: 0, dot: false });
+  // User settings' switches: desktop notifications and the taskbar flash are each off for good; the message sound is `sound`
+  assert.deepEqual(a({ mention: true, toast: false }), { notify: false, sound: true, attention: true });
+  assert.deepEqual(a({ mention: true, flash: false }), { notify: true, sound: true, attention: false });
+  assert.deepEqual(a({ dm: true, toast: false, flash: false, sound: false }), { notify: false, sound: false, attention: false });
+  // a muted channel or room acts like Nothing (no toast, sound or flash), a DM still counts; Do Not Disturb still wins
+  assert.deepEqual(a({ mention: true, muted: true }), { notify: false, sound: false, attention: false });
+  assert.deepEqual(a({ level: 'all', muted: true }), { notify: false, sound: false, attention: false });
+  assert.deepEqual(a({ dm: true, muted: true }), { notify: true, sound: true, attention: true });
+  assert.deepEqual(a({ dm: true, muted: true, dnd: true }), { notify: false, sound: false, attention: false });
+  // a mute is a time: 0 forever, a future time on, a past one (ended), junk or none off
+  const { muteOn } = require('./renderer/alerts');
+  assert.equal(muteOn('0'), true);
+  assert.equal(muteOn(String(Date.now() + 60000)), true);
+  assert.equal(muteOn(String(Date.now() - 1)), false);
+  assert.equal(muteOn(5000, 4000), true);
+  assert.equal(muteOn(5000, 6000), false);
+  for (const v of [null, undefined, '', 'x', NaN]) assert.equal(muteOn(v), false);
+  // the badge: a muted channel gives only a dot, never a number; Nothing still gives none; Unread badge off sends none
+  const mute = (c) => c === 'loud';
+  assert.deepEqual(badgeOf([['loud', { n: 3, mentions: 2 }]], levelOf, 0, mute), { count: 0, dot: true });
+  assert.deepEqual(badgeOf([['loud', { n: 3, mentions: 2 }], ['general', { n: 1, mentions: 1 }]], levelOf, 0, mute), { count: 1, dot: false });
+  assert.deepEqual(badgeOf([['quiet', { n: 3, mentions: 2 }]], levelOf, 0, () => true), { count: 0, dot: false });
+  assert.deepEqual(badgeOf([['general', { n: 3, mentions: 2 }]], levelOf, 4, () => false, false), { count: 0, dot: false });
 });
 
 test('room clock: the quickest round trip gives the offset (±rtt/2); beats from a room time', () => {
