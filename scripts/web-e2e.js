@@ -2294,8 +2294,9 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('account-dialog').close(); return r`);
     check('account: a sign-in whose settings never come down leaves the device signed out, saying to sign in again',
       /sign in again/.test(half.error) && !half.account && !half.key && half.form && half.rooms > 0, JSON.stringify(half));
+    // as bob, its own name: the account's (ann) is A's, and names are unique in a room
     const guestJoin = await B.run(`const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (String(d).includes('"t":"join"')) window.lastJoin = JSON.parse(d); return s.call(this, d); };
-      const me0 = state.me; $('password').value = 'pw'; connect('webtest'); for (let i = 0; i < 100 && !(window.lastJoin && state.me && state.me !== me0 && !$('app').hidden); i++) await new Promise((r) => setTimeout(r, 100));
+      const me0 = state.me; $('name').value = 'bob'; $('password').value = 'pw'; connect('webtest'); for (let i = 0; i < 100 && !(window.lastJoin && state.me && state.me !== me0 && !$('app').hidden); i++) await new Promise((r) => setTimeout(r, 100));
       return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name, old: window.lastJoin?.ownerKeysOld }`);
     check('account: signed out, it joins as a guest, its older jam key in the join (what it made stays its own)', guestJoin.joined && !guestJoin.account && !!guestJoin.name && guestJoin.old?.[0] === guestB.key, JSON.stringify(guestJoin));
     // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
