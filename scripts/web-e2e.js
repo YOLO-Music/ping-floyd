@@ -1427,7 +1427,7 @@ if (mine('jam1')) { quiet = false;
         back: $('jam-chat-back').checkVisibility(), bell: $('jam-chat-bell').getAttribute('aria-label') ?? $('jam-chat-bell').title };
       $('jam-chat-input').value = 'that bridge needs a fill'; $('jam-chat-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       for (let i = 0; i < 50 && !$('jam-chat-list').textContent.includes('bridge'); i++) await new Promise((res) => setTimeout(res, 100));
-      r.drawn = $('jam-chat-list').textContent.includes('bridge'); r.cleared = $('jam-chat-input').value === ''; r.main = $('messages').textContent.includes('bridge'); return r`);
+      r.drawn = $('jam-chat-list').textContent.includes('bridge'); r.cleared = $('jam-chat-input').value === ''; r.main = $('messages').textContent.includes('that bridge needs a fill'); return r`); // the whole text: the link preview check posts 'the bridge …' in #general
     await shot(A, 'web-10k-jam-chat-phone.png');
     const bobDot = await waitFor(B, `const s = $('jams').querySelector('.jam-song'); return s?.querySelector('.jam-chat-dot') && !$('jam-chat-count').hidden
       && { count: $('jam-chat-count').textContent, title: $('jam-chat-btn').title, channels: state.channels.join() }`);
@@ -2674,7 +2674,7 @@ if (mine('late')) { quiet = false;
       const type = (t) => { $('chat-input').value = t; $('chat-input').dispatchEvent(new Event('input')); };
       go('general'); type('in general'); go('random'); type('in random'); const r = { random: $('chat-input').value }; go('general'); r.general = $('chat-input').value;
       r.marked = [...$('channels').querySelectorAll('.channel.draft')].map((b) => b.textContent).join();
-      const key = Object.keys(localStorage).find((k) => k.startsWith('drafts:')); const d = JSON.parse(localStorage[key]); r.stored = Object.keys(d).sort().join(); r.keys = !!key && !isSynced(key) && !sessionStorage.length;
+      const key = Object.keys(localStorage).find((k) => k.startsWith('drafts:')); const d = JSON.parse(localStorage[key]); r.stored = Object.keys(d).sort().join(); r.keys = !!key && !isSynced(key) && !Object.keys(sessionStorage).some((k) => k.startsWith('draft')); // the old per-tab draft is gone (other features keep their own keys there)
       d.general.at = Date.now() - 8 * 864e5; localStorage[key] = JSON.stringify(d); go('random'); go('general'); r.old = $('chat-input').value; r.oldMarked = $('channels').querySelectorAll('.channel.draft').length;
       go('random'); $('chat-form').requestSubmit(); r.sent = localStorage[key] ?? null; return r`);
     check('chat: each channel keeps its own draft (marked in the list, stored per room, not synced); one past 7 days is dropped; sending clears it',
