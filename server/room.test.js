@@ -275,6 +275,12 @@ test('message ids, reactions, replies, edits, deletes (own, or an admin), pins',
   assert.deepEqual((await update()).reactions, { '🔥': ['bob'] });
   b.send({ t: 'react', channel: 'general', id: one.id, emoji: '🔥' });
   assert.deepEqual((await update()).reactions, {});
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👨‍👩‍👧‍👦' }); // any one emoji (workerd runs rules.js's /v regex)
+  assert.deepEqual((await update()).reactions, { '👨‍👩‍👧‍👦': ['bob'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👨‍👩‍👧‍👦' });
+  await update();
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: 'x' });
+  assert.equal((await b.next('notice')).text, 'Unknown reaction.');
   b.send({ t: 'react', channel: 'random', id: one.id, emoji: '🔥' }); // the wrong channel
   assert.equal((await b.next('notice')).text, 'That message is gone.');
 

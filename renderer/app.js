@@ -689,7 +689,7 @@ function popOut(node, kind, title, gone) {
 function dock(node, w) {
   if (!w) return;
   w.document.querySelectorAll('dialog[open]').forEach((x) => x !== node && x.close()); // else #fx-dialog comes back open (not modal) and showModal throws; ask()'s too
-  document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog')); // ask() may have moved it there
+  document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog, #emoji-dialog')); // ask() or openEmoji() may have moved it there
   w.name = ''; // closing takes a while on Linux: a reopen meanwhile must get a new window from window.open('', 'pf-…'), not this one
   w.close();
 }

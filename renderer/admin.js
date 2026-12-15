@@ -27,7 +27,7 @@ function notice(text) {
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
 function suggestions(text) {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
-  if (!m) return mentionSuggestions(text) ?? [];
+  if (!m) return mentionSuggestions(text) ?? emojiSuggestions(text) ?? [];
   const [, word, rest] = m;
   if (rest === undefined) {
     return myCommands().filter((c) => c.name.startsWith(word.toLowerCase()))

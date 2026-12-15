@@ -45,7 +45,11 @@ const ownMessage = (m, me) => (m.byKey ? myKey(m, me) : m.from === me.id);
 const shown = ({ byKey, ...m }) => m; // a stored message as clients get it: never its byKey
 
 // ---------- messages: reactions, replies, edits, pins. A message's id is assigned by its server (worker: chat.n).
-const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // renderer/chat.js has the same list
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the quick picks; renderer/chat.js has the same list
+const REACTION_KINDS = 20; // different reactions on one message
+// any one emoji is a reaction: one RGI emoji (a flag, a keycap, a ZWJ family each count as one), never text; length-capped
+const RGI = new RegExp('^\\p{RGI_Emoji}$', 'v');
+const reactionOk = (e) => typeof e === 'string' && e.length <= 32 && RGI.test(e);
 const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
@@ -57,9 +61,10 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin'].in
 function messageChange(m, msg, me, pins) {
   if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
   if (msg.t === 'react') {
-    if (!REACTIONS.includes(msg.emoji)) return { error: 'Unknown reaction.' };
+    if (!reactionOk(msg.emoji)) return { error: 'Unknown reaction.' };
     // keyed by name: member ids change every join (names are free text, fine among friends)
     const reactions = { ...m.reactions };
+    if (!reactions[msg.emoji] && Object.keys(reactions).length >= REACTION_KINDS) return { error: `A message can have ${REACTION_KINDS} different reactions.` };
     const names = reactions[msg.emoji] ?? [];
     reactions[msg.emoji] = names.includes(me.name) ? names.filter((n) => n !== me.name) : [...names, me.name].slice(-50);
     if (!reactions[msg.emoji].length) delete reactions[msg.emoji];
@@ -207,7 +212,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
+module.exports = { REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';

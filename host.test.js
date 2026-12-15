@@ -403,7 +403,11 @@ test('message ids, reactions, replies, edits, deletes and pins; kept across a re
   assert.deepEqual((await update()).reactions, { '👍': ['bob', 'alice'] });
   b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' }); // again: takes it back
   assert.deepEqual((await update()).reactions, { '👍': ['alice'] });
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: '💩' }); // any one emoji
+  assert.deepEqual((await update()).reactions, { '👍': ['alice'], '💩': ['bob'] });
   b.send({ t: 'react', channel: 'general', id: one.id, emoji: '💩' });
+  await update();
+  b.send({ t: 'react', channel: 'general', id: one.id, emoji: 'lol' });
   assert.equal((await b.next('notice')).text, 'Unknown reaction.');
 
   b.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack' });
@@ -683,6 +687,18 @@ test('pins are capped per channel; unpinning always works', () => {
   assert.equal(pin(true, 49).entry.pinned, true);
   assert.match(pin(true, 50).error, /50 pinned/);
   assert.equal(pin(false, 50).entry.pinned, false);
+});
+
+test('a reaction is any one emoji (a ZWJ family, a flag, a keycap, a skin tone), never text or two; 20 different per message', () => {
+  const { messageChange, reactionOk, REACTION_KINDS } = require('./rules');
+  for (const e of ['👍', '❤️', '👨‍👩‍👧‍👦', '🏴󠁧󠁢󠁥󠁮󠁧󠁿', '1️⃣', '🇺🇸', '👍🏽', '🫨']) assert.ok(reactionOk(e), e);
+  for (const e of ['', 'a', ':)', '👍👍', '👍 ', '❤', '👍'.repeat(20), 1, null, ['👍']]) assert.ok(!reactionOk(e), String(e));
+  const all = [...'😀😃😄😁😆😅🤣😂🙂🙃🫠😉😊😇🥰😍🤩😘😗☺️'.matchAll(/\p{RGI_Emoji}/gv)].map(([e]) => e).slice(0, REACTION_KINDS);
+  const m = { id: 1, channel: 'general', from: 2, name: 'a', text: 'hi', reactions: Object.fromEntries(all.map((e) => [e, ['a']])) };
+  const react = (emoji) => messageChange(m, { t: 'react', channel: 'general', id: 1, emoji }, { id: 3, name: 'b' });
+  assert.equal(Object.keys(m.reactions).length, 20);
+  assert.match(react('🔥').error, /20 different/);
+  assert.deepEqual(react(all[0]).entry.reactions[all[0]], ['a', 'b']); // one already there still takes more names
 });
 
 test('noise gate worklet: shut when quiet, opens at once, holds through gaps, then fades out', () => {
