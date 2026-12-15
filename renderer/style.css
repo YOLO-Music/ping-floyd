@@ -1271,8 +1271,8 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam > .jam-tracks { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; background: var(--panel); }
 .jam-tracks > * { flex: none; }
 .jam-row { display: flex; width: max-content; min-width: 100%; border-bottom: 1px solid var(--well); }
-.jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title ctl" "vol vol" "sub sub";
-  align-content: center; align-items: center; gap: 4px 8px; padding: 6px 10px 6px 12px; background: var(--surface); border-right: 1px solid var(--well); box-shadow: 1px 0 0 var(--line); }
+.jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "title title" "ctl vol" "sub sub"; /* the name gets the whole row: M S R beside the volume */
+  align-content: center; align-items: center; gap: 2px 8px; padding: 4px 10px 4px 12px; background: var(--surface); border-right: 1px solid var(--well); box-shadow: 1px 0 0 var(--line); } /* three rows in a lane's 84 px */
 #jam-rows .jam-head-cell { box-shadow: inset 3px 0 var(--c), 1px 0 0 var(--line); } /* the track color down its edge */
 .jam-ruler-row { position: sticky; top: 0; z-index: 3; border-bottom-color: var(--line-2); }
 .jam-ruler-row .jam-head-cell { z-index: 4; display: flex; padding: 0 8px; }
@@ -1328,7 +1328,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-chip { flex: none; width: 14px; height: 14px; padding: 0; border-radius: var(--r-1); background: var(--c); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
 button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--line-2); }
 /* the track's name reads as text until hovered or focused */
-.jam-label { flex: 1; min-width: 0; padding: 2px 6px; border: 1px solid transparent; border-radius: var(--r-2); background: none; color: var(--text); font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
+.jam-label { flex: 1; min-width: 0; padding: 2px 6px; line-height: 18px; border: 1px solid transparent; border-radius: var(--r-2); background: none; color: var(--text); font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
 .jam-label:not([readonly]):is(:hover, :focus) { background: var(--well); border-color: var(--line-2); }
 .jam-ctl { grid-area: ctl; display: flex; align-items: center; gap: 4px; }
 .jam-vol { grid-area: vol; width: 100%; }
@@ -1336,11 +1336,11 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-head-cell .slider::-moz-range-progress { background: var(--c); }
 .jam-sub { grid-area: sub; display: grid; align-items: center; min-height: 22px; }
 .jam-sub > * { grid-area: 1 / 1; min-width: 0; }
-.jam-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 2px; font-size: var(--fs-xs); color: var(--muted); }
+.jam-who { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); } /* who made it, after the name */
 .jam-more { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; opacity: 0; }
 .jam-head-cell:is(:hover, :focus-within) .jam-more { opacity: 1; }
-.jam-head-cell:is(:hover, :focus-within) :is(.jam-who, .jam-route) { opacity: 0; }
-/* the input that records onto the track (a track's R), under M S R */
+.jam-head-cell:is(:hover, :focus-within) .jam-route { opacity: 0; }
+/* the input that records onto the track (a track's R), under the volume */
 .jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-2); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }

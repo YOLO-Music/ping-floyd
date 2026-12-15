@@ -957,7 +957,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         const rows = [...document.querySelectorAll('#jam-tracks > *')].filter((e) => e.checkVisibility()), last = rows.at(-1).getBoundingClientRect();
         // one row: every control inside the bar and on screen, all of them side by side (each overlaps every other's height)
         return { oneRow: parts.every((p) => p.top >= bar.top && p.bottom <= bar.bottom && p.left >= 0 && p.right <= innerWidth) && Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)),
-          filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height) }`);
+          filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height),
+          // each track header within its lane's height, its name whole (it once shared a row with M S R: "alice's tra…")
+          heads: [...document.querySelectorAll('#jam-rows .jam-row')].every((r) => r.querySelector('.jam-head-cell').offsetHeight <= r.querySelector('.jam-lane').offsetHeight + 1),
+          names: [...document.querySelectorAll('#jam-rows .jam-label')].every((l) => l.scrollWidth <= l.clientWidth) }`);
       await shot(B, name);
     }
     // at 720 px with three R arms (the desktop's strips) and the LCD saying count-in: still one row, every control on screen
@@ -972,6 +975,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await sleep(300);
     check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
       Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.oneRow && arms.n >= 13, JSON.stringify({ fits, arms }));
+    check('jam track headers: no taller than their lanes, each name whole (M S R beside the volume, not beside the name) at 1440, 1200, 720 and 1200×1300', Object.values(fits).every((f) => f.heads && f.names), JSON.stringify(fits));
     await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
