@@ -140,7 +140,7 @@ jobs:
             ${{ runner.temp }}/web-e2e.log
             ${{ runner.temp }}/shots
 
-  # npm run e2e: two muted app copies under Xvfb. Linux has no pf-host (nativeChecks skip) and shares video only. No
+  # npm run e2e: two muted app copies per shard under Xvfb, 2 shards at once (4 copies on the runner's 4 cores). Linux has no pf-host (nativeChecks skip) and shares video only. No
   # PulseAudio: with a null sink the mixer's meters read a frozen level (its own-window check failed 3 runs of 3), and
   # without it every check passes. A run that fails is tried once more; its FAILs stay as warnings.
   e2e-linux:
@@ -168,6 +168,7 @@ jobs:
         shell: bash
         env:
           SHOTS: ${{ runner.temp }}/shots
+          E2E_SHARDS: 2
         run: |
           mkdir -p "$SHOTS"
           for i in 1 2; do
@@ -176,7 +177,7 @@ jobs:
             timeout 1500 xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/e2e.js > "$log" 2>&1 && { cat "$log"; exit 0; }
             cat "$log"
             grep '^FAIL' "$log" | sed "s/^/::warning::attempt $i: /" || true
-            pkill -f "$PWD/node_modules/electron/dist/electron" || true # a cut run's copies would hold port 7777
+            pkill -f "$PWD/node_modules/electron/dist/electron" || true # a cut run's copies would hold their Host ports
             sleep 2
           done
           exit 1

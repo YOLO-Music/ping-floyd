@@ -5,7 +5,9 @@ const nodeTest = require('node:test');
 // npm test runs this file as three at once (pf-host.protocol|aux|console.test.js set PF_PART: the first test, the aux device's four, the rest):
 // each test has its own pf-host process and temp folder, so they don't share anything but the CPU (busy() below loosens the aux bounds then).
 const partOf = (name) => (/^pf-host protocol/.test(name) ? 'protocol' : /^aux device/.test(name) ? 'aux' : 'console');
-const test = (name, ...rest) => (!process.env.PF_PART || process.env.PF_PART === partOf(name) ? nodeTest(name, ...rest) : undefined);
+// PF_PART=plugins is the protocol part by another name: its test is the one that loads PF_TEST_PLUGINS and the editors (native-mac.yml's two plug-in steps run only it)
+const PART = { plugins: 'protocol' }[process.env.PF_PART] ?? process.env.PF_PART;
+const test = (name, ...rest) => (!PART || PART === partOf(name) ? nodeTest(name, ...rest) : undefined);
 const assert = require('node:assert');
 const { spawn, execFileSync } = require('child_process');
 const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('fs');

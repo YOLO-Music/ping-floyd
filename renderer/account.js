@@ -156,10 +156,12 @@ function applySettings(remote, first) {
 
 // Launch: refresh the session (30 more days), send what waited, take what's newer; reload once if anything changed.
 // boot.js waits for this (5 s at most) before it joins. Guests: resolved at once. Back on the web page from Discord
-// (/?discord=<flow>): that sign-in or link is picked up first (discordReturn).
-const discordBack = new URLSearchParams(location.search).get('discord');
+// (/?discord=<proof>, empty when it failed): that sign-in or link is picked up first (discordReturn), only by the tab that
+// started it (its flow in sessionStorage): a link someone sent you never signs you in to their account.
+const discordBack = new URLSearchParams(location.search).get('discord'), discordFlow = sessionStorage.discordFlow;
 if (discordBack !== null) history.replaceState(null, '', location.pathname + location.hash); // not left in the address bar or history
-const accountReady = /^[\w-]{22}$/.test(discordBack ?? '') ? Promise.resolve().then(() => discordReturn(discordBack)) // once this script has run
+delete sessionStorage.discordFlow;
+const accountReady = discordFlow && /^([\w-]{43})?$/.test(discordBack ?? 'x') ? Promise.resolve().then(() => discordReturn(discordFlow, discordBack)) // once this script has run
   : !localStorage.account ? Promise.resolve(false) : sessionStorage.accountSynced ? (startSync(), Promise.resolve(false))
   : Promise.race([new Promise((r) => setTimeout(() => { acct.late = true; r(false); }, 5000)), (async () => {
     sessionStorage.accountSynced = 1;
@@ -190,6 +192,7 @@ function forgetAccount() {
 // session, the key, then the settings (a first sign-in's merge). true when the page reloads to use them.
 async function signedIn(out, mode, password) {
   if (out.ksalt && password) localStorage.accountKey = await syncKey(password, out.ksalt); // ~0.5 s on a phone, once
+  else localStorage.removeItem('accountKey'); // no password (Discord): never another account's key
   localStorage.accountKsalt = out.ksalt; // Discord too: the key a passphrase makes later is under it
   localStorage.account = out.token;
   sessionStorage.accountUser = out.user;
@@ -223,15 +226,18 @@ async function discordStart(link) {
   acctError('');
   busy(b, true);
   try {
-    const { url, flow } = await accountCall('discord/start', { link, web: !desktop, device: deviceLabel() });
-    if (!desktop) return location.assign(url); // the button stays busy while the page goes
+    // desktop: Discord's answer comes back to main's 127.0.0.1 port (main.js discord-port), so only this computer gets it
+    const port = desktop ? await window.pingFloyd.discordPort() : undefined;
+    const { url, flow } = await accountCall('discord/start', { link, web: !desktop, port, device: deviceLabel() });
+    if (!desktop) { sessionStorage.discordFlow = flow; return location.assign(url); } // the button stays busy while the page goes
     window.pingFloyd.openDiscord(url);
     busy(b, false);
     await discordWait(flow);
   } catch (err) { busy(b, false); acctError(err.message); }
 }
-// Polls discord/finish every 1.5 s for 10 minutes at most, until Cancel or the dialog closes; true when the page reloads
-function discordWait(flow, first = 1500) {
+// Polls discord/finish every 1.5 s for 10 minutes at most, until Cancel or the dialog closes; true when the page reloads.
+// proof: what the callback gave only this device (web: in the address; desktop: main got it on its port)
+function discordWait(flow, first = 1500, proof) {
   acct.flow = flow;
   paintAccount();
   const end = Date.now() + 10 * 60000;
@@ -240,7 +246,7 @@ function discordWait(flow, first = 1500) {
     const tick = async () => {
       if (acct.flow !== flow) return resolve(false);
       try {
-        const out = await accountCall('discord/finish', { flow });
+        const out = await accountCall('discord/finish', { flow, proof: proof ?? await window.pingFloyd?.discordProof() });
         if (acct.flow !== flow) return resolve(false);
         if (out.waiting) return Date.now() > end ? resolve(stop('Discord took too long. Try again.')) : setTimeout(tick, 1500);
         acct.flow = null;
@@ -259,9 +265,9 @@ async function discordDone(out) {
   return false;
 }
 // Back on the web page from Discord: the dialog shows how it went (unless the page reloads with the new settings)
-async function discordReturn(flow) {
+async function discordReturn(flow, proof) {
   $('account-dialog').showModal();
-  if (await discordWait(flow, 0)) return true;
+  if (await discordWait(flow, 0, proof)) return true;
   if (localStorage.account) { startSync(); listDevices(); }
   discordCheck();
   return false;

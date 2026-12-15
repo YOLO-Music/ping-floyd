@@ -1638,6 +1638,8 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .mixer.measuring .strips { align-items: flex-start; }
 .mixer.measuring .strips .strip-top { flex: none; }
 .mixer-window .strips .strip-top { min-height: 48px; }
+/* squeezed, an alert still costs its 4 px padding and an 8 px gap: its well gives those up, so its dial, fader and lamps stay level */
+.mixer-window .strips .strip:has(> .strip-alert:not([hidden])) .strip-top { min-height: 36px; }
 
 /* playing together (together.js): the voice bar's Click for everyone popover, above its button */
 .together-pop { position-area: top span-right; margin: 0 0 6px; }
