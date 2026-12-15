@@ -2024,6 +2024,14 @@ async function runShard(k, n) {
       check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
       const slept = await until(() => B(`return rtc.actx?.state === 'suspended'`), 3000); // nothing holds bob's mix: the engine stops (rtc.stopMic)
 
+      // a Leave while still reconnecting (the room away) reaches it once back: friends hang up at once, never kept as reconnecting
+      await voiceAs('AB');
+      const away = await B(`${WAIT} state.ws.close(); for (let i = 0; i < 100 && !state.reconnecting; i++) await wait(20); const r = state.reconnecting; $('leave-btn').click(); return r`);
+      const backOut = await until(() => B(`return !state.reconnecting && !state.inVoice`), 8000);
+      const awayHung = await until(() => A(`return rtc.peers.size === 0 && !state.ghosts?.size`), 1500);
+      check('a Leave while reconnecting hangs up for the others as soon as it is back', away >= 1 && backOut && awayHung,
+        JSON.stringify({ away, backOut, a: await A(`return { peers: rtc.peers.size, ghosts: [...(state.ghosts ?? new Map()).keys()], bob: state.members.find((m) => m.name === 'bob')?.voice }`) }));
+
       // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
       const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
       await A(`admin('newvoice', { name: 'Jam' })`); // alice hosts: she's the admin

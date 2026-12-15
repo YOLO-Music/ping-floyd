@@ -1416,7 +1416,9 @@ test('clip buffer: the roster shows clip only while in voice, and the voice chan
   assert.equal(await noticeLike(b, /clip buffer/), 'alice turned on the clip buffer: the last few minutes of this call can be saved.');
   assert.equal(a.inbox.some((m) => m.t === 'notice'), false); // not to herself
   a.send({ t: 'voice', joined: false });
-  assert.equal((await alice((m) => !m.voice)).clip, undefined); // leaving voice ends it
+  let out; do out = await b.next('members'); while (out.members.find((x) => x.name === 'alice').voice);
+  assert.equal(out.members.find((x) => x.name === 'alice').clip, undefined); // leaving voice ends it
+  assert.equal(out.gone, out.members.find((x) => x.name === 'alice').id); // gone: bob hangs up at once, even on a ghost (a Leave while reconnecting)
   a.send({ t: 'voice', joined: true, channel: 'lounge' });
   assert.equal((await alice((m) => m.voice === 'lounge')).clip, undefined); // and it stays off on the way back
   a.send({ t: 'clip', on: true });

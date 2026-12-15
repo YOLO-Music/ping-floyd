@@ -186,7 +186,7 @@ export class Room extends DurableObject {
       ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }) });
       this.send(ws, click ?? { t: 'click' });
       if (play) this.send(ws, play);
-      this.pushRoster();
+      this.pushRoster(undefined, !voice && me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
       if (voice && !me.voice && me.room) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
     } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
       if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;

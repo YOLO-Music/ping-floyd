@@ -158,7 +158,8 @@ test('voice channels: join one (older apps: the first), add/delete (admins), kep
   assert.equal(await voiceOf(wb.id), 'lounge');
   b.send({ t: 'voice', joined: true, channel: 'nope' }); // not a channel: ignored (no roster), so the next one shows
   b.send({ t: 'voice', joined: false });
-  assert.equal(await voiceOf(wb.id), false);
+  const left = await a.next('members'); // gone: a hangs up at once, even on a ghost (a Leave while reconnecting)
+  assert.deepEqual([left.members.find((m) => m.id === wb.id).voice, left.gone], [false, wb.id]);
   a.send({ t: 'admin', do: 'newvoice', name: 'Movie Night' });
   assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge', 'movie-night']);
   await said(b, /host added 🔊 movie-night/);

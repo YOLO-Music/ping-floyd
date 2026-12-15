@@ -132,7 +132,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
   const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) }))
     .sort((a, b) => a.id - b.id); // join order (a resumed id keeps its place), like the room server
-  const pushRoster = () => broadcast({ t: 'members', members: roster() });
+  const pushRoster = (gone) => broadcast({ t: 'members', ...(gone && { gone }), members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
   const fails = new Map(); // ip -> { n, until }
@@ -397,7 +397,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         me.play = isJamVoice(voice) ? there.find((m) => m.play)?.play ?? (ownPlay || undefined) : undefined;
         send(ws, me.click ?? { t: 'click' });
         if (me.play) send(ws, me.play);
-        pushRoster();
+        pushRoster(!voice && id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
       } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
         if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
         if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error); // each turn-on tells the channel
