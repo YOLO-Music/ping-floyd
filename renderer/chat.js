@@ -568,13 +568,14 @@ const muteGroup = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['
   : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
 // a text channel's right-click menu: Mark as read, its notification level, a mute for it
 function channelMenu(c, anchor) {
-  openMenu(anchor, [['Mark as read', () => markRead(c)], ['Notifications', null],
-    ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, () => {
+  const back = (act) => () => { act(); $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus(); }; // the list was redrawn: its row again
+  openMenu(anchor, [['Mark as read', back(() => markRead(c))], ['Notifications', null],
+    ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, back(() => {
       levels[c] = v;
       localStorage[levelsKey()] = JSON.stringify(levels);
       paintNotify(); paintUnread(); renderChannels();
-    }, undefined, levelOf(c) === v]),
-    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`)]);
+    }), undefined, levelOf(c) === v]),
+    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest])]);
 }
 function bellMenu(c, anchor) {
   const chanKey = `${roomMuteKey()}:${c}`, roomKey = roomMuteKey(), rk = `notifyRoom:${urlFor(state.address)}`;

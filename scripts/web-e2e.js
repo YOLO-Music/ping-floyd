@@ -504,7 +504,7 @@ if (mine('chat')) { quiet = false;
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random'));
       const menu = (item) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const items = [...document.querySelectorAll('.jam-menu button')];
         const names = items.map((b) => b.textContent).join('|'); items.find((b) => b.textContent === item)?.click(); return names; };
-      const r = { before: btn().classList.contains('unread') }; r.menu = menu('Mark as read'); r.read = !btn().classList.contains('unread') && !unread.has('random');
+      $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
       menu('Nothing'); r.level = levels.random; r.checked = (btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); document.querySelector('.jam-menu').hidePopover();
       delete levels.random; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify(); paintUnread(); renderChannels();
       go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
@@ -513,7 +513,7 @@ if (mine('chat')) { quiet = false;
       const first = li('qol unread 1'); first.dispatchEvent(new PointerEvent('pointerenter')); first.querySelector('.msg-tools [aria-label="Mark unread"]').click(); await nap(200); r.tool = unread.get('random')?.n;
       go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); return r`);
     check('chat: right-click a channel for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave)',
-      ur.before && /^Mark as read\|All messages\|Only @mentions\|Nothing/.test(ur.menu) && ur.read && ur.level === 'none' && ur.checked === 'Nothing' && ur.alt === 1 && ur.newLine && ur.stays && ur.tool === 2 && ur.left, JSON.stringify(ur));
+      ur.before && ur.focus && /^Mark as read\|All messages\|Only @mentions\|Nothing/.test(ur.menu) && ur.read && ur.level === 'none' && ur.checked === 'Nothing' && ur.alt === 1 && ur.newLine && ur.stays && ur.tool === 2 && ur.left, JSON.stringify(ur));
     // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
     const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
     const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
