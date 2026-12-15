@@ -4,24 +4,28 @@
 function renderChannels() {
   const drafts = draftsRead();
   $('channels').replaceChildren(...state.channels.map((c) => {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.className = 'channel';
-    b.append(iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
+    const b = el('button', { className: 'channel', onclick: () => showChannel(c) }, iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
     unreadBadge(b, c);
     b.classList.toggle('draft', c in drafts);
     if (c in drafts) b.title = 'You have an unsent draft here';
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
-    b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
     b.oncontextmenu = (e) => { e.preventDefault(); channelMenu(c, b); }; // also Shift+F10, and a long press on a phone
-    li.append(b);
-    return li;
+    return el('li', {}, b);
   }));
   $('channel-title').textContent = `# ${state.channel}`;
   $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
   paintNotify();
   renderDms();
+}
+// a text channel shown (its button, a search result, a notification): it closes the open DM and a reply in progress
+function showChannel(c) {
+  state.dm = null;
+  cancelReply(); // a reply belongs to its channel
+  state.channel = c;
+  setView('chat');
+  renderMessages();
+  showTab('chat');
 }
 
 const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
@@ -259,7 +263,6 @@ $('viewer').onclose = () => { $('viewer-img').removeAttribute('src'); };
 
 const gifCache = new Map(); // search + page -> { results, next }, for this session
 let gifQuery = '';
-let gifTimer = 0;
 // pos: where the next page starts (More GIFs), '' for the first
 function searchGifs(q, pos = '') {
   gifQuery = q;
@@ -314,19 +317,7 @@ $('gif-btn').onclick = () => {
   searchGifs(''); // trending
   if (matchMedia('(pointer: fine)').matches) $('gif-search').focus(); // phones: don't pop the keyboard over the GIFs
 };
-// wait for a pause in typing: the server's GIF searches are rationed
-$('gif-search').oninput = () => {
-  clearTimeout(gifTimer);
-  const q = $('gif-search').value.trim().toLowerCase();
-  gifTimer = setTimeout(() => searchGifs(q.length >= 2 ? q : ''), 600);
-};
-$('gif-search').onkeydown = (e) => {
-  if (e.key !== 'Enter') return;
-  e.preventDefault(); // the dialog form would close
-  clearTimeout(gifTimer);
-  const q = $('gif-search').value.trim().toLowerCase();
-  searchGifs(q.length >= 2 ? q : '');
-};
+searchBox($('gif-search'), () => { const q = $('gif-search').value.trim().toLowerCase(); searchGifs(q.length >= 2 ? q : ''); }, 600);
 
 $('chat-form').onsubmit = (e) => {
   e.preventDefault();
@@ -478,8 +469,7 @@ const seenKey = () => `seen:${urlFor(state.address)}`;
 const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
 const chatInView = () => !state.dm && document.visibilityState === 'visible' && document.hasFocus() && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
 function loadUnread() { // on welcome
-  try { seen = JSON.parse(localStorage[seenKey()]); } catch { seen = null; }
-  seen ??= Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  seen = storedJson(seenKey(), null) ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
   unread.clear();
   loadLevels();
   state.channels.forEach(recount);
@@ -579,7 +569,7 @@ document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('cli
 const away = () => document.hidden || !document.hasFocus();
 const levelsKey = () => `notify:${urlFor(state.address)}`;
 let levels = {}; // channel -> level, this room's (loadLevels on welcome)
-function loadLevels() { try { levels = JSON.parse(localStorage[levelsKey()] ?? '{}'); } catch { levels = {}; } }
+function loadLevels() { levels = storedJson(levelsKey(), {}); }
 // no level of its own: a song's chat follows User settings' Song chats (All), a text channel this room's default
 // (`notifyRoom:<url>`), else the old single bell (`notify`), else Only @mentions
 const levelIn = (v, d) => (LEVELS.includes(v) ? v : d);
@@ -683,18 +673,18 @@ function openChannel(c, ts) {
   }
   if (!state.channels.includes(c)) return;
   if ($('search-dialog').open) $('search-dialog').close();
-  state.channel = c;
-  document.querySelector('.tabs [data-tab="chat"]').click(); // phones
-  setView('chat');
-  renderMessages();
-  flashAt($('messages'), ts);
+  showChannel(c);
+  flashAt($('messages'), ['ts', ts]);
 }
-function flashAt(box, ts) {
-  const li = [...box.children].find((x) => x.dataset.ts === String(ts));
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+// A loaded message (by its ts or id) scrolled to the middle and flashed; smooth (a reply's quote, a pin) unless reduced motion.
+// false: not loaded (deleted, or older than the history loaded)
+function flashAt(box, [key, value], smooth = false) {
+  const li = box.querySelector(`li[data-${key}="${Number(value)}"]`);
   if (!li) return false;
-  li.scrollIntoView({ block: 'center' });
+  li.scrollIntoView({ block: 'center', behavior: smooth && !reducedMotion.matches ? 'smooth' : 'auto' });
   li.classList.add('flash');
-  setTimeout(() => li.classList.remove('flash'), 2000);
+  setTimeout(() => li.classList.remove('flash'), 2000); // style.css's flash animation
   return true;
 }
 
@@ -744,7 +734,6 @@ enterSends($('chat-input'), $('chat-form'));
 $('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); });
 
 // Search: all channels on the server (stored chat, not only what's loaded), newest first.
-let searchTimer = 0;
 let searchQ = '', inbox = null; // the q we asked for; inbox: set while this dialog shows the mentions list: { q, since }
 const mentionKey = () => `mentionsSeen:${urlFor(state.address)}`;
 function openSearch(mentions) { // the mentions inbox is a search for @you (older rows too), shown in the search dialog
@@ -759,14 +748,12 @@ function openSearch(mentions) { // the mentions inbox is a search for @you (olde
 $('search-btn').onclick = () => openSearch(false);
 $('mentions-btn').onclick = () => openSearch(true);
 function runSearch() {
-  clearTimeout(searchTimer);
   const f = searchFilters($('search-input').value);
   $('search-error').textContent = '';
   searchQ = f.q.length >= 2 ? f.q.slice(0, 100) : '';
   if (searchQ || Object.keys(f).length > 1) send({ t: 'search', ...f, q: searchQ }); else $('search-results').replaceChildren();
 }
-$('search-input').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 400); };
-$('search-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }; // the dialog form would close
+searchBox($('search-input'), runSearch, 400);
 function gotSearch(msg) {
   if (msg.q !== (inbox ? inbox.q : searchQ)) return; // an older search
   if (msg.error) { $('search-error').textContent = msg.error; return; }
@@ -847,7 +834,7 @@ function messageTools(li, m) {
     const now = h.find((x) => x.id === m.reply.id);
     const gone = !now && m.reply.id > (h.find((x) => x.id)?.id ?? Infinity);
     const text = now ? now.text.replace(FILE_TAG, '').trim().slice(0, 100) : gone ? 'Original message was deleted' : m.reply.text;
-    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => jumpTo(m.reply.id, boxOf(m.channel)) },
+    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => flashAt(boxOf(m.channel), ['id', m.reply.id], true) },
       el('strong', { textContent: m.reply.name }), text);
     li.prepend(quote);
   }
@@ -932,7 +919,7 @@ function msgLink(c, id) {
     if (!state.channels.includes(c)) return notice(`There's no #${c} in this room.`);
     if (c !== state.channel || state.dm) $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)].click(); // as its sidebar button does
     if (!$('messages').querySelector(`li[data-id="${id}"]`)) return notice("That message is older than what's loaded, or deleted.");
-    jumpTo(id);
+    flashAt($('messages'), ['id', id], true);
   };
   return b;
 }
@@ -974,15 +961,6 @@ function redraw(m) {
   box.scrollTop = top;
 }
 
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-function jumpTo(id, box = $('messages')) {
-  const li = box.querySelector(`li[data-id="${Number(id)}"]`);
-  if (!li) return; // deleted, or older than the history loaded
-  li.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
-  li.classList.add('flash');
-  setTimeout(() => li.classList.remove('flash'), 1500);
-}
-
 function startReply(m) {
   cancelReply(); // one reply at a time: the other box's bar goes
   replyTo = { id: m.id, name: m.name, text: m.text.replace(FILE_TAG, '').trim().slice(0, 100), channel: m.channel };
@@ -999,7 +977,6 @@ function takeReply(c = state.channel) {
   return r ? { reply: { id: r.id, name: r.name, text: r.text } } : {};
 }
 $('reply-cancel').onclick = cancelReply;
-$('channels').addEventListener('click', cancelReply); // a reply belongs to its channel
 $('chat-input').addEventListener('keydown', (e) => { if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply(); });
 
 // Inline: Enter saves, Shift+Enter is a new line, Esc cancels. The server's update redraws the message.
@@ -1046,7 +1023,7 @@ function showPins(msg) {
     const when = new Date(m.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
     const b = el('button', { type: 'button', className: 'pin-item', title: 'Show it in the chat' },
       el('strong', { textContent: m.name }), el('time', { textContent: when }), el('span', { textContent: m.text.replace(FILE_TAG, '') }));
-    b.onclick = () => { $('pins-dialog').close(); jumpTo(m.id); };
+    b.onclick = () => { $('pins-dialog').close(); flashAt($('messages'), ['id', m.id], true); };
     return el('li', {}, b);
   }));
   if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
@@ -1254,7 +1231,7 @@ function renderSongChat() {
   $('jam-chat-input').disabled = songChatOld;
   paintNotify($('jam-chat-bell'), c);
   drawHistory(box, c);
-  if (songChatAt) flashAt(box, songChatAt); // until the history asked for comes (gotSongHistory)
+  if (songChatAt) flashAt(box, ['ts', songChatAt]); // until the history asked for comes (gotSongHistory)
   songStuck = atBottom(box); // (its scroll event comes a frame later)
   songChatShown();
 }

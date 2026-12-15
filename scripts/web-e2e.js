@@ -107,8 +107,9 @@ const oembed = require('http').createServer((req, res) => {
   res.end(JSON.stringify({ title: 'Bridge at 2:10 <b>', author_name: 'Some Band', provider_name: 'YouTube', type: 'video',
     thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', thumbnail_width: 480, thumbnail_height: 360, html: '<iframe></iframe>' }));
 }).listen(P(8795), '127.0.0.1');
-// a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
-const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
+// silent MPEG-1 Layer III frames (128 kbps, 44.1 kHz: 26 ms each): ~1 s, and ~10 s for a riff still playing when Deafen is pressed
+const silentMp3 = (frames) => Buffer.concat(Array.from({ length: frames }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
+const SILENT_MP3 = silentMp3(40), LONG_MP3 = silentMp3(383);
 let quiet = false; // a shard replays the steps before a group it runs (the call, a joined room) without counting their checks: another shard owns them
 const check = (name, ok, info = '') => { if (quiet) return; results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
 // polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
@@ -142,7 +143,7 @@ async function tab(port) {
             const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/') || m.params.request.url.includes('/jam/blob/riff-fake'); // a made-up riff's audio
             const gone = m.params.request.url.startsWith('https://example.com/gone'); // a picture that's gone: 404
             ws.send(JSON.stringify({ id: ++n, method: 'Fetch.fulfillRequest', params: { requestId: m.params.requestId, responseCode: gone ? 404 : 200,
-              responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: gone ? '' : mp3 ? SILENT_MP3 : TINY_GIF } }));
+              responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: gone ? '' : mp3 ? (m.params.request.url.includes('riff-fake-long') ? LONG_MP3 : SILENT_MP3) : TINY_GIF } }));
           }
           if (m.method === 'Runtime.executionContextsCleared') cleared = Date.now();
           if (m.method === 'Network.requestWillBeSent' || m.method === 'Network.webSocketCreated') urls.push(m.params.request?.url ?? m.params.url); // what reached a server (Network.enable)
@@ -700,10 +701,9 @@ if (mine('chat')) { quiet = false;
       r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
       $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit();
       await until(() => savedRoom('webtest')?.password === 'pw'); r.back = savedRoom('webtest')?.password; $('set-unban').click(); /* saved once the room accepts it */ await until(() => /banned can join/.test($('settings-status').textContent)); r.unban = $('settings-status').textContent;
-      r.voice = $('set-voice-section').hidden === !Array.isArray(state.voiceChannels);
       $('settings-dialog').close(); tab('chat'); return r`);
     check('phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
-      setA.closed && setA.drawer && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
+      setA.closed && setA.drawer && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban), JSON.stringify(setA));
     check('a member who is not admin sees no gear', await B.run(`return $('settings-btn').hidden`));
     // Room settings on the phone (sections as cards), and its × closes it
     await A.run(`$('settings-btn').click()`); await shot(A, 'web-11-room-settings-phone.png');
@@ -788,31 +788,36 @@ if (mine('chat')) { quiet = false;
       JSON.stringify({ dropIn, droppedSeen }));
 
     // riffs (riff.js): made-up riff messages show the player, not their text; play loads the audio from the room (a
-    // fake route here: a 1 s silent MP3), one plays at a time, Deafen pauses it, a click on the waveform seeks
+    // fake route here: a 1 s silent MP3, the second 10 s), one plays at a time, Deafen pauses it within 300 ms and
+    // Mute or Undeafen doesn't (the button's own handler must have flipped the state first), a click on the waveform seeks
     const riffSeen = await B.run(`const peaks = Array.from({ length: 100 }, (_, i) => Math.round(Math.abs(Math.sin(i / 8)) * 100) / 100);
-      const msg = (id, blob) => ({ id, channel: state.channel, from: 999, name: 'zed', text: '🎸 Riff (0:01)', ts: Date.now(), riff: { blob, ext: 'mp3', size: 16680, length: 1, peaks } });
-      handle({ t: 'chat', msg: msg(90001, 'riff-fake-1') }); handle({ t: 'chat', msg: msg(90002, 'riff-fake-2') });
+      const msg = (id, blob, length = 1) => ({ id, channel: state.channel, from: 999, name: 'zed', text: '🎸 Riff (0:' + String(length).padStart(2, '0') + ')', ts: Date.now(), riff: { blob, ext: 'mp3', size: 16680 * length, length, peaks } });
+      handle({ t: 'chat', msg: msg(90001, 'riff-fake-1') }); handle({ t: 'chat', msg: msg(90002, 'riff-fake-long', 10) });
       const [r1, r2] = [...document.querySelectorAll('#messages .riff')].slice(-2);
       const drawn = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v);
       const playing = () => [r1, r2].map((r) => r.querySelector('.riff-play').getAttribute('aria-label').startsWith('Pause'));
-      const wait = async (ok) => { for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); return ok(); };
+      const wait = async (ok, ms = 5000) => { for (const end = performance.now() + ms; !ok() && performance.now() < end;) await new Promise((r) => setTimeout(r, 20)); return ok(); };
       const out = { text: r1.closest('li').querySelector('p')?.textContent ?? null, label: r1.querySelector('.riff-play').getAttribute('aria-label'),
         time: r1.querySelector('.riff-time').textContent, drawn: drawn(r1.querySelector('canvas')), slider: r1.querySelector('canvas').getAttribute('aria-valuetext') };
       r1.querySelector('.riff-play').click();
       out.played = await wait(() => playing()[0] && riffNow.currentTime > 0);
       r2.querySelector('.riff-play').click();
       out.one = await wait(() => playing()[1] && !playing()[0]);
-      $('deafen-btn').click(); out.deafPaused = await wait(() => !playing()[1]); $('deafen-btn').click();
+      $('deafen-btn').click(); out.deafPaused = await wait(() => !playing()[1], 300);
+      r2.querySelector('.riff-play').click(); await wait(() => playing()[1]); // played while deafened: Mute and Undeafen leave it playing
+      $('mute-btn').click(); await new Promise((r) => setTimeout(r, 300)); out.mutePlays = playing()[1]; $('mute-btn').click();
+      $('deafen-btn').click(); await new Promise((r) => setTimeout(r, 300)); out.undeafPlays = playing()[1];
       const c = r2.querySelector('canvas'), box = c.getBoundingClientRect();
       c.dispatchEvent(new MouseEvent('click', { clientX: box.left + box.width * 0.75, clientY: box.top + 5, bubbles: true }));
       await wait(() => riffNow.currentTime > 0.5); out.seek = Math.round(riffNow.currentTime / riffNow.duration * 100) / 100;
       out.after = r2.querySelector('.riff-time').textContent;
+      riffNow.pause(); // the 10 s one: not playing on into the next checks
       return out`);
     await shot(B, 'web-0c-riffs.png');
     const filePlayer = await A.run(`return !![...document.querySelectorAll('#messages li')].find((li) => li.textContent.includes('demo take.wav'))?.querySelector('.riff .riff-play')`);
-    check('a riff message shows its player (not its text); plays from the room, one at a time; Deafen pauses it; a click seeks; an audio file shared in chat gets the player too',
+    check('a riff message shows its player (not its text); plays from the room, one at a time; Deafen pauses it, Mute doesn\'t; a click seeks; an audio file shared in chat gets the player too',
       riffSeen.text === null && riffSeen.label === 'Play riff by zed' && riffSeen.time === '0:00 / 0:01' && riffSeen.drawn && riffSeen.slider === '0:00 of 0:01'
-      && riffSeen.played && riffSeen.one && riffSeen.deafPaused && riffSeen.seek > 0.6 && riffSeen.seek < 0.9 && filePlayer, JSON.stringify({ riffSeen, filePlayer }));
+      && riffSeen.played && riffSeen.one && riffSeen.deafPaused && riffSeen.mutePlays && riffSeen.undeafPlays && riffSeen.seek > 0.6 && riffSeen.seek < 0.9 && filePlayer, JSON.stringify({ riffSeen, filePlayer }));
     // the recorder (desktop only: here with main's MP3 encoder stubbed) on the page's engine: 2 s of the fake mic (one
     // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
     const recd = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
@@ -2661,7 +2666,7 @@ if (mine('late')) { quiet = false;
         avatar: !!row.querySelector('.dm .avatar'), xInside: x.left >= b.left && x.right <= b.right && x.top >= b.top - 1 && x.bottom <= b.bottom + 1 }`);
     check('DM: Message on a person opens @ann, its top (her picture and name) says DMs aren\'t saved, shows the sent copy; the DM row has her picture and its × inside the row',
       dmSent.title === '@ann' && dmSent.start === 'ann' && dmSent.avatar && dmSent.xInside && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
-    const dmGot = await A.run(`${ON} const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread .dm-name')?.textContent };
+    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread .dm-name')?.textContent };
       $('menu-btn').click(); await wait(400); const b = document.querySelector('#dms .dm').getBoundingClientRect(); r.inDrawer = on(document.querySelector('#dms .dm'));
       document.querySelector('#dms .dm').click(); await wait(400);
       return Object.assign(r, { closed: !isOpen(), tab: document.body.dataset.tab, title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,

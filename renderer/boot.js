@@ -13,7 +13,7 @@ function launch() {
     else { delete sessionStorage.retry; $('invite-app').hidden = phoneLayout.matches; } // the desktop app is for computers
   }
   const last = !sessionStorage.left && localStorage.name && isRoom(localStorage.address ?? '') && savedRoom(localStorage.address ?? '');
-  const resume = sessionStorage.retry ? JSON.parse(sessionStorage.retry) : last && { address: last.address, password: last.password, n: 0 };
+  const resume = storedJson('retry', null, sessionStorage) ?? (last && { address: last.address, password: last.password, n: 0 });
   $('connect').classList.toggle('joining', !!resume);
   if (resume) { sessionStorage.retry = JSON.stringify(resume); $('password').value = resume.password; connect(resume.address); }
 }

@@ -1,4 +1,4 @@
-/* global state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName */
+/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -535,7 +535,7 @@ function takeKey(e, panel, t, c, k) {
 // ---------- editing (desktop; anyone, like a move: rules.js jamChange): trim, fades, gain, split and join. A drag or a
 // slider shows its change at once and sends one edit when it ends. Your own edits undo and redo (jam.undo/redo, per song,
 // editStep in jam-pass.js), unless someone else changed that take since.
-const MAC = /Mac/.test(navigator.platform), MOD = MAC ? '⌘' : 'Ctrl';
+const MOD = MAC ? '⌘' : 'Ctrl';
 const fadeVars = (box, c) => { box.style.setProperty('--fi', (c.fadeIn ?? 0) / RATE); box.style.setProperty('--fo', (c.fadeOut ?? 0) / RATE); };
 // a trim with the fades the room would shorten to fit it (rules.js fitFades), so undo puts them back too
 function fitted(c, p) {
