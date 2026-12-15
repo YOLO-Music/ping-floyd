@@ -79,22 +79,23 @@ test('scheduled jams (rules.js eventChange): add (going), validated; Going by na
   assert.deepEqual(add(one, { title: 'Sooner', when: now + 60e3 }).events.map((e) => e.title), ['Sooner', 'Thursday jam']);
 });
 
-test('host: scheduled jams go to everyone, come in a welcome, survive a restart; a friend can\'t delete another\'s, the host can', async () => {
+test('host: scheduled jams go to everyone, come in a welcome, survive a restart; a friend can\'t delete another\'s, the host can; never a byKey (#401)', async () => {
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
-  const a = client(), b = client();
+  const a = client(), b = client(), raw = []; // everything any client gets
+  for (const x of [a, b]) x.ws.on('message', (r) => raw.push(String(r)));
   await a.join('alice', 'pw');
   await a.next('welcome');
   assert.deepEqual((await a.next('events')).events, []); // its own message after the welcome
-  await b.join('bob', 'pw');
+  await b.join('bob', 'pw', { ownerKey: 'bob-install-key-0123456789' });
   a.send({ t: 'admin', do: 'unadmin', id: (await b.next('welcome')).id }); // b: a friend, not admin (127.0.0.2 isn't on a Mac's loopback)
   await b.next('events');
   await noticeLike(b, /no longer an admin/);
   b.send({ t: 'event', do: 'add', title: 'Jam', when: Date.now() + 3600e3, voice: 'lounge' });
-  const [ev] = (await a.next('events')).events;
-  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going], ['Jam', 'lounge', 'bob', ['bob']]);
-  await b.next('events'); // the sender's own list too
+  const got = await a.next('events'), [ev] = got.events;
+  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going, got.mine], ['Jam', 'lounge', 'bob', ['bob'], []]);
+  assert.deepEqual((await b.next('events')).mine, [ev.id]); // the sender's own list too: theirs
   a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
   assert.deepEqual((await b.next('events')).events, (await a.next('events')).events);
   a.send({ t: 'event', do: 'add', title: 'Mine', when: Date.now() + 7200e3 });
@@ -103,17 +104,23 @@ test('host: scheduled jams go to everyone, come in a welcome, survive a restart;
   assert.match((await b.next('notice')).text, /Only whoever made it/);
   b.send({ t: 'event', do: 'add', title: '' });
   assert.equal((await b.next('notice')).text, 'Give the jam a title.');
+  b.send({ t: 'event', do: 'add', title: 'Gone', when: Date.now() + 9000e3 });
+  const gone = (await b.next('events')).events.find((e) => e.title === 'Gone');
+  b.send({ t: 'event', do: 'delete', id: gone.id }); // its maker deletes it (a friend, by ownerKey)
+  assert.ok(!(await b.next('events')).events.some((e) => e.id === gone.id));
   a.send({ t: 'event', do: 'delete', id: mine.id }); // alice is the host: admin
   assert.deepEqual((await b.next('events')).events.map((e) => [e.title, e.going]), [['Jam', ['bob', 'alice']]]);
   a.ws.close(); b.ws.close();
   await host.close();
-  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!events'].length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!events'][0].byKey?.length, 64); // kept on the host
   host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
   const c = client();
-  await c.join('carol', 'pw');
-  const wc = await c.next('welcome');
-  assert.deepEqual([(await c.next('events')).events.map((e) => e.title), wc.channels], [['Jam'], ['general', 'random']]); // not a channel
+  c.ws.on('message', (r) => raw.push(String(r)));
+  await c.join('carol', 'pw', { ownerKey: 'bob-install-key-0123456789' }); // bob's install, renamed
+  const wc = await c.next('welcome'), ec = await c.next('events');
+  assert.deepEqual([ec.events.map((e) => e.title), ec.mine.length, wc.channels], [['Jam'], 1, ['general', 'random']]); // not a channel
+  assert.ok(raw.length > 10 && !raw.some((r) => r.includes('byKey')), 'no byKey reaches a client');
   c.ws.close();
   await host.close();
 });
@@ -3595,6 +3602,9 @@ test('channel topics (admins, kept with the chat) and polls (validated, one vote
   assert.equal((await chat()).poll, undefined); // not a poll: plain text
   a.send({ t: 'chat', channel: 'general', text: 'q', poll: { question: 'x', options: Array.from({ length: 11 }, (_, i) => String(i)) } });
   assert.equal((await chat()).poll.options.length, 10);
+  // a host without polls stores only the text: what the app sends (renderer/chat.js) must carry the options
+  const sent = new Function('return ' + fs.readFileSync(path.join(__dirname, 'renderer/chat.js'), 'utf8').match(/const pollText = (.*?); \/\/ same as/)[1])()({ question: 'Which song?', options: ['Creep', 'Wonderwall'] });
+  assert.equal(sent, '📊 Which song?\n1. Creep\n2. Wonderwall');
   const vote = (c, option, id = poll.id) => c.send({ t: 'vote', channel: 'general', id, option });
   vote(b, 1);
   assert.deepEqual((await update()).poll.votes, { bob: 1 });

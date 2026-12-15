@@ -8,7 +8,7 @@
 // rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
 // (input.key) and restores it; the page only draws main's answer (part.native.rack).
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
-const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
+const DRIVER = MAC ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
 let lateLines = []; // the Low latency settings' latency and dropout lines, refreshed each second by drawMeters
 window.pingFloyd?.native?.available().then((ok) => {

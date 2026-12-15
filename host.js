@@ -13,7 +13,7 @@ const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventChange } = require('./rules'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow, eventChange, eventsFor } = require('./rules'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard = (f) => (...a) => { try { f(...a); } catch (err) { console.error('host: message dropped', err); } };
@@ -385,7 +385,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           jams: jamList(jams), jamKey,
         });
         pushRoster();
-        return send(ws, { t: 'events', events: eventsNow(events) }); // scheduled jams: their own message (the welcome is where every change adds a field)
+        return send(ws, eventsFor(events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
       }
 
       const me = members.get(id);
@@ -501,7 +501,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (change.error) return notice(ws, change.error);
         events = change.events;
         save();
-        broadcast({ t: 'events', events });
+        members.forEach((m) => send(m.ws, eventsFor(events, m))); // each their own mine
       } else if (msg.t === 'board') { // anyone may edit the board
         const change = boardChange(board, msg);
         if (change.error) return notice(ws, change.error);
