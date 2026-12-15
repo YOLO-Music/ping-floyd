@@ -3,7 +3,7 @@
 # timeout-minutes doesn't count queue time). Only that message counts, so runs you cancel and other failures are left
 # alone. At most twice (attempts 2 and 3). "Re-run failed jobs" also re-runs the jobs that were skipped after it
 # (deploy, release), with the version job's outputs (the "Release x.y.z" commit) from the first attempt, so a button
-# release finishes unattended. Runs from the default branch's copy of this file.
+# release finishes unattended. Also once (attempt 1 only) when the macOS build's only failed step is its pf-host smoke check. Runs from the default branch's copy of this file.
 name: Re-run jobs that got no runner
 
 on:
@@ -34,4 +34,13 @@ jobs:
               exit 0
             fi
           done
+          # a macOS build whose only failed step is "pf-host smoke" (not build or sign): one retry, on the first attempt only
+          flaky=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/attempts/$N/jobs" --paginate \
+                  --jq '.jobs[] | select(.name | startswith("build (macos")) | select([.steps[] | select(.conclusion == "failure") | .name] == ["pf-host smoke"]) | .name')
+          if [ "$N" = 1 ] && [ -n "$flaky" ]; then
+            echo "::warning::$flaky failed only its pf-host smoke step: re-running once (a flake, kept visible)."
+            echo "Release re-run once: $flaky failed only its pf-host smoke step (run $ID, attempt 1)." >> "$GITHUB_STEP_SUMMARY"
+            gh run rerun "$ID" --failed -R "$GITHUB_REPOSITORY"
+            exit 0
+          fi
           echo "Nothing to re-run: no job failed for want of a runner."
