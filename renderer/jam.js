@@ -144,7 +144,8 @@ $('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVo
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); jam.staleBy.clear(); $('jam-rows').replaceChildren(); resetSongChat(); }
+  // a nudge, Gain… or a menu left open (the song in its own window) lands on the song it was made in, never the next
+  if (jam.openId !== id) { commitNudge(); editFlush?.(); editFlush = null; for (const p of [menu, editPop, markPop]) p.hidePopover(); stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); jam.staleBy.clear(); $('jam-rows').replaceChildren(); resetSongChat(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -659,8 +660,9 @@ async function saveTake(p, m) {
     jamStatus('Uploading your take…');
     let blob = m?.blob; // in the room already (its keep failed): only the keep again, never a second copy
     if (!blob) {
-      const into = m?.track === undefined ? undefined : overTake(m.song ?? jam.openId, m.track, lanes ?? [place]);
-      blob = await upload(m?.song ?? jam.openId, { track: m?.track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
+      const song = m?.song ?? jam.openId, track = jam.song?.id === song && !jam.song.tracks.some((t) => t.id === m?.track) ? undefined : m?.track; // its track deleted meanwhile: a new one
+      const into = track === undefined ? undefined : overTake(song, track, lanes ?? [place]);
+      blob = await upload(song, { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
       localStorage[`jamTake:${p.take}`] = JSON.stringify({ ...m, blob });
     }
     await jamFile('keep', { take: p.take, blob, ext });
