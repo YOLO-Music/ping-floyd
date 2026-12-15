@@ -50,6 +50,7 @@ jobs:
           lipo -archs "$f" | tee /dev/stderr | grep -q 'x86_64 arm64'
           otool -l "$f" | grep -A3 LC_BUILD_VERSION | grep minos
       - name: npm test (pf-host on the null device, no plug-ins yet)
+        env: { PF_NATIVE_REQUIRED: 1 }
         run: npm test
 
       - name: Install TONE3000 (its official release)
@@ -68,6 +69,7 @@ jobs:
           xattr -lr ~/Library/Audio/Plug-Ins/VST3 | grep -i quarantine || echo 'no quarantine attributes'
           for b in ~/Library/Audio/Plug-Ins/VST3/*.vst3; do codesign --verify --deep --strict "$b" && echo "signature OK: $b" || echo "::warning::signature: $b"; done
       - name: pf-host with the plug-ins (load, state, editor, screenshot)
+        env: { PF_NATIVE_REQUIRED: 1 }
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           p=()
