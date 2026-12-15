@@ -36,12 +36,110 @@ function client(opts) { // opts: ws's own, e.g. localAddress
     if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
     return new Promise((res) => waiters.push({ t, res }));
   };
-  const opened = new Promise((res) => ws.once('open', res));
+  const opened = new Promise((res, rej) => { ws.once('open', res); ws.once('error', (e) => rej(new Error(`connect: ${e.message}`))); }); // a failed connect fails the test, not hangs it
+  opened.catch(() => {}); // (thrown by join)
   const join = async (name, password, more) => { await opened; ws.send(JSON.stringify({ t: 'join', name, password, ...more })); };
   return { ws, next, join, inbox, send: (m) => ws.send(JSON.stringify(m)) };
 }
 // the next notice matching re (others are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
+
+test('scheduled jams (rules.js eventChange): add (going), validated; Going by name; delete by its maker or an admin; capped; a day past is dropped', () => {
+  const { eventChange, eventsNow, EVENTS } = require('./rules');
+  const now = 1.8e12, at = now + 3600e3, ann = { name: 'ann', byKey: 'k-ann' }, bob = { name: 'bob' }, opts = { voices: ['lounge'], now };
+  const add = (events, msg, me = ann, o = opts) => eventChange(events, { do: 'add', title: 'Jam', when: at, ...msg }, me, o);
+  const one = add([], { title: '  Thursday \n jam ', voice: 'lounge' }).events;
+  assert.deepEqual(one.map(({ id, ...e }) => e), [{ title: 'Thursday jam', when: at, voice: 'lounge', by: 'ann', byKey: 'k-ann', going: ['ann'] }]);
+  assert.match(one[0].id, /^[0-9a-f]{8}$/);
+  assert.equal(add([], { voice: 'nope' }).events[0].voice, undefined); // not one of the room's voice channels: none
+  for (const bad of [{ title: '' }, { title: '   ' }, { title: 5 }, { when: 'x' }, { when: now - 120e3 }, { when: now + EVENTS.AHEAD_MS + 1 }, { when: null }])
+    assert.ok(add([], bad).error, JSON.stringify(bad));
+  assert.equal(add([], { title: 'x'.repeat(200) }).events[0].title.length, EVENTS.TITLE);
+  assert.equal(add([], { title: 'Jam\u202e nim 01\u0007 ' }).events[0].title, 'Jam  nim 01'); // no bidi override or control character (plain)
+  const full = Array.from({ length: EVENTS.MAX }, (_, i) => ({ ...one[0], id: `e${i}` }));
+  assert.match(add(full, {}).error, /holds 20/);
+  const id = one[0].id;
+  const going = eventChange(one, { do: 'rsvp', id, going: true }, bob, opts).events;
+  assert.deepEqual(going[0].going, ['ann', 'bob']);
+  assert.deepEqual(eventChange(going, { do: 'rsvp', id, going: true }, bob, opts).events[0].going, ['ann', 'bob']); // once each
+  assert.deepEqual(eventChange(going, { do: 'rsvp', id, going: false }, ann, opts).events[0].going, ['bob']);
+  assert.ok(eventChange(going, { do: 'rsvp', id, going: 'yes' }, bob, opts).error);
+  assert.match(eventChange(one, { do: 'rsvp', id: 'gone', going: true }, bob, opts).error, /gone/);
+  assert.match(eventChange(one, { do: 'delete', id }, bob, opts).error, /Only whoever made it/);
+  assert.match(eventChange(one, { do: 'delete', id }, { name: 'ann' }, opts).error, /Only whoever made it/); // the name alone isn't her key
+  for (const me of [ann, { name: 'x', byKeys: ['k-ann'] }]) assert.deepEqual(eventChange(one, { do: 'delete', id }, me, opts).events, []);
+  assert.deepEqual(eventChange(one, { do: 'delete', id }, bob, { ...opts, admin: true }).events, []);
+  const keyless = add([], {}, bob).events;
+  assert.deepEqual(eventChange(keyless, { do: 'delete', id: keyless[0].id }, { name: 'bob' }, opts).events, []); // no key: by name
+  assert.match(eventChange(one, { do: 'edit', id }, ann, opts).error, /Unknown/);
+  // a day past its time it's dropped; the list stays sorted by time
+  assert.deepEqual(eventsNow([{ when: now - 864e5 - 1 }, { when: now - 3600e3 }, null, 'x'], now), [{ when: now - 3600e3 }]);
+  assert.deepEqual(add(one, { title: 'Sooner', when: now + 60e3 }).events.map((e) => e.title), ['Sooner', 'Thursday jam']);
+});
+
+test('host: scheduled jams go to everyone, come in a welcome, survive a restart; a friend can\'t delete another\'s, the host can', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client(), b = client();
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  assert.deepEqual((await a.next('events')).events, []); // its own message after the welcome
+  await b.join('bob', 'pw');
+  a.send({ t: 'admin', do: 'unadmin', id: (await b.next('welcome')).id }); // b: a friend, not admin (127.0.0.2 isn't on a Mac's loopback)
+  await b.next('events');
+  await noticeLike(b, /no longer an admin/);
+  b.send({ t: 'event', do: 'add', title: 'Jam', when: Date.now() + 3600e3, voice: 'lounge' });
+  const [ev] = (await a.next('events')).events;
+  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going], ['Jam', 'lounge', 'bob', ['bob']]);
+  await b.next('events'); // the sender's own list too
+  a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
+  assert.deepEqual((await b.next('events')).events, (await a.next('events')).events);
+  a.send({ t: 'event', do: 'add', title: 'Mine', when: Date.now() + 7200e3 });
+  const mine = (await b.next('events')).events.find((e) => e.title === 'Mine');
+  b.send({ t: 'event', do: 'delete', id: mine.id });
+  assert.match((await b.next('notice')).text, /Only whoever made it/);
+  b.send({ t: 'event', do: 'add', title: '' });
+  assert.equal((await b.next('notice')).text, 'Give the jam a title.');
+  a.send({ t: 'event', do: 'delete', id: mine.id }); // alice is the host: admin
+  assert.deepEqual((await b.next('events')).events.map((e) => [e.title, e.going]), [['Jam', ['bob', 'alice']]]);
+  a.ws.close(); b.ws.close();
+  await host.close();
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!events'].length, 1);
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual([(await c.next('events')).events.map((e) => e.title), wc.channels], [['Jam'], ['general', 'random']]); // not a channel
+  c.ws.close();
+  await host.close();
+});
+
+test('other rooms\' rail dot: a channel newer than seen there, not one set to Nothing; none for a room new to this device or junk', () => {
+  const { roomUnread } = require('./renderer/alerts');
+  const lv = (c) => (c === 'quiet' ? 'none' : 'mentions');
+  assert.equal(roomUnread({ general: 200 }, { general: 100 }, lv), true);
+  assert.equal(roomUnread({ general: 100, random: 50 }, { general: 100, random: 50 }, lv), false);
+  assert.equal(roomUnread({ general: 100, new: 5 }, { general: 100 }, lv), true); // a channel made since: all of it is new
+  assert.equal(roomUnread({ quiet: 900 }, { quiet: 1 }, lv), false); // Nothing
+  assert.equal(roomUnread({ general: 200 }, null, lv), false); // never opened here: nothing is new
+  for (const junk of [null, undefined, 'x', 5, { general: 'x' }, { general: null }]) assert.equal(roomUnread(junk, { general: 1 }, lv), false, JSON.stringify(junk));
+});
+
+test('invite links: the room and password from the fragment, only a room name, the password ≤ 200; a link round-trips', () => {
+  const { inviteOf, inviteLink } = require('./renderer/invite');
+  assert.deepEqual(inviteOf('#join=Band&pw=s3cret'), { address: 'band', password: 's3cret' });
+  assert.deepEqual(inviteOf('https://ping.shittydev.com/#join=band-2&pw=a%20b%26c%3D'), { address: 'band-2', password: 'a b&c=' }); // a whole pasted link
+  assert.deepEqual(inviteOf('#join=band'), { address: 'band', password: '' });
+  for (const bad of ['', '#', '#pw=x', '#join=', '#join=10.0.0.1', '#join=a:7777', '#join=../x', '#join=a%2Fb', `#join=${'a'.repeat(41)}`, `#join=a&pw=${'x'.repeat(201)}`, null, undefined, `#join=a&pw=${'x'.repeat(1000)}`])
+    assert.equal(inviteOf(bad), null, String(bad));
+  for (const pw of ['plain', 'a b+c&d=e#f%g', 'ünï 🎸', ''])
+    assert.deepEqual(inviteOf(inviteLink('https://ping.shittydev.com', 'band', pw)), { address: 'band', password: pw });
+  assert.equal(inviteLink('https://ping.shittydev.com', 'band', 'x y'), 'https://ping.shittydev.com/#join=band&pw=x+y');
+  for (const pasted of ['Join us: https://ping.shittydev.com/#join=band&pw=x+y see you', 'https://ping.shittydev.com/#join=band&pw=x+y \n'])
+    assert.deepEqual(inviteOf(pasted), { address: 'band', password: 'x y' }); // text after the link isn't the password
+});
 
 test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.js reads the env only then)', () => {
   assert.strictEqual(hostJs.hostPort(false), 7777); // a real app: main passes TEST_COPY && …, false
@@ -205,6 +303,21 @@ test('an oversized message before login is dropped without taking the host down'
   await ok.join('alice', 'pw');
   assert.equal((await ok.next('welcome')).t, 'welcome');
   ok.ws.close();
+  await host.close();
+});
+
+test("a message whose fields throw on String() is dropped, before and after joining, and the host goes on", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const bad = client();
+  await bad.join('mallory', { toString: 1 }); // String() of it throws: an uncaught throw took the app down
+  const ok = client();
+  await ok.join('alice', 'pw');
+  assert.equal((await ok.next('welcome')).t, 'welcome');
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 } } });
+  ok.send({ t: 'chat', channel: 'general', text: 'still here' });
+  assert.equal((await ok.next('chat')).msg.text, 'still here');
+  ok.ws.close(); bad.ws.close();
   await host.close();
 });
 
@@ -437,6 +550,86 @@ test('message ids, reactions, replies, edits, deletes and pins; kept across a re
   c.send({ t: 'edit', channel: 'general', id: 1, text: 'mine now?' }); // an earlier visit's message
   assert.match((await c.next('notice')).text, /only edit your own/);
   c.ws.close();
+  await host.close();
+});
+
+test('own messages by install key: the same ownerKey edits and deletes after a reconnect and a host restart; the key hash never reaches clients', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const K1 = 'alice-install-key-0123456789', hash = require('crypto').createHash('sha256').update(K1).digest('hex');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const raw = []; // everything any client gets
+  const join = async (name, more) => {
+    const c = client();
+    c.ws.on('message', (r) => raw.push(String(r)));
+    await c.join(name, 'pw', more);
+    return [c, await c.next('welcome')];
+  };
+  const [h] = await join('host'); // stays an admin: it takes everyone else's (all on this machine)
+  const friend = async (name, more) => {
+    const [c, w] = await join(name, more);
+    h.send({ t: 'admin', do: 'unadmin', id: w.id });
+    await noticeLike(c, /no longer an admin/);
+    return [c, w];
+  };
+  const [a] = await friend('alice', { ownerKey: K1 });
+  a.send({ t: 'chat', channel: 'general', text: 'typo', byKey: 'f'.repeat(64) }); // a byKey of its own is ignored
+  const one = (await a.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'general', text: 'two' });
+  const two = (await a.next('chat')).msg;
+  h.send({ t: 'jam', do: 'new', name: 'Song' }); // the host's (no ownerKey): a jam item carries its maker's byKey
+  const song = (await a.next('jamSong')).song.id;
+  a.send({ t: 'chat', channel: `jam:${song}`, text: 'in the song' });
+  const three = (await a.next('chat')).msg;
+  const [o] = await friend('olda'); // no ownerKey (an older app): its message is its visit's only, as before
+  o.send({ t: 'chat', channel: 'general', text: 'old style' });
+  const old = (await o.next('chat')).msg;
+  o.send({ t: 'edit', channel: 'general', id: old.id, text: 'old style!' });
+  assert.equal((await o.next('update')).msg.text, 'old style!');
+  a.ws.close(); o.ws.close(); h.ws.close();
+  await host.close();
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8')).general.find((m) => m.id === one.id).byKey, hash, 'kept on the host');
+
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const [h2] = await join('host');
+  const friend2 = async (name, more) => {
+    const [c, w] = await join(name, more);
+    h2.send({ t: 'admin', do: 'unadmin', id: w.id });
+    await noticeLike(c, /no longer an admin/);
+    return [c, w];
+  };
+  const [a2, w2] = await friend2('alice', { ownerKey: K1 });
+  assert.ok(w2.id !== one.from, 'a new id');
+  assert.deepEqual(w2.mine, [one.id, two.id]);
+  const [m, wm] = await friend2('mallory', { ownerKey: 'mallory-install-key-0123456' });
+  assert.deepEqual(wm.mine, []);
+  m.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack', from: w2.id, byKey: hash }); // forged fields are ignored
+  assert.match((await m.next('notice')).text, /only edit your own/);
+  m.send({ t: 'delete', channel: 'general', id: one.id });
+  assert.match((await m.next('notice')).text, /only delete your own/);
+  const [f] = await friend2('forger', { ownerKey: hash }); // the hash as a key: hashed again, not hers
+  f.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack' });
+  assert.match((await f.next('notice')).text, /only edit your own/);
+  const [o2, wo] = await friend2('olda'); // the older app's message: a new visit can't, as before
+  assert.deepEqual(wo.mine, []);
+  o2.send({ t: 'edit', channel: 'general', id: old.id, text: 'again' });
+  assert.match((await o2.next('notice')).text, /only edit your own/);
+
+  a2.send({ t: 'edit', channel: 'general', id: one.id, text: 'fixed' });
+  assert.deepEqual([(await a2.next('update')).msg].map((x) => [x.text, x.edited]), [['fixed', true]]);
+  a2.send({ t: 'pin', channel: 'general', id: one.id, pinned: true });
+  await a2.next('update');
+  a2.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await a2.next('pins')).msgs.map((x) => x.text), ['fixed']);
+  a2.send({ t: 'jam', do: 'open', song });
+  assert.deepEqual((await a2.next('jamChat')).mine, [three.id]);
+  m.send({ t: 'jam', do: 'open', song });
+  assert.deepEqual((await m.next('jamChat')).mine, []);
+  a2.send({ t: 'delete', channel: 'general', id: two.id });
+  assert.equal((await a2.next('update')).msg.deleted, true);
+  assert.ok(raw.length > 20 && raw.every((r) => !r.includes(hash)), 'no client ever gets the hash');
+  for (const c of [a2, m, f, o2, h2]) c.ws.close();
   await host.close();
 });
 
@@ -2677,19 +2870,20 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
     const w = await x.next('welcome');
     assert.ok(![wa.id, wb.id].includes(w.id) && !w.resumed, JSON.stringify(resume));
     x.ws.close();
+    await rosterWhen((r) => r.length === 2); // its join's roster, then its leave's: b's next roster is a3's
   }
   // a blip the host hasn't noticed: the newer socket gets the id, the older one is closed and speaks for nobody
   const a3 = client();
   await a3.join('alice', 'pw', { resume: { id: wa.id, secret: wa2.resume } });
   assert.equal((await a3.next('welcome')).id, wa.id);
   await closed(a2);
-  await new Promise((r) => setTimeout(r, 100));
-  assert.deepEqual(b.inbox.filter((m) => m.t === 'members').at(-1).members.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
+  assert.deepEqual((await b.next('members')).members.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
   // ids go on past every one given out
   const d = client();
   await d.join('dave', 'pw');
   const { id: dId, resume: dResume } = await d.next('welcome');
   assert.ok(dId > wb.id + 5);
+  assert.deepEqual((await b.next('members')).members.map((m) => m.name), ['alice', 'bob', 'dave'], 'a2\'s close dropped nobody');
   // a rejoin's running click (re-timed to now): the channel's when nobody else is there; else the channel's own (none)
   const at = Date.now() - 2000;
   a3.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 120, beats: 4, at, id: wb.id } });
@@ -2900,4 +3094,53 @@ test('message sound choices: the file checks (200 KB, 3 s) and the fallback for 
   assert.equal(msgSoundKind('custom', true), 'custom');
   assert.equal(msgSoundKind('custom', false), 'uhoh'); // synced from another device: no file here
   assert.equal(msgSoundKind('nonsense', true), 'uhoh');
+});
+
+test('channel topics (admins, kept with the chat)', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // in a test both are the host's own machine
+  await b.next('notice');
+  const like = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; }; // others' notices are broadcast
+  assert.deepEqual(wa.topics, {});
+  // topics: admins only, plain text up to 200, '' clears, a deleted channel's goes; every member gets the list
+  b.send({ t: 'admin', do: 'topic', name: 'general', text: 'nope' });
+  await like(b, /Only room admins/);
+  a.send({ t: 'admin', do: 'topic', name: 'general', text: '  Setlist\u202e for Saturday ' + 'x'.repeat(300) });
+  const set = await b.next('channels');
+  assert.deepEqual(Object.keys(set.topics), ['general']);
+  assert.equal(set.topics.general.length, 200);
+  assert.ok(set.topics.general.startsWith('Setlist  for Saturday x'), 'bidi and control characters become spaces');
+  a.send({ t: 'admin', do: 'topic', name: 'nowhere', text: 'x' });
+  assert.match(await like(a, /There's no #nowhere/), /nowhere/);
+  a.send({ t: 'admin', do: 'topic', name: 'random', text: 'gear' });
+  assert.equal((await b.next('channels')).topics.random, 'gear');
+  a.send({ t: 'admin', do: 'topic', name: 'general', text: '' });
+  assert.deepEqual((await b.next('channels')).topics, { random: 'gear' });
+  a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
+  assert.deepEqual((await b.next('channels')).topics, {});
+  a.send({ t: 'admin', do: 'topic', name: 'general', text: 'kept' });
+  await b.next('channels');
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).topics, { general: 'kept' });
+  c.ws.close();
+  await host.close();
+});
+
+test('rules: topicChange', () => {
+  const { topicChange } = require('./rules');
+  assert.deepEqual(topicChange(['a'], { a: 'x' }, { name: '#A', text: '' }).topics, {});
 });

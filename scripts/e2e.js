@@ -29,10 +29,15 @@ function launch(port, extraArgs = []) {
   return proc;
 }
 
+// Deletes a temporary folder and never fails the run: Windows holds a profile a while after Electron's main process
+// exits (its GPU and renderer children), and that EPERM once failed shards whose checks had all passed
+function cleanup(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`info  left ${dir} (${e.code ?? e.message})`); }
+}
 // Quit a launched copy and delete its temporary profile (wait for exit: Windows won't delete files in use).
 async function stop(proc) {
-  if (proc.exitCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); });
-  fs.rmSync(proc.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  if (proc.exitCode === null && proc.signalCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); }); // a copy killed by a signal already exited
+  cleanup(proc.dir);
 }
 
 async function page(port, tries = 60) {
@@ -148,7 +153,7 @@ async function keyChecks(X) {
   const view = await X(`return document.body.dataset.view`);
   await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2); await sleep(300); // ⌘ : Ctrl
   const sw = await X(`const r = { open: $('switcher').open, focus: document.activeElement?.id }; $('switcher-input').value = 'rand'; $('switcher-input').dispatchEvent(new Event('input'));
-    r.first = $('switcher-list').firstElementChild?.firstChild.textContent; return r`);
+    r.first = $('switcher-list').firstElementChild?.querySelector('strong').textContent; return r`);
   await X.key('Enter', 'Enter', 13); await sleep(400);
   Object.assign(sw, await X(`const r = { closed: !$('switcher').open, title: $('channel-title').textContent, view: document.body.dataset.view };
     $('channels').querySelector('.channel').click(); setView(${JSON.stringify(view)}); return r`));
@@ -678,10 +683,7 @@ async function riffChecks(A, B) {
 // edited import's window), that file let go over the song isn't imported again, and drag refuses an unknown id. Everything added is deleted again.
 async function dropChecks(A, hostDir) {
   const r = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
-    const n = 48000, w = new DataView(new ArrayBuffer(44 + n * 2)); // a 1 s 16-bit mono WAV
-    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => w.setUint8(o + k, ch.charCodeAt(0))));
-    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, n, 4], [28, n * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, k]) => (k === 4 ? w.setUint32(o, v, true) : w.setUint16(o, v, true)));
-    for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.sin(i / 9) * 9000, true);
+    const n = 48000, w = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 9) * 9000), n); // a 1 s 16-bit mono WAV (clip-ring.js)
     const drop = (target, x, y, ...files) => { const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f));
       target.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }));
       const ghost = !!document.querySelector('.jam-drop-ghost');
@@ -778,10 +780,7 @@ async function jamChecks(A, B, hostDir) {
   const WAITJ = `${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };`;
   const made = await A(`${WAITJ} $('add-jam').click(); await until(() => jam.song);
     $('jam-name').value = 'E2E song'; $('jam-name').dispatchEvent(new Event('change')); $('jam-bpm').value = 100; $('jam-bpm').dispatchEvent(new Event('change'));
-    const rate = 48000, n = rate * 4, w = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
-    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => w.setUint8(o + k, ch.charCodeAt(0))));
-    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, k]) => (k === 4 ? w.setUint32(o, v, true) : w.setUint16(o, v, true)));
-    for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.sin(i / 15) * 9000, true);
+    const rate = 48000, n = rate * 4, w = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 15) * 9000), rate); // a 4 s 16-bit mono WAV (clip-ring.js)
     const dt = new DataTransfer(); dt.items.add(new File([w.buffer], 'Backing.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
     await until(() => jam.song.tracks.length && jam.song.bpm === 100 && jam.song.name === 'E2E song');
     const c = jam.song.tracks[0]?.clips[0];
@@ -1545,10 +1544,7 @@ async function jamPopChecks(X, port) {
     const r = { id, own: d === w?.document && d.body.classList.contains('jam-window'), title: d.title, modal: $('jam-dialog').matches(':modal'), preload: typeof w?.pingFloyd,
       button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d,
       bar: ['jam-play', 'jam-plays-for', 'jam-rec'].map((x) => { const b = $(x).getBoundingClientRect(); return [x, Math.round(b.width), Math.round(b.top)]; }), recLeftOfLcd: $('jam-rec').getBoundingClientRect().right <= d.querySelector('.jam-lcd').getBoundingClientRect().left }; // Record beside Plays for, not pushed out by it (select's global width: 100%)
-    const rate = 48000, n = rate * 4, v = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
-    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => v.setUint8(o + k, ch.charCodeAt(0))));
-    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, x, k]) => (k === 4 ? v.setUint32(o, x, true) : v.setUint16(o, x, true)));
-    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(i / 15) * 9000, true);
+    const rate = 48000, n = rate * 4, v = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 15) * 9000), rate); // a 4 s 16-bit mono WAV (clip-ring.js)
     const dt = new DataTransfer(); dt.items.add(new File([v.buffer], 'Popped.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
     await until(() => jam.song?.tracks.length && jam.peaks.size); await wait(300);
     r.track = jam.song.tracks[0]?.name; r.seen = [...d.querySelectorAll('#jam-rows .jam-clip')].some((b) => b.seen);
@@ -1599,7 +1595,7 @@ async function jamPopChecks(X, port) {
     again.docked && near(again.size, shut.size) && again.closed && again.askHere && again.gone && (await pages()) === 1, JSON.stringify(again));
 }
 
-module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, failures: () => failed };
+module.exports = { launch, stop, page, sleep, STATE };
 if (require.main !== module) return;
 
 // ---------- shards. The checks run in groups, each from a known start (`need`: who is in voice, A and/or B). A shard runs
@@ -1609,8 +1605,7 @@ if (require.main !== module) return;
 async function runShard(k, n) {
   // a 6 s 220 Hz backing track for nativeChecks (main reads PF_TEST_TRACK instead of its file dialog in test copies)
   const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'), n6 = 48000 * 6, b = Buffer.alloc(44 + n6 * 2);
-  b.write('RIFF', 0); b.writeUInt32LE(36 + n6 * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n6 * 2, 40);
+  require('../export-file').wavHeader(n6 * 2, 1, 16, 48000).copy(b);
   for (let i = 0; i < n6; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
@@ -1939,6 +1934,7 @@ async function runShard(k, n) {
         const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
         if (!src) throw new Error('no screen sources (screen-capture permission?)');
         await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
+        check('a share comes as a Watch card; Watch shows it', await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000));
         const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
         check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
         if (process.platform !== 'linux') { // Linux shares video only
@@ -2026,6 +2022,7 @@ async function runShard(k, n) {
       const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
         bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
       check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
+      const slept = await until(() => B(`return rtc.actx?.state === 'suspended'`), 3000); // nothing holds bob's mix: the engine stops (rtc.stopMic)
 
       // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
       const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
@@ -2034,6 +2031,8 @@ async function runShard(k, n) {
       await B(tap('Jam'));
       await sleep(2000);
       const apart = await B(`return { peers: rtc.peers.size, list: $('voice-channels').textContent, title: $('call-title').textContent, mine: $('voice-members').textContent }`);
+      const woke = await B(`return rtc.actx?.state`);
+      check('the audio engine sleeps after Leave (nothing holds the mix) and runs again on joining voice', !!slept && woke === 'running', JSON.stringify({ slept, woke }));
       apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
         handle({ t: 'signal', from: bob, data: { description: { type: 'offer', sdp: 'v=0' } } }); await new Promise((r) => setTimeout(r, 300)); return rtc.peers.size`);
       check('different voice channels: no call, a forged offer is ignored; the sidebar shows who is where', apart.peers === 0 && apart.alicePeers === 0
@@ -2066,8 +2065,8 @@ async function runShard(k, n) {
     check('run', false, e.message);
   } finally {
     await Promise.all(procs.map(stop));
-    fs.rmSync(path.dirname(wav), { recursive: true, force: true });
-    fs.rmSync(process.env.PF_EXPORT_DIR, { recursive: true, force: true });
+    cleanup(path.dirname(wav));
+    cleanup(process.env.PF_EXPORT_DIR);
   }
   console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
   process.exit(failed ? 1 : 0);

@@ -38,7 +38,11 @@ function profileOf(p) {
 }
 
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
+const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, ...byKeyOf(me), text: msg.text.slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
+// Whose a stored message is: its byKey (the SHA-256 of the sender's ownerKey, kept on the server only) when it has one,
+// so it stays theirs after a restart or reconnect; older messages: the member id of the visit that sent them.
+const ownMessage = (m, me) => (m.byKey ? myKey(m, me) : m.from === me.id);
+const shown = ({ byKey, ...m }) => m; // a stored message as clients get it: never its byKey
 
 // ---------- messages: reactions, replies, edits, pins. A message's id is assigned by its server (worker: chat.n).
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // renderer/chat.js has the same list
@@ -62,12 +66,12 @@ function messageChange(m, msg, me, pins) {
     return { entry: { ...m, reactions } };
   }
   if (msg.t === 'edit') {
-    if (m.from !== me.id) return { error: 'You can only edit your own messages (from this visit).' };
+    if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
     return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
   }
   if (msg.t === 'delete') {
-    if (m.from !== me.id && !me.admin) return { error: 'You can only delete your own messages (from this visit).' };
+    if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
     return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [] }; // a riff's audio goes with it
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
@@ -107,6 +111,19 @@ function channelChange(channels, msg) {
   if (channels.length === 1) return { error: `A room needs at least one ${kind}.` };
   return { name, channels: channels.filter((c) => c !== name) };
 }
+
+// Channel topics (admins: { t: 'admin', do: 'topic', name, text }): plain text up to TOPIC_MAX, '' clears. { name, text,
+// topics } as they are now (channel -> text, only channels with one), or { error }. Older apps ignore `topics`.
+const TOPIC_MAX = 200;
+function topicChange(channels, topics, msg) {
+  const name = channelName(msg.name);
+  if (!channels.includes(name)) return { error: `There's no #${name ?? String(msg.name).slice(0, 24)}.` };
+  const { [name]: _, ...rest } = topics ?? {};
+  const text = plain(msg.text, TOPIC_MAX);
+  return { name, text, topics: text ? { ...rest, [name]: text } : rest };
+}
+// the topics of the channels that still exist (a deleted channel's goes)
+const topicsOf = (channels, topics) => Object.fromEntries(Object.entries(topics ?? {}).filter(([c]) => channels.includes(c)));
 
 // A name (join and rename): cleaned like other text (no newlines or right-to-left overrides), up to 32 characters; ''
 // when there's nothing left.
@@ -173,6 +190,11 @@ function fitHistory(history) {
   });
   return Object.fromEntries(Object.keys(history).map((c) => [c, out[c]])); // the channels' own order
 }
+// What a member gets of stored history ({ channel: messages }): fitHistory of it without byKeys, and mine: the ids of
+// their own messages in it (ownMessage), so the app offers Edit and Delete on them after a restart.
+const historyFor = (history, me) => ({
+  history: fitHistory(Object.fromEntries(Object.entries(history).map(([c, msgs]) => [c, msgs.map(shown)]))),
+  mine: Object.values(history).flat().filter((m) => ownMessage(m, me)).map((m) => m.id) });
 function fitChannel(msgs, budget) {
   const out = [];
   let left = budget;
@@ -198,7 +220,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -855,7 +877,7 @@ function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = 
   if (!channels.includes(up.channel)) return { error: 'That channel is gone.' };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: false });
   if (full) return { error: full };
-  return { entry: { channel: up.channel, from: me.id, name: me.name, text: riffText(up.length), ts: now,
+  return { entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: riffText(up.length), ts: now,
     riff: { blob, ext: up.ext, size: up.size, length: up.length, peaks: up.peaks } } };
 }
 Object.assign(module.exports, { RIFF, riffOf, riffText, riffsIn, riffChange, riffAdd });
@@ -898,3 +920,35 @@ const clickBack = (c, now, id) => {
 // welcome (welcome.resume); the servers keep only its SHA-256. Well-formed or null.
 const resumeOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.id) && r.id > 0 && typeof r.secret === 'string' && r.secret.length >= 16 && r.secret.length <= 64 ? r : null);
 Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf });
+// ---------- scheduled jams (renderer/events.js): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
+// one stored value (room server: storage 'events'; host.js: chat.json's "!events"), written only on a change. Anyone adds
+// one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
+// EVENTS.MAX; one a day past its time is dropped (eventsNow, on every read). Reminders are each app's own timers.
+const EVENTS = { MAX: 20, TITLE: 80, GOING: 50, PAST_MS: 864e5, AHEAD_MS: 366 * 864e5 };
+LIMITS.event = { n: 10, ms: 10000, error: 'Slow down: too many changes to scheduled jams.' }; // per address: each is a write
+const eventsNow = (events, now = Date.now()) => (Array.isArray(events) ? events : []).filter((e) => e?.when > now - EVENTS.PAST_MS);
+function eventChange(events, msg, me, { admin = false, voices = [], now = Date.now() } = {}) {
+  events = eventsNow(events, now);
+  if (msg.do === 'add') {
+    const title = plain(typeof msg.title === 'string' ? msg.title.replace(/\s+/g, ' ') : '', EVENTS.TITLE); // no control or bidi characters
+    const when = Math.round(Number(msg.when));
+    if (!title) return { error: 'Give the jam a title.' };
+    if (!(when >= now - 60000 && when <= now + EVENTS.AHEAD_MS)) return { error: 'Pick a time in the coming year.' };
+    if (events.length >= EVENTS.MAX) return { error: `A room holds ${EVENTS.MAX} scheduled jams: delete one first.` };
+    const e = { id: crypto.randomUUID().slice(0, 8), title, when, ...(voices.includes(msg.voice) && { voice: msg.voice }), by: me.name, ...byKeyOf(me), going: [me.name] };
+    return { events: [...events, e].sort((a, b) => a.when - b.when) };
+  }
+  const e = events.find((x) => x.id === msg.id);
+  if (!e) return { error: 'That scheduled jam is gone.' };
+  if (msg.do === 'rsvp' && typeof msg.going === 'boolean') {
+    const going = e.going.filter((n) => n !== me.name);
+    if (msg.going && going.length >= EVENTS.GOING) return { error: `${EVENTS.GOING} people are going already.` };
+    return { events: events.map((x) => (x === e ? { ...e, going: msg.going ? [...going, me.name] : going } : x)) };
+  }
+  if (msg.do === 'delete') {
+    const mine = e.byKey ? myKey(e, me) : e.by === me.name;
+    return admin || mine ? { events: events.filter((x) => x !== e) } : { error: 'Only whoever made it, or an admin, can delete it.' };
+  }
+  return { error: 'Unknown change to a scheduled jam.' };
+}
+Object.assign(module.exports, { EVENTS, eventsNow, eventChange });
