@@ -470,7 +470,8 @@ function renderDms() {
   );
   paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
-  $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
+  $('gif-btn').hidden = !!open; // no GIF search in a DM; the paperclip sends only a small GIF there (files.js)
+  $('file-input').accept = open ? 'image/gif' : '';
   $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
@@ -503,6 +504,13 @@ function appendDm(m) {
     who = el('strong', { textContent: m.name });
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
   li.append(who, timeOf(m.ts), ...(m.fwd ? [fwdLine(m.fwd)] : []), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  if (m.image) {
+    // a GIF sent from the paperclip (files.js): the server passes only a small JPEG or GIF data: URL
+    const pic = { src: m.image, w: m.w, h: m.h, link: '', host: '', gif: m.image.startsWith('data:image/gif') };
+    const img = el('img', { src: pic.src, alt: pic.gif ? 'GIF' : 'Image', width: pic.w, height: pic.h, onclick: () => viewImage(pic) });
+    img.onload = () => nearBottom && (box.scrollTop = box.scrollHeight);
+    li.append(el('div', { className: 'pics' }, el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img)));
+  }
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }

@@ -66,20 +66,33 @@ $('chat-input').addEventListener('paste', (e) => {
   sendFile(file);
 });
 async function sendFile(file) {
-  if (state.dm) return notice('Files go in a text channel: direct messages are text only.');
+  const line = `📎 ${unBidi(file.name)} (${fileSize(file.size)})`;
+  if (state.dm) {
+    // a DM is never stored and has no file to download: only a GIF small enough to go whole, as its picture
+    const gif = file.type === 'image/gif' && (await previewOf(file));
+    if (!gif?.image?.startsWith('data:image/gif')) return notice('Only a GIF under 75 KB goes in a direct message: other files go in a text channel.');
+    return send({ t: 'dm', to: state.dm, text: line, ...gif });
+  }
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
   const id = crypto.randomUUID();
   sharedFiles.set(id, file);
-  send({ t: 'chat', channel: state.channel, text: `📎 ${unBidi(file.name)} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
+  send({ t: 'chat', channel: state.channel, text: `${line}\n[file:${id}]`, ...(await previewOf(file)) });
 }
 
 // A picture also goes in the chat as a small preview everyone sees, now and later (the room keeps the newest 20 per
-// channel): a JPEG of up to 800 px, under the room's 100 KB limit. The full file is still the Download.
+// channel): a JPEG of up to 800 px, under the room's 100 KB limit, or a GIF that fits it as it is, so it animates. The
+// full file is still the Download.
 async function previewOf(file) {
   if (!file.type.startsWith('image/')) return {};
   let bmp;
   try {
     bmp = await createImageBitmap(file);
+    if (file.type === 'image/gif' && file.size < 74980) {
+      // as base64 it stays under the room's 100,000-character limit
+      const image = await new Promise((ok, no) => Object.assign(new FileReader(), { onload: (e) => ok(e.target.result), onerror: no }).readAsDataURL(file));
+      const k = Math.min(1, 800 / Math.max(bmp.width, bmp.height)); // the room keeps sizes up to 800 px; the GIF scales down to it
+      return { image, w: Math.max(1, Math.round(bmp.width * k)), h: Math.max(1, Math.round(bmp.height * k)) };
+    }
     for (const [max, q] of [
       [800, 0.75],
       [800, 0.55],

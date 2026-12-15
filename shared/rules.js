@@ -11,11 +11,12 @@ const SEND = 200; // messages sent on join
 // received WebSocket message and no limit for a sent one; a default room's full history (2 × 200 messages, 20 previews
 // each) is ~5.6 MB and fits whole.
 const WELCOME_MAX = 8e6;
-const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB), made by the app
+const PIC_MAX = 100000; // a picture's preview: a data: URL of a small JPEG (~75 KB) made by the app, or a small GIF as it is (it animates)
 const PIC_KEEP = 20; // previews kept per channel (older pictures stay as text): joining stays quick
 const JPEG = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/;
 const side = (n) => Math.min(800, Math.max(1, Math.round(Number(n)) || 1));
-const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && JPEG.test(m.image) ? { image: m.image, w: side(m.w), h: side(m.h) } : {});
+const GIF = /^data:image\/gif;base64,R0lGOD[A-Za-z0-9+/]*=*$/; // starts with a GIF's own bytes
+const preview = (m) => (typeof m.image === 'string' && m.image.length <= PIC_MAX && (JPEG.test(m.image) || GIF.test(m.image)) ? { image: m.image, w: side(m.w), h: side(m.h) } : {});
 
 // A profile picture ({ t: 'avatar', pic }): a data: URL of a 128 px JPEG the app makes, or null to remove it.
 // undefined when it's neither (ignored).
@@ -204,7 +205,7 @@ function joinName(name, members, keys, ip) {
 
 // A direct message ({ t: 'dm', to, text }) to the member `to`: what both of them get, or null. Never stored.
 const dmEntry = (msg, me, to) =>
-  to.id !== me.id && typeof msg.text === 'string' && msg.text.trim() ? { from: me.id, to: to.id, name: me.name, text: msg.text.trim().slice(0, TEXT_MAX), ts: Date.now() } : null;
+  to.id !== me.id && typeof msg.text === 'string' && msg.text.trim() ? { from: me.id, to: to.id, name: me.name, text: msg.text.trim().slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg) } : null;
 
 // A forward ({ t: 'forward', channel, src: { channel, id } }, or a dm with src): a new message made from the stored source
 // message m (the server looked it up in a channel the sender sees, never from what the sender claims). The text is the
