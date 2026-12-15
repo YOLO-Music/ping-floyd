@@ -20,7 +20,7 @@ Written 2026-12-14 for the 0.2.41 batch and updated for 0.3.0. Test the 0.3.0 re
 xcode-select --install          # once
 brew install node@22 cmake ninja gh   # once (Node 22+; macOS ships none)
 # Google Chrome in /Applications (or set CHROME=<path>) for npm run e2e:web
-git clone https://github.com/awgibson/ping-floyd && cd ping-floyd
+git clone https://github.com/YOLO-Music/ping-floyd && cd ping-floyd
 npm ci && (cd server && npm ci)
 npm run native:build            # pf-host, the native guitar engine (universal binary, ~1–2 min cold)
 ```

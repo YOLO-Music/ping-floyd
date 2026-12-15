@@ -161,9 +161,9 @@ const shot = async (t, name) => {
 // the versions match and nothing runs, each section from the stubbed answers (API text as text, quiet and cancelled runs
 // hidden), Deploying… and Publishing release… while a Release run is active, then the rate-limit message on a 403.
 async function statusChecks(t) {
-  const now = Date.now(), iso = (minsAgo) => new Date(now - minsAgo * 60e3).toISOString(), gh = 'https://github.com/awgibson/ping-floyd';
+  const now = Date.now(), iso = (minsAgo) => new Date(now - minsAgo * 60e3).toISOString(), gh = 'https://github.com/YOLO-Music/ping-floyd';
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Resource', 'Cache-Control': 'no-store' };
-  const reset = Math.floor(now / 1000) + 1800, R = 'repos/awgibson/ping-floyd/';
+  const reset = Math.floor(now / 1000) + 1800, R = 'repos/YOLO-Music/ping-floyd/';
   const run = (id, title, status, conclusion, mins) => ({ id, name: 'Release', display_title: title, status, conclusion, html_url: `${gh}/actions/runs/${id}`, run_started_at: iso(mins), updated_at: iso(mins - 1), head_branch: 'main' });
   const job = (name, status, conclusion = null) => ({ name, status, conclusion });
   const runs = [run(11, 'Release 0.2.40', 'completed', 'success', 150), run(12, 'Quiet merge', 'completed', 'success', 30), run(13, 'Cancelled one', 'completed', 'cancelled', 20)];
@@ -174,7 +174,7 @@ async function statusChecks(t) {
     [`${R}actions/runs/11/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'success'), job('deploy / deploy', 'completed', 'success'), job('release', 'completed', 'success')] },
     [`${R}actions/runs/12/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'skipped'), job('release', 'completed', 'skipped')] },
     [`${R}actions/runs/14/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (macos-26)', 'completed', 'success'), job('deploy / deploy', 'in_progress'), job('release', 'queued')] },
-    [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/awgibson/ping-floyd/main/changes/status-page.md' }],
+    [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/YOLO-Music/ping-floyd/main/changes/status-page.md' }],
     [`${R}pulls`]: [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }],
   };
   let limited = false, web = '0.2.40';
