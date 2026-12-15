@@ -39,7 +39,7 @@ async function main() {
   let err = '', exited = null;
  
   const proc = spawn(exe, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${dir}`, '--use-fake-ui-for-media-stream',
-    '--use-fake-device-for-media-stream', '--mute-audio', '--disable-backgrounding-occluded-windows'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    '--use-fake-device-for-media-stream', '--mute-audio', '--disable-backgrounding-occluded-windows'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
   proc.stderr.on('data', (d) => { err += d; });
   proc.on('exit', (code) => { exited = code ?? 'signal'; });
   try {
@@ -55,10 +55,10 @@ async function main() {
     console.log('PASS  packaged app reached the join screen');
   } finally {
     if (proc.pid && exited === null) {
-      try { if (process.platform === 'win32') execSync(`taskkill /pid ${proc.pid} /t /f`, { stdio: 'ignore' }); else proc.kill('SIGKILL'); } catch {}
+      try { if (process.platform === 'win32') execSync(`taskkill /pid ${proc.pid} /t /f`, { stdio: 'ignore' }); else process.kill(-proc.pid, 'SIGKILL'); } catch {}
       await new Promise((r) => (exited === null ? proc.once('exit', r) : r()));
     }
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) { console.log(`warning: ${e.message}`); } // a temp dir left behind is no failure
   }
 }
 
