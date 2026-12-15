@@ -2028,6 +2028,25 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .jam-count { display: none; }
   .jam-count-long { display: inline; font-size: var(--fs-xs); color: var(--muted); }
 }
+/* phones: the notch, rounded corners and home bar (viewport-fit=cover draws under them; env() is 0 elsewhere). On its side
+   the notch is at a side: the app, the rail, the song and the bottom sheets keep clear of it; a card keeps between the
+   status bar and the home bar (#582) */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .app { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+  .rail { width: calc(72px + env(safe-area-inset-left)); padding-left: env(safe-area-inset-left); }
+  .drawer { left: calc(72px + env(safe-area-inset-left)); }
+  .card.dlg:modal:not(:where(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop)) {
+    inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+  /* the sheets stay on the bottom edge (their padding clears the home bar), between the sides */
+  :is(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop):modal { inset-inline: env(safe-area-inset-left) env(safe-area-inset-right); width: auto; max-width: none; }
+  dialog.jam { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .jam-zoom { right: calc(12px + env(safe-area-inset-right)); }
+}
+/* a phone on its side: each tab's icon beside its name, a row shorter for the messages */
+@media (pointer: coarse) and (max-height: 500px) {
+  .tabs button { grid-auto-flow: column; align-items: center; justify-content: center; gap: 8px; padding: 11px 0; } /* 44 px: still finger-sized */
+}
 
 /* Beth is gay (bethParty in soundboard.js): a rainbow on the message; confetti and a banner over everything for 3 s, then removed */
 .messages li.beth { background: linear-gradient(90deg, #e4030333, #ff8c0033, #ffed0033, #00802633, #004dff33, #75078733); }
