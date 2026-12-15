@@ -799,48 +799,53 @@ test("joins: 10 a minute per address and room (the 11th refused like a lockout),
   back2.ws.close();
 });
 
-test('the daily write budget (#523): a room saves at most ROOM_WRITES messages that write a UTC day; then a notice (with the nonce), and the next day it resets. A closed or resumed socket still counts', async () => {
+test('the daily write budget (#523): a room saves at most ROOM_WRITES messages that write a UTC day; then a notice (with the nonce) and no new joins, but a kick still works; the next day it resets. A closed or resumed socket still counts', async () => {
   const DAY = 4000; // WRITES_DAY_MS: a short "day"
   const w = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
     logLevel: 'error',
-    vars: { ROOM_WRITES: '5', WRITES_DAY_MS: String(DAY) },
+    vars: { ROOM_WRITES: '6', WRITES_DAY_MS: String(DAY) },
     experimental: { disableExperimentalWarning: true }
   });
   const c = (o) => client('daily', { port: w.port, ...o });
   const say = async (x, text) => {
     x.send({ t: 'chat', channel: 'general', text });
-    assert.equal((await x.next('chat')).msg.text, text);
+    while ((await x.next('chat')).msg.text !== text); // others' come too
   };
   try {
     await sleep(DAY - (Date.now() % DAY) + 300); // a new day starts
     const a = c();
-    await a.join('ann', 'pw'); // 1: a join
+    await a.join('ann', 'pw'); // 1: a join (ann made the room: admin)
     const wa = await a.next('welcome');
     await say(a, 'one'); // 2
     const a2 = c(); // a seamless reconnect: not counted; the old socket's 2 still are
-    a2.send({ t: 'join', name: 'ann', password: 'pw', resume: { id: wa.id, secret: wa.resume } });
+    a2.send({ t: 'join', name: 'ann', password: 'pw', key: wa.key, resume: { id: wa.id, secret: wa.resume } });
     assert.equal((await a2.next('welcome')).resumed, true);
     await a.closed;
     await say(a2, 'two'); // 3
-    a2.ws.close(); // its count stays with the room
-    await a2.closed;
-    await sleep(200);
     const b = c();
     await b.join('ben', 'pw'); // 4
     await b.next('welcome');
     await say(b, 'three'); // 5
-    b.send({ t: 'chat', channel: 'general', text: 'four', nonce: 'n4' });
-    const no = await b.next('notice');
+    b.ws.close(); // its count stays with the room
+    await b.closed;
+    await sleep(200);
+    const d = c();
+    await d.join('dan', 'pw'); // 6
+    const wd = await d.next('welcome');
+    a2.send({ t: 'chat', channel: 'general', text: 'four', nonce: 'n4' });
+    const no = await a2.next('notice');
     assert.deepEqual([no.text, no.nonce], ['Slow down: this room has saved a lot today. Messages and changes work again at 00:00 UTC.', 'n4']);
     const late = c(); // a new join is refused too
     await late.join('cat', 'pw');
     assert.match((await late.next('error')).msg, /saved a lot today/);
+    a2.send({ t: 'admin', do: 'kick', id: wd.id }); // an admin can still remove whoever spent it
+    assert.match((await d.next('error')).msg, /removed you/);
     await sleep(DAY - (Date.now() % DAY) + 300); // the next day
-    await say(b, 'four');
-    b.ws.close();
+    await say(a2, 'four');
+    a2.ws.close();
   } finally {
     await w.stop();
   }
