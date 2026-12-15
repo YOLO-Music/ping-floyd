@@ -141,7 +141,7 @@ $('person-op').onclick = () => act(personMember()?.admin ? 'unadmin' : 'admin', 
 let adminShown = '';
 function renderAdmin() {
   $('settings-btn').hidden = !amAdmin();
-  $('cmd-btn').hidden = !myCommands().length;
+  $('cmd-btn').hidden = !myCommands().some((c) => !c.everyone); // /poll is everyone's: it doesn't show the admin button
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
   const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive]);
