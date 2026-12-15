@@ -273,7 +273,7 @@ export function discordDonePage(req) {
   } catch {}
   const res = proof
     ? card(200, { head: 'Almost done', text: `${name ? `Signed in to Discord as ${name}` : 'Signed in with Discord'}. Open Ping Floyd to finish.`, proof })
-    : card(410, { text: 'This sign-in page was already used. If Ping Floyd is still waiting, start again there.' });
+    : card(410, { head: 'This page was already used', text: 'You can close this tab. If Ping Floyd is still waiting, start again there.' });
   res.headers.set('Set-Cookie', DONE_COOKIE('', 0));
   return res;
 }

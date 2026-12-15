@@ -537,6 +537,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   const text0 = await again0.text();
   assert.equal(again0.status, 410);
   assert.ok(!text0.includes(a.proof) && !text0.includes('pingfloyd:'), 'no code without the cookie');
+  assert.match(text0, /<h1>This page was already used<\/h1>/, 'not "Couldn\'t sign in": the sign-in may well have worked');
   assert.equal(again0.headers.get('Set-Cookie'), 'pf_dc_done=; Path=/auth/discord/done; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
   // a name that would be markup is shown as text; a junk cookie shows nothing
   const odd = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: `pf_dc_done=123456${encodeURIComponent('<img src=x>"')}` } });
