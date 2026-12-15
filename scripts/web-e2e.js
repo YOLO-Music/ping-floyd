@@ -1382,10 +1382,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.nat = { stop() {} }; rtc.trackSend = true; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p)); // rtc.nat: pf-host's PCM, faked, with the Song into the call (the track sends only while it carries something: rtc.guitarOn)
       return { id: rtc.guitar.id, senders: [...rtc.peers.values()].filter((p) => p.guitarSender?.track === rtc.guitar.getAudioTracks()[0]).length }`);
     // Audio quality: each choice's encoder ceiling on B's voice (speech: a lone mic) and guitar senders, picked in the
-    // mixer's select (User settings' follows, saved per device); music on the voice track (a DAW strip with a guitar's
+    // User settings' select (saved per device); music on the voice track (a DAW strip with a guitar's
     // stereo, or Stereo by hand) and Max everything; the packet-loss hint from made-up polls, gone on a new choice
     const quality = await B.run(`${W} const p = [...rtc.peers.values()][0], rate = (s) => s.getParameters().encodings[0]?.maxBitrate, r = { start: rtc.quality };
-      for (const q of ['high', 'saver', 'max']) { const s = $('audio-quality'); s.value = q; s.dispatchEvent(new Event('change')); await wait(300);
+      for (const q of ['high', 'saver', 'max']) { const s = $('us-quality'); s.value = q; s.dispatchEvent(new Event('change')); await wait(300);
         r[q] = [rate(p.micSender), rate(p.guitarSender), $('us-quality').value, localStorage.audioQuality].join(); }
       const music = async (q) => { rtc.setQuality(q); await wait(300); return rate(p.micSender); };
       Object.assign(rtc, { stereo: true, guitarStereo: true }); rtc.inputs[0].music = true; r.music = [await music('max'), await music('high')].join(); // a DAW strip: music on the voice track
@@ -1393,7 +1393,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('us-max-all').click(); r.maxAll = [await music('max'), $('us-max-all').getAttribute('aria-pressed'), localStorage.audioMaxAll].join(); $('us-max-all').click(); r.maxAllOff = await music('max');
       p.up = Array(5).fill({ lost: 0.2 }); showUpload(); r.hint = $('quality-hint').hidden ? '' : $('quality-hint').textContent;
       r.mirror = !$('us-quality-hint').hidden; rtc.setQuality('max'); showUpload(); r.cleared = $('quality-hint').hidden; return r`);
-    check('audio quality: Max by default; High, Data saver and Max set each sender\'s maxBitrate (voice, instrument), both pickers and the saved choice follow; speech 128 on Max, music on the voice track 510 (High 320), Max everything 510; the packet-loss hint suggests the next step',
+    check('audio quality: Max by default; High, Data saver and Max set each sender\'s maxBitrate (voice, instrument), the picker and the saved choice follow; speech 128 on Max, music on the voice track 510 (High 320), Max everything 510; the packet-loss hint suggests the next step',
       quality.start === 'max' && quality.high === '96000,320000,high,high' && quality.saver === '64000,128000,saver,saver' && quality.max === '128000,510000,max,max'
         && quality.music === '510000,320000' && quality.guitarOnly === 128000 && quality.byHand === 510000 && quality.maxAll === '510000,true,on' && quality.maxAllOff === 128000 && quality.hint === 'Audio to friends is losing packets: try High.' && quality.mirror && quality.cleared, JSON.stringify(quality));
     // Fixed bitrate (cbr=1 in mungeOpus): over 10 s each sender sends its chosen rate, the fake mic's beeps and a sine alike;
@@ -1617,7 +1617,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && bus.broken.level === -100 && bus.broken.send && [bus.appOn, bus.appOff, bus.brokenOn].every((s) => s.energy > bus.base.energy * 0.8), JSON.stringify(bus));
     // the Trim slot (first in a mic's well): its popover's slider over the input meter; a trim takes the lone mic off the
     // direct path (its trim node at the gain, the input level the raw peak + the trim), 0 puts it back; a converter clip
-    // (stubbed: the fake mic never clips) turns the slot red and shows the strip's red line
+    // (stubbed: the fake mic never clips) turns the slot red, saying Clipping, and its popover says what to turn down
     const trim = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`);
       const set = async (db) => { const s = q('Input 1 trim'); s.value = db; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await wait(50); await rtc.rebuilding; await wait(200); };
       const slot = $('strips').querySelector('.set-slot'), r = { label: slot.getAttribute('aria-label'), direct: rtc.micDirect }; slot.click(); await wait(150);
@@ -1625,10 +1625,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await set(6);
       const p = rtc.part(rtc.inputs[0]); Object.assign(r, { saved: rtc.inputs[0].trim, mixed: !rtc.micDirect, gain: p.trim?.gain.value, says: $('strips').querySelector('.set-slot').textContent, level: p.inLevel() });
       const real = p.inLevel; p.inLevel = () => ({ raw: 0, peak: 6 }); await wait(200);
-      r.clipLine = [...$('strips').querySelectorAll('.strip-alert')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)); r.red = $('strips').querySelector('.set-slot').classList.contains('err');
+      r.clipLine = [...$('strips').querySelectorAll('.strip-pop .strip-error')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)) && $('strips').querySelector('.set-slot').textContent === 'TrimClipping'; r.red = $('strips').querySelector('.set-slot').classList.contains('err');
       $('strips').querySelector('.strip-pop.open')?.hidePopover(); p.inLevel = real;
       await set(0); Object.assign(r, { back: rtc.micDirect, unset: rtc.inputs[0].trim }); return r`);
-    check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red with the strip\'s line; 0 dB is direct again',
+    check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red saying Clipping, what to do in its popover; 0 dB is direct again',
       trim.label === 'Input 1 trim: 0 dB' && trim.direct && trim.focus === 'Input 1 trim' && trim.meter && trim.agc && trim.saved === 6 && trim.mixed && Math.abs(trim.gain - 1.995) < 0.01 && trim.says === 'Trim+6 dB'
         && (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) && trim.clipLine && trim.red && trim.back && trim.unset === undefined, JSON.stringify(trim));
     // the pan dial (every strip, right above the dB pill): a lone mic (a mono tone, as voice mode captures it) turned hard
@@ -1795,7 +1795,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await B.run(`window.dockAt = [$('mixer').parentNode, $('mixer').nextSibling]; popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); $('mixer').close();
         document.body.append($('mixer')); for (const c of document.body.children) if (c !== $('mixer')) { c.dataset.was = c.style.display; c.style.display = 'none'; }
         document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
-      for (const [w, h, size] of [[640, 410, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
+      for (const [w, h, size] of [[640, 520, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
         await shot(B, `web-5g-mixer-window-${size}.png`);
         if (size === 'min') { // the pan dials don't break fitFaders or the lamps: every strip's dial, fader and lamps level, the faders at least 80 px
@@ -1805,9 +1805,37 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
           check('the mixer window at its minimum: the pan dials, faders and lamps line up on every strip, faders at least 80 px', fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh >= 80, JSON.stringify(fit));
         }
       }
+      // the owner's case (a ~940 px window, two mic strips, both clipping, a friend in your call): the Inputs view whole, with no
+      // scroll bar anywhere and nothing cut off, the clip said on the Trim slot (not a paragraph); ← → (real keys) to Friends,
+      // which alone draws its meters, and back; the view kept
+      await B.run(`unfake(); window.unfake = () => {}; await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false }));
+        for (const x of rtc.inputs) { const p = rtc.part(x); if (p) Object.assign(p, { realIn: p.inLevel, inLevel: () => ({ raw: 0, peak: 0 }) }); }`);
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 940, height: 610, deviceScaleFactor: 1, mobile: false }); await sleep(600);
+      const VIEW = `const scrolls = [...$('mixer').querySelectorAll('*')].filter((e) => e.checkVisibility() && ((e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) || (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX))));
+        const box = (e) => e.getBoundingClientRect(), lane = box($('mixer').querySelector('.console')), all = [...$('strips').querySelectorAll(':scope > .strip'), $('mixer').querySelector('.master')];
+        return { scrolls: scrolls.map((e) => e.id || e.className).join(), cut: all.filter((x) => box(x).bottom > lane.bottom + 0.5 || box(x).right > innerWidth + 0.5 || box(x.lastElementChild).bottom > box(x).bottom + 0.5).map((x) => x.ariaLabel).join(),
+          lamps: new Set(all.filter((x) => !x.matches('.add')).map((x) => Math.round(box(x.querySelector('.lamps')).top))).size, fh: parseFloat($('mixer').style.getPropertyValue('--fh')),
+          selected: [...$('mixer').querySelectorAll('[role="tab"]')].map((t) => t.ariaSelected).join(), focus: document.activeElement?.id, kept: localStorage.mixerTab,
+          shown: ['mixer-inputs', 'mixer-friends'].map((id) => !$(id).hidden).join() };`;
+      const view = { inputs: await B.run(`${VIEW.replace('return {', `const slots = [...$('strips').querySelectorAll('.set-slot')].filter((x) => /^Trim/.test(x.textContent)).map((x) => x.textContent + (x.classList.contains('err') ? '!' : '')).join();
+        const lines = [...$('strips').querySelectorAll('.strip-alert')].filter((x) => x.checkVisibility()).length; return { slots, lines,`)}`) };
+      await shot(B, 'web-5i-mixer-window-two-mics.png');
+      const key = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code }); await sleep(300); };
+      const DRAWN = `const real = drawMeter, n = { strips: 0, ears: 0 }; drawMeter = (m, ...a) => { n[meters.includes(m) ? 'strips' : 'ears']++; return real(m, ...a); }; await new Promise((r) => setTimeout(r, 400)); drawMeter = real;`;
+      await B.run(`$('mixer-tab-inputs').focus()`); await key('ArrowRight', 39);
+      view.friends = await B.run(`${DRAWN} ${VIEW.replace('return {', 'return { n, friends: [...$(\'ears-list\').querySelectorAll(\'.ear-strip\')].map((x) => x.ariaLabel).join(),')}`);
+      await shot(B, 'web-5j-mixer-window-friends.png');
+      await key('ArrowLeft', 37);
+      view.back = await B.run(`${DRAWN} ${VIEW.replace('return {', 'return { n,')}`);
+      check('mixer views: Inputs and Friends tabs (← → with real keys, focus on the tab, the view kept); only the shown view draws its meters; at 940×610 two clipping mic strips and To call fit whole (no scroll bar, nothing cut off, lamps level), the Trim slot says Clipping with no paragraph; Friends lists the friend',
+        view.inputs.scrolls === '' && view.inputs.cut === '' && view.inputs.lamps === 1 && view.inputs.fh >= 120 && view.inputs.slots === 'TrimClipping!,TrimClipping!' && view.inputs.lines === 0
+          && view.inputs.selected === 'true,false' && view.inputs.shown === 'true,false'
+          && view.friends.selected === 'false,true' && view.friends.focus === 'mixer-tab-friends' && view.friends.kept === 'friends' && view.friends.shown === 'false,true' && view.friends.scrolls === '' && view.friends.n.strips === 0 && view.friends.n.ears > 0 && /ann/.test(view.friends.friends)
+          && view.back.selected === 'true,false' && view.back.focus === 'mixer-tab-inputs' && view.back.kept === 'inputs' && view.back.n.ears === 0 && view.back.n.strips > 0, JSON.stringify(view));
+      await B.run(`for (const x of rtc.inputs) { const p = rtc.part(x); if (p?.realIn) p.inLevel = p.realIn; } await changeInputs(() => rtc.inputs.splice(1))`);
       await B.run(`$('mixer').close(); document.body.classList.remove('mixer-window'); for (const c of document.body.children) if ('was' in c.dataset) { c.style.display = c.dataset.was; delete c.dataset.was; }
         dockAt[0].insertBefore($('mixer'), dockAt[1]);`);
-      await B.run(`unfake(); $('mixer').close()`);
+      await B.run(`$('mixer').close()`);
       // the dialogs at a computer's size: a person's card, the soundboard, your profile, keyboard shortcuts, the quick switcher
       for (const [open, name, close] of [
         [`openPerson(state.members.find((m) => m.name === 'ann').id)`, 'web-12a-person-card-computer.png', 'person-dialog'],

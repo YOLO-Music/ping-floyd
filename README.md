@@ -112,7 +112,7 @@ Next time the app opens straight into your last room. Add more rooms with **+** 
 - **Protect and built-in effects:** **Protect** (on by default) turns loud peaks down so a hot guitar or a shout doesn't distort for your friends. Low latency strips come with Reverb, Delay, EQ and Compressor: no plug-ins to install.
 - **MIDI in the jam room:** drop in a MIDI file (or make a Keys, Bass, Pad or Drums track) and the parts play through a built-in synth or your own instrument plug-in. When you change a part, your desktop app turns it into audio a moment later (you'll see "Bouncing…" on the track) and everyone hears it, even on the web. Drag a region out to get the .mid back.
 - **Scenes and presets:** save your whole mixer, or one strip's settings, under a name and load it back later. Signed in, they follow you to your other computers.
-- **Audio quality:** **Max** (default), **High** or **Data saver**, in the mixer or User settings.
+- **Audio quality:** **Max** (default), **High** or **Data saver**, in User settings.
 - **Playing together:** a click for everyone in time, **Plays for** to play a jam song to everyone, and **Clip that** to keep the last few minutes of a call.
 - **MIDI:** a pedal or controller for Mute, push-to-talk, and the jam room's Play and Record.
 - **Accounts (optional):** sign in with a username and password, or with Discord, to keep your settings on every device. Your saved room passwords and admin keys are scrambled with a strong lock, so only your own computers can read them. You get a recovery code when you sign up: keep it. If you already use Ping Floyd as a guest, a small card tells you sign-in is here; **Not now** hides it for good. Guests work as before.
