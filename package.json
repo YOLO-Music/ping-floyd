@@ -7,7 +7,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit native-monitor/pf-host.protocol.test.js native-monitor/pf-host.aux.test.js native-monitor/pf-host.console.test.js host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js scripts/changelog.test.js scripts/check-e2e.test.js status.test.js",
+    "test": "node --test --test-force-exit native-monitor/pf-host.protocol.test.js native-monitor/pf-host.aux.test.js native-monitor/pf-host.console.test.js host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js scripts/changelog.test.js scripts/check-e2e.test.js scripts/check-css.test.js status.test.js",
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
