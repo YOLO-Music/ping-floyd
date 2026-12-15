@@ -1,5 +1,6 @@
 // the page's first script (host.test.js requires this file: no document there): style.css keeps macOS's own auto-hiding scrollbars (styling any turns them off); popOut copies it
-globalThis.document?.documentElement.classList.toggle('mac', /Mac/.test(navigator.platform));
+const MAC = /Mac/.test(globalThis.navigator?.platform); // the page's one test for macOS (its keys, pf-host's driver, its permission hints)
+globalThis.document?.documentElement.classList.toggle('mac', MAC);
 
 // Edits a remote SDP so our Opus encoder sends stereo at a constant rate (up to 510 kbps) in 10 ms packets.
 // The receiver's SDP tells the sender what it accepts, so we "ask" on the remote's behalf.
@@ -35,4 +36,12 @@ const micRate = (quality, music, maxAll) => QUALITY[quality][music || maxAll ? '
 // shortcut: the threshold is picked, not measured on a real weak line; tune it if the hint shows on good lines.
 const struggling = (polls) => polls.length >= 5 && polls.slice(-5).every((p) => p.lost > 0.05);
 
-if (typeof module !== 'undefined') module.exports = { mungeOpus, QUALITY, micRate, struggling };
+// A friend's connection bars (voice.js), from our side's numbers in the latency poll (rtc.js latency): 3 good, 2 so-so, 1 bad.
+// ms: the one-way delay estimate; loss: 0–1 of their packets lost over the last ~4 s; jitter: ms.
+// shortcut: thresholds picked (~40 ms is the floor on one computer, Opus FEC hides a little loss), not measured on bad lines.
+const qualityOf = ({ ms, loss, jitter }) => (ms > 150 || loss > 0.05 || jitter > 30 ? 1 : ms > 80 || loss > 0.01 || jitter > 10 ? 2 : 3);
+// loss over a window of inbound-rtp totals {lost, got} (oldest, newest): lost / expected (packetsLost can fall: duplicates)
+const lossOf = (a, b) => { const lost = Math.max(0, b.lost - a.lost), n = lost + b.got - a.got; return n > 0 ? lost / n : 0; };
+const qualityText = ({ ms, loss, jitter }) => `${ms} ms · ${(loss * 100).toFixed(1)}% loss · ${Math.round(jitter)} ms jitter`;
+
+if (typeof module !== 'undefined') module.exports = { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf };

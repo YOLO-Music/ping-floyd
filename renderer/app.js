@@ -1,5 +1,5 @@
 /* global rtc, jam, openSong, voiceThere */
-let mixWin = null, jamWin = null; // desktop: the mixer's and the song's own windows while open (popOut); same realm, so all code stays here
+let mixWin = null, jamWin = null, shareWin = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
 const PORT = Number(new URLSearchParams(location.search).get('pfPort')) || 7777; // the hosted relay's; main.js adds pfPort only for a test copy shifted by PF_PORT_OFFSET
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
@@ -24,7 +24,7 @@ function openDrawer(open) {
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
 }
-$('menu-btn').onclick = $('voice-pick').onclick = () => openDrawer(true);
+$('menu-btn').onclick = () => openDrawer(true);
 $('scrim').onclick = () => openDrawer(false);
 let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
 document.addEventListener('touchstart', (e) => {
@@ -77,10 +77,46 @@ function zoomKeys(e) { // also on the mixer's and the song's own windows (popOut
 }
 document.addEventListener('keydown', zoomKeys);
 
+// ---------- what's new (owner: "visible in the app somewhere after an update but not intrusive") ----------
+// localStorage.lastVersion is the version whose notes you've seen. After an update a quiet pill by your name says so until
+// you open or dismiss it; a first install (no name yet) just stores it, and dev builds never show it. The notes are
+// whats-new.json (scripts/changelog.js writes it at release), shipped with the app: offline too.
+let appVersion = null; // this run's version, once known ('' in a dev build)
+const newer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0; // 0.10.0 after 0.9.0
+function noteVersion(v) {
+  if (appVersion !== null || !v) return; // the first word only: a later update event repeats it
+  appVersion = v === 'dev' ? '' : v;
+  const last = localStorage.lastVersion;
+  if (!appVersion || last === v) return;
+  // no lastVersion but a name: a friend from before this pill came; an older version: a rollback (no pill)
+  if (last ? newer(v, last) : localStorage.name) {
+    $('whats-new-open').textContent = `Updated to ${v} · What's new`;
+    $('whats-new-pill').hidden = false;
+  } else localStorage.lastVersion = v;
+}
+function whatsNewSeen() { localStorage.lastVersion = appVersion; $('whats-new-pill').hidden = true; }
+// From the pill: the releases since the version you came from; from User settings: all the file has. Text only.
+async function openWhatsNew() {
+  const from = $('whats-new-pill').hidden ? null : localStorage.lastVersion;
+  if (appVersion) whatsNewSeen();
+  let all = [];
+  try { all = await (await fetch('whats-new.json', { cache: 'no-cache' })).json(); } catch {}
+  const mine = all.filter((n) => !appVersion || !newer(n.version, appVersion)); // a newer file than this page: not yet yours
+  const since = mine.filter((n) => !from || newer(n.version, from));
+  $('whats-new-list').replaceChildren(...(since.length ? since : mine.slice(0, 1)).map((n) => el('section', { className: 'whats-new-rel' },
+    el('h3', {}, n.version, ' ', el('small', {}, n.date)),
+    ...Object.entries(n.groups).flatMap(([g, items]) => [...(g ? [el('h4', {}, g)] : []), el('ul', {}, ...items.map((t) => el('li', {}, t)))]))));
+  if (!all.length) $('whats-new-list').append(el('p', { className: 'hint' }, 'No release notes here yet.'));
+  $('whats-new').showModal();
+}
+$('whats-new-open').onclick = openWhatsNew;
+$('whats-new-x').onclick = whatsNewSeen;
+
 // ---------- updates (main.js checkForUpdates): version, download progress, then a Restart button like Discord's ----------
 // On the connect card and in the sidebar footer: someone who can't connect needs the update most.
 function renderUpdate(u) {
   document.querySelectorAll('.version').forEach((el) => { el.textContent = `v${u.current}`; });
+  noteVersion(u.dev ? 'dev' : u.current);
   document.querySelectorAll('.update').forEach((el) => {
     el.hidden = !u.state;
     if (u.state === 'downloading') return el.replaceChildren(`Downloading update ${u.next}… ${u.percent}%`);
@@ -171,7 +207,7 @@ $('copy-ip').onclick = () => navigator.clipboard.writeText($('host-ip').textCont
 // is one tap after that. The name stays a free field, so another device (or this one) can join under another name.
 // shortcut: the password is kept as typed in localStorage (like the admin key); Forget (×) removes it from this device.
 const roomId = (address) => { const a = address.trim(); return isRoom(a) ? a.toLowerCase() : a; };
-function savedRooms() { try { return JSON.parse(localStorage.rooms ?? '[]'); } catch { return []; } }
+function savedRooms() { const r = storedJson('rooms', []); return Array.isArray(r) ? r : []; }
 const savedRoom = (address) => savedRooms().find((r) => r.address === roomId(address));
 function saveRooms(rooms) { localStorage.rooms = JSON.stringify(rooms.slice(0, 10)); renderRooms(); }
 const forgetRoom = (address) => { delete localStorage[`peek:${urlFor(address)}`]; saveRooms(savedRooms().filter((r) => r.address !== address)); };
@@ -183,11 +219,7 @@ function renderRooms() {
   const rooms = savedRooms();
   $('recent').hidden = !rooms.length;
   $('recent-list').replaceChildren(...rooms.map(({ address, password }) => {
-    // the rail's letter icon, so a room looks the same here and in the app
-    const av = el('span', { className: 'avatar' }, railLabel(address));
-    av.setAttribute('aria-hidden', 'true'); // the row's name says it
-    tint(av, address);
-    const go = el('button', { type: 'button', className: 'recent-go', title: `Join ${address}` }, av, el('span', { className: 'recent-name', textContent: address }));
+    const go = el('button', { type: 'button', className: 'recent-go', title: `Join ${address}` }, roomIcon(address), el('span', { className: 'recent-name', textContent: address }));
     go.onclick = () => { $('address').value = address; $('password').value = password; $('connect-form').requestSubmit(); };
     const forget = el('button', { type: 'button', className: 'btn-ghost btn-icon', title: 'Forget this room' }, iconOf('x'));
     forget.setAttribute('aria-label', `Forget ${address}`);
@@ -216,11 +248,13 @@ function urlFor(address) {
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
 // who made what (jam songs and takes), per install: 32 random url-safe characters; the servers keep only its hash
 // this install's ownerKeys from before an account's replaced it (account.js, ≤ 2): what they made stays ours
-const ownerKeysOld = () => { try { const a = JSON.parse(localStorage.ownerKeysOld ?? '[]'); return Array.isArray(a) ? a.slice(0, 2) : []; } catch { return []; } };
+const ownerKeysOld = () => { const a = storedJson('ownerKeysOld', []); return Array.isArray(a) ? a.slice(0, 2) : []; };
 const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
 
+// a saved room typed in: its password filled in (the join screen, the rail's +)
+const autofill = (address, password) => { $(address).oninput = () => { if (pasted($(address), $(password))) return; const r = savedRoom($(address).value); if (r) $(password).value = r.password; }; };
 $('password').value = savedRoom($('address').value)?.password ?? '';
-$('address').oninput = () => { if (pasted($('address'), $('password'))) return; const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
+autofill('address', 'password');
 
 // Invite links (invite.js). Pasted into a Room box: its room and password (the desktop app's way in). In the web app's
 // address: taken out at once (replaceState: not left in the address bar or history), then joined (boot.js launch).
@@ -258,7 +292,7 @@ function connect(address) {
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey(),
     ...(ownerKeysOld().length && { ownerKeysOld: ownerKeysOld() }),
-    ...(state.reconnecting && { resume: state.resume }) })); // resume: our member id back, so calls keyed by it go on // our member id back, so calls keyed by it go on
+    ...(state.reconnecting && { resume: state.resume }) })); // resume: our member id back, so calls keyed by it go on
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);
@@ -278,7 +312,7 @@ function connect(address) {
       saveRetry(address);
       return location.reload();
     }
-    let retry = sessionStorage.retry && JSON.parse(sessionStorage.retry);
+    let retry = storedJson('retry', null, sessionStorage);
     if (retry?.switch) { stopRetry(); retry = null; } // a failed switch to another room: the join screen, no retrying
     if (retry) {
       const wait = Math.min(60, 2 ** retry.n); // 1, 2, 4 … 60 s, so a server that's down isn't hammered
@@ -351,6 +385,7 @@ function handle(msg) {
       state.history = msg.history;
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
+      state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -372,6 +407,7 @@ function handle(msg) {
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic])]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
@@ -381,7 +417,7 @@ function handle(msg) {
       if (back) { resumed(); stopRetry(); return; }
       { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster, as muted, deafened
         // and listening as before (saveRetry)
-        const { voice: v, muted, deafened, listen = [], mixer, song } = JSON.parse(sessionStorage.retry ?? '{}');
+        const { voice: v, muted, deafened, listen = [], mixer, song } = storedJson('retry', {}, sessionStorage);
         Object.assign(state, { muted: !!muted, deafened: !!deafened });
         applyMicState();
         listen.forEach((i) => { if (rtc.inputs[i]) rtc.inputs[i].listen = true; });
@@ -410,6 +446,7 @@ function handle(msg) {
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
       window.clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
+      ringSync(); // a ring stops when its caller leaves their channel (people.js)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
@@ -451,6 +488,8 @@ function handle(msg) {
       return gotPreview(msg);
     case 'dm':
       return gotDm(msg.msg);
+    case 'ring': // a friend ringing you into voice (people.js)
+      return gotRing(msg);
     case 'typing':
       return gotTyping(msg);
     case 'search':
@@ -461,7 +500,11 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
-    case 'events': return gotEvents(msg.events);
+    case 'emoji': // the room's emoji changed: the messages and reactions using one drawn again, in place (the scroll stays)
+      state.emoji = msg.emoji;
+      if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
+      return renderAdmin();
+    case 'events': return gotEvents(msg.events, msg.mine);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();
@@ -484,8 +527,7 @@ function handle(msg) {
     case 'voiceChannels':
       state.voiceChannels = msg.voiceChannels;
       if (state.voice && !voiceThere(state.voice)) { // ours was deleted: the room has us out of voice
-        $('leave-btn').click();
-        notice('Your voice channel was deleted, so you left voice.');
+        voiceGone();
       }
       renderVoiceChannels();
       return;
@@ -497,14 +539,17 @@ rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
 // ---------- seamless reconnect (ws.onclose): after the welcome that gave our id back, the room is told again what it forgot
 // (a restarted room knows only its storage: the voice channel, the click, the clip flag, a take's record lock; the welcome
 // itself re-sends the picture and profile and re-syncs the clock), and the song we have open is asked for again.
+// ours was deleted (the room has us out of voice already)
+function voiceGone() { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
 const GHOST_MS = 20000; // friends not back yet stay as they were this long (their apps retry after 1, 2, 4 … s)
 function resumed() {
   if (jam.rec?.lockMsg) send(jam.rec.lockMsg); // before voice: the roster that has us back in voice has it too
-  if (state.voice && !voiceThere(state.voice)) { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
+  if (state.voice && !voiceThere(state.voice)) voiceGone();
   else if (state.voice) {
     send({ t: 'voice', joined: true, channel: state.voice, ...(together.click && { click: clickNow() }) });
+    sendMic();
     if (clip.on) clipAgain();
-  }
+  } else send({ t: 'voice', joined: false }); // a Leave while away never reached the room (it may even have handed our old voice back)
   if ($('jam-dialog').open && jam.openId) send({ t: 'jam', do: 'open', song: jam.openId }); // changes made meanwhile
   // The roster fills up again as everyone's app comes back and re-sends its voice: until then everyone is ghosted (ghosted
   // below). Our own clip flag must come from the room (clipAgain).
@@ -546,9 +591,7 @@ function ghosted(list, gone) {
 function renderRail() {
   const here = roomId(state.address);
   $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
-    const av = el('span', { className: 'avatar' }, railLabel(address));
-    tint(av, address);
-    const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, av);
+    const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, roomIcon(address));
     b.setAttribute('aria-label', address);
     b.setAttribute('aria-current', address === here);
     const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
@@ -596,6 +639,13 @@ const parsed = (k) => { try { return JSON.parse(localStorage[k] ?? 'null'); } ca
 // another room's notification level per channel (chat.js levelOf for this one)
 const roomLevels = (u) => { const lv = parsed(`notify:${u}`) ?? {}; return (c) => lv[c] ?? levelIn(localStorage[`notifyRoom:${u}`], localStorage.notify === 'all' ? 'all' : 'mentions'); };
 // up to 2 words' first letters and the last digits, so "band" and "band2" differ: "B", "B2"; "movie-night-3": "MN3"
+// a room's letter icon, the same in the rail and the join screen's Your rooms (the button's name says the room)
+function roomIcon(address) {
+  const av = el('span', { className: 'avatar' }, railLabel(address));
+  av.setAttribute('aria-hidden', 'true');
+  tint(av, address);
+  return av;
+}
 const railLabel = (address) => address.split(/[-._\s]+/).filter((w) => /\D/.test(w)).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
   + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
 function switchRoom(address, password) {
@@ -617,7 +667,7 @@ function leaveRoom() { if (jam.rec) return closeSong(); sessionStorage.left = 1;
 $('leave-room').onclick = () => (jam.rec ? closeSong() : ask(`Leave ${$('room-name').textContent}?${state.inVoice ? " You'll leave the call too." : ''}${unsent()}`, 'Leave', leaveRoom));
 $('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
 $('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
-$('room-address').oninput = () => { if (pasted($('room-address'), $('room-password'))) return; const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
+autofill('room-address', 'room-password');
 $('room-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('room-address').value.trim();
@@ -630,6 +680,25 @@ function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children);
   return node;
+}
+// a JSON value kept in storage (localStorage, or sessionStorage), or fallback when it's missing or not JSON
+function storedJson(key, fallback, store = localStorage) { try { return JSON.parse(store[key]) ?? fallback; } catch { return fallback; } }
+// a search box that runs after a pause in typing (searches are rationed on the room server), and at once on Enter
+function searchBox(input, run, ms) {
+  let timer = 0;
+  input.oninput = () => { clearTimeout(timer); timer = setTimeout(run, ms); };
+  input.onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); // the dialog form would close
+    clearTimeout(timer);
+    run();
+  };
+}
+// ↑ ↓ through a list of n (wrapping): the new pick, or undefined for any other key
+function listKeys(e, n, pick) {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  return n ? (pick + (e.key === 'ArrowDown' ? 1 : n - 1)) % n : pick;
 }
 
 // A round dial, like a DAW's pan knob: an arc from 12 o'clock to the value and a pointer, shaped like the sliders (integers min..max, 0 = centre).
@@ -695,7 +764,8 @@ function iconOf(name) {
 }
 function setIcon(btn, name, label) {
   btn.replaceChildren(iconOf(name));
-  btn.title = label;
+  btn.dataset.title = label; // placeVoice puts it back out of the dock
+  if (!btn.closest('.call-dock')) btn.title = label; // the dock has its own tooltips (placeVoice)
   btn.setAttribute('aria-label', label);
   return btn;
 }
@@ -706,7 +776,10 @@ function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
 }
 // your own Mute: a jam take's end no longer undoes it
 function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }
-function applyMicState() {
+// tell: false for push-to-talk's presses (friends' badge would blink with each one: it stays "muted" while you hold the key)
+function applyMicState(tell = true) {
+  if (tell) sendMic();
+  renderVoice(); // your own tile's badge, at once
   rtc.setMicOn(!state.muted && !state.deafened);
   rtc.deaf = state.deafened; // Deafen silences Listen and Solo too
   if (rtc.monitor) rtc.applyMonitor();
@@ -719,17 +792,17 @@ function applyMicState() {
   window.clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }
+// Mute and Deafen in the roster, for friends' tiles (rules.js micOf): only taken while in voice, so joinVoice and a resume send it too
+const sendMic = () => state.inVoice && send({ t: 'mic', muted: state.muted, deafened: state.deafened });
 // main's tray: Mute/Deafen labels, and whether X may restart into a ready update (not in voice)
 function trayState() {
   window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened, inVoice: state.inVoice });
 }
 window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute/Deafen (and the Clip that hotkey): the buttons' own handlers
 
-// Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
-
-// ---------- pop-out windows (desktop: the mixer, the song)
+// ---------- pop-out windows (desktop: the mixer, the song, a screen share)
 // Desktop: a dialog in its own window, to drag anywhere (owner: the mixer, the song). The node moves into an empty
-// about:blank window of this page's realm (main.js allows only pf-mixer and pf-jam), so rtc, the meters and IPC all stay
+// about:blank window of this page's realm (main.js allows only pf-mixer, pf-jam and pf-share), so rtc, the meters and IPC all stay
 // in this page. gone() runs when the window goes (its ×, Alt+F4, quitting): it docks first, so the dialog's close event
 // fires in this page. Returns the window, or null.
 function popOut(node, kind, title, gone) {
@@ -748,19 +821,19 @@ function popOut(node, kind, title, gone) {
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
   // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one
-  w.addEventListener('pagehide', () => w.name && (kind === 'mixer' ? mixWin : jamWin) === w && gone());
+  w.addEventListener('pagehide', () => w.name && { mixer: mixWin, jam: jamWin, share: shareWin }[kind] === w && gone());
   return w;
 }
 // a popped-out node back into this page and its window w closed
 function dock(node, w) {
   if (!w) return;
   w.document.querySelectorAll('dialog[open]').forEach((x) => x !== node && x.close()); // else #fx-dialog comes back open (not modal) and showModal throws; ask()'s too
-  document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog')); // ask() may have moved it there
+  document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog, #emoji-dialog')); // ask() or openEmoji() may have moved it there
   w.name = ''; // closing takes a while on Linux: a reopen meanwhile must get a new window from window.open('', 'pf-…'), not this one
   w.close();
 }
 addEventListener('pagehide', () => {
-  mixWin?.close(); jamWin?.close(); // a reload or quit: main.js closes them too
+  mixWin?.close(); jamWin?.close(); shareWin?.close(); // a reload or quit: main.js closes them too
   // leaving (quit, leave or switch rooms, an update): friends hang up now, not after a reconnect's grace (ghosted)
   if (state.inVoice && state.room?.readyState === 1) state.room.send(JSON.stringify({ t: 'voice', joined: false }));
 });

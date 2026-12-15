@@ -8,7 +8,7 @@ const path = require('path');
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun } = require('./native-host');
+const { native, strand, writeJson, presetRun, jamWhole } = require('./native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
@@ -23,6 +23,13 @@ test('strand: a take cut short is offered (a FLAC at any size); an armed, never 
   assert.deepStrictEqual(native.takes.get('quiet'), { take: 'quiet', ext: 'flac', size: 200, crashed: true });
   assert.deepStrictEqual(['empty', 'none'].map((t) => native.takes.has(t)), [false, false]);
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quiet.flac', 'real.wav']);
+});
+
+test('jamWhole: a jam position the page sends is refused unless whole and in range (never replaced); a missing one takes its default only where it has one', () => {
+  assert.strictEqual(jamWhole(4800, 0, 9600, 'pos'), 4800);
+  for (const bad of [1.5, -1, 9601, '4800', NaN, null, undefined]) assert.throws(() => jamWhole(bad, 0, 9600, 'pos'), /pos must be a whole number, 0 to 9600/, String(bad));
+  assert.strictEqual(jamWhole(undefined, 0, 9600, 'pre', 24000), 24000);
+  assert.throws(() => jamWhole(0.5, 0, 9600, 'pre', 24000), /pre must be/);
 });
 
 test('writeJson: an unchanged value is not written again', (t) => {
