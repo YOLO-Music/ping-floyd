@@ -330,6 +330,7 @@ function handle(msg) {
       showConnectError(''); // its "Connecting…" (the card is hidden; a reconnect left it there)
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
+      paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
       renderChannels();
