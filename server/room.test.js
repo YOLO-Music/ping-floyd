@@ -3545,7 +3545,7 @@ test(
       persist: true,
       persistTo: dir,
       logLevel: 'error',
-      vars: { OFFLINE_MAX: '2' },
+      vars: { OFFLINE_MAX: '2', JOIN_LIMIT: '100' }, // every socket here is loopback: one address's joins
       experimental: { disableExperimentalWarning: true }
     });
     // the room's rows, as the lite test reads them (one SQLite file: every socket is loopback, so no quota object)
@@ -3643,6 +3643,12 @@ test(
         await noticeLike(watch, how === 'ban' ? /banned/ : /removed/);
       }
       assert.deepEqual((await join('last')).welcome.offline, []);
+      // Leave with another device of the account here: that device's close doesn't bring it back
+      const [mac, phone] = [await join('ann', annId), await join('ann-phone', annId)];
+      await mac.send({ t: 'leave' });
+      mac.ws.close();
+      phone.ws.close();
+      assert.equal(await watch.next('offline', 1000), undefined);
     } finally {
       for (const x of open) x.ws.close();
       await w.stop();

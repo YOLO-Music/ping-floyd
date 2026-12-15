@@ -29,10 +29,12 @@ function renderMembers() {
   const focused = document.activeElement?.closest('.members li')?.dataset.id; // the roster redraws: the focus stays on that person
   const people = peopleOf(state.members);
   const signed = (m) => !state.offline || m.who?.startsWith('a:');
+  const here = new Set(people.map((m) => m.who)); // a reconnecting friend still shown (ghosted) is never Offline too
   const groups = {
     members: people.filter(signed).map(memberRow),
     guests: people.filter((m) => !signed(m)).map(memberRow),
     offline: [...(state.offline?.values() ?? [])]
+      .filter((r) => !here.has(r.who))
       .sort((a, b) => b.seen - a.seen)
       .slice(0, 100)
       .map(offlineRow)

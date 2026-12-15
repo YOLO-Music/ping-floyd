@@ -596,9 +596,7 @@ export class Room extends DurableObject {
       this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
       this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
     } else if (msg.t === 'leave') {
-      // Leave (#610): the account is forgotten at once, and not remembered again as this socket closes
-      this.sql('DELETE FROM seen WHERE who = ?', me.who ?? '');
-      ws.serializeAttachment({ ...me, left: true });
+      this.forget(me.who); // Leave (#610)
     } else if (msg.t === 'time') {
       // the room clock; counted in memory per member (a sleeping room forgets: a few more pass)
       if (typeof msg.c === 'number' && !limited((this.timeTimes ??= new Map()), me.id, LIMITS.time)) this.send(ws, { t: 'time', c: msg.c, s: Date.now() });
@@ -1092,7 +1090,15 @@ export class Room extends DurableObject {
     );
     return seen;
   }
-  // the Offline list (#610): accounts not here, last seen first
+  // Leave, kick, ban (#610): the account is forgotten at once, and its sockets here (other devices too) don't bring it back
+  // as they close; a later join remembers it again
+  forget(who) {
+    if (!who) return;
+    this.sql('DELETE FROM seen WHERE who = ?', who);
+    for (const { ws, ...m } of this.members()) if (m.who === who) ws.serializeAttachment({ ...m, left: true });
+  }
+  // the Offline list (#610): accounts not here, last seen first.
+  // shortcut: pictures ride along (≤ 100 × AVATAR_MAX, ~13 KB each typically); send them only for the first few dozen if rooms get that big.
   offline() {
     const here = JSON.stringify(this.members().map((m) => m.who ?? ''));
     return this.sql('SELECT who, name, pic, seen FROM seen WHERE who NOT IN (SELECT value FROM json_each(?)) ORDER BY seen DESC LIMIT ?', here, Number(this.env.OFFLINE_MAX) || OFFLINE_MAX).map(
@@ -1517,7 +1523,7 @@ export class Room extends DurableObject {
         this.fold(them);
         tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
         this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
-        this.sql('DELETE FROM seen WHERE who = ?', them.who ?? ''); // and not listed as Offline (#610)
+        this.forget(them.who); // and not listed as Offline (#610)
         this.reject(tws, `${me.name} removed you from the room.`);
         this.pushRoster(tws, them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
         await this.ctx.storage.put('peekSalt', crypto.randomUUID()); // their peek key ends (one write); everyone still here gets the new one
@@ -1624,7 +1630,8 @@ export class Room extends DurableObject {
     this.fold(me);
     if (!id) return;
     this.signalTimes?.delete(id);
-    // an account's last device gone (not by Leave): it's Offline now (#610), with the picture it had
+    // an account's last device gone (not by Leave): it's Offline now (#610), with the picture it had. Not spent: at most one
+    // write per close, and every close follows a join that was
     if (me.who?.startsWith('a:') && !me.left && !this.members(ws).some((m) => m.who === me.who)) {
       const pic = this.sql('SELECT pic FROM pics WHERE id = ?', id)[0]?.pic ?? null;
       const seen = this.remember(me, pic);

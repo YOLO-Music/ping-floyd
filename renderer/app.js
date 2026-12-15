@@ -626,7 +626,7 @@ function handle(msg) {
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
       }
       state.members = msg.members;
-      for (const m of msg.members) state.offline?.delete(m.who); // here now: Online, and not Offline again unless the room says so
+      for (const m of state.rawMembers) state.offline?.delete(m.who); // here now (the room's list: a ghosted call-mate who just left is Offline): Online, and not Offline again unless the room says so
       renderMembers();
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
