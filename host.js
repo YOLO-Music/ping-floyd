@@ -138,7 +138,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
   const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(), joinTimes = new Map(), ringTimes = new Map(); // ip -> recent times (LIMITS)
-  const ringPairs = new Map(); // 'caller>callee' member ids -> recent rings (LIMITS.ring)
+  const ringPairs = new Map(); // "caller address>callee id" -> recent rings (LIMITS.ring)
   const timeTimes = new Map(), signalTimes = new Map(); // member id -> recent clock round trips, relayed signals (LIMITS)
   const stateTimes = new Map(), searchTimes = new Map(), openTimes = new Map(); // ip -> voice and clip (LIMITS.state); searches; member id -> song opens (LIMITS.open)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
@@ -470,7 +470,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry })); // never stored
       } else if (msg.t === 'ring') { // ring a friend into voice: to them only, never stored
         const to = members.get(msg.to), out = ringOf(msg, me, to);
-        const error = out?.error ?? (out && (limited(ringTimes, ip, LIMITS.rings) ?? limited(ringPairs, `${id}>${to.id}`, LIMITS.ring)));
+        const error = out?.error ?? (out && (limited(ringTimes, ip, LIMITS.rings) ?? limited(ringPairs, `${ip}>${to.id}`, LIMITS.ring)));
         if (error) return notice(ws, error);
         if (out) send(to.ws, out);
       } else if (msg.t === 'jam' && typeof msg.do === 'string') {

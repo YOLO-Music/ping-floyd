@@ -916,6 +916,6 @@ function ringOf(msg, me, to) {
   if (!to) return { error: "They aren't in the room anymore." };
   return to.voice === me.voice ? null : { t: 'ring', from: me.id, channel: me.voice };
 }
-LIMITS.ring = { n: 1, ms: 30000, error: 'You just rang them: wait 30 seconds before ringing again.' }; // per caller → callee
+LIMITS.ring = { n: 1, ms: 30000, error: 'You just rang them: wait 30 seconds before ringing again.' }; // per caller address → callee id (a rejoin keeps it)
 LIMITS.rings = { n: 5, ms: 60000, error: 'Slow down: too many rings this minute.' }; // per address
 Object.assign(module.exports, { ringOf });

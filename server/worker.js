@@ -262,7 +262,7 @@ export class Room extends DurableObject {
       if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
     } else if (msg.t === 'ring') { // ring a friend into voice: to them only, never stored; counted in memory (no writes)
       const to = this.members().find((m) => m.id === msg.to), out = ringOf(msg, me, to);
-      const error = out?.error ?? (out && (limited(this.ringTimes ??= new Map(), me.ip, LIMITS.rings) ?? limited(this.ringPairs ??= new Map(), `${me.id}>${to.id}`, LIMITS.ring)));
+      const error = out?.error ?? (out && (limited(this.ringTimes ??= new Map(), me.ip, LIMITS.rings) ?? limited(this.ringPairs ??= new Map(), `${me.ip}>${to.id}`, LIMITS.ring)));
       if (error) return this.send(ws, { t: 'notice', text: error });
       if (out) this.send(to.ws, out);
     } else if (msg.t === 'jam' && typeof msg.do === 'string') {

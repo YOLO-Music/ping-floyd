@@ -613,10 +613,15 @@ test('a ring reaches only the one rung, from someone in voice; junk ignored; per
   assert.deepEqual(await b.next('ring'), { t: 'ring', from: wa.id, channel: 'lounge' });
   a.send({ t: 'ring', to: wb.id }); // the same pair within 30 s
   assert.match(await noticeLike(a, /rang/), /wait 30 seconds/);
+  const a2 = client('rings', { ip: '203.0.113.7' }); // alice again under a new member id (a rejoin): still the same pair
+  await a2.join('alice2', 'pw');
+  const wa2 = await a2.next('welcome');
+  a2.send({ t: 'voice', joined: true });
+  await inVoice(a2, wa2.id);
+  a2.send({ t: 'ring', to: wb.id });
+  assert.match(await noticeLike(a2, /rang/), /wait 30 seconds/);
   a.send({ t: 'ring', to: wc.id });
   assert.deepEqual(await c.next('ring'), { t: 'ring', from: wa.id, channel: 'lounge' });
-  a.send({ t: 'ring', to: wc.id });
-  await noticeLike(a, /rang/);
   a.send({ t: 'ring', to: wc.id }); // the 5th this minute from alice's address
   await noticeLike(a, /rang/);
   a.send({ t: 'ring', to: wc.id });
@@ -630,7 +635,7 @@ test('a ring reaches only the one rung, from someone in voice; junk ignored; per
   await c.next('chat');
   await a.next('chat');
   assert.ok(![a, b, c].some((x) => x.inbox.some((m) => m.t === 'ring')), 'only the one rung gets it, once');
-  [a, b, c].forEach((x) => x.ws.close());
+  [a, a2, b, c].forEach((x) => x.ws.close());
 });
 
 test('rename: trimmed, unique (case aside), rate limited per address; the roster and a notice tell everyone', async () => {
