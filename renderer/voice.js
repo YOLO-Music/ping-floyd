@@ -143,6 +143,7 @@ function showCall() {
 // Like Discord: the column count that gives the biggest tiles with all of them in view (they scroll only past ~120 px).
 function fitGrid() {
   const g = $('call-grid'), n = g.children.length, gap = 8;
+  g.style.setProperty('--ar', phoneLayout.matches && n <= 2 ? 1.15 : ''); // a phone, two of you: wider than square, no side gutters
   const ar = parseFloat(getComputedStyle(g).getPropertyValue('--ar')) || 16 / 9;
   let best = 0, cols = 1;
   for (let c = 1; c <= n; c++) {
@@ -344,6 +345,7 @@ function renderVoiceChannels() {
   $('voice-hint-title').textContent = state.members.some((m) => state.voiceChannels.includes(m.voice)) ? 'Friends are talking' : "No one's talking yet";
   const title = state.voice ? voiceTitle(state.voice) : '';
   if ($('call-title').textContent !== title) $('call-title').replaceChildren(...(title ? [iconOf('volume-2'), title] : []));
+  $('menu-btn').parentNode.style.setProperty('--voice', JSON.stringify(title)); // the phone's top bar on the Voice tab (style.css)
   const where = state.voice ? `${voiceTitle(state.voice)} / ${$('room-name').textContent}` : '';
   if ($('voice-where').textContent !== where) $('voice-where').textContent = where; // the voice bar's second line
   paintMe();

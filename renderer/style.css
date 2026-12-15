@@ -47,7 +47,8 @@ button.danger, .btn-danger { background: var(--red); }
 /* a dialog's close (an i-x icon), at the right end of its header row */
 .dialog-x { margin-left: auto; border-radius: var(--r-md); }
 :is(.dialog-x, .mixer-close):focus-visible { outline-offset: -2px; } /* inside: at a dialog's top edge an outer ring was cut */
-.by-pointer :is(.dialog-x, .mixer-close):focus-visible { outline: none; } /* opened by a click: no ring (app.js); a key brings it back */
+.by-pointer :is(.dialog-x, .mixer-close):focus-visible { outline: none; }
+.by-pointer dialog[open] :is(select, input)[autofocus]:focus-visible { outline: none; } /* the share and camera dialogs' first field, opened by a click */ /* opened by a click: no ring (app.js); a key brings it back */
 button.link { background: none; padding: 0 4px; color: var(--link); }
 .icons { display: none; }
 .icon { width: 20px; height: 20px; display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -209,6 +210,8 @@ button.busy:disabled { opacity: .75; }
 #channels .channel { display: flex; align-items: center; gap: 6px; }
 #channels .channel .icon { flex: none; width: 18px; height: 18px; margin: 0; color: var(--muted); }
 #channels .channel .badge { margin-left: auto; }
+.voice-channel.mine { color: var(--text); } /* the one you're in (voice.js), also from the chat view */
+.voice-channel.mine .icon { color: var(--green); }
 /* a section heading's + (new channel, new song) and the header's gear and Leave: muted, the text color on hover (Discord's) */
 h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; margin-right: -4px; border-radius: var(--r-1); }
 .head-add .icon { width: 16px; height: 16px; }
@@ -278,6 +281,8 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .ptile.mirror video { transform: scaleX(-1); }
 .ptile figcaption { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 52px); display: flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-2); background: rgba(0,0,0,.65); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; }
 .ptile figcaption > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.ptile .latency:empty { display: none; } /* yours has none: no empty space in the chip */
+.ptile figcaption .latency { margin-left: 2px; }
 .ptile .flip { position: absolute; right: 6px; bottom: 6px; padding: 6px 8px; background: rgba(0,0,0,.7); }
 @media (pointer: coarse) { .ptile .flip { min-width: 44px; min-height: 44px; display: grid; place-items: center; } } /* a finger's target */
 .ptile figcaption :is(.muted-badge, .mic-badge) { margin-left: 0; }
@@ -652,6 +657,8 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   .chat-head .channel-title { padding-left: 4px; }
   .chat-head::after { flex: 1; padding: 12px 4px; font-weight: 700; }
   body[data-tab="voice"] .chat-head::after { content: "Voice"; }
+  body[data-tab="voice"].in-voice .chat-head::after { content: var(--voice); } /* the channel you're in (renderVoiceChannels), so the status row can go */
+  body[data-tab="voice"] #voice-head { display: none; } /* kept on Chat and People: "you're still in a call" */
   body[data-tab="people"] .chat-head::after { content: "People"; }
   /* the drawer (app.js body.drawer-open: ☰ or a swipe from the left edge): the rooms rail and the channel list, as on a computer */
   .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform .2s ease-out, visibility .2s; }
@@ -680,7 +687,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 
   .me-row { order: 1; padding: 12px 16px; background: var(--bg-2); }
   /* Voice tab: the call fills the space between the top bar and the controls; Chat tab: only a screen share, above the chat */
-  #call { order: 2; flex: 1; min-height: 0; height: auto; padding: 0 12px 8px; background: none; --strip: 80px; }
+  #call { order: 2; flex: 1; min-height: 0; height: auto; padding: 8px 12px; background: none; --strip: 80px; }
   body[data-tab="chat"] #call { flex: none; height: 34dvh; padding-top: 8px; }
   #call-grid { --ar: 1; } /* square tiles suit a tall screen */
   :is(#messages, .members) { order: 3; flex: 1; min-height: 0; overflow-y: auto; }
@@ -714,6 +721,9 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   body[data-view="call"] :is(#channel-title, #channel-topic, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
+  /* the call view has no member list, like Discord's: at 150% zoom or half a screen the call kept under half the width */
+  body[data-view="call"] .app { grid-template-columns: 72px 260px 1fr; }
+  body[data-view="call"] .members { display: none; }
   /* the chat view's voice panel: Share, Camera… as a row of small filled tiles, like Discord's */
   .me-panel .voice-bar .buttons:not(.call-dock) .call-btn { height: 32px; padding: 0; border-radius: var(--r-2); }
   .me-panel .voice-bar .buttons:not(.call-dock) .call-btn:not([aria-pressed="true"]) { background: var(--raised); }
@@ -1010,9 +1020,9 @@ div.preset small { color: var(--muted); font-size: 12px; }
 .ears-pop .ear-ch output { font-size: var(--fs-sm); }
 .ears-pop .lamp.ear-mute { width: 32px; height: 32px; }
 .ears-pop .ear-mute .icon { width: 16px; height: 16px; }
-.ears-pop .ear-meter { height: 4px; }
-.ears-pop .hint { margin: 12px 0 0; }
-.ears-pop .dialog-buttons { margin-top: 12px; }
+.ears-pop .ear-meter { height: 2px; margin-top: 2px; opacity: .8; } /* hugs its slider: one control, not two */
+.ears-pop .hint { margin: 0; }
+.ears-pop .dialog-buttons { margin-top: 12px; justify-content: space-between; align-items: center; }
 .ears-pop.anchored { position: fixed; inset: auto; margin: 0; } /* left and top: placeEars */
 .ears-pop.anchored::backdrop { background: transparent; } /* a popover, not a page over the call */
 
@@ -1169,6 +1179,9 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   :where(body:not(.mixer-window)) .ears-list { grid-area: l; grid-auto-flow: column; grid-auto-columns: minmax(176px, 1fr); overflow: auto hidden; }
   :where(body:not(.mixer-window)) .ears > .lamps { grid-area: k; grid-template-columns: 1fr 1fr; }
   .ears-pop { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); } /* a sheet from the bottom */
+  @keyframes pf-sheet { from { transform: translateY(100%); } }
+  dialog.ears-pop[open] { animation: pf-sheet var(--t-3) var(--ease); } /* it slides up, with a grabber */
+  .ears-pop::before { content: ""; display: block; width: 36px; height: 4px; margin: -12px auto 12px; border-radius: var(--r-pill); background: var(--line-2); }
 }
 /* touch: 40 px targets */
 @media (pointer: coarse) {

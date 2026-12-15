@@ -264,7 +264,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
       const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.height > 0 && r.right > 0 && r.top >= 0 && r.bottom <= innerHeight + 1; };
       return { title: getComputedStyle(document.querySelector('.chat-head'), '::after').content,
-        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#notify-btn', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
+        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#notify-btn', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#voice-head', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
     for (const t of [A, B]) {
       // A: an iPhone 15-sized screen. B: a browser on a computer (can share a screen).
       if (t === A) {
@@ -870,10 +870,11 @@ if (mine('call')) { quiet = false;
     const card = await B.run(`const li = [...document.querySelectorAll('#messages li')].filter((l) => l.querySelector('p')?.textContent === 'profile check').at(-1);
       const who = li.querySelector('strong'); const r = { pic: li.querySelector('.msg-avatar img')?.src.slice(0, 23), color: getComputedStyle(who).color,
         font: getComputedStyle(who).fontFamily, chatFont: getComputedStyle($('messages')).fontFamily };
-      const tabNow = document.body.dataset.tab; document.querySelector('.tabs [data-tab="people"]').click();
+      const tabNow = document.body.dataset.tab, viewNow = document.body.dataset.view; document.querySelector('.tabs [data-tab="people"]').click();
+      if (viewNow === 'call') setView('chat'); // a computer's call view has no member list
       const row = [...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann');
       r.row = !!row && row.querySelector('.member-name').getClientRects().length === 1 && row.getBoundingClientRect().height < 60 && getComputedStyle(row.querySelector('.member-name')).fontFamily === r.font;
-      document.querySelector('.tabs [data-tab="' + tabNow + '"]').click();
+      document.querySelector('.tabs [data-tab="' + tabNow + '"]').click(); if (viewNow === 'call') setView('call');
       who.click(); r.about = $('person-dialog').open && $('person-about').textContent; r.cardColor = getComputedStyle($('person-name')).color;
       $('person-dialog').close(); return r`);
     check('a profile: picture beside the message, name in its color (teal) and font for others, about me on the card; chat font only for its owner',
@@ -1663,7 +1664,7 @@ if (mine('tabs')) { quiet = false;
     check('Chat tab: ☰ and the channel on top, messages, message box and call controls; no channel list (in the drawer), no call', chat['.tabs'] && chat['#menu-btn'] && chat['#channel-title'] && chat['#notify-btn'] && !chat['#channels'] && chat['#messages'] && chat['#chat-form'] && chat['#voice-bar'] && !chat['#call-grid'] && !chat['.members'], JSON.stringify(chat));
     const voice = await A.run(TAB('voice'));
     await shot(A, 'web-3-voice-tab.png');
-    check('Voice tab: ☰ and "Voice" on top, the grid of who is in voice, controls and Mixer; no chat', voice['#menu-btn'] && voice.title === '"Voice"' && !voice['#channel-title'] && !voice['#notify-btn'] && voice['#call-grid'] && voice['#voice-bar'] && voice['#mixer-btn'] && !voice['#messages'] && !voice['#chat-form'], JSON.stringify(voice));
+    check('Voice tab: ☰ and the voice channel on top (no status row), the grid of who is in voice, controls and Mixer; no chat', voice['#menu-btn'] && voice.title === '"Lounge"' && !voice['#voice-head'] && !voice['#channel-title'] && !voice['#notify-btn'] && voice['#call-grid'] && voice['#voice-bar'] && voice['#mixer-btn'] && !voice['#messages'] && !voice['#chat-form'], JSON.stringify(voice));
     const people = await A.run(TAB('people'));
     await shot(A, 'web-4-people-tab.png');
     check('People tab: ☰ and "People" on top, the member list', people['#menu-btn'] && people.title === '"People"' && people['.members'] && !people['#messages'] && !people['#call-grid'], JSON.stringify(people));
@@ -2171,13 +2172,13 @@ if (mine('late')) { quiet = false;
       return { below: d.top >= g.bottom - 0.5, clear: [...$('call-grid').children].every((t) => apart(box(t), d)), inside: d.bottom <= c.bottom + 0.5 && d.left >= c.left - 0.5 && d.right <= c.right + 0.5,
         rows: new Set([...document.querySelectorAll('#call .call-dock button')].filter((b) => b.checkVisibility()).map((b) => Math.round(box(b).top))).size,
         stage: $('stage').hidden ? null : box($('stage')).bottom <= g.top + 0.5 }`;
-    dock.narrow = await B.run(`await new Promise((r) => setTimeout(r, 400)); ${FLOW}`);
+    dock.narrow = await B.run(`await new Promise((r) => setTimeout(r, 400)); const call = $('call').getBoundingClientRect().width, members = getComputedStyle(document.querySelector('.members')).display; return { ...(() => { ${FLOW} })(), call, members }`);
     await shot(B, 'web-3e-call-dock-narrow.png');
     dock.sharing = await B.run(`const fig = el('figure', { className: 'tile' }, el('video')); $('stage').append(fig); $('stage').hidden = false; showCall();
       await new Promise((r) => setTimeout(r, 400)); const r = (() => { ${FLOW} })(); fig.remove(); $('stage').hidden = true; showCall(); return r`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-    check('the dock at 150% zoom (a 301 px call): it wraps under the tiles, none covered; sharing: the share, the strip, then the dock',
-      dock.narrow.below && dock.narrow.clear && dock.narrow.inside && dock.narrow.rows >= 2 && dock.narrow.stage === null
+    check('the dock at 150% zoom: no member list in the call view (the call ~520 px, not 301), the dock under the tiles, none covered; sharing: the share, the strip, then the dock',
+      dock.narrow.below && dock.narrow.clear && dock.narrow.inside && dock.narrow.call > 480 && dock.narrow.members === 'none' && dock.narrow.stage === null
         && dock.sharing.below && dock.sharing.clear && dock.sharing.inside && dock.sharing.stage === true, JSON.stringify({ narrow: dock.narrow, sharing: dock.sharing }));
     dock.chat = await B.run(`setView('chat'); await new Promise((r) => setTimeout(r, 300));
       return { me: ${ids("$('me-settings').parentNode")}.join(), head: ${ids("$('voice-head')")}.join(), row: ${ids("$('voice-bar').querySelector('.buttons')")}.join(),
