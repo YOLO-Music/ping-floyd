@@ -12,10 +12,13 @@ for (const line of fs.readFileSync(process.argv[2], 'utf8').split('\n')) {
   if (m && groups.length && !/[\u{1F3FB}-\u{1F3FF}]/u.test(m[1])) groups.at(-1)[1].push(`${m[1]} ${m[2].trim()}`);
 }
 const list = groups.filter(([, e]) => e.length).map(([g, e]) => [g, e.join('|')]);
-fs.writeFileSync(path.join(__dirname, '..', 'renderer', 'emoji.js'), `// The emoji picker's list (chat.js loads it when first needed): [group, "emoji name|emoji name|…"].
+fs.writeFileSync(
+  path.join(__dirname, '..', 'renderer', 'emoji.js'),
+  `// The emoji picker's list (chat.js loads it when first needed): [group, "emoji name|emoji name|…"].
 // From Unicode's emoji-test.txt 15.0 (the CLDR short names), © Unicode, Inc., Unicode License v3
 // (https://www.unicode.org/license.txt). Made by scripts/emoji-data.js: don't edit by hand.
 const EMOJI = ${JSON.stringify(list)};
 if (typeof module !== 'undefined') module.exports = EMOJI;
-`);
+`
+);
 console.log(list.map(([g, e]) => `${g}: ${e.split('|').length}`).join('\n'));

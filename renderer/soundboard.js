@@ -3,7 +3,8 @@
 // ---------- join / leave sounds ----------
 // While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
-let cueCtx = null, cueIdle = 0;
+let cueCtx = null,
+  cueIdle = 0;
 function playCue(kind, ctx) {
   if (!ctx) {
     ctx = cueCtx ??= new AudioContext();
@@ -33,7 +34,9 @@ function stateCue(kind) {
 // audio clock left running for chat-only readers.
 function cueRest() {
   clearTimeout(cueIdle);
-  cueIdle = setTimeout(() => { if (!state.inVoice && !ringing) cueCtx?.suspend(); }, 2000);
+  cueIdle = setTimeout(() => {
+    if (!state.inVoice && !ringing) cueCtx?.suspend();
+  }, 2000);
 }
 // A friend ringing you (people.js ring): a soft two-note trill every 3 s for RING_MS, scheduled at once on one gain, which
 // stopRing disconnects
@@ -44,10 +47,15 @@ function ringtone(ctx, t) {
   return out;
 }
 // The message sound by the saved choice (msg-sound.js): Uh-oh, Classic's soft two-note ping, or the person's own file
-let customBuf = null, soundHas = false; // the decoded file; whether this device has one
+let customBuf = null,
+  soundHas = false; // the decoded file; whether this device has one
 function msgCue(ctx, t) {
   const kind = msgSoundKind(localStorage.msgSoundKind, soundHas);
-  if (kind === 'classic') [[0, 880], [0.08, 1320]].forEach(([at, freq]) => blip(ctx, t + at, freq));
+  if (kind === 'classic')
+    [
+      [0, 880],
+      [0.08, 1320]
+    ].forEach(([at, freq]) => blip(ctx, t + at, freq));
   else if (kind === 'custom') customCue(ctx, t);
   else uhoh(ctx, t);
 }
@@ -60,26 +68,52 @@ function playBuf(ctx, t) {
 }
 async function customCue(ctx, t) {
   if (!customBuf) await loadCustom(ctx);
-  if (customBuf) playBuf(ctx, Math.max(t, ctx.currentTime)); else uhoh(ctx, ctx.currentTime + 0.03); // a file that won't decode: Uh-oh
+  if (customBuf) playBuf(ctx, Math.max(t, ctx.currentTime));
+  else uhoh(ctx, ctx.currentTime + 0.03); // a file that won't decode: Uh-oh
 }
 // The custom sound lives in IndexedDB on this device only ({name, bytes}); never localStorage (size), never synced or sent
-const soundDb = () => new Promise((ok, no) => { const r = indexedDB.open('pf-sound', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const soundDb = () =>
+  new Promise((ok, no) => {
+    const r = indexedDB.open('pf-sound', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
 async function soundGet() {
   try {
     const db = await soundDb();
-    return await new Promise((ok) => { const q = db.transaction('kv').objectStore('kv').get('msg'); q.onsuccess = () => ok(q.result); q.onerror = () => ok(undefined); }).finally(() => db.close());
-  } catch { return undefined; }
+    return await new Promise((ok) => {
+      const q = db.transaction('kv').objectStore('kv').get('msg');
+      q.onsuccess = () => ok(q.result);
+      q.onerror = () => ok(undefined);
+    }).finally(() => db.close());
+  } catch {
+    return undefined;
+  }
 }
 async function soundPut(rec) {
   const db = await soundDb();
-  await new Promise((ok, no) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(rec, 'msg'); tx.oncomplete = ok; tx.onerror = () => no(tx.error); }).finally(() => db.close());
+  await new Promise((ok, no) => {
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put(rec, 'msg');
+    tx.oncomplete = ok;
+    tx.onerror = () => no(tx.error);
+  }).finally(() => db.close());
 }
 async function loadCustom(ctx) {
   const rec = await soundGet();
-  try { customBuf = rec ? await ctx.decodeAudioData(rec.bytes.slice(0)) : null; } catch { customBuf = null; }
+  try {
+    customBuf = rec ? await ctx.decodeAudioData(rec.bytes.slice(0)) : null;
+  } catch {
+    customBuf = null;
+  }
   return rec;
 }
-soundGet().then((rec) => { soundHas = !!rec; if (rec?.name) $('us-snd-note').textContent = `Using ${String(rec.name).slice(0, 80)}. It stays on this device only.`; if (typeof paintSwitches === 'function') paintSwitches(); });
+soundGet().then((rec) => {
+  soundHas = !!rec;
+  if (rec?.name) $('us-snd-note').textContent = `Using ${String(rec.name).slice(0, 80)}. It stays on this device only.`;
+  if (typeof paintSwitches === 'function') paintSwitches();
+});
 
 // A sine with a 5 ms attack and a quick decay (the message sound: chat.js raise)
 function blip(ctx, t, freq, to = ctx.destination) {
@@ -94,7 +128,12 @@ function blip(ctx, t, freq, to = ctx.destination) {
 }
 // Ta-ta-ta-taaa: a C major arpeggio on soft brass (two detuned saws through a low-pass), quiet, ~1.5 s
 function fanfare(ctx, t) {
-  for (const [at, freq, len] of [[0, 523.25, 0.12], [0.13, 659.25, 0.12], [0.26, 783.99, 0.12], [0.39, 1046.5, 0.9]]) {
+  for (const [at, freq, len] of [
+    [0, 523.25, 0.12],
+    [0.13, 659.25, 0.12],
+    [0.26, 783.99, 0.12],
+    [0.39, 1046.5, 0.9]
+  ]) {
     const g = new GainNode(ctx, { gain: 0 });
     g.gain.setValueAtTime(0, t + at);
     g.gain.linearRampToValueAtTime(0.08, t + at + 0.02);
@@ -121,15 +160,16 @@ function bethParty(li) {
   const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: '🏳️‍🌈 BETH IS GAY 🏳️‍🌈' }));
   party.setAttribute('aria-hidden', 'true'); // the message itself is already in the chat
   const colors = ['#e40303', '#ff8c00', '#ffed00', '#008026', '#004dff', '#750787'];
-  if (!reducedMotion.matches) for (let i = 0; i < 90; i++) {
-    const bit = el('i');
-    bit.style.left = `${Math.random() * 100}%`;
-    bit.style.background = colors[i % colors.length];
-    bit.style.animationDelay = `${Math.random() * 0.4}s`;
-    bit.style.setProperty('--dx', `${(Math.random() - 0.5) * 200}px`);
-    bit.style.setProperty('--r', `${(Math.random() - 0.5) * 1440}deg`);
-    party.append(bit);
-  }
+  if (!reducedMotion.matches)
+    for (let i = 0; i < 90; i++) {
+      const bit = el('i');
+      bit.style.left = `${Math.random() * 100}%`;
+      bit.style.background = colors[i % colors.length];
+      bit.style.animationDelay = `${Math.random() * 0.4}s`;
+      bit.style.setProperty('--dx', `${(Math.random() - 0.5) * 200}px`);
+      bit.style.setProperty('--r', `${(Math.random() - 0.5) * 1440}deg`);
+      party.append(bit);
+    }
   ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(party); // a modal (top layer) would hide it
   setTimeout(() => party.remove(), 3000);
   if (!state.deafened && !jamTaking()) playCue('beth'); // never into a take
@@ -183,7 +223,10 @@ function playSound(url, name) {
   routeOutput(audio);
   audio.onended = () => stopSound(audio);
   // shown in the soundboard only: nothing about sounds goes to chat
-  audio.onerror = () => { if (playing.has(audio) && $('sound-dialog').open) $('sound-error').textContent = `Couldn't play ${name}.`; stopSound(audio); };
+  audio.onerror = () => {
+    if (playing.has(audio) && $('sound-dialog').open) $('sound-error').textContent = `Couldn't play ${name}.`;
+    stopSound(audio);
+  };
   audio.timer = setTimeout(() => stopSound(audio), SOUND_MS);
   playing.add(audio);
   audio.play().catch(() => {}); // a failed load also fires onerror
@@ -219,17 +262,19 @@ function renderBoard() {
   $('sound-edit').setAttribute('aria-pressed', soundEditing);
   $('sound-edit').textContent = soundEditing ? 'Done' : 'Edit';
   $('sound-edit').hidden = !state.board.length;
-  $('sound-board').replaceChildren(...state.board.map((s) => {
-    const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
-    play.dataset.url = s.url;
-    play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
-    const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
-    remove.setAttribute('aria-label', remove.title);
-    remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
-    const tile = el('div', { className: 'sound' }, play, remove);
-    tile.style.setProperty('--c', colorOf(s.name)); // the tile's and its playing ring's color
-    return tile;
-  }));
+  $('sound-board').replaceChildren(
+    ...state.board.map((s) => {
+      const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
+      play.dataset.url = s.url;
+      play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
+      const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
+      remove.setAttribute('aria-label', remove.title);
+      remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
+      const tile = el('div', { className: 'sound' }, play, remove);
+      tile.style.setProperty('--c', colorOf(s.name)); // the tile's and its playing ring's color
+      return tile;
+    })
+  );
   if (!state.board.length) {
     soundEditing = false;
     const find = el('button', { type: 'button', textContent: 'Find sounds' });
@@ -253,7 +298,10 @@ function soundTab(tab) {
 }
 $('sound-tab-board').onclick = () => soundTab('board');
 $('sound-tab-add').onclick = () => soundTab('add');
-$('sound-edit').onclick = () => { soundEditing = !soundEditing; renderBoard(); };
+$('sound-edit').onclick = () => {
+  soundEditing = !soundEditing;
+  renderBoard();
+};
 
 const soundCache = new Map(); // search -> results, for this session
 let soundQuery = null;
@@ -269,23 +317,33 @@ function findSounds(q) {
 function gotSounds(msg) {
   if (msg.results) soundCache.set(msg.q, msg.results);
   if (msg.q !== soundQuery || !$('sound-dialog').open) return;
-  if (!msg.results) { shownSounds = null; $('sound-results').replaceChildren(); $('sound-error').textContent = msg.error; return; }
+  if (!msg.results) {
+    shownSounds = null;
+    $('sound-results').replaceChildren();
+    $('sound-error').textContent = msg.error;
+    return;
+  }
   showSounds(msg.results);
 }
 function showSounds(results) {
   shownSounds = results;
   if (!results.length) return $('sound-results').replaceChildren(el('li', { className: 'hint', textContent: 'No sounds found.' }));
-  $('sound-results').replaceChildren(...results.map((s) => {
-    const added = state.board.some((b) => b.url === s.url);
-    const preview = el('button', { type: 'button', className: 'sb-preview', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
-    preview.dataset.url = s.url;
-    preview.setAttribute('aria-label', preview.title);
-    preview.onclick = () => (isPlaying(s.url) ? [...playing].filter((a) => a.url === s.url).forEach(stopSound) : playSound(s.url, s.name));
-    const add = el('button', { type: 'button', className: added ? 'sb-add added' : 'sb-add', textContent: added ? '✓ Added' : '+ Add', disabled: added, title: `Add ${s.name} to the board` });
-    add.setAttribute('aria-label', add.title);
-    add.onclick = () => { add.disabled = true; send({ t: 'board', do: 'add', ...s }); };
-    return el('li', {}, preview, el('span', { textContent: s.name, title: s.name }), add);
-  }));
+  $('sound-results').replaceChildren(
+    ...results.map((s) => {
+      const added = state.board.some((b) => b.url === s.url);
+      const preview = el('button', { type: 'button', className: 'sb-preview', textContent: '▶', title: `Preview ${s.name} (only you hear it)` });
+      preview.dataset.url = s.url;
+      preview.setAttribute('aria-label', preview.title);
+      preview.onclick = () => (isPlaying(s.url) ? [...playing].filter((a) => a.url === s.url).forEach(stopSound) : playSound(s.url, s.name));
+      const add = el('button', { type: 'button', className: added ? 'sb-add added' : 'sb-add', textContent: added ? '✓ Added' : '+ Add', disabled: added, title: `Add ${s.name} to the board` });
+      add.setAttribute('aria-label', add.title);
+      add.onclick = () => {
+        add.disabled = true;
+        send({ t: 'board', do: 'add', ...s });
+      };
+      return el('li', {}, preview, el('span', { textContent: s.name, title: s.name }), add);
+    })
+  );
   paintPlaying();
 }
 $('sound-btn').onclick = () => {
@@ -299,12 +357,23 @@ $('sound-btn').onclick = () => {
   $('sound-dialog').showModal(); // first: a closed dialog's search box can't take focus
   soundTab(state.board.length ? 'board' : 'add'); // an empty board: straight to finding some
 };
-$('sound-dialog').addEventListener('close', () => { soundEditing = false; });
+$('sound-dialog').addEventListener('close', () => {
+  soundEditing = false;
+});
 $('sound-volume').oninput = () => {
   soundVolume = $('sound-volume').value / 100;
   fillSlider($('sound-volume'));
   localStorage.soundVolume = soundVolume;
-  playing.forEach((a) => { a.volume = soundVolume; });
+  playing.forEach((a) => {
+    a.volume = soundVolume;
+  });
 };
 $('sound-stop').onclick = stopSounds;
-searchBox($('sound-search'), () => { const q = $('sound-search').value.trim().toLowerCase(); findSounds(q.length >= 2 ? q : ''); }, 600);
+searchBox(
+  $('sound-search'),
+  () => {
+    const q = $('sound-search').value.trim().toLowerCase();
+    findSounds(q.length >= 2 ? q : '');
+  },
+  600
+);

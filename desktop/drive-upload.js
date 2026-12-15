@@ -9,11 +9,13 @@ const PIECE = 5 * 2 ** 20;
 async function driveUpload(url, file, { fetch: get = fetch } = {}) {
   const handle = await fs.promises.open(file, 'r');
   try {
-    const total = (await handle.stat()).size, buf = Buffer.alloc(Math.min(PIECE, total));
+    const total = (await handle.stat()).size,
+      buf = Buffer.alloc(Math.min(PIECE, total));
     for (let at = 0; ;) {
       const { bytesRead } = await handle.read(buf, 0, Math.min(PIECE, total - at), at);
       const res = await get(url, { method: 'PUT', body: buf.subarray(0, bytesRead), headers: { 'Content-Range': `bytes ${at}-${at + bytesRead - 1}/${total}` } });
-      if (res.status === 308) { // more to send: Google says up to where it has it
+      if (res.status === 308) {
+        // more to send: Google says up to where it has it
         const has = res.headers.get('Range')?.match(/bytes=0-(\d+)/)?.[1];
         at = has === undefined ? 0 : Number(has) + 1;
         if (at >= total) throw new Error('Google Drive has the whole file but gave no id.');
@@ -23,7 +25,9 @@ async function driveUpload(url, file, { fetch: get = fetch } = {}) {
       if (!res.ok || typeof body.id !== 'string') throw new Error(`Google Drive refused the upload (${res.status}).`);
       return body.id;
     }
-  } finally { await handle.close(); }
+  } finally {
+    await handle.close();
+  }
 }
 
 module.exports = { driveUpload, PIECE };

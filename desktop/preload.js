@@ -1,8 +1,10 @@
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 // invoke, minus Electron's "Error invoking remote method ..." prefix so messages read well in the UI
-const call = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
-  .catch((e) => { throw new Error(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); });
+const call = (channel, ...args) =>
+  ipcRenderer.invoke(channel, ...args).catch((e) => {
+    throw new Error(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+  });
 
 // Main's PCM ports (Add app's capture, pf-host's call bus) go on to the page, which moves each into its worklet
 // (rtc.pcmInto): contextBridge can't carry a MessagePort
@@ -12,14 +14,20 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   listSources: () => call('list-sources'),
   pickSource: (src) => call('pick-source', src),
   startHost: (password) => call('start-host', password),
-  setZoom: (factor) => { webFrame.setZoomFactor(factor); ipcRenderer.send('zoom', factor); }, // main zooms the mixer's window too
+  setZoom: (factor) => {
+    webFrame.setZoomFactor(factor);
+    ipcRenderer.send('zoom', factor);
+  }, // main zooms the mixer's window too
   cameraAccess: () => call('camera-access'), // macOS camera prompt (once); true elsewhere
   micAccess: () => call('mic-access'), // macOS: false when the app's mic access is off; true elsewhere
   listApps: () => call('list-apps'),
   daws: () => call('daws'), // the DAWs running now, by name (main.js runningDaws)
   idleTime: () => ipcRenderer.invoke('idle-time'), // seconds since the last keyboard or mouse input anywhere
   // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
-  onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); call('update-state').then(cb); },
+  onUpdate: (cb) => {
+    ipcRenderer.on('update', (_e, u) => cb(u));
+    call('update-state').then(cb);
+  },
   installUpdate: () => call('install-update'),
   // The tray menu (main.js): cb('mute' | 'deafen') on its clicks; trayState tells it what Mute and Deafen show
   onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
@@ -51,7 +59,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
       return call('fx-install').finally(() => ipcRenderer.removeListener('fx-progress', listener));
     },
     onEvent: (cb) => ipcRenderer.on('native-event', (_e, ev) => cb(ev)),
-    pcm: (key, bus) => call('native-pcm', key, bus),
+    pcm: (key, bus) => call('native-pcm', key, bus)
   },
   // The jam room's files on disk (jam-files.js jamFiles: has, get, put, take, keep, drop, export…), by blob or take id, never a
   // path. pf-host's jam commands go through native.call('jam.<cmd>'). progress(0..1): an MP3 export's encoding.
@@ -65,5 +73,5 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   startAppAudio: async (key, name) => {
     await call('start-app-audio', key, name);
     return () => call('stop-app-audio', key);
-  },
+  }
 });

@@ -10,8 +10,7 @@ const OLD = '## 0.2.40 (2026-12-14)\n\n### New\n- Old thing.\n';
 test('fragments and Unreleased become the version section, grouped', () => {
   const log = HEAD + '## Unreleased\n\n### Fixed\n- Hand-written fix.\n\n' + OLD;
   const out = build(log, ['New:\n- **Tray**: close hides.\nMore sound.\n', 'Fixed\n- A crash.\n', '- No heading.\n'], '0.2.41', '2026-12-15');
-  assert.strictEqual(out, HEAD + '## 0.2.41 (2026-12-15)\n\n- No heading.\n\n### New\n- **Tray**: close hides.\n- More sound.\n\n'
-    + '### Fixed\n- Hand-written fix.\n- A crash.\n\n' + OLD);
+  assert.strictEqual(out, HEAD + '## 0.2.41 (2026-12-15)\n\n- No heading.\n\n### New\n- **Tray**: close hides.\n- More sound.\n\n' + '### Fixed\n- Hand-written fix.\n- A crash.\n\n' + OLD);
 });
 
 test('no Unreleased heading: inserted above the newest release', () => {
@@ -25,28 +24,34 @@ test('CRLF input and an Unreleased section alone', () => {
 });
 
 test('nothing to release', () => {
-  assert.throws(() => build(HEAD + '## Unreleased\n\n' + OLD, ['\n'], '0.2.41', 'd'),
-    /^Error: Nothing to release: no changes\/ fragments and an empty Unreleased section\.$/);
+  assert.throws(() => build(HEAD + '## Unreleased\n\n' + OLD, ['\n'], '0.2.41', 'd'), /^Error: Nothing to release: no changes\/ fragments and an empty Unreleased section\.$/);
 });
 
 test('[Unreleased] heading, and Beth stays a surprise', () => {
   const out = build('# Changelog\n\n## [Unreleased] - soon\n- Kept.\n', [], '0.4.0', '2027-03-03');
   assert.strictEqual(out, '# Changelog\n\n## 0.4.0 (2027-03-03)\n\n- Kept.\n');
-  assert.throws(() => build(HEAD + OLD, ['Fixed:\n- A party for BETH.\n'], '0.2.41', 'd'),
-    /^Error: Release notes mention Beth: keep the surprise\.$/);
-  assert.throws(() => build(HEAD + '## Unreleased\n- beth\'s banner\n' + OLD, [], '0.2.41', 'd'), /Beth/);
+  assert.throws(() => build(HEAD + OLD, ['Fixed:\n- A party for BETH.\n'], '0.2.41', 'd'), /^Error: Release notes mention Beth: keep the surprise\.$/);
+  assert.throws(() => build(HEAD + "## Unreleased\n- beth's banner\n" + OLD, [], '0.2.41', 'd'), /Beth/);
   build(HEAD + OLD, ['- Bethany-free bethel words pass.\n'], '0.2.41', 'd'); // whole word only
 });
 
-test('notes: the newest releases as plain text for the app\'s What\'s new', () => {
-  const log = HEAD + '## Unreleased\n- Not yet.\n\n## 0.3.1 (2027-01-02)\n\n- Loose.\n\n### New\n- **Bold**: a `code` [link](https://x.y) thing\n'
-    + '  wrapped on.\n#### A sub-heading\n- Still new.\n\n### Fixed\n- A fix.\n\n### For developers\n- Hidden.\n\n' + OLD + '\n## 0.1.0\n- Oldest.\n';
+test("notes: the newest releases as plain text for the app's What's new", () => {
+  const log =
+    HEAD +
+    '## Unreleased\n- Not yet.\n\n## 0.3.1 (2027-01-02)\n\n- Loose.\n\n### New\n- **Bold**: a `code` [link](https://x.y) thing\n' +
+    '  wrapped on.\n#### A sub-heading\n- Still new.\n\n### Fixed\n- A fix.\n\n### For developers\n- Hidden.\n\n' +
+    OLD +
+    '\n## 0.1.0\n- Oldest.\n';
   assert.deepStrictEqual(notes(log), [
     { version: '0.3.1', date: '2027-01-02', groups: { '': ['Loose.'], New: ['Bold: a code link thing wrapped on.', 'Still new.'], Fixed: ['A fix.'] } },
     { version: '0.2.40', date: '2026-12-14', groups: { New: ['Old thing.'] } },
-    { version: '0.1.0', date: '', groups: { '': ['Oldest.'] } }]);
-  assert.deepStrictEqual(notes(log, 1).map(r => r.version), ['0.3.1']);
-  assert.throws(() => notes(HEAD + '## 0.3.1 (d)\n### Fixed\n- Beth\'s party.\n'), /^Error: Release notes mention Beth: keep the surprise\.$/);
+    { version: '0.1.0', date: '', groups: { '': ['Oldest.'] } }
+  ]);
+  assert.deepStrictEqual(
+    notes(log, 1).map((r) => r.version),
+    ['0.3.1']
+  );
+  assert.throws(() => notes(HEAD + "## 0.3.1 (d)\n### Fixed\n- Beth's party.\n"), /^Error: Release notes mention Beth: keep the surprise\.$/);
 });
 
 test('renderer/whats-new.json matches CHANGELOG.md (else: node scripts/changelog.js --notes)', () => {

@@ -4,7 +4,34 @@
 // sync never brings one back). Anything else stays on the device: inputs, output, camera, speaker, zoom, jamOffset:*,
 // takes, drafts, MIDI (it names a device), userData. A plain script that also sets module.exports: the page and the
 // room server (wrangler bundles it) share this one copy.
-const SYNC_KEYS = ['name', 'pic', 'profile', 'statusText', 'chatFont', 'theme', 'rooms', 'ownerKey', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundMute', 'soundBoard', 'songLevel', 'msgSound', 'msgSoundKind', 'jamAlerts', 'dnd', 'people', 'pttKey', 'scenes', 'stripPresets', 'presetsGone', 'saved'];
+const SYNC_KEYS = [
+  'name',
+  'pic',
+  'profile',
+  'statusText',
+  'chatFont',
+  'theme',
+  'rooms',
+  'ownerKey',
+  'notify',
+  'notifyToast',
+  'notifyBadge',
+  'notifyFlash',
+  'soundJoin',
+  'soundMute',
+  'soundBoard',
+  'songLevel',
+  'msgSound',
+  'msgSoundKind',
+  'jamAlerts',
+  'dnd',
+  'people',
+  'pttKey',
+  'scenes',
+  'stripPresets',
+  'presetsGone',
+  'saved'
+];
 const SYNC_PREFIXES = ['adminKey:', 'notify:', 'notifyRoom:', 'mute:']; // a room admin's key, a room's channel levels and default, mutes (a time: the room's or `<url>:<channel>`), per room URL
 const SYNC_MAX = 65536; // characters of one account's settings (JSON), checked by the server
 const SYNC_PREFIX_MAX = 50; // keys per prefix
@@ -12,7 +39,14 @@ const isSynced = (k) => SYNC_KEYS.includes(k) || SYNC_PREFIXES.some((p) => k.sta
 
 // A device's first sign-in: the account's rooms first, then this device's others (by address), 10 kept, as JSON
 function roomsUnion(remote, local) {
-  const list = (s) => { try { const r = JSON.parse(s ?? '[]'); return Array.isArray(r) ? r : []; } catch { return []; } };
+  const list = (s) => {
+    try {
+      const r = JSON.parse(s ?? '[]');
+      return Array.isArray(r) ? r : [];
+    } catch {
+      return [];
+    }
+  };
   const all = list(remote);
   for (const r of list(local)) if (!all.some((x) => x?.address === r?.address)) all.push(r);
   return JSON.stringify(all.slice(0, 10));
@@ -32,15 +66,22 @@ function syncHash(s) {
 // device (localStorage.accountKey), never sent. Fingerprints (syncHash) stay on the plaintext, so a new IV isn't a change.
 const isSecret = (k) => k === 'rooms' || k === 'ownerKey' || k.startsWith('adminKey:');
 const SYNC_ITERATIONS = 600000;
-const syncB64 = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const syncB64 = (bytes) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
 const syncBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 // An encrypted value's envelope, checked (a ciphertext of at most max characters), as its canonical JSON; else null
 function sealedOf(v, max = 12000) {
   try {
     const o = JSON.parse(v);
     return o?.enc === 'v1' && Object.keys(o).length === 3 && /^[\w-]{16}$/.test(o.iv) && typeof o.ct === 'string' && /^[\w-]{22,}$/.test(o.ct) && o.ct.length <= max
-      ? JSON.stringify({ enc: 'v1', iv: o.iv, ct: o.ct }) : null;
-  } catch { return null; }
+      ? JSON.stringify({ enc: 'v1', iv: o.iv, ct: o.ct })
+      : null;
+  } catch {
+    return null;
+  }
 }
 async function syncKey(password, ksalt) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
@@ -69,7 +110,10 @@ async function openValue(key, name, v) {
   try {
     const { iv, ct } = JSON.parse(sealedOf(v));
     return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: syncBytes(iv), additionalData: new TextEncoder().encode(name) }, await aesKey(key, 'decrypt'), syncBytes(ct)));
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
-if (typeof module !== 'undefined') module.exports = { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey };
+if (typeof module !== 'undefined')
+  module.exports = { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey };

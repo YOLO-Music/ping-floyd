@@ -22,8 +22,14 @@ test('ps listing: time column, tree from the main pid, kinds', () => {
   assert.strictEqual(rows.length, 9);
   assert.deepStrictEqual(rows[1], { pid: 100, ppid: 1, kb: 180000, cpu: 3.25, cmd: '/x/Electron.app/Contents/MacOS/Electron /repo --mute-audio' });
   const tree = treeOf(rows, 100);
-  assert.deepStrictEqual(tree.map((r) => r.pid), [100, 101, 102, 103, 104, 105, 106]); // not launchd, not another app's renderer
-  assert.deepStrictEqual(tree.map((r) => kindOf(r, 100)), ['main', 'renderer', 'gpu', 'audio', 'network', 'pf-host', 'ps']);
+  assert.deepStrictEqual(
+    tree.map((r) => r.pid),
+    [100, 101, 102, 103, 104, 105, 106]
+  ); // not launchd, not another app's renderer
+  assert.deepStrictEqual(
+    tree.map((r) => kindOf(r, 100)),
+    ['main', 'renderer', 'gpu', 'audio', 'network', 'pf-host', 'ps']
+  );
   assert.strictEqual(kindOf({ pid: 7, cmd: `${H} --type=utility --utility-sub-type=foo.mojom.Bar` }, 1), 'utility');
   assert.strictEqual(kindOf({ pid: 7, cmd: 'C:\\app\\pf-host.exe' }, 1), 'pf-host');
 });
@@ -33,7 +39,10 @@ test('stats: p95, slope, per-kind summary', () => {
   assert.strictEqual(p95(Array.from({ length: 100 }, (_, i) => i + 1)), 95);
   assert.strictEqual(slope([0, 1, 2, 3], [5, 7, 9, 11]), 2);
   assert.strictEqual(slope([1, 1], [3, 4]), 0);
-  const s = summarize([{ main: { n: 1, mb: 100, cpu: 1 }, renderer: { n: 1, mb: 200, cpu: 4 } }, { main: { n: 1, mb: 102, cpu: 3 }, renderer: { n: 2, mb: 300, cpu: 8 } }]);
+  const s = summarize([
+    { main: { n: 1, mb: 100, cpu: 1 }, renderer: { n: 1, mb: 200, cpu: 4 } },
+    { main: { n: 1, mb: 102, cpu: 3 }, renderer: { n: 2, mb: 300, cpu: 8 } }
+  ]);
   assert.deepStrictEqual(s.kinds.main, { n: 1, rss: { mean: 101, p95: 102 }, cpu: { mean: 2, p95: 3 } });
   assert.deepStrictEqual(s.kinds.renderer.n, '1–2');
   assert.deepStrictEqual(s.total, { n: '2–3', rss: { mean: 351, p95: 402 }, cpu: { mean: 8, p95: 11 } });
@@ -48,8 +57,14 @@ test('power assertions: only ours, owned or created for', () => {
 	Created for PID: 999.
    pid 100(Electron): [0x0000a440000199ee] 00:00:04 NoIdleSleepAssertion named: "WebRTC has active PeerConnections"
    pid 994(sharingd): [0x0000a426000199b4] 00:00:31 PreventUserIdleSystemSleep named: "Handoff"  `;
-  assert.deepStrictEqual(assertionsOf(text, new Map([[100, 'main'], [103, 'audio']])), [
-    'PreventUserIdleSystemSleep "com.apple.audio.BuiltIn.context.preventuseridlesleep" (coreaudiod for audio)',
-    'NoIdleSleepAssertion "WebRTC has active PeerConnections" (main)',
-  ]);
+  assert.deepStrictEqual(
+    assertionsOf(
+      text,
+      new Map([
+        [100, 'main'],
+        [103, 'audio']
+      ])
+    ),
+    ['PreventUserIdleSystemSleep "com.apple.audio.BuiltIn.context.preventuseridlesleep" (coreaudiod for audio)', 'NoIdleSleepAssertion "WebRTC has active PeerConnections" (main)']
+  );
 });

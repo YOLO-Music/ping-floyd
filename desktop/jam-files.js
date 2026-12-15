@@ -30,17 +30,33 @@ const jamBool = (v) => v === true;
 async function renameRetry(from, to) {
   const busy = (err) => ['EPERM', 'EBUSY', 'EACCES'].includes(err.code);
   for (let i = 0, wait = 50, waited = 0; ; i++) {
-    try { return await fs.promises.rename(from, to); } catch (err) { if (!busy(err)) throw err; if (waited >= 5000) break; }
+    try {
+      return await fs.promises.rename(from, to);
+    } catch (err) {
+      if (!busy(err)) throw err;
+      if (waited >= 5000) break;
+    }
     await new Promise((r) => setTimeout(r, wait));
-    waited += wait; wait = Math.min(1000, wait * 2);
+    waited += wait;
+    wait = Math.min(1000, wait * 2);
   }
   await fs.promises.copyFile(from, to);
   await fs.promises.rm(from, { force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
 }
 async function jamFiles(cmd, a, e) {
-  if (cmd === 'has') return (Array.isArray(a.clips) ? a.clips : []).filter((c) => { try { return fs.existsSync(cached(c)); } catch { return false; } }).map((c) => c.blob);
+  if (cmd === 'has')
+    return (Array.isArray(a.clips) ? a.clips : [])
+      .filter((c) => {
+        try {
+          return fs.existsSync(cached(c));
+        } catch {
+          return false;
+        }
+      })
+      .map((c) => c.blob);
   if (cmd === 'get') return fs.promises.readFile(cached(a));
-  if (cmd === 'put') { // a download, or an imported file to upload
+  if (cmd === 'put') {
+    // a download, or an imported file to upload
     if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM.DRIVE_MAX) throw new Error('That file is too big.');
     const f = cached(a);
     if (!audioOk(a.ext, a.bytes, false, a.old === true)) throw new Error(`That file isn't ${a.ext} audio.`); // the only way others' bytes reach pf-host; old: a room's file from before the check (cacheOf)
@@ -50,40 +66,52 @@ async function jamFiles(cmd, a, e) {
   }
   if (cmd === 'rec') return recTake(a);
   if (cmd === 'take') return fs.promises.readFile(takeFile(a.take, a.ext)); // its bytes, to upload
-  if (cmd === 'keep') { // uploaded: it is that blob now
+  if (cmd === 'keep') {
+    // uploaded: it is that blob now
     const f = cached({ blob: a.blob, ext: a.ext === 'wav' ? 'wav' : 'flac' });
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
     await renameRetry(takeFile(a.take, a.ext), f);
     return void native.takes.delete(a.take);
   }
   if (cmd === 'drop') {
-    await recs.get(a.take)?.fh.close().catch(() => {});
+    await recs
+      .get(a.take)
+      ?.fh.close()
+      .catch(() => {});
     recs.delete(a.take);
     await Promise.all(['flac', 'wav'].map((ext) => fs.promises.rm(takeFile(a.take, ext), { force: true })));
     return void native.takes.delete(a.take);
   }
   if (cmd === 'move') return fs.promises.rename(cached(a), cached({ blob: a.to, ext: a.ext })); // an import: its blob id now
-  if (cmd === 'forget') { // a deleted song's files
+  if (cmd === 'forget') {
+    // a deleted song's files
     for (const c of Array.isArray(a.clips) ? a.clips : []) await fs.promises.rm(cached(c), { force: true }).catch(() => {});
     return;
   }
-  if (cmd === 'pending') { // takes not uploaded: done (the upload failed) or cut short (pf-host or the app stopped)
+  if (cmd === 'pending') {
+    // takes not uploaded: done (the upload failed) or cut short (pf-host or the app stopped)
     const names = await fs.promises.readdir(path.join(app.getPath('userData'), 'takes')).catch(() => []);
-    for (const n of names) { const take = n.split('.')[0]; if (JAM_ID.test(take) && !native.takes.has(take)) strand(take); }
+    for (const n of names) {
+      const take = n.split('.')[0];
+      if (JAM_ID.test(take) && !native.takes.has(take)) strand(take);
+    }
     return [...native.takes.values()].filter(Boolean);
   }
-  if (cmd === 'drive') { // to the room's Google Drive from disk: only a session URL Google's upload API made (the room got it)
+  if (cmd === 'drive') {
+    // to the room's Google Drive from disk: only a session URL Google's upload API made (the room got it)
     if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
     return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a), { fetch: (u, o) => net.fetch(u, o) }); // the system proxy
   }
   if (cmd === 'export') return jamExport(a, e);
   if (cmd === 'saveTake') return saveTake(a);
-  if (cmd === 'riff') { // a chat riff (renderer/riff.js): 1-2 channels, ≤ 60 s, as MP3 192 (a worker), its bytes back
+  if (cmd === 'riff') {
+    // a chat riff (renderer/riff.js): 1-2 channels, ≤ 60 s, as MP3 192 (a worker), its bytes back
     exportFile.checkAudio('mp3-192', a.channels);
     if (a.channels[0].length > JAM.RATE * RIFF.SECONDS + JAM.RATE) throw new Error('A riff is up to 60 seconds.'); // a second's slack: the recorder stops itself at 60
     return exportFile.encode('mp3-192', a.channels);
   }
-  if (cmd === 'exportDir') { // stems: a folder picked once, named by a token for 10 min
+  if (cmd === 'exportDir') {
+    // stems: a folder picked once, named by a token for 10 min
     const dir = EXPORT_TEST ?? (await pickDir());
     if (!dir) return { canceled: true };
     const token = crypto.randomUUID();
@@ -109,8 +137,10 @@ async function pickDir() {
 async function jamExport(a, e) {
   const { format, channels } = a;
   exportFile.checkAudio(format, channels);
-  const ext = exportFile.FORMATS[format], base = exportFile.safeName(typeof a.name === 'string' ? a.name : '');
-  let dir = EXPORT_TEST, file = null;
+  const ext = exportFile.FORMATS[format],
+    base = exportFile.safeName(typeof a.name === 'string' ? a.name : '');
+  let dir = EXPORT_TEST,
+    file = null;
   if (a.token !== undefined) {
     for (const [t, d] of exportDirs) if (d.until < Date.now()) exportDirs.delete(t);
     const d = exportDirs.get(String(a.token));
@@ -118,8 +148,11 @@ async function jamExport(a, e) {
     d.until = Date.now() + 10 * 60e3; // 10 min from its last stem: a long song's stems take a while
     dir = d.dir;
   } else if (!dir) {
-    const r = await dialog.showSaveDialog(dialogWin(), { title: 'Export', defaultPath: path.join(app.getPath('downloads'), `${base}.${ext}`),
-      filters: [ext === 'mp3' ? { name: 'MP3 audio', extensions: ['mp3'] } : { name: 'WAV audio', extensions: ['wav'] }] });
+    const r = await dialog.showSaveDialog(dialogWin(), {
+      title: 'Export',
+      defaultPath: path.join(app.getPath('downloads'), `${base}.${ext}`),
+      filters: [ext === 'mp3' ? { name: 'MP3 audio', extensions: ['mp3'] } : { name: 'WAV audio', extensions: ['wav'] }]
+    });
     if (r.canceled || !r.filePath) return { canceled: true };
     file = r.filePath; // the dialog asked before replacing a file
   }
@@ -133,13 +166,18 @@ async function jamExport(a, e) {
 // <Downloads>/<name>.<ext>; PF_EXPORT_DIR in tests, never over a file). The page names the take id, never a path; it
 // drops the take only after {saved}.
 async function saveTake(a) {
-  const ext = a.ext === 'wav' ? 'wav' : 'flac', from = takeFile(a.take, ext), base = exportFile.safeName(typeof a.name === 'string' ? a.name : '');
+  const ext = a.ext === 'wav' ? 'wav' : 'flac',
+    from = takeFile(a.take, ext),
+    base = exportFile.safeName(typeof a.name === 'string' ? a.name : '');
   await fs.promises.access(from);
   let file;
   if (EXPORT_TEST) file = await exportFile.writeNew(EXPORT_TEST, base, ext, await fs.promises.readFile(from));
   else {
-    const r = await dialog.showSaveDialog(dialogWin(), { title: 'Save take', defaultPath: path.join(app.getPath('downloads'), `${base}.${ext}`),
-      filters: [{ name: ext === 'wav' ? 'WAV audio' : 'FLAC audio', extensions: [ext] }] });
+    const r = await dialog.showSaveDialog(dialogWin(), {
+      title: 'Save take',
+      defaultPath: path.join(app.getPath('downloads'), `${base}.${ext}`),
+      filters: [{ name: ext === 'wav' ? 'WAV audio' : 'FLAC audio', extensions: [ext] }]
+    });
     if (r.canceled || !r.filePath) return { canceled: true };
     file = r.filePath; // the dialog asked before replacing a file
     await fs.promises.copyFile(from, file);
@@ -162,28 +200,32 @@ const dragFiles = new Map(); // id -> its file, oldest first
 let dragIcon = null;
 async function dragFile(a) {
   const name = typeof a.name === 'string' ? a.name : '';
-  if (a.mid !== undefined) { // a MIDI region: the .mid the page wrote (renderer/smf.js writeMid), checked to be one
+  if (a.mid !== undefined) {
+    // a MIDI region: the .mid the page wrote (renderer/smf.js writeMid), checked to be one
     const ok = a.mid instanceof Uint8Array && a.mid.byteLength <= 2 ** 20 && Buffer.from(a.mid.subarray(0, 4)).toString('latin1') === 'MThd';
-    if (!ok) throw new Error('That isn\'t a MIDI file.');
+    if (!ok) throw new Error("That isn't a MIDI file.");
     const file = exportFile.dragTarget(dragDir(), name, 'mid');
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     await fs.promises.writeFile(file, a.mid);
     return remember(file);
   }
   if (a.channels === undefined) {
-    const from = cached(a), file = exportFile.dragTarget(dragDir(), name, a.ext);
+    const from = cached(a),
+      file = exportFile.dragTarget(dragDir(), name, a.ext);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     await fs.promises.copyFile(from, file, fs.constants.COPYFILE_FICLONE); // clone if the disk can, else a copy
     return remember(file);
   }
   exportFile.checkAudio('wav24', a.channels);
-  const bytes = await exportFile.encode('wav24', a.channels), file = exportFile.dragTarget(dragDir(), name, 'wav');
+  const bytes = await exportFile.encode('wav24', a.channels),
+    file = exportFile.dragTarget(dragDir(), name, 'wav');
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
   await fs.promises.writeFile(file, bytes);
   return remember(file);
 }
 async function remember(file) {
-  const id = path.basename(path.dirname(file)), { size } = await fs.promises.stat(file);
+  const id = path.basename(path.dirname(file)),
+    { size } = await fs.promises.stat(file);
   dragFiles.set(id, file);
   const ready = [...dragFiles].filter(([, f]) => f.startsWith(dragDir() + path.sep));
   for (const [old, f] of ready.slice(0, -DRAGS_READY)) {
@@ -196,11 +238,12 @@ async function startDrag(a, e) {
   const id = String(a.id);
   let file = dragFiles.get(id);
   if (!file || !fs.existsSync(file)) throw new Error('That file is gone: drag it again.');
-  if (file.startsWith(dragDir() + path.sep)) { // dragged now: kept past a quit
+  if (file.startsWith(dragDir() + path.sep)) {
+    // dragged now: kept past a quit
     const to = path.join(draggedDir(), id);
     await fs.promises.mkdir(draggedDir(), { recursive: true });
     await fs.promises.rename(path.dirname(file), to);
-    dragFiles.set(id, file = path.join(to, path.basename(file)));
+    dragFiles.set(id, (file = path.join(to, path.basename(file))));
   }
   const w = a.pop === true && pops['pf-jam'] && !pops['pf-jam'].isDestroyed() ? pops['pf-jam'].webContents : e.sender;
   dragIcon ??= nativeImage.createFromPath(path.join(__dirname, '../renderer/icon-192.png')).resize({ width: 48, height: 48, quality: 'best' }); // mac refuses an empty icon
@@ -216,7 +259,9 @@ const clearDrags = () => fs.rmSync(dragDir(), { recursive: true, force: true });
 const recs = new Map(); // take -> { fh, ch, size }
 async function recTake(a) {
   if (a.open) {
-    const take = crypto.randomUUID(), ch = a.channels === 1 ? 1 : 2, f = takeFile(take, 'wav');
+    const take = crypto.randomUUID(),
+      ch = a.channels === 1 ? 1 : 2,
+      f = takeFile(take, 'wav');
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
     const fh = await fs.promises.open(f, 'wx'); // never over a file
     recs.set(take, { fh, ch, size: 0, pending: new Set() });
@@ -233,7 +278,10 @@ async function recTake(a) {
     await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048) ?? JAM.RATE), 0, 44, 0);
     await r.fh.close();
     // its passes (the page placed it: renderer/jam-pass.js passesOf), kept for a retry; none: placed where it started
-    const passes = Array.isArray(a.passes) && a.passes.length <= 1000 ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10) ?? 0, start: jamInt(p?.start, 0, 1e10) ?? 0, length: jamInt(p?.length, 0, 1e10) ?? 0 })) : null;
+    const passes =
+      Array.isArray(a.passes) && a.passes.length <= 1000
+        ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10) ?? 0, start: jamInt(p?.start, 0, 1e10) ?? 0, length: jamInt(p?.length, 0, 1e10) ?? 0 }))
+        : null;
     const one = { take: String(a.take), ext: 'wav', size: 44 + size, ...(passes ? { passes } : { crashed: true }) };
     native.takes.set(one.take, one); // pending until uploaded (keep) or dropped
     return one;
@@ -246,17 +294,29 @@ async function recTake(a) {
     await r.fh.write(exportFile.wavHeader(r.size, r.ch, 24, JAM.RATE), 0, 44, 0);
   })();
   r.pending.add(done);
-  try { await done; } finally { r.pending.delete(done); }
+  try {
+    await done;
+  } finally {
+    r.pending.delete(done);
+  }
 }
-function recsGone() { // the page went (a reload): its takes stay on disk, offered as pending (strand) to the next page
-  for (const [take, r] of recs) { r.fh.close().catch(() => {}); native.takes.delete(take); }
+function recsGone() {
+  // the page went (a reload): its takes stay on disk, offered as pending (strand) to the next page
+  for (const [take, r] of recs) {
+    r.fh.close().catch(() => {});
+    native.takes.delete(take);
+  }
   recs.clear();
 }
 
 function setup({ NATIVE_TEST, ...deps }) {
   ({ native, strand, win, pops } = deps);
   EXPORT_TEST = NATIVE_TEST && path.isAbsolute(process.env.PF_EXPORT_DIR ?? '') ? process.env.PF_EXPORT_DIR : null;
-  ipcMain.handle('jam-file', (e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e).catch((err) => { throw exportFile.fileError(err); })); // the page never sees a path
+  ipcMain.handle('jam-file', (e, cmd, args) =>
+    jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e).catch((err) => {
+      throw exportFile.fileError(err);
+    })
+  ); // the page never sees a path
 }
 
 module.exports = { setup, cached, takeFile, jamBool, recsGone, clearDrags };

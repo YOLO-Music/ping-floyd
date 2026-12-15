@@ -6,28 +6,103 @@ const path = require('path');
 const { SYNC_KEYS, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.js');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
-  for (const k of ['name', 'pic', 'profile', 'statusText', 'chatFont', 'theme', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'msgSoundKind', 'jamAlerts', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundMute', 'soundBoard', 'songLevel',
-    'notifyRoom:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general',
-    'scenes', 'stripPresets', 'saved', 'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
-  for (const k of ['inputs', 'outputId', 'camera', 'speaker', 'zoom', 'jamOffset:Mic', 'jamTake:1', 'midi', 'account', 'accountSync', 'address',
-    'accountKey', 'accountKsalt', 'adminKey:', 'notify:', 'mute:', 'notifyRoom:', `adminKey:${'x'.repeat(200)}`, 'notifyAsked', 'seen:x', 'drafts:wss://ping.shittydev.com/room/band', 'soundVolume']) assert.ok(!isSynced(k), k);
+  for (const k of [
+    'name',
+    'pic',
+    'profile',
+    'statusText',
+    'chatFont',
+    'theme',
+    'rooms',
+    'ownerKey',
+    'people',
+    'pttKey',
+    'dnd',
+    'msgSound',
+    'msgSoundKind',
+    'jamAlerts',
+    'notify',
+    'notifyToast',
+    'notifyBadge',
+    'notifyFlash',
+    'soundJoin',
+    'soundMute',
+    'soundBoard',
+    'songLevel',
+    'notifyRoom:wss://ping.shittydev.com/room/band',
+    'mute:wss://ping.shittydev.com/room/band',
+    'mute:wss://ping.shittydev.com/room/band:general',
+    'scenes',
+    'stripPresets',
+    'saved',
+    'adminKey:wss://ping.shittydev.com/room/band',
+    'notify:wss://ping.shittydev.com/room/band'
+  ])
+    assert.ok(isSynced(k), k);
+  for (const k of [
+    'inputs',
+    'outputId',
+    'camera',
+    'speaker',
+    'zoom',
+    'jamOffset:Mic',
+    'jamTake:1',
+    'midi',
+    'account',
+    'accountSync',
+    'address',
+    'accountKey',
+    'accountKsalt',
+    'adminKey:',
+    'notify:',
+    'mute:',
+    'notifyRoom:',
+    `adminKey:${'x'.repeat(200)}`,
+    'notifyAsked',
+    'seen:x',
+    'drafts:wss://ping.shittydev.com/room/band',
+    'soundVolume'
+  ])
+    assert.ok(!isSynced(k), k);
   // every synced key is one the page really uses
-  const src = fs.readdirSync(path.join(__dirname, '../renderer')).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8')).join('\n');
+  const src = fs
+    .readdirSync(path.join(__dirname, '../renderer'))
+    .filter((f) => f.endsWith('.js'))
+    .map((f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8'))
+    .join('\n');
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`localStorage(\\.${k}\\b|\\['${k}'\\])`), k);
 });
 
-test('saved for later: a synced key whose capped list (50 rows, clamped fields) fits the account\'s size limit', () => {
+test("saved for later: a synced key whose capped list (50 rows, clamped fields) fits the account's size limit", () => {
   const { SYNC_MAX } = require('../renderer/sync.js');
   assert.ok(SYNC_KEYS.includes('saved'));
-  const row = { room: 'wss://ping.shittydev.com/room/' + 'r'.repeat(40), channel: 'jam:' + 'c'.repeat(30), id: 999999, ts: 1797225438292, name: 'n'.repeat(32), snippet: 's'.repeat(80), remindAt: 1797225438292, done: 1 };
-  assert.ok(JSON.stringify(Array(50).fill(row)).length < SYNC_MAX / 2, 'the worst case is under half the account\'s budget');
+  const row = {
+    room: 'wss://ping.shittydev.com/room/' + 'r'.repeat(40),
+    channel: 'jam:' + 'c'.repeat(30),
+    id: 999999,
+    ts: 1797225438292,
+    name: 'n'.repeat(32),
+    snippet: 's'.repeat(80),
+    remindAt: 1797225438292,
+    done: 1
+  };
+  assert.ok(JSON.stringify(Array(50).fill(row)).length < SYNC_MAX / 2, "the worst case is under half the account's budget");
 });
 
-test('roomsUnion: the account\'s rooms first, then this device\'s others, 10 kept; junk is no rooms', () => {
+test("roomsUnion: the account's rooms first, then this device's others, 10 kept; junk is no rooms", () => {
   const r = (...a) => JSON.stringify(a.map((address) => ({ address, password: 'pw' })));
-  assert.deepStrictEqual(JSON.parse(roomsUnion(r('a', 'b'), r('b', 'c'))).map((x) => x.address), ['a', 'b', 'c']);
-  assert.deepStrictEqual(JSON.parse(roomsUnion(r('a'), undefined)).map((x) => x.address), ['a']);
-  assert.deepStrictEqual(JSON.parse(roomsUnion('not json', r('z'))).map((x) => x.address), ['z']);
+  assert.deepStrictEqual(
+    JSON.parse(roomsUnion(r('a', 'b'), r('b', 'c'))).map((x) => x.address),
+    ['a', 'b', 'c']
+  );
+  assert.deepStrictEqual(
+    JSON.parse(roomsUnion(r('a'), undefined)).map((x) => x.address),
+    ['a']
+  );
+  assert.deepStrictEqual(
+    JSON.parse(roomsUnion('not json', r('z'))).map((x) => x.address),
+    ['z']
+  );
   assert.equal(JSON.parse(roomsUnion(r(...'abcdefgh'), r(...'ijklmn'))).length, 10);
 });
 
@@ -46,11 +121,12 @@ test('secrets: encrypted round trip, a new IV each time with the same fingerprin
   assert.equal(await syncKey('correct horse', 'c2FsdHNhbHRzYWx0c2FsdA'), key, 'the same password and salt: the same key on every device');
   assert.notEqual(await syncKey('correct horse', 'b3RoZXJzYWx0b3RoZXJzYQ'), key);
   const rooms = JSON.stringify([{ address: 'band', password: 'hunter22' }]);
-  const a = await sealValue(key, 'rooms', rooms), b = await sealValue(key, 'rooms', rooms);
+  const a = await sealValue(key, 'rooms', rooms),
+    b = await sealValue(key, 'rooms', rooms);
   assert.equal(sealedOf(a), a);
   assert.doesNotMatch(a, /hunter22|band/);
   assert.notEqual(a, b, 'a new IV each time');
-  assert.equal(syncHash(await openValue(key, 'rooms', a)), syncHash(await openValue(key, 'rooms', b)), 'the fingerprint is the plaintext\'s');
+  assert.equal(syncHash(await openValue(key, 'rooms', a)), syncHash(await openValue(key, 'rooms', b)), "the fingerprint is the plaintext's");
   assert.equal(await openValue(key, 'rooms', a), rooms);
   assert.equal(await openValue(await syncKey('wrong horse', 'c2FsdHNhbHRzYWx0c2FsdA'), 'rooms', a), null);
   assert.equal(await openValue(key, 'adminKey:wss://x/room/a', a), null, 'a value moved to another key');
@@ -64,7 +140,9 @@ test('secrets: encrypted round trip, a new IV each time with the same fingerprin
 
 test("roomOwnerKey: our room server's rooms get the ownerKey; any other host one of its own, the same each time (#418)", async () => {
   const { ownerKeyOf } = require('../shared/rules.js');
-  const S = 'wss://ping.shittydev.com', k = 'k'.repeat(32), host = 'ws://192.168.1.5:7777';
+  const S = 'wss://ping.shittydev.com',
+    k = 'k'.repeat(32),
+    host = 'ws://192.168.1.5:7777';
   assert.equal(await roomOwnerKey(k, `${S}/room/band`, S), k);
   const a = await roomOwnerKey(k, host, S);
   assert.notEqual(a, k);
@@ -72,8 +150,15 @@ test("roomOwnerKey: our room server's rooms get the ownerKey; any other host one
   assert.equal(await roomOwnerKey(k, host, S), a); // stable: a reconnect or the host's restart keeps what you made yours
   for (const other of ['ws://192.168.1.6:7777', 'ws://192.168.1.5:7778', 'wss://ping.shittydev.com.evil.example/room/band', 'wss://evil.example/room/band'])
     assert.notEqual(await roomOwnerKey(k, other, S), a, other);
-  for (const fake of ['wss://ping.shittydev.com.evil.example/room/band', 'wss://ping.shittydev.com@evil.example/room/band', 'wss://ping.shittydev.com:8443/room/band',
-    'ws://ping.shittydev.com/room/band', 'wss://evil.example/room/wss://ping.shittydev.com/room/', 'wss://104.21.0.1/room/band', 'wss://ping.shittydev.co/room/band'])
+  for (const fake of [
+    'wss://ping.shittydev.com.evil.example/room/band',
+    'wss://ping.shittydev.com@evil.example/room/band',
+    'wss://ping.shittydev.com:8443/room/band',
+    'ws://ping.shittydev.com/room/band',
+    'wss://evil.example/room/wss://ping.shittydev.com/room/',
+    'wss://104.21.0.1/room/band',
+    'wss://ping.shittydev.co/room/band'
+  ])
     assert.notEqual(await roomOwnerKey(k, fake, S), k, fake); // a look-alike isn't ours
   assert.equal(await roomOwnerKey(k, 'WSS://Ping.ShittyDev.com:443/room/band', S), k); // ours however it is typed
   assert.equal(await roomOwnerKey(k, 'ws://192.168.1.5:7777/', S), a); // the same host typed another way: the same key
