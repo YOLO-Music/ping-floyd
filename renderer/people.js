@@ -13,7 +13,7 @@ function renderMembers() {
   $('members').replaceChildren(
     ...state.members.map((m) => {
       const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
-      if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+      if (m.presence) av.dataset.presence = m.presence; // a badge for idle, a ring for Do Not Disturb (statusLine says it in words)
       const who = el(
         'button',
         { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) },

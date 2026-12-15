@@ -61,8 +61,9 @@ function eqNodes(ctx, src) {
   return nodes;
 }
 // to(param, value): set it, or glide (rtc.strip's)
-function eqApply([hp, low, mid, high], eq, to) {
-  const e = eqOf(eq) ?? eqOf({});
+function eqApply(nodes, eq, to) {
+  const [hp, low, mid, high] = nodes,
+    e = eqOf(eq) ?? eqOf({});
   const type = e.hp ? 'highpass' : 'lowshelf'; // off: a 0 dB shelf passes it as is
   if (hp.type !== type) hp.type = type;
   if (e.hp) hp.frequency.value = e.hp;
@@ -683,8 +684,9 @@ const rtc = {
       track.enabled = this.sending(next.direct); // before it goes on air: a muted user's new mix must not be heard while peers swap
       for (const peer of this.peers.values()) await peer.micSender?.replaceTrack(track);
     }
-    if (!this.holds.size || this.mic !== was) {
-      // released meanwhile (stopMic closed the parts this build kept): drop it
+    // released meanwhile and stopped (stopMic closed the parts this build kept, or there was no mix yet): drop it. Released
+    // into the grace (an all Low latency mix stays on air, rtc.mic still `was`): it goes on air below, the grace ends it
+    if (this.mic !== was || (!this.holds.size && !was)) {
       next.parts.forEach((p) => p.close());
       next.pcm?.stop();
       if (next.stream !== this.mic) next.stream.getTracks().forEach((t) => t.stop());
@@ -699,6 +701,7 @@ const rtc = {
       if (this.guitar && !p.guitarSender) this.addGuitar(p);
       this.tune(p);
     }); // music mode's bitrate
+    if (!this.holds.size) this.release(); // built during the grace: its timer again (or stopped now if it isn't all Low latency)
     return this.mic;
   },
 
