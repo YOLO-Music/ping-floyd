@@ -414,6 +414,13 @@ if (mine('chat')) { quiet = false;
       const menuDot = () => getComputedStyle($('menu-btn'), '::after').content !== 'none'; renderDms(); r.menu = menuDot(); // renderDms (any roster change) used to clear it
       tab.click(); r.cleared = !tab.classList.contains('unread') && !menuDot() && document.title === 'webtest · Ping Floyd'; return r`);
     check('phone: a dot on the Chat tab and on ☰ while away, cleared on return; a spoiler hides until tapped', !dot && dotted.dot && dotted.menu && dotted.title === '(1) webtest · Ping Floyd' && dotted.hidden && dotted.shown && dotted.cleared, JSON.stringify(dotted));
+    // search filters (bob's "secret" message @ann'd ann in #general)
+    const find = async (q) => { await A.run(`$('search-input').value = ${JSON.stringify(q)}; window.__sr = null; runSearch(); await new Promise((r) => setTimeout(r, 1200));`); return A.run(`return [...$('search-results').querySelectorAll('li:not(.hint) p')].map((p) => p.textContent)`); };
+    await A.run(`$('search-btn').click()`);
+    const sf = { hit: await find('from:bob in:general secret'), none: await find('from:ann in:general secret'), chan: await find('in:random from:bob secret'), has: await find('has:link from:bob'), only: await find('from:BOB after:2020-01-01') };
+    await A.run(`$('search-dialog').close()`);
+    check('search filters (from:, in:, has:, after:) narrow the stored search',
+      sf.hit.length === 1 && sf.hit[0].includes('secret') && !sf.none.length && !sf.chan.length && !sf.has.length && sf.only.length >= 1, JSON.stringify(sf));
     // phones, like Discord's app: ☰ opens a drawer with the rooms rail and the channel list (as on a computer), inside the screen
     const drawer = await A.run(`${ON} document.querySelector('.tabs [data-tab="people"]').click();
       const r = { closed: !on($('drawer')) && !on($('rail')), menu: on($('menu-btn')) }; $('menu-btn').click(); await wait(400);

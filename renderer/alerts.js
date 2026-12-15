@@ -35,4 +35,25 @@ function badgeOf(unread, levelOf, dmUnread = 0, muted = () => false, show = true
   return { count, dot: dot && !count };
 }
 
-if (typeof module !== 'undefined') module.exports = { LEVELS, alertOf, badgeOf, muteOn };
+// The search box: "from:alex in:gear has:link after:2026-12-01 take" -> { q: 'take', from, in, has, before, after }. A filter is
+// word:value ("quoted value" for spaces); before/after are local-day timestamps (before: the day's start, after: its end).
+// has: link, file, image or riff. A word with a bad value (has:cat, before:soon) stays in the text. rules.js checks them again.
+function searchFilters(raw) {
+  const HAS = ['link', 'file', 'image', 'riff'];
+  const f = {};
+  const q = String(raw ?? '').replace(/\b(from|in|has|before|after):("[^"]*"|\S+)/gi, (all, k, v) => {
+    k = k.toLowerCase(); v = v.replace(/^"|"$/g, '');
+    if (!v || k in f) return all;
+    if (k === 'has') { if (!HAS.includes(v.toLowerCase())) return all; f.has = v.toLowerCase(); } else if (k === 'from' || k === 'in') f[k] = k === 'in' ? v.replace(/^#/, '') : v;
+    else {
+      const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+      const t = d && new Date(+d[1], d[2] - 1, +d[3] + (k === 'after' ? 1 : 0)).getTime();
+      if (!(t > 0)) return all;
+      f[k] = t;
+    }
+    return '';
+  }).replace(/\s+/g, ' ').trim();
+  return { q, ...f };
+}
+
+if (typeof module !== 'undefined') module.exports = { LEVELS, alertOf, badgeOf, muteOn, searchFilters };
