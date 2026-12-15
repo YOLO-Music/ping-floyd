@@ -73,7 +73,7 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
-.connect { display: grid; place-items: center; height: 100vh; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; scrolls: ten saved rooms outgrow a short window */
+.connect { display: grid; place-items: center; place-items: safe center; height: 100vh; box-sizing: border-box; padding: 24px 0; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; plain center first for Safari < 17.6 (no "safe"); scrolls: ten saved rooms outgrow a short window (safe: the overflow goes below, its top stays reachable) */
 .card { background: var(--bg); border: 0; border-radius: var(--r-4); padding: 32px; color: var(--text); box-shadow: var(--e-3); }
 /* dialogs: one title style, and a short rise as they open (translateY only: tests measure their width) */
 dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
@@ -83,6 +83,8 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 #connect-form h1 { margin: 0; text-align: center; }
 /* labels in sentence case, like the dialogs (--text-2 is 7:1 on the card) */
 #connect-form label { display: grid; gap: 6px; font-size: var(--fs-md); font-weight: 600; color: var(--text-2); }
+/* typed text, not the label's look (:where keeps the phone's 16 px rule winning) */
+:where(#connect-form) input { font-size: var(--fs-base); font-weight: 400; color: var(--text); }
 .tagline { margin: -8px 0 4px; text-align: center; color: var(--muted); font-style: italic; }
 /* your picture left of your name: the avatar lines up with the field, Remove picture under it */
 #connect-form .pic-row { display: grid; grid-template-columns: 38px 1fr; align-items: end; gap: 4px 12px; }
@@ -355,6 +357,10 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .share-sound button { background: none; padding: 4px; }
 .share-sound button[aria-pressed="true"] { color: var(--red); }
 .share-volume { width: 90px; padding: 0; background: none; }
+/* a friend's share before you click Watch (voice.js watchCard): only the card */
+.tile.unwatched > :not(.watch-card), .tile:not(.unwatched) > .watch-card { display: none; }
+.watch-card { height: 100%; min-height: 120px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; text-align: center; background: var(--panel); border-radius: 6px; }
+.watch-card p { margin: 0; }
 .channel-title { padding: 12px 16px; font-weight: 700; border-bottom: 1px solid var(--bg-3); }
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
@@ -1423,6 +1429,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-zoom .btn-icon { width: 28px; height: 28px; border-radius: var(--r-2); }
 .jam-zoom .icon { width: 16px; height: 16px; }
 .jam:has(.jam-empty-card) .jam-zoom { display: none; } /* nothing to zoom; it covered the drop zone's corner */
+#jam-tracks:has(.jam-empty-card) > .jam-ph { display: none; } /* the line crossed the empty song's card */
 .jam-pop { margin: 0; inset: auto; position-area: bottom span-left; margin-top: 6px; width: 300px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--r-4); background: var(--surface); color: var(--text); box-shadow: var(--e-3); }
 .jam-pop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: var(--fs-md); color: var(--muted); }
 .jam-pop-row > span:first-child { flex: 1; }
@@ -1449,7 +1456,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-status:empty { display: none; }
 
 /* the tracks: one scroll box filling the rest of the window; heads stick to the left, the ruler to the top; lanes show bar
-   and beat lines (--bar, --beat), regions sit at --x × --pps (jam-timeline.js), the playhead at --ph (jam-play.js); the
+   and beat lines (--bar, --beat), regions sit at --x × --pps (jam-timeline.js), the playhead is .jam-ph (jam-play.js); the
    empty row under the tracks (.jam-fill) grows to the bottom, so a tall window has no dead space */
 .jam > .jam-tracks { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; background: var(--panel); }
 .jam-tracks > * { flex: none; }
@@ -1470,8 +1477,16 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-fill > .jam-head-cell { display: flex; align-items: flex-start; padding: 8px; }
 .jam-new-track { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; font-size: var(--fs-sm); font-weight: 600; }
 .jam-new-track .icon { width: 14px; height: 14px; margin: 0; }
-.jam-lane::after { content: ""; position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--ph, 0); width: 2px; margin-left: -1px; background: #fff; opacity: .85; pointer-events: none; }
-.jam.locked .jam-lane::after { background: var(--led-red); opacity: 1; }
+/* the playhead: one line over every lane, moved by a transform (jam-play.js paintHead), so a frame restyles nothing else
+   (a --ph inherited by every lane restyled the whole timeline each frame, ~21 ms on a long song). Sticky to the top, as tall
+   as the view (--tracks-h, layout()); under the sticky head column (same z-index, later) and the ruler row, which has its
+   own piece with the triangle (.jam-ph-top) */
+.jam-ph { position: sticky; top: 0; z-index: 2; height: 0; }
+.jam-ph > i, .jam-ph-top { position: absolute; left: var(--head); top: 0; width: 2px; height: var(--tracks-h, 0); margin-left: -1px; background: rgba(255, 255, 255, .85); will-change: transform; pointer-events: none; }
+.jam-ph-top { z-index: 3; left: 0; height: 100%; }
+.jam-ph-top::before { content: ""; position: absolute; top: 22px; left: -5px; border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; }
+.jam.locked :is(.jam-ph > i, .jam-ph-top) { background: var(--led-red); }
+.jam.locked .jam-ph-top::before { border-top-color: var(--led-red); }
 .jam-ruler { height: 56px; background: var(--well); cursor: pointer; }
 .jam-ruler canvas { position: sticky; display: block; height: 36px; pointer-events: none; }
 /* markers: a strip under the bar numbers, a flag per marker at its beat (jam-timeline.js paintMarkers) */
@@ -1482,8 +1497,6 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
 .jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
 .jam-mark-pop input { padding: 6px 8px; background: var(--well); } /* the menu is --bg-3 too: the name field didn't show as one */
-.jam-ruler::before { content: ""; position: absolute; z-index: 4; top: 22px; left: calc(var(--ph, 0px) - 6px); border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; pointer-events: none; }
-.jam.locked .jam-ruler::before { border-top-color: var(--led-red); }
 /* the cycle brace: an outline while Loop is off (never a scrollbar's look), yellow while on; its ends resize it */
 .jam-loop-band { position: absolute; z-index: 2; top: 3px; height: 12px; left: var(--loop-l); width: var(--loop-w); border-radius: var(--r-1); cursor: grab;
   background: none; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .35); }
@@ -1552,7 +1565,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 
 /* regions: rounded, the track's color, a name strip, the waveform a darker shade of it (jam-timeline.js) */
 .jam-clipw { position: absolute; top: 5px; height: calc(var(--rh) - 10px); left: calc(var(--x) * var(--pps) * 1px); width: max(2px, calc(var(--w) * var(--pps) * 1px)); display: flex; flex-direction: column; gap: 2px; }
-.jam-clipw:hover, .jam-clipw:focus-within { z-index: 2; }
+.jam-clipw:hover, .jam-clipw:focus-within { z-index: 1; } /* under the playhead (.jam-ph, 2) */
 .jam-clip { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: var(--r-2); cursor: grab; touch-action: pan-y;
   background: color-mix(in srgb, var(--c) 64%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 70%, #000); }
 .jam-clip:active { cursor: grabbing; }
@@ -1661,6 +1674,7 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
   .jam-sub, .jam-who, .jam-pan { display: none; }
   .jam-label { font-size: 13px; }
   .jam-ruler-row .jam-head-cell { display: none; }
+  .jam-ph > i { left: 0; } /* the lanes start at the left edge, under their heads */
   .jam-lane { --rh: 60px; }
   .jam-row.jam-fill { display: flex; }
   .jam-fill > .jam-head-cell { display: none; }
