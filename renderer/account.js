@@ -259,9 +259,24 @@ function forgetAccount() {
   delete sessionStorage.accountUser;
   stamps = {};
   acct.info = acct.linkedAs = null;
+  sessionStorage.removeItem('accountIds');
   clearInterval(acct.scanTimer);
   acct.scanTimer = null;
   paintAccount();
+}
+
+// A signed identity for a room (#541): proves the account to that room's origin only, never sending the session token
+// there. Kept per origin until 5 minutes before it runs out (sessionStorage: a room switch reloads the page, so one a
+// device an hour, not one a join); at most 1 s, else the join goes on as a guest.
+async function identityFor(url) {
+  const aud = new URL(url).origin;
+  const ids = storedJson('accountIds', {}, sessionStorage),
+    had = ids[aud];
+  if (!localStorage.account) return;
+  if (had?.exp - Date.now() > 300000) return had.identity;
+  const out = await Promise.race([accountCall('identity', { aud }), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
+  if (out?.identity) sessionStorage.accountIds = JSON.stringify({ ...ids, [aud]: out });
+  return out?.identity;
 }
 
 // Signed in (a password, a new account, a recovery code, or Discord: no password, so no sync key yet: keyless): the
@@ -275,6 +290,7 @@ async function signedIn(out, mode, password) {
   sessionStorage.accountUser = out.user;
   sessionStorage.accountSynced = 1;
   stamps = {};
+  sessionStorage.removeItem('accountIds'); // no identity of another account
   if (mode === 'new') {
     scanSettings();
     clearTimeout(acct.pushTimer);
@@ -393,6 +409,13 @@ $('acct-wait-form').onsubmit = async (e) => {
     busy(go, false);
   }
 };
+// Desktop: the browser's page opened pingfloyd://discord?proof=… (main.js checks it): only a sign-in waiting here uses it,
+// with this app's own flow id, exactly as if the code were typed (same 3 tries and expiry)
+window.pingFloyd?.onDiscordProof?.((proof) => {
+  if (!acct.flow || $('acct-wait-go').getAttribute('aria-busy') === 'true') return;
+  $('acct-wait-code').value = proof;
+  $('acct-wait-form').requestSubmit();
+});
 // Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
 async function discordDone(out) {
   if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up

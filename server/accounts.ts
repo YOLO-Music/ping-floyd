@@ -17,7 +17,7 @@ import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
-import { page } from './drive.js';
+import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
 
 // Passwords: Argon2id at OWASP's minimum (19 MiB, 2 passes, 1 lane, a 16-byte salt, a 32-byte hash) by @phi-ag/argon2
 // (MIT; the reference phc-winner-argon2 C, CC0/Apache-2.0, built to WASM). Its .wasm is bundled as a module (workerd
@@ -194,8 +194,8 @@ const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(
 // GET /auth/discord (or /oauth/discord, older flows; discordCallback: the state checked, the code swapped with the verifier, the user's id read, Discord's
 // token dropped; only noted, nothing linked or made yet), and the app picks the result up once with the flow's id (128 bits)
 // AND the proof: a one-time secret the callback hands only to the browser that approved it (web: a cookie for discord/finish, redeemed
-// only by the tab whose sessionStorage has the flow; desktop: a 6-digit code on the callback's page, typed into the app that
-// started it, 3 tries). So a sign-in link sent to someone else can't give its sender their account (login CSRF): the sender
+// only by the tab whose sessionStorage has the flow; desktop: a 6-digit code on /auth/discord/done's page, which hands it to
+// the app as pingfloyd://discord?proof=… or shows it to type; either way only the app holding the flow id can use it, 3 tries). So a sign-in link sent to someone else can't give its sender their account (login CSRF): the sender
 // never sees the proof. Never a redirect to 127.0.0.1 (#529: Chrome flags a public page sending a secret there). discord/finish
 // then finds, makes or links the account and makes the session token (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
 // DISCORD_API and DISCORD_REDIRECT at a fake (scripts/fake-discord.js).
@@ -229,14 +229,14 @@ const sixDigits = () => {
 };
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
-const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
+export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink'];
+const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity'];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
 // GET /auth/discord (/oauth/discord for flows started before #556): Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
 export async function discordCallback(req, env) {
-  if (!discordOn(env)) return page(503, NO_DISCORD);
+  if (!discordOn(env)) return card(503, { text: NO_DISCORD });
   const q = new URL(req.url).searchParams;
   try {
     // the token exchange needs the redirect_uri the flow started with: the callback path Discord sent the browser to
@@ -249,11 +249,94 @@ export async function discordCallback(req, env) {
         status: 302,
         headers: { Location: '/?discord=1', 'Set-Cookie': PROOF_COOKIE(r.proof ?? '', r.proof ? 120 : 0), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }
       });
-    return page(r.status ?? 200, r.text);
+    if (!r.proof) return card(r.status ?? 400, { text: r.text ?? AGAIN });
+    // desktop: on to a clean path (Discord's code and the state never stay in the address bar or history); the 6-digit
+    // proof and Discord's name go in a cookie only that page gets, once
+    return new Response(null, {
+      status: 302,
+      headers: { Location: DONE_PATH, 'Set-Cookie': DONE_COOKIE(r.proof + encodeURIComponent(r.name ?? ''), 120), ...PAGE_HEADERS }
+    });
   } catch (e) {
     console.error('discord', e?.message);
-    return page(500, AGAIN);
+    return card(500, { text: AGAIN });
   }
+}
+
+// GET /auth/discord/done: the desktop's page after the callback. It reads its cookie once and clears it: a reload says
+// the sign-in moved on. "Open Ping Floyd" is pingfloyd://discord?proof=…, tried once on load; apps before the link
+// handler (0.5.1 to 0.5.3) take the code typed. The proof is useless without the flow id only the app that started it holds.
+export function discordDonePage(req) {
+  const v = /(?:^|;\s*)pf_dc_done=([^;]*)/.exec(req.headers.get('Cookie') ?? '')?.[1] ?? '';
+  const proof = /^\d{6}/.exec(v)?.[0];
+  let name = '';
+  try {
+    name = decodeURIComponent(v.slice(6)).slice(0, 32);
+  } catch {}
+  const res = proof
+    ? card(200, { head: 'Almost done', text: `${name ? `Signed in to Discord as ${name}` : 'Signed in with Discord'}. Open Ping Floyd to finish.`, proof })
+    : card(410, { head: 'This page was already used', text: 'You can close this tab. If Ping Floyd is still waiting, start again there.' });
+  res.headers.set('Set-Cookie', DONE_COOKIE('', 0));
+  return res;
+}
+const DONE_PATH = '/auth/discord/done';
+const DONE_COOKIE = (v, age) => `pf_dc_done=${v}; Path=${DONE_PATH}; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
+const PAGE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// The Discord pages' card, in the app's look (renderer/style.css's tokens, copied: this page loads nothing else). head: the
+// title; text: an error; proof: the link and the code, with one inline script (a nonce) that tries the link and copies the code.
+function card(status, { head = "Couldn't sign in", text = '', proof = '' }) {
+  const nonce = b64u(random(16));
+  const body = proof
+    ? `<h1>${esc(head)}</h1><p class="lead">${esc(text)}</p>
+<a id="open" class="btn" href="pingfloyd://discord?proof=${proof}">Open Ping Floyd</a>
+<p class="muted">Or type this code in Ping Floyd</p>
+<div class="row"><code id="code">${proof.slice(0, 3)} ${proof.slice(3)}</code><button id="copy" type="button" aria-label="Copy code to clipboard">Copy code</button></div>
+<p id="said" class="sr" role="status"></p>
+<p class="small">Didn't start a sign-in? Close this tab, and never share this code.</p>
+<script nonce="${nonce}">
+const code = document.getElementById('code'), copy = document.getElementById('copy'), said = document.getElementById('said');
+// tried once in a hidden frame: a browser without the scheme (an older app) then fails quietly instead of replacing this page and its code
+document.body.append(Object.assign(document.createElement('iframe'), { hidden: true, src: document.getElementById('open').href }));
+copy.onclick = () => navigator.clipboard.writeText(code.textContent.replace(/\\s/g, '')).then(() => {
+  copy.textContent = said.textContent = 'Copied';
+  setTimeout(() => { copy.textContent = 'Copy code'; said.textContent = ''; }, 2000);
+}, () => getSelection().selectAllChildren(code));
+</script>`
+    : `<h1>${esc(head)}</h1><p class="lead">${esc(text)}</p>`;
+  return new Response(
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark light"><meta name="darkreader-lock"><link rel="icon" href="/icon-192.png">
+<title>Ping Floyd</title><style>
+:root{--bg-3:#1e1f22;--surface:#2b2d31;--well:#111214;--text:#dbdee1;--text-2:#b5bac1;--muted:#949ba4;--line:rgba(255,255,255,.06);--line-2:rgba(255,255,255,.12);--secondary:#4e5058;--secondary-hover:#6d6f78;--accent:#5865f2;--accent-hover:#4752c4;--focus:#00a8fc;--elev-3:0 0 0 1px var(--line-2),0 16px 40px rgba(0,0,0,.5),0 2px 8px rgba(0,0,0,.3);color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg-3:#e3e5e8;--surface:#fff;--well:#f2f3f5;--text:#313338;--text-2:#4e5058;--muted:#5c5e66;--line:rgba(0,0,0,.08);--line-2:rgba(0,0,0,.16);--secondary:#6d6f78;--secondary-hover:#5c5e66;--focus:#006ce7;--elev-3:0 0 0 1px var(--line-2),0 16px 40px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.1);color-scheme:light}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg-3);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+main{box-sizing:border-box;width:min(440px,calc(100vw - 32px));margin:16px 0;padding:40px 32px 32px;background:var(--surface);border-radius:12px;text-align:center;box-shadow:var(--elev-3)}
+.brand{margin:0 0 24px;color:var(--muted);font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+.brand img{display:block;width:48px;height:48px;margin:0 auto 8px;border-radius:12px}
+h1{margin:0 0 8px;font-size:24px;line-height:1.25}
+.lead{margin:0 0 32px;color:var(--text-2);overflow-wrap:anywhere}
+.lead:last-child{margin:0}
+.btn{display:block;padding:12px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;text-decoration:none}
+.btn:hover{background:var(--accent-hover)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.muted{margin:32px 0 12px;color:var(--text-2);font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center}
+code{padding:8px 14px;background:var(--well);border:1px solid var(--line-2);border-radius:8px;font:600 28px/1.25 ui-monospace,"SF Mono",Menlo,Consolas,monospace;letter-spacing:.12em;word-spacing:.3em;white-space:nowrap;user-select:all}
+button{padding:10px 14px;border:0;border-radius:4px;background:var(--secondary);color:#fff;font:inherit;font-size:14px;cursor:pointer;min-width:7.5em}
+button:hover{background:var(--secondary-hover)}
+.small{margin:32px 0 0;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style><main><p class="brand"><img src="/icon-192.png" alt="">Ping Floyd</p>
+${body}</main>`,
+    {
+      status,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-src pingfloyd:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        ...PAGE_HEADERS
+      }
+    }
+  );
 }
 
 // The Worker's part: the path, the size, JSON, then one call to the Accounts object. Never logs a body.
@@ -262,6 +345,7 @@ export async function accountHttp(req, env) {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' } });
   const path = new URL(req.url).pathname;
   if (path === '/account/discord' && req.method === 'GET') return out(200, { on: discordOn(env) }); // the app shows its buttons only then
+  if (path === '/account/identity-key' && req.method === 'GET') return out(200, await accounts(env).identityKey(), { 'Cache-Control': 'public, max-age=3600' }); // public: checks signed identities (#541)
   const what = path.match(/^\/account\/([a-z]{1,20}(?:\/[a-z]{1,10})?)$/)?.[1];
   if (!(ACTIONS.includes(what) || (what === 'peek' && env.ACCOUNTS_TEST)) || req.method !== 'POST') return out(404, { error: 'Not found.' });
   const body = await readJson(req);
@@ -306,6 +390,8 @@ export class Accounts extends DurableObject {
   declare dailyAll: Times;
   declare busyFlows: Set<string>;
   declare dummy: string;
+  declare signer: Promise<any>;
+  declare idCalls: Times;
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, user TEXT UNIQUE, pass TEXT, recovery TEXT, settings TEXT, created INTEGER);
@@ -337,10 +423,13 @@ export class Accounts extends DurableObject {
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
     // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day. The
     // app polls discord/finish every 1.5 s, so that has its own ration (a 128-bit id can't be guessed; each try reads a row)
+    // A signed identity (#541) comes with joins, so it has its own too: a household's reconnects never starve a sign-in.
     const slow =
       what === 'discord/finish'
         ? limited((this.polls ??= new Map()), ip, { n: 90, ms: 60000, error: 'Slow down: too many Discord checks.' })
-        : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
+        : what === 'identity'
+          ? limited((this.idCalls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many identity requests.' })
+          : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
     if (slow) return { status: 429, error: slow };
     if (OPEN.includes(what)) return this[what](body, ip);
     const me = await this.session(body.token);
@@ -414,7 +503,7 @@ export class Accounts extends DurableObject {
     if (typeof token !== 'string' || !/^[\w-]{40,64}$/.test(token)) return null;
     const hash = await sha(token);
     const d = this.sql(
-      'SELECT d.id AS device, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
+      'SELECT d.id AS device, d.label, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
       hash
     )[0];
     if (!d) return null;
@@ -495,6 +584,28 @@ export class Accounts extends DurableObject {
     else this.sql('DELETE FROM devices WHERE hash = ?', me.hash);
     return { ok: true };
   }
+  // ---------- signed identities (#541, server/identity.ts): the key pair is made once (one write, ever); a token reads
+  // the session and writes nothing. aud: the room's origin, so a token a friend's host gets is no use anywhere else.
+  idKey() {
+    return (this.signer ??= (async () => {
+      let k: any = await this.ctx.storage.get('idkey');
+      if (!k) await this.ctx.storage.put('idkey', (k = await newIdentityKey()));
+      return k;
+    })().catch((e) => {
+      this.signer = undefined; // a failure tries again next time
+      throw e;
+    }));
+  }
+  async identityKey() {
+    const { kid, key } = await this.idKey();
+    return { kid, key };
+  }
+  async identity(body: Untrusted, ip, me) {
+    const aud = audOf(str(body.aud, 1, 200));
+    if (!aud) return { status: 400, error: 'Bad request.' };
+    const now = Date.now();
+    return { identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label }), exp: now + IDENTITY_MS };
+  }
   devices(body: Untrusted, ip, me) {
     // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)
     return {
@@ -571,7 +682,7 @@ export class Accounts extends DurableObject {
       url.searchParams.set(k, v); // sha: b64u SHA-256, PKCE's S256
     return { url: url.href, flow };
   }
-  // The callback's part (an RPC from discordCallback): { status, text } for the page, or web and the proof to send the browser back with
+  // The callback's part (an RPC from discordCallback): { status, text } for an error page, else the proof (and Discord's name) to send the browser on with
   async discordDone(state, code, error, ip, redirect) {
     if (limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'slow' })) return { status: 429, text: 'Slow down. Try again in a minute.' };
     const f = /^[\w-]{43}$/.test(state) ? this.sql('SELECT * FROM flows WHERE state = ?', state)[0] : null; // exact: the unique index
@@ -582,10 +693,7 @@ export class Accounts extends DurableObject {
       const r = await this.discordWho(f, code, error, redirect),
         proof = r.error ? null : f.web ? b64u(random(32)) : sixDigits();
       this.sql('UPDATE flows SET done = ?, proof = ?, until = ? WHERE id = ?', JSON.stringify(r), proof && (await sha(proof)), Date.now() + TICKET_MS, f.id);
-      const text =
-        r.error ??
-        `Signed in with Discord. To finish, type this code in Ping Floyd: ${proof.slice(0, 3)} ${proof.slice(3)}. Then you can close this tab. Didn't just start a sign-in in Ping Floyd? Close this tab and never share this code.`;
-      return { status: r.error ? 400 : 200, text, proof: f.web ? proof : undefined, web: !!f.web };
+      return { status: r.error ? 400 : 200, text: r.error, proof, name: r.name, web: !!f.web };
     } finally {
       this.busyFlows.delete(f.id);
     }

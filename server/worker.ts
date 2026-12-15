@@ -46,7 +46,8 @@ import {
 import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
-import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { accountHttp, discordCallback, discordDonePage, accounts } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
 import {
   JAM,
@@ -271,6 +272,7 @@ export default {
     // shortcut: open to anyone; asks each known room at most once per 30 s (inVoice); put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
     if (pathname === '/oauth/google') return oauthCallback(req, env); // drive: an admin linking Google Drive comes back here
+    if (pathname === '/auth/discord/done') return discordDonePage(req); // the desktop's page after the callback (its proof in a cookie)
     if (pathname === '/auth/discord' || pathname === '/oauth/discord') return discordCallback(req, env); // Sign in with Discord comes back here (accounts.js); /oauth/discord: flows started before #556
     if (pathname.startsWith('/account/')) return accountHttp(req, env); // optional accounts (accounts.js)
     // App updates (electron-updater's generic provider, "publish" in the app's package.json): /update/<file> goes to that
@@ -294,6 +296,7 @@ export class Room extends DurableObject {
   declare chatTimes: Times;
   declare dmTimes: Times;
   declare joinTimes: Times;
+  declare keyAsked: number; // when the Accounts key was last asked for (signedIn)
   declare openTimes: Times;
   declare renameTimes: Times;
   declare signalTimes: Times;
@@ -318,9 +321,9 @@ export class Room extends DurableObject {
   declare busy: { at: number; n: Promise<number> } | null;
   declare jamUploading: number;
   declare trashing: boolean;
+  declare tables: boolean;
   constructor(ctx, env) {
     super(ctx, env);
-    this.schema();
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
   schema() {
@@ -369,8 +372,9 @@ export class Room extends DurableObject {
         ws.close(1001, 'room deleted');
       } catch {}
     await quota(this.env).settle(this.ctx.id.toString(), 0); // its audio leaves the account's ledger (a failure retries the alarm)
+    if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS)); // joined while we waited
     await this.ctx.storage.deleteAll();
-    this.schema(); // deleteAll drops the tables too; this object may get the next join
+    this.tables = false; // deleteAll drops the tables too: the next write makes them again (sql)
   }
 
   fetch(req) {
@@ -396,7 +400,8 @@ export class Room extends DurableObject {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [ip]); // tagged: getWebSockets(ip)
     const room = new URL(req.url).pathname.slice(6); // /room/<name>, checked by the Worker
-    server.serializeAttachment({ ip, room, at: now });
+    // aud: this room's origin as the app dialled it (a signed identity's, #541): only until the join
+    server.serializeAttachment({ ip, room, at: now, aud: new URL(req.url).origin.replace(/^http/, 'ws') });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -443,12 +448,20 @@ export class Room extends DurableObject {
     ws.serializeAttachment(me);
   }
   fold({ ip, w }) {
-    if (w?.day !== this.day()) return;
+    if (w?.day !== this.day() || !this.ctx.storage.kv.get('password')) return; // a room nobody made keeps no storage (#573)
     const kept: any = this.ctx.storage.kv.get('writes'),
       by = kept?.day === w.day ? kept.by : {};
     this.ctx.storage.kv.put('writes', { day: w.day, by: { ...by, [ip]: (by[ip] ?? 0) + w.n } });
   }
+  // The tables are made on the first write, not when the object wakes: a peek, a stranger's socket or a refused join for
+  // a name nobody made must leave nothing behind (#573: each schema is ~86 KB, kept for ever, as no alarm is set). Until
+  // then a SELECT finds no rows, as the empty tables would.
   sql(query: string, ...args): any[] {
+    if (!this.tables) {
+      if (/^\s*SELECT\b/i.test(query) && !this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'chat'").toArray().length) return [];
+      this.schema(); // IF NOT EXISTS: a room made by an older version gets what's new
+      this.tables = true;
+    }
     return this.ctx.storage.sql.exec(query, ...args).toArray();
   }
   send(ws, msg) {
@@ -474,6 +487,7 @@ export class Room extends DurableObject {
         id: m.id,
         name: m.name,
         ...(m.who && { who: m.who }),
+        ...(m.dl && { device: m.dl }),
         voice: m.voice,
         admin: !!m.admin,
         ...(m.lite && { lite: true }),
@@ -530,7 +544,14 @@ export class Room extends DurableObject {
       ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }), ...(voice && mic && { mic }), ...(voice && hand && { hand }) });
       this.send(ws, click ?? { t: 'click' });
       if (play) this.send(ws, play);
-      this.pushRoster(undefined, !voice && me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
+      // one device per account in voice (#560): its other device here drops out of voice (no echo of yourself), staying in the room
+      const moved = voice && me.who?.startsWith('a:') ? this.members(ws).find((m) => m.who === me.who && m.voice) : undefined;
+      if (moved) {
+        const { ws: mws, click: _c, clip: _cl, play: _pl, mic: _m, hand: _h, ...was } = moved;
+        mws.serializeAttachment({ ...was, voice: false });
+        this.send(mws, { t: 'moved' });
+      }
+      this.pushRoster(undefined, voice ? moved?.id : me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
       if (note) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
     } else if (msg.t === 'mic') {
       // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
@@ -914,10 +935,16 @@ export class Room extends DurableObject {
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
-    const who = owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16); // who this is (#551): per room, so rooms can't link a guest
-    // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
+    // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
+    const { aud, ...was } = me;
+    const signed = await this.signedIn(msg.identity, aud);
+    const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
+    // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way.
+    // One account is one person (#560): its other devices share the name (each device's own socket still gives way).
     const name = nameFrom(msg.name) || 'anon';
-    const clash = !resuming && joinName(name, lite ? this.members().filter((m) => m.lite) : this.members(), [byKey, ...byKeys], me.ip); // a lite join never replaces a full one (another device's call)
+    // a lite join never replaces a full one (another device's call)
+    const others = (lite ? this.members().filter((m) => m.lite) : this.members()).filter((m) => !(signed && m.who === who && m.dev !== signed.dev));
+    const clash = !resuming && joinName(name, others, [byKey, ...byKeys], me.ip);
     if (clash?.error) return this.reject(ws, clash.error);
     if (clash?.ghost) {
       this.fold(clash.ghost);
@@ -946,7 +973,7 @@ export class Room extends DurableObject {
     const jamKey = lite ? undefined : crypto.randomUUID(); // lets this member download the room's jam audio while connected
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
     const self = {
-      ...me,
+      ...was,
       id,
       name,
       voice: back?.voice ?? false,
@@ -963,7 +990,9 @@ export class Room extends DurableObject {
       ...(lite && { lite: true }),
       ...(byKey && { byKey }),
       ...(byKeys.length && { byKeys }),
-      ...(who && { who })
+      ...(who && { who }),
+      ...(signed?.dev && { dev: signed.dev }), // which of the account's devices (#560); dl: its label, shown on hover
+      ...(signed?.dl && { dl: signed.dl })
     };
     ws.serializeAttachment(self);
     // the idle alarm moves only when it's a 90th of the idle time (a day) short: a read each join, a write once a day
@@ -1047,6 +1076,21 @@ export class Room extends DurableObject {
     if (used !== (this.reported ?? 0)) await this.jamReport(undefined, used);
     this.send(ws, { t: 'peek', peek: await this.peekKey(stored) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
+  }
+
+  // A join's signed identity (#541): the account id, or null. The Accounts public key is kept in this room's kv (one
+  // write per room, ever) and asked for again for a token it can't check, at most once a minute and 1 s at most, so junk
+  // can't make every join wait on Accounts.
+  async signedIn(token, aud) {
+    if (typeof token !== 'string' || !aud) return null;
+    const kept: any = await this.ctx.storage.get('idkey');
+    const sub = await identityOf(token, aud, kept);
+    if (sub || Date.now() - (this.keyAsked ?? 0) < 60000) return sub;
+    this.keyAsked = Date.now();
+    const key: any = await Promise.race([accounts(this.env).identityKey(), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
+    if (!key?.kid || key.kid === kept?.kid) return null;
+    await this.ctx.storage.put('idkey', { kid: key.kid, key: key.key });
+    return identityOf(token, aud, key);
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.

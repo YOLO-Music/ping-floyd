@@ -126,8 +126,8 @@ test('dry copies (#512): pending beside the take (never offered on its own), kep
   put(path.join(takes, 'd4-dry.wav'));
   const offered = (await call('pending', {}))
     .map((x) => x.take)
-    .filter((k) => k.startsWith('d'))
-    .sort(); // the browser take above is pending too
+    .filter((k) => /^d\d$/.test(k))
+    .sort(); // the browser take above is pending too (a random UUID: 1 in 16 starts with d)
   assert.deepEqual(offered, ['d1', 'd2', 'd3'], 'a dry copy is never a take of its own');
   assert.equal(fs.existsSync(path.join(takes, 'd4-dry.wav')), false);
   assert.deepEqual(await call('dry', { keys: ['d1', 'd2', 'd4', 'nope', '../x', 5] }), ['d1', 'd2']);

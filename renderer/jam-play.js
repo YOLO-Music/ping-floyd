@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, eqNodes, eqApply, eqOf */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -436,7 +436,7 @@ async function dryOut(on) {
 }
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
 const engKey = (s, play = heard(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
-const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
+const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo, eq: eqOf(t.eq) ?? eqOf({}) }); // a flat EQ too: one removed goes flat
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
   const s = jam.song;
@@ -525,7 +525,14 @@ function gotJamEngine(ev) {
       jam.rec = null;
       unlock();
       takeEnded();
-      jamStatus(rec.started ? 'The low latency engine stopped while you recorded: the take so far is kept on this computer.' : "The low latency engine stopped: recording didn't start.");
+      const unplugged = ev.event === 'closed'; // pf-host is fine: it punched the take out, take.done follows and it uploads
+      jamStatus(
+        rec.started
+          ? unplugged
+            ? JAM_UNPLUGGED
+            : 'The low latency engine stopped while you recorded: the take so far is kept on this computer.'
+          : `${unplugged ? 'Your interface' : 'The low latency engine'} stopped: recording didn't start.`
+      );
       if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
     }
@@ -572,14 +579,16 @@ function clickBuffer(ctx, freq) {
   return buf;
 }
 // A track's chain into `out` on any context (an OfflineAudioContext for export too), as pf-host mixes it: its gain (mono:
-// channelCount 1, the speakers down-mix (L + R) / 2, back on both sides), then pan as a balance (centre: unity both sides;
-// a StereoPannerNode is equal-power: a mono track 3 dB down): rtc.js's panNodes and balance, as the mixer's strips
+// channelCount 1, the speakers down-mix (L + R) / 2, back on both sides), its EQ (rtc.js eqNodes, the mixer's strips'
+// and pf-host's; after the gain here, before it in pf-host: the same sound, both linear), then pan as a balance (centre:
+// unity both sides; a StereoPannerNode is equal-power: a mono track 3 dB down): rtc.js's panNodes and balance
 function trackChain(ctx, out) {
   const gain = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 }),
+    eq = eqNodes(ctx, gain),
     { wide, l, r, merge, nodes } = panNodes(ctx);
-  gain.connect(wide);
+  eq.at(-1).connect(wide);
   merge.connect(out);
-  return { gain, l, r, nodes: [gain, ...nodes] };
+  return { gain, eq, l, r, nodes: [gain, ...eq, ...nodes] };
 }
 // A clip's gain and fades (playable's numbers) from song sample `from` on, on a GainNode; song sample 0 is context time t0
 function clipGain(ctx, c, from, t0) {
@@ -604,6 +613,7 @@ function applyMix() {
     c.gain.channelCount = t.stereo ? 2 : 1;
     c.gain.gain.setTargetAtTime(on ? t.gain : 0, jam.ctx.currentTime, 0.01);
     balance(t.pan).forEach((v, k) => [c.l, c.r][k].gain.setTargetAtTime(v, jam.ctx.currentTime, 0.01));
+    eqApply(c.eq, t.eq, (p, v) => p.setTargetAtTime(v, jam.ctx.currentTime, 0.01));
   }
 }
 // Play from `from` (samples), at room time `at` if given (a past one: the clips start where they are by now)

@@ -19,6 +19,7 @@ const SOUNDS = ['keys', 'bass', 'pad', 'drums']; // rules.js JAM.SOUNDS: pf-host
 const soundName = (s) => (s.kind === 'plugin' ? s.name : s.kind[0].toUpperCase() + s.kind.slice(1));
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
 const JAM_FULL = `The take reached the room's ${JAM_FILE_MAX / 2 ** 20} MB a file: it stopped there (a linked Google Drive allows far more).`;
+const JAM_UNPLUGGED = 'Your interface stopped while you recorded (unplugged?): the take so far is kept.'; // pf-host's closed (jam-play.js gotJamEngine)
 const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
 // an import with a Drive (importFile decodes it whole): WAV/FLAC/AIFF up to 500 MB (~0.7 GB of float32 for a WAV 24,
 // plus its bytes twice), MP3/Ogg (~10× smaller than their audio) up to 100 MB
@@ -42,6 +43,8 @@ const jam = {
   known: new Map(), // song id -> its files and dry copies as last seen (a deleted song's leave the cache)
   pending: [],
   uploading: new Set(),
+  landing: 0, // landTakes calls running
+  said: '', // the line they say again once all are done (JAM_FULL, JAM_UNPLUGGED)
   queued: new Set(), // takes not uploaded yet (main's jamFile pending); takes uploading now; a multi-strip take's waiting their turn
   nudge: null, // a clip moved by the arrow keys: { c, t, from, timer }, sent once the keys rest
   fetches: 0, // downloads from the room server (tests: a reopened song comes from the local cache)
@@ -263,7 +266,7 @@ function openSong(id, song = null) {
     commitNudge();
     editFlush?.();
     editFlush = null;
-    for (const p of [menu, editPop, markPop]) p.hidePopover?.();
+    for (const p of [menu, editPop, markPop, eqPop]) p.hidePopover?.();
     stopPlayback();
     resetChains();
     jam.solo.clear();
@@ -800,7 +803,20 @@ function gotTake(ev, rec = jam.rec) {
   );
 }
 async function landTakes(rec, pf) {
-  const full = $('jam-status').textContent === JAM_FULL; // said again once saved (saveTake clears the line)
+  // said again once every landing take is saved (saveTake clears the line): a mixed take lands its browser strips' takes,
+  // then pf-host's (take.done) while the first still uploads
+  if ([JAM_FULL, JAM_UNPLUGGED].includes($('jam-status').textContent)) jam.said = $('jam-status').textContent;
+  jam.landing++;
+  try {
+    await landAll(rec, pf);
+  } finally {
+    if (!--jam.landing) {
+      if (jam.said && !$('jam-status').textContent) jamStatus(jam.said);
+      jam.said = '';
+    }
+  }
+}
+async function landAll(rec, pf) {
   pf.forEach((t) => jam.queued.add(t.take)); // not offered as pending meanwhile
   endWeb(rec);
   const web = (await rec?.webDone) ?? [];
@@ -814,7 +830,6 @@ async function landTakes(rec, pf) {
     jam.queued.delete(t.take);
     await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: rec?.tracks?.[t.at] });
   }
-  if (full && !$('jam-status').textContent) jamStatus(JAM_FULL);
 }
 
 // ---------- a browser strip's take: renderer/jam-rec.js on its part's tap before the fader (`pre`; a lone direct mic: a clone

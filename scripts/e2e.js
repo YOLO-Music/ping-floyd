@@ -1376,6 +1376,12 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
     // a take with a pf-host part (pf-host on as it began, or pf-host's clock for a browser strip) still ends on it, saying so
     r.pfEnds = [{ host: true }, { clock: [] }].map((part) => { jam.rec = { state: 'recording', started: true, ...part }; gotJamEngine({ event: 'stopped' }); const out = [!!jam.rec, $('jam-status').textContent]; jamStatus(''); return out; });
+    // the interface unplugged (pf-host's closed: it punched the take out, take.done follows): says so, and again once the take is saved (#595)
+    jam.rec = { state: 'recording', started: true, host: true }; gotJamEngine({ event: 'closed' }); r.unplugged = [!!jam.rec, $('jam-status').textContent];
+    // a mixed take: the browser strips' takes land at closed, pf-host's at take.done while the first still upload (saveTake's lines)
+    let go1, go2; const web1 = { webDone: new Promise((y) => (go1 = y)) }, pf1 = { webDone: new Promise((y) => (go2 = y)) };
+    const a = landTakes(web1, []); jamStatus('Uploading your take…'); const b = landTakes(pf1, []); go1([]); await a; jamStatus(''); go2([]); await b;
+    r.unplugged.push($('jam-status').textContent, jam.landing, jam.said); jamStatus('');
     // then Play plays (a friend: nothing played after a take until a restart): the playhead moves and the song's output
     // has sound; again after its context's output failed (Chromium's error; closed here: a context that never plays again)
     const plays = async () => { seek(0); $('jam-play').click(); await wait(300); const a = new AnalyserNode(jam.ctx, { fftSize: 2048 }), d = new Float32Array(2048); jam.master.connect(a);
@@ -1416,12 +1422,17 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ take: web.take, dry: web.dry })
   );
   check(
-    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (pf-host on as it began, or its clock) still ends, saying the engine stopped",
+    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (pf-host on as it began, or its clock) still ends, saying the engine stopped; an unplugged interface (closed) is named, and still after the take is saved",
     web.idleQuit?.[0] === 'recording' &&
       !/engine stopped/.test(web.idleQuit[1]) &&
       web.length > 1.9 * 48000 &&
-      web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)),
-    JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds })
+      web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)) &&
+      web.unplugged?.[0] === false &&
+      /^Your interface stopped while you recorded/.test(web.unplugged[1]) &&
+      web.unplugged[2] === web.unplugged[1] &&
+      web.unplugged[3] === 0 &&
+      web.unplugged[4] === '',
+    JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds, unplugged: web.unplugged })
   );
   check('jam Mix: Record goes back to Jam, and Mix waits for the take (a take is recorded against the song as everyone hears it)', web.mix?.join() === 'true,,true,true', JSON.stringify(web.mix));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
