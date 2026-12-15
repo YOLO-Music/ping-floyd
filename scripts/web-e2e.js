@@ -105,6 +105,12 @@ let quiet = false; // a shard replays the steps before a group it runs (the call
 const check = (name, ok, info = '') => { if (quiet) return; results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
 // polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
 const waitFor = async (t, expr, ms = 10000) => { for (const end = Date.now() + ms; ; await sleep(100)) { const v = await t.run(expr).catch(() => null); if (v || Date.now() > end) return v; } };
+// runs a step that reloads the page, then polls expr on the new page only: the old one can pass expr just before it goes
+// (sign-in sets localStorage, then reloads), and the next step then ran in a page whose scripts hadn't loaded ($ is not defined)
+const afterReload = async (t, step, expr, ms = 20000) => {
+  await t.run(`window.e2eOld = true; ${step}`);
+  return waitFor(t, `if (window.e2eOld || document.readyState !== 'complete') return null; ${expr}`, ms);
+};
 
 // the hosts the tabs answer themselves (CDP Fetch); statusChecks adds GitHub's and answers them with ghStub(url)
 const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }];
@@ -270,7 +276,27 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     }
     for (const t of [A, B]) await waitFor(t, `return document.readyState === 'complete' && !!$('connect-form')`);
     for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
+    // the join card, the server with Discord set up (the fake Discord), a fresh profile: Continue with Discord alone and first
+    // in tab order, what it gives, then Sign in with a username and Continue as a guest; no name or room until one is picked
+    const vis = `const vis = (id) => !!$(id).getClientRects().length;`;
+    for (const [t, size] of [[A, 'phone'], [B, 'computer']]) {
+      const pick = await waitFor(t, `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), label: $('who-discord').textContent.trim(),
+        first: [...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id,
+        discord: vis('who-discord'), user: vis('who-user'), guest: vis('who-guest'), name: vis('name'), room: vis('address'), link: vis('account-open'),
+        h: Math.round($('who-discord').getBoundingClientRect().height), small: Math.min(...['who-user', 'who-guest'].map((id) => $(id).getBoundingClientRect().height)) }`);
+      check(`join card (${size}), Discord on, signed out: Continue with Discord leads, first in tab order, then a username or a guest; no name or room yet`,
+        pick?.pick && pick.label === 'Continue with Discord' && pick.first === 'who-discord' && pick.discord && pick.user && pick.guest && !pick.name && !pick.room && !pick.link
+          && pick.h >= 44 && (size === 'computer' || pick.small >= 44), JSON.stringify(pick));
+    }
     await shot(A, 'web-1-connect-phone.png');
+    await shot(B, 'web-1f-discord-first-computer.png');
+    // an older server, or none set up (acct.discordOn false): the card as before, the name first and Sign in as a link
+    const off = await A.run(`${vis} acct.discordOn = false; paintAccount();
+      const r = { pick: $('connect').classList.contains('pick'), who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open'), text: $('account-open').textContent };
+      acct.discordOn = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
+      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); return r`);
+    check('join card, Discord off: no Discord button, the name and room as before, Sign in a quiet link', !off.pick && !off.who && off.name && off.room && off.link && /optional/.test(off.text), JSON.stringify(off));
+    check('join card, Discord on: a name already typed keeps the name card; the desktop\'s Host stays on the Discord card', !off.typed && off.host, JSON.stringify(off));
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
     check('browser mode: web class, Host and Share hidden', ui.web && ui.host === 'none' && ui.share === 'none', JSON.stringify(ui));
@@ -279,7 +305,16 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const ipError = await A.run(`$('name').value='ann'; $('password').value='pw'; $('address').value='100.64.0.5'; $('connect-form').requestSubmit(); return $('connect-error').textContent`);
     check('an IP address is refused with a clear message', /join by room name/.test(ipError), ipError);
 
-    for (const [t, n] of [[A, 'ann'], [B, 'bob']]) {
+    for (const [t, n, size] of [[A, 'ann', 'phone'], [B, 'bob', 'computer']]) {
+      // Continue as a guest: the name field (focused) and the room; remembered on this device, so a reload asks no more
+      const focus = await t.run(`$('who-guest').click(); return document.activeElement.id`);
+      await t.run('location.reload()'); await sleep(1500);
+      const g = await waitFor(t, `${vis} return document.readyState === 'complete' && acct.discordOn && { pick: $('connect').classList.contains('pick'), flag: localStorage.guest,
+        name: vis('name'), room: vis('address'), discord: vis('who-discord'), label: $('who-discord').textContent.trim(), user: vis('who-user'), guest: vis('who-guest'), link: vis('account-open'),
+        above: $('who').getBoundingClientRect().bottom <= $('name').getBoundingClientRect().top, quiet: getComputedStyle($('who-discord')).backgroundColor }`);
+      check(`guest (${size}): Continue as a guest shows the name (focused); remembered after a reload, a quiet Sign in with Discord above the name`,
+        focus === 'name' && g && !g.pick && g.flag === '1' && g.name && g.room && g.discord && g.label === 'Sign in with Discord' && g.user && !g.guest && !g.link && g.above && /rgba\(0, 0, 0, 0\)|transparent/.test(g.quiet), JSON.stringify({ focus, g }));
+      await shot(t, `web-1g-guest-${size}.png`);
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
       await waitFor(t, `return !$('app').hidden`);
     }
@@ -368,14 +403,14 @@ if (mine('chat')) { quiet = false;
       box.style.maxHeight = ''; return r`);
     check('chat: scrolled up, a new message shows "1 new message" (its visible text is its name); the pill jumps to the bottom and goes; scrolled up with none new it says Jump to present',
       jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
-    // reduced motion: no animations (the message tools rise in otherwise)
+    // reduced motion: no animations (the message tools fade in otherwise: no rise, a sweep down the chat twitched)
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
     const motion = { normal: await B.run(tools) };
     await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     motion.reduced = await B.run(tools);
     motion.dialog = await B.run(`$('confirm-dialog').showModal(); const n = getComputedStyle($('confirm-dialog')).animationName; $('confirm-dialog').close(); return n`);
     await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-rise' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
+    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-fade' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
@@ -432,6 +467,22 @@ if (mine('chat')) { quiet = false;
     await A.run(`$('chat-input').focus()`); // the keyboard is up: the drawer must put it away (typing-open hides the tabs)
     const swiped = { middle: await swipe(150, 300), edge: await swipe(5, 160), typing: await A.run(`return document.body.classList.contains('typing-open')`), left: await swipe(300, 120) };
     check('phone: a swipe right from the left edge opens the drawer (not from the middle) and puts the keyboard away, a swipe left closes it', !swiped.middle && swiped.edge && !swiped.typing && !swiped.left, JSON.stringify(swiped));
+    // chat keys (#276), real keys: Alt + Shift + ↓/↑ skip channels with nothing unread; ↑ in an empty box edits your last message
+    await A.run(`document.activeElement?.blur(); $('channels').querySelector('.channel').click(); unread.set('random', { n: 1, mentions: 0 }); renderChannels()`); await sleep(200);
+    await press('ArrowDown', 'ArrowDown', 40, 9); await sleep(300);
+    const qk = { down: await A.run(`return $('channel-title').textContent`) };
+    await A.run(`unread.set('general', { n: 1, mentions: 0 }); renderChannels(); document.activeElement?.blur()`);
+    await press('ArrowUp', 'ArrowUp', 38, 9); await sleep(300);
+    qk.up = await A.run(`return $('channel-title').textContent`);
+    await A.run(`$('chat-input').value = 'qol edit me'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 600)); $('chat-input').focus()`);
+    await press('ArrowUp', 'ArrowUp', 38); await sleep(300);
+    qk.edit = await A.run(`const b = document.querySelector('#messages .edit-box'); return b?.value`);
+    await press('Escape', 'Escape', 27); await sleep(200);
+    qk.typed = await A.run(`$('chat-input').focus(); $('chat-input').value = 'x'; return null`); // a non-empty box keeps its ↑
+    await press('ArrowUp', 'ArrowUp', 38); await sleep(200);
+    qk.kept = await A.run(`const r = !document.querySelector('#messages .edit-box'); $('chat-input').value = ''; return r`);
+    check('keys: Alt + Shift + ↓ goes to the next unread channel and Alt + Shift + ↑ back; ↑ in an empty box edits your last message (not in a typed one)',
+      qk.down === '# random' && qk.up === '# general' && qk.edit === 'qol edit me' && qk.kept, JSON.stringify(qk));
     // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
     const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
     const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
@@ -546,8 +597,11 @@ if (mine('chat')) { quiet = false;
       const t = new DataTransfer(); t.setData('text/plain', 'hi'); t.items.add(new File([png], 'cells.png', { type: 'image/png' })); const plain = $('chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, cancelable: true }));
       return { cancelled: ev.defaultPrevented, plain }`);
     await sleep(1000);
-    const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('.file-name')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
-    check('pasting a picture sends it with a preview; pasted text stays text', pasteIn.cancelled && pasteIn.plain && pastedSeen.text === 'image.png' && pastedSeen.pic, JSON.stringify({ pasteIn, pastedSeen }));
+    const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1);
+      return { text: li.querySelector('.pic figcaption .file-name')?.textContent ?? '', size: li.querySelector('.pic figcaption .file-size')?.textContent, pic: !!li.querySelector('.pic img'),
+        card: !!li.querySelector('.file-card'), get: li.querySelector('.pic .file-get')?.getAttribute('aria-label') ?? null }`);
+    check('pasting a picture sends it with a preview, the picture as the attachment (name and size its caption, Download on it, no file card); pasted text stays text',
+      pasteIn.cancelled && pasteIn.plain && pastedSeen.text === 'image.png' && /B$/.test(pastedSeen.size) && pastedSeen.pic && !pastedSeen.card && pastedSeen.get === 'Download image.png', JSON.stringify({ pasteIn, pastedSeen }));
     // a picture dragged in from another app: the outline while it is over the window, then dropped it sends like the paperclip
     const dropIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'dragged.png', { type: 'image/png' }));
@@ -601,31 +655,31 @@ if (mine('chat')) { quiet = false;
       && posted?.text === '🎸 Riff (0:02)' && Math.abs(posted.length - recd.length) < 0.06 && posted.peaks === 100, JSON.stringify({ recd, posted }));
 
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
-    const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 30 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
+    const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 100 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
       const trending = document.querySelectorAll('.gif-pick').length;
       $('gif-search').value = 'cat'; $('gif-search').dispatchEvent(new Event('input'));
-      for (let i = 0; i < 40 && !document.querySelector('.gif-pick img[src*="/cat0/"]'); i++) await new Promise((r) => setTimeout(r, 100));
+      for (let i = 0; i < 100 && !document.querySelector('.gif-pick img[src*="/cat0/"]'); i++) await new Promise((r) => setTimeout(r, 100));
       const found = document.querySelectorAll('.gif-pick img[src*="/cat"]').length;
       return { trending, found, powered: $('gif-dialog').textContent.includes('Powered by KLIPY'), error: $('gif-error').textContent,
         overflow: $('gif-dialog').scrollWidth > $('gif-dialog').clientWidth }`);
     await shot(A, 'web-2b-gif-picker-phone.png');
     check('GIF picker: trending, then search results after a pause, with KLIPY credit', pick.trending === 6 && pick.found === 6 && pick.powered && !pick.error && !pick.overflow, JSON.stringify(pick));
     await A.run(`document.querySelector('.gif-pick').click()`);
-    await sleep(1200);
-    const seen = await B.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('.pic.gif img');
-      return img && { src: img.src, w: img.getAttribute('width'), h: img.getAttribute('height'), loaded: img.complete && img.naturalWidth > 0, text: !!li.querySelector('p'), dialogOpen: false }`);
+    // until it arrives and loads (CDP Fetch answers it): a fixed 1.2 s flaked under load
+    const seen = await waitFor(B, `const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li?.querySelector('.pic.gif img');
+      return img?.complete && img.naturalWidth > 0 && { src: img.src, w: img.getAttribute('width'), h: img.getAttribute('height'), loaded: true, text: !!li.querySelector('p') }`) || null;
     check('a picked GIF arrives as the GIF (no link text), sized before it loads', seen?.src.startsWith('https://static.klipy.com/ii/cat0/medium.gif') && seen.w === '240' && seen.h === '180' && seen.loaded && !seen.text, JSON.stringify(seen));
     check('the picker closes after sending, and KLIPY was asked once per search', !(await A.run(`return $('gif-dialog').open`)) && klipyCalls.join() === '/v2/featured ,/v2/search cat', klipyCalls.join());
-    await B.run(`$('chat-input').value = 'lol https://giphy.com/gifs/funny-cat-JIX9t2j0ZTN9S'; $('chat-form').requestSubmit();`);
-    await sleep(800);
-    const pasted = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('.pic img');
-      return { text: li.querySelector('p')?.textContent, src: img?.src, loaded: img?.complete && img.naturalWidth > 0 }`);
-    check('a pasted Giphy page link shows its GIF under the text', pasted.src === 'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif' && pasted.loaded && /^lol /.test(pasted.text), JSON.stringify(pasted));
-    // any https image link shows (loaded from its own site); captioned with the site when the link is hidden
-    const say = async (text) => { await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`); await sleep(800);
-      return A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
+    // bob says it; ann's view of it once she has it and each picture has loaded or failed (fixed sleeps read the one before)
+    const say = async (text) => { await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+      return waitFor(A, `if (state.history[state.channel]?.at(-1)?.text !== ${JSON.stringify(text)}) return null;
+        const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
+        if (!imgs.every((i) => i.complete)) return null;
         return { text: li.querySelector('p')?.textContent ?? null, imgs: imgs.map((i) => i.src), loaded: imgs.every((i) => i.complete && i.naturalWidth > 0),
-          caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`); };
+          caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`) ?? { imgs: [], text: null }; };
+    const pasted = await say('lol https://giphy.com/gifs/funny-cat-JIX9t2j0ZTN9S');
+    check('a pasted Giphy page link shows its GIF under the text', pasted.imgs[0] === 'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif' && pasted.loaded && /^lol /.test(pasted.text), JSON.stringify(pasted));
+    // any https image link shows (loaded from its own site); captioned with the site when the link is hidden
     const photo = await say('https://example.com/photo.jpg?size=large');
     check('an image link from any https site shows the image, captioned with the site', photo.text === null && photo.imgs[0] === 'https://example.com/photo.jpg?size=large' && photo.loaded && photo.caption === 'example.com', JSON.stringify(photo));
     const two = await say('look (https://example.com/a.png) and https://example.com/b.webp!');
@@ -637,6 +691,7 @@ if (mine('chat')) { quiet = false;
     const svg = await say('https://example.com/x.svg');
     check('not images: a page link, http, SVG', [page, plain, svg].every((r) => !r.imgs.length && r.text), JSON.stringify([page, plain, svg].map((r) => r.text)));
     await say('https://example.com/gone.png');
+    await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`); // its error event swaps in the placeholder
     const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');
       return { off: off?.textContent, icon: !!off?.querySelector('use[href="#i-image-off"]'), img: !!li.querySelector('.pic img'), caption: !!li.querySelector('.pic figcaption'), text: li.querySelector('p')?.textContent }`);
     check('a picture that fails to load: an image-off placeholder with its site, and its link text back', gone.off === 'example.com' && gone.icon && !gone.img && !gone.caption && gone.text === 'https://example.com/gone.png', JSON.stringify(gone));
@@ -746,9 +801,12 @@ if (mine('call')) { quiet = false;
     await sleep(800);
     const hungUp = await A.run(`return { peers: rtc.peers.size, ghosts: state.ghosts?.size, bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers.find((m) => m.name === 'bob')?.voice }`);
     check('after a reconnect, a deliberate Leave hangs up at once for the others', hungUp.peers === 0, JSON.stringify(hungUp));
+    const slept = await waitFor(B, `return rtc.actx?.state === 'suspended'`, 3000); // nothing holds the mix: the engine stops (rtc.stopMic)
     await B.run(`$('voice-channel').click()`);
     const rejoined = await waitFor(A, `return [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected')`, 15000);
     check('and joining voice again connects', !!rejoined);
+    const woke = await waitFor(B, `return rtc.actx?.state === 'running'`, 3000);
+    check('the audio engine sleeps after Leave (nothing holds the mix) and runs again on rejoining', !!slept && !!woke, JSON.stringify({ slept, woke }));
     // playing together (together.js): each tab's room clock agrees with the room (on localhost the room's Date.now() is
     // ours) and with the other's; a click A starts reaches B, which schedules each beat at the same room time as A
     await waitFor(A, 'return together.synced'); await waitFor(B, 'return together.synced');
@@ -960,11 +1018,24 @@ if (mine('jam1')) { quiet = false;
     check('jam (web): Web Audio mixes as pf-host does: mono is (L + R) / 2 at unity, pan a balance; a clip\'s fades match pf-host\'s to the sample (also from mid-fade)',
       near(mixRule.stereo, [0.5, 0.25]) && near(mixRule.mono, [0.375, 0.375]) && near(mixRule.right, [0.1875, 0.375]) && near(mixRule.left, [0.5, 0]) && mixRule.fade.every((e) => e < 1e-6), JSON.stringify(mixRule));
     // the record lock reaches the web app: a banner, and Record stays off
-    const lockSeen = await A.run(`$('jams').querySelector('.jam-song').click(); await new Promise((r) => setTimeout(r, 300)); return true`)
-      && await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id, tracks: [], takes: 1 }); await new Promise((r) => setTimeout(r, 500)); return true`)
-      && await A.run(`return { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent, lock: recorders(), open: jam.openId, list: jam.list.map((s) => s.id) }`);
-    await B.run(`send({ t: 'jam', do: 'unlock' }); await new Promise((r) => setTimeout(r, 400))`);
+    await A.run(`$('jams').querySelector('.jam-song').click()`);
+    await waitFor(A, `return !!jam.song`); // its doc in: the banner is drawn with it
+    await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id, tracks: [], takes: 1 })`);
+    const lockRead = `return { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent, lock: recorders(), open: jam.openId, list: jam.list.map((s) => s.id) }`;
+    const lockSeen = await waitFor(A, `if (!$('jam-lock').textContent || !document.querySelector('#jams .jam-rec-dot')) return null; ${lockRead}`) ?? await A.run(lockRead);
+    await B.run(`send({ t: 'jam', do: 'unlock' })`);
+    await waitFor(A, `return !$('jam-lock').textContent`);
     const unlocked = await A.run(`const r = { banner: $('jam-lock').textContent }; $('jam-close').click(); return r`);
+    // a play for everyone that lands while the song's close event is still to come (it clears jam.openId): the song opens
+    // again and plays, not ended by that event (CI flaked on it: "B's play never echoed")
+    await A.run(`$('jams').querySelector('.jam-song').click()`);
+    await waitFor(A, 'return !!jam.song');
+    const bobId = await B.run('return state.me');
+    await A.run(`$('jam-close').click(); gotPlay({ t: 'play', song: jam.openId, from: 0, at: Math.round(roomNow() + 500), id: ${bobId} })`);
+    const closing = await waitFor(A, `return together.joined && jamPlaying() && $('jam-dialog').open && !!jam.openId && rtc.playsFor === 'all'`)
+      || await A.run(`return { joined: together.joined, playing: jamPlaying(), play: !!together.play, open: jam.openId, dialog: $('jam-dialog').open, playsFor: rtc.playsFor }`);
+    await A.run(`endTogether(); $('jam-close').click()`);
+    check('jam: a play for everyone arriving as the song closes opens it again and plays (its close event doesn\'t end it)', closing === true, JSON.stringify(closing));
     check('jam (phone): while someone records (a track lock), the song shows "<name> is recording: the tempo and the meter wait" and the list a REC mark; it goes when they stop',
       /is recording: the tempo and the meter wait for the take/.test(lockSeen.banner) && lockSeen.rec === 'REC' && lockSeen.lock[0]?.recTracks?.length === 0 && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
     // the Song plays for Everyone (together.js): B picks it in the jam bar and presses Play; A (the web app, jam closed) follows
@@ -1345,6 +1416,7 @@ if (mine('jam2')) { quiet = false;
         await sleep(300);
         const first = { renders: renders.map(({ at, ...r }) => ({ ...r, rested: Math.round(at - sent) })), v: now().v, stale: !!now().stale, blob: !!now().blob, in: now().in, end: now().end,
           playable: playable(jam.song)[0].map((x) => x.length).join(), header: !!document.querySelector('#jam-rows .jam-bounce'), name: document.querySelector('#jam-rows .jam-clip-name')?.textContent };
+        for (let i = 0; i < 150 && !window.bounceSeen; i++) await sleep(100); // ann has read the fresh bounce: the next edit makes it wait again
         const edit = (key) => send({ t: 'jam', do: 'clip', song: jam.song.id, track: t.id, clip: c.id, notes: [0, 480, key, 100] });
         // an edit while it renders: that render is dropped (not uploaded), the newest notes render next and land fresh
         jam.lastBounce = 0; // the 12 s between bounce uploads: not waited out here
@@ -1368,16 +1440,16 @@ if (mine('jam2')) { quiet = false;
         for (let i = 0; i < 60 && (renders.length < 5 || now().stale || !now().blob || head()); i++) await sleep(100);
         const retried = { renders: renders.length - 3, v: now().v, fresh: !now().stale && !!now().blob, header: head() ?? '', state: [...jam.bounceState.values()].join() };
         return { ...first, during, failed, retried };
-      } finally { delete window.pingFloyd; rtc.nativeOk = nat; }`),
+      } finally { delete window.pingFloyd; delete window.bounceSeen; rtc.nativeOk = nat; }`),
+    // until the bounce is fresh and its header redrawn; bob's next edit waits for this (it made the header wait again: #251)
     A.run(`let waited = '';
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 150; i++) {
         const name = document.querySelector('#jam-rows .jam-clip-name')?.textContent ?? '', c = jam.song?.tracks[0]?.clips[0];
         if (/Waiting/.test(name)) waited = name;
-        if (c?.blob && !c.stale) break;
+        if (c?.blob && !c.stale && !/Waiting/.test(name)) break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      for (let i = 0; i < 30 && /Waiting/.test(document.querySelector('#jam-rows .jam-clip-name')?.textContent ?? ''); i++) await new Promise((r) => setTimeout(r, 100)); // the header's redraw lags the song under shard load (was one 300 ms wait)
-      return { waited, after: document.querySelector('#jam-rows .jam-clip-name')?.textContent, playable: playable(jam.song)[0]?.length }`)]);
+      return { waited, after: document.querySelector('#jam-rows .jam-clip-name')?.textContent, playable: playable(jam.song)[0]?.length }`).finally(() => B.run('window.bounceSeen = true'))]);
     await B.run(`send({ t: 'jam', do: 'delsong', song: ${JSON.stringify(bounceSong)} })`);
     await sleep(500);
     check('jam MIDI bounce: your own edits, once they rest 1.5 s, render once (the newest notes, in samples) with "Bouncing…" on the track, upload as its bounce and play for everyone; a friend\'s app says whose app it waits for',
@@ -1962,7 +2034,11 @@ if (mine('late')) { quiet = false;
       nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
     const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
       const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general'));
-      const pick = (t) => { $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
+      const pick = (t) => { $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
+      $('notify-btn').click(); const items = () => [...document.querySelectorAll('.jam-menu [role="menuitemradio"]')].slice(0, 3).map((b) => b.textContent + ':' + b.getAttribute('aria-checked')).join();
+      const bell = { popup: $('notify-btn').getAttribute('aria-haspopup'), pressed: $('notify-btn').hasAttribute('aria-pressed'), chevron: !!document.getElementById('notify-more'), before: items() };
+      document.querySelector('.jam-menu').hidePopover(); pick('Nothing'); bell.level = levels.general; bell.label = $('notify-btn').getAttribute('aria-label'); $('notify-btn').click(); bell.after = items(); document.querySelector('.jam-menu').hidePopover();
+      delete levels.general; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify();
       __toasts.length = 0; unread.clear(); noteChat(msg('@everyone one'));
       const open = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, bell: $('notify-btn').getAttribute('aria-label') };
       unread.clear(); pick('15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
@@ -1975,10 +2051,22 @@ if (mine('late')) { quiet = false;
       unread.clear(); pick('Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
       const rk = 'notifyRoom:' + urlFor(state.address); localStorage[rk] = 'none'; const roomNone = levelOf('general'); levels.general = 'all'; const own = levelOf('general');
       delete levels.general; delete localStorage[rk]; const plain = levelOf('general'); // the channel's own level, then the room's default, then the old global one
-      return { open, muted, ended, forever, roomNone, own, plain }`);
+      return { bell, open, muted, ended, forever, roomNone, own, plain }`);
+    check('the bell opens its menu (no chevron beside it): the channel\'s three levels as radio items, the one picked checked and shown on the bell',
+      nmute.bell.popup === 'menu' && !nmute.bell.pressed && !nmute.bell.chevron && nmute.bell.before === 'All messages:false,Only @mentions:true,Nothing:false'
+        && nmute.bell.level === 'none' && /: Nothing$/.test(nmute.bell.label) && nmute.bell.after === 'All messages:false,Only @mentions:false,Nothing:true', JSON.stringify(nmute.bell));
     check('mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
       nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
         && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
+    // mute, deafen and leave blips (playCue stubbed above): the toggles each cue, deafened only its own, the User settings switch silences them
+    const mcue = await B.run(`const was = [state.inVoice, state.muted, state.deafened]; state.inVoice = true; state.muted = false; state.deafened = false;
+      __cues.length = 0; toggleMute(); toggleMute(); $('deafen-btn').click(); toggleMute(); $('deafen-btn').click();
+      stateCue('disconnect'); state.deafened = true; stateCue('disconnect'); stateCue('mute'); state.deafened = false; // the leave cue, then none while deafened
+      const on = __cues.join(); __cues.length = 0; $('me-settings').click(); $('us-snd-mute').click(); const sw = $('us-snd-mute').getAttribute('aria-pressed') + localStorage.soundMute;
+      toggleMute(); $('deafen-btn').click(); $('deafen-btn').click(); toggleMute(); const off = __cues.length;
+      $('us-snd-mute').click(); $('user-settings').close(); [state.inVoice, state.muted, state.deafened] = was; applyMicState(); return { on, sw, off, back: localStorage.soundMute ?? null }`);
+    check('mute, unmute, deafen and undeafen each play a cue, and so does leaving (none for either while deafened, bar Deafen itself); the Mute, deafen and leave switch off silences them',
+      mcue.on === 'mute,unmute,deafen,undeafen,disconnect' && mcue.sw === 'falseoff' && mcue.off === 0 && mcue.back === null, JSON.stringify(mcue));
     await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
     // the message sound's choices: Uh-oh by default, Classic, a Custom file (on this device only, in IndexedDB)
     const msnd = await B.run(`$('me-settings').click();
@@ -2047,9 +2135,28 @@ if (mine('late')) { quiet = false;
     await B.run(`$('share-start').click()`); await sleep(3000);
     Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').getAttribute('aria-label') }`));
     check('browser on a computer: Share → browser picker → live', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing', JSON.stringify(share));
+    // Watch (like Discord's Go Live): the phone gets a card, not the share; bob's share sender sends it nothing (stats: bytes
+    // stop) until ann clicks Watch, and again after Stop watching; bob's tile lists who watches
+    const shareBytes = `let n = 0; for (const p of rtc.peers.values()) for (const s of p.shareSenders) if (s.track?.kind === 'video') (await s.getStats()).forEach((r) => { if (r.type === 'outbound-rtp') n += r.bytesSent; }); return n`;
+    const flow = async () => { const a = await B.run(shareBytes); await sleep(1500); return (await B.run(shareBytes)) - a; };
+    const watchers = () => B.run(`return document.querySelector('#stage .watchers')?.textContent`);
+    const watchBtn = `document.querySelector('#stage [aria-label="Watch stream"]').click()`;
+    const w = { card: await waitFor(A, `const t = document.querySelector('#stage .tile.unwatched'); return t && getComputedStyle(t.querySelector('.watch-card')).display !== 'none' && getComputedStyle(t.querySelector('video')).display === 'none' && t.querySelector('.watch-card p').textContent`) };
+    await sleep(500); // ann's {watch: false} reaches bob
+    w.idle = await flow(); w.nobody = await watchers();
+    await A.run(watchBtn);
     let frames = 0;
     for (let i = 0; i < 20 && !frames; i++) { await sleep(500); frames = await A.run(`const v = document.querySelector('#stage video'); return v ? v.getVideoPlaybackQuality().totalVideoFrames : 0`); }
     check('the phone sees the shared screen', frames > 0, `${frames} frames`);
+    w.on = await flow(); w.list = await watchers();
+    await A.run(`[...document.querySelectorAll('#stage .share-sound button')].find((b) => b.textContent === 'Stop watching').click()`);
+    await sleep(500);
+    w.stopped = await flow(); w.after = await watchers(); w.cardBack = await A.run(`return !!document.querySelector('#stage .tile.unwatched') && document.querySelector('#stage video').paused`); // paused: an older sharer's sound stays off
+    await A.run(watchBtn); await sleep(500);
+    w.again = await flow();
+    check('watch: a card until Watch; bob sends nothing to a friend not watching, sends once watched, stops on Stop watching and resumes; his tile lists who watches',
+      w.card === 'bob is sharing their screen' && w.idle < 3000 && w.on > 20000 && w.stopped < 3000 && w.again > 20000 && w.cardBack
+        && w.nobody === ' · Nobody watching' && w.list === ' · Watching: ann' && w.after === ' · Nobody watching', JSON.stringify(w));
     await B.run(`$('share-btn').click()`); await sleep(1000);
     check('stop sharing removes the tile on the phone', await A.run(`return !document.querySelector('#stage video')`));
     // camera: B (a computer) picks a device in the dialog; A (the phone) picks front/back, then flips
@@ -2175,7 +2282,7 @@ if (mine('late')) { quiet = false;
       JSON.stringify({ draft, slow }));
     const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
       state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
-      $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
+      $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
       r.after = localStorage[roomMuteKey() + ':general'] ?? null; r.stillMuted = isMuted('general'); return r`);
     check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
@@ -2279,6 +2386,23 @@ if (mine('signin')) { quiet = false;
     await hintBack(A, '');
     const hintGone = await A.run(`return { flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }`);
     check('sign-in hint: Not now hides it for good (after a reload too)', hintGone.flag === '1' && !hintGone.shown, JSON.stringify(hintGone));
+    // your own message after a reload (a new member id): still yours to edit (the welcome's mine, by the install's ownerKey)
+    const typo = await A.run(`$('chat-input').value = 'tpyo before reload'; $('chat-form').requestSubmit();
+      const find = () => state.history[state.channel]?.find((m) => m.text === 'tpyo before reload');
+      for (let i = 0; i < 30 && !find(); i++) await new Promise((r) => setTimeout(r, 100));
+      return { me: state.me, id: find()?.id, channel: state.channel }`);
+    await hintBack(A, '');
+    const fixed = await A.run(`const c = ${JSON.stringify(typo.channel)}, id = ${Number(typo.id)}, now = () => state.history[c]?.find((m) => m.id === id);
+      if (state.channel !== c) openChannel(c);
+      await new Promise((r) => setTimeout(r, 300));
+      const li = document.querySelector('#messages li[data-id="' + id + '"]'); li?.dispatchEvent(new PointerEvent('pointerenter'));
+      const edit = li?.querySelector('.msg-tools [aria-label="Edit"]'), r = { me: state.me, mine: !!state.mine?.has(id), edit: !!edit };
+      edit?.click(); const box = li?.querySelector('.edit-box');
+      if (box) { box.value = 'typo fixed after reload'; box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); }
+      for (let i = 0; i < 30 && now()?.text !== 'typo fixed after reload'; i++) await new Promise((res) => setTimeout(res, 100));
+      return { ...r, text: now()?.text, edited: !!now()?.edited }`);
+    check('after a reload (a new member id) your own earlier message still offers Edit, and the edit goes through',
+      typo.id && fixed.me !== typo.me && fixed.mine && fixed.edit && fixed.text === 'typo fixed after reload' && fixed.edited, JSON.stringify({ typo, fixed }));
     const hintGo = await B.run(`$('signin-hint-go').click(); const r = { open: $('account-dialog').open, flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }; $('account-dialog').close(); return r`);
     check('sign-in hint: Sign in opens the account dialog and ends the hint', hintGo.open && hintGo.flag === '1' && !hintGo.shown, JSON.stringify(hintGo));
     // a fresh profile (no name when the page loaded): the join screen's link is enough
@@ -2344,7 +2468,10 @@ if (mine('signin')) { quiet = false;
     const guestB = await B.run(`return { rooms: savedRooms().map((r) => r.address).join(), color: myProfile().color ?? '', link: $('account-open').textContent, key: localStorage.ownerKey }`);
     // B's own scenes: one the account lacks (kept, united after A's) and one A deleted (gone)
     await B.run(`localStorage.scenes = JSON.stringify([{ id: '00000000-0000-4000-8000-000000000001', name: 'Deleted', inputs: [{ id: '' }] }, { id: '00000000-0000-4000-8000-000000000002', name: 'Bob mix', inputs: [{ id: '' }] }])`);
-    await B.run(`$('account-open').click(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit()`);
+    // the join card's Sign in with a username: the dialog's sign-in form, focus on the username
+    const byUser = await B.run(`$('who-user').click(); return { open: $('account-dialog').open, title: $('account-title').textContent, focus: document.activeElement.id }`);
+    check('join card: Sign in with a username opens the sign-in form, focus on the username', byUser.open && byUser.title === 'Sign in to Ping Floyd' && byUser.focus === 'acct-user', JSON.stringify(byUser));
+    await B.run(`$('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit()`);
     // B has rooms the account hasn't: asked before they go up (yes here)
     const addAsk = await waitFor(B, `return $('confirm-dialog').open && $('confirm-text').textContent`);
     await B.run(`$('confirm-yes').click()`);
@@ -2356,6 +2483,20 @@ if (mine('signin')) { quiet = false;
     check('account: signing in on another device asks before adding its rooms, then brings the name color, the name and the rooms (its own kept), the account\'s jam key (its own kept as an older one), the link says who',
       /^Add this device's rooms and admin keys to this account\?/.test(addAsk) && synced?.key === keyA && JSON.parse(synced?.old ?? '[]')[0] === guestB.key && /movie-night-3/.test(guestB.rooms) && guestB.color !== 'teal' && /optional/.test(guestB.link) && synced && /synced-room/.test(synced.rooms) && /webtest2/.test(synced.rooms)
         && /movie-night-3/.test(synced.rooms) && synced.name === (await A.run('return localStorage.name')) && /ann-acct/.test(synced.link), JSON.stringify({ addAsk, guestB, synced }));
+    // signed in, the join card says who you are: your picture and name, Signed in as … · Manage and Sign out; no Discord
+    // choice (SHOTS: the card itself, shown over the room for the picture, at both sizes)
+    await waitFor(B, `return !$('app').hidden && state.me && true`, 15000); // back in its room after the sign-in's reload
+    const signedCard = await B.run(`${vis} $('app').hidden = true; $('connect').hidden = false;
+      return { who: vis('who'), pick: $('connect').classList.contains('pick'), name: $('name').value, pic: vis('pic-btn'), line: $('account-open').textContent, out: vis('who-out'), room: vis('address') }`);
+    check('signed in: the join card shows your picture and name, "Signed in as" the account with Manage and Sign out, the room fields; no Discord choice',
+      !signedCard.who && !signedCard.pick && signedCard.name && signedCard.pic && /^Signed in as ann-acct · Manage$/.test(signedCard.line) && signedCard.out && signedCard.room, JSON.stringify(signedCard));
+    await shot(B, 'web-1h-signed-in-computer.png');
+    if (SHOTS) {
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await sleep(300);
+      await shot(B, 'web-1h-signed-in-phone.png');
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await sleep(300);
+    }
+    await B.run(`$('connect').hidden = true; $('app').hidden = false`);
     const devices = await B.run(`openAccount(); for (let i = 0; i < 50 && $('acct-devices').children.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
       const r = { rows: [...$('acct-devices').children].map((li) => li.textContent).join(' | '), signedIn: !$('acct-in').hidden };
       $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
@@ -2379,7 +2520,7 @@ if (mine('signin')) { quiet = false;
       return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name, old: window.lastJoin?.ownerKeysOld }`);
     check('account: signed out, it joins as a guest, its older jam key in the join (what it made stays its own)', guestJoin.joined && !guestJoin.account && !!guestJoin.name && guestJoin.old?.[0] === guestB.key, JSON.stringify(guestJoin));
     // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
-    const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
+    const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')).sort())`); // sorted: localStorage's order isn't stable
     const outA = await A.run(`openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
       $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage.rooms; i++) await new Promise((r) => setTimeout(r, 100)); $('account-dialog').close();
       return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`);
@@ -2397,15 +2538,17 @@ if (mine('signin')) { quiet = false;
       dIn?.user === 'nelly.nel' && dIn.url === '' && dIn.title === 'Account' && dc.asked.includes('GET /oauth2/authorize') && dc.asked.includes('POST /api/oauth2/token'), JSON.stringify({ dIn, asked: dc.asked }));
     check('Discord-only account: Linked (Unlink off until a password), Set a password without a current one, and the passphrase offered (no sync key here)',
       dIn && !dIn.key && dIn.phrase && /^Linked/.test(dIn.dc) && dIn.link === 'Unlink' && dIn.unlink && dIn.setPass === 'Set a password' && dIn.cur, JSON.stringify(dIn));
-    const keysOf = (T) => T.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
+    const keysOf = (T) => T.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')).sort())`);
     check('Discord: the guest\'s admin keys and rooms stay on the device after signing in', JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys) && Object.keys(aKeys).length > 0
       && await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`), JSON.stringify(aKeys));
     // signing out of a Discord-only account without a passphrase: nothing of this is in the account, so nothing is removed
     await A.run(`$('acct-signout').click(); await new Promise((r) => setTimeout(r, 1500)); if ($('confirm-dialog').open) $('confirm-yes').click(); await new Promise((r) => setTimeout(r, 300))`);
     const keptOut = { keys: await keysOf(A), account: await A.run('return !!localStorage.account'), room: await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`) };
     check('Sign out (Discord-only, no passphrase): admin keys and rooms only on this device stay', !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys), JSON.stringify(keptOut));
-    await A.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
+    const quietLink = await A.run(`return { label: $('who-discord').textContent.trim(), who: !$('who').hidden, pick: $('connect').classList.contains('pick') }`); // a remembered guest's card
+    await A.run(`$('who-discord').click()`);
     await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
+    check('join card: a remembered guest\'s quiet Sign in with Discord signs in through Discord', quietLink.label === 'Sign in with Discord' && quietLink.who && !quietLink.pick && await A.run('return !!localStorage.account'), JSON.stringify(quietLink));
     check('Discord: signing in again finds the same account, keys still here', await A.run('return sessionStorage.accountUser') === 'nelly.nel' && JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys));
     const aTok = await A.run('return localStorage.account');
     const doc = async () => (await (await fetch(`${SITE}/account/settings`, { method: 'POST', body: JSON.stringify({ token: aTok, enc: 'v1' }) })).json()).settings ?? {};
@@ -2459,8 +2602,8 @@ if (mine('signin')) { quiet = false;
       const ask = $('confirm-text').textContent; $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage['${bKey}']; i++) await new Promise((r) => setTimeout(r, 100));
       return { ask, key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`);
     check('Sign out, Remove them (password account): an admin key the account holds goes from the device', !removed.account && removed.key === null && /^Also remove/.test(removed.ask), JSON.stringify(removed));
-    await B.run(`openAccount(); acct.mode = 'in'; paintAccount(); $('acct-user').value = 'bob-acct'; $('acct-pass').value = 'bob password 1'; $('acct-form').requestSubmit()`);
-    await waitFor(B, `return document.readyState === 'complete' && localStorage.account && localStorage['${bKey}'] === 'b-admin-key-1' && true`, 20000);
+    await afterReload(B, `openAccount(); acct.mode = 'in'; paintAccount(); $('acct-user').value = 'bob-acct'; $('acct-pass').value = 'bob password 1'; $('acct-form').requestSubmit()`,
+      `return localStorage.account && localStorage['${bKey}'] === 'b-admin-key-1' && true`); // the key back changes a setting: the page reloads
     check('… and signing in again brings it back', await B.run(`return localStorage['${bKey}']`) === 'b-admin-key-1');
     // a fresh device: B signs out (Remove them), signs in with A's Discord, has none of A's keys until the passphrase
     await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
@@ -2472,8 +2615,7 @@ if (mine('signin')) { quiet = false;
     await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
     const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
     check('a second device signed in with Discord: none of the account\'s secrets until the passphrase', before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
-    await B.run(`$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`);
-    await waitFor(B, `return document.readyState === 'complete' && localStorage['${aWeb}'] && true`, 20000);
+    await afterReload(B, `$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`, `return localStorage['${aWeb}'] && true`); // the key it brings: a reload
     check('… the passphrase brings the admin key from the first device', await B.run(`return localStorage['${aWeb}']`) === aKeys[aWeb], aWeb);
 } // signin
 if (mine('status')) { quiet = false; 

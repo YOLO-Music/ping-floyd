@@ -85,3 +85,14 @@ test('mp3: M/S for a centred sound, L/R for a one-sided one; silence; bad input 
   encodeMp3([new Float32Array(sr * 5)], sr, 192, (p) => seen.push(p));
   assert.ok(seen.length > 1 && seen.at(-1) === 1 && seen.every((p, i) => !i || p >= seen[i - 1]));
 });
+
+test('every Huffman table is a complete prefix code (no code starts another; Kraft sum 1)', () => {
+  const { HUFF } = require('./renderer/mp3.js');
+  for (const [k, t] of Object.entries(HUFF)) {
+    const v = t.split(' ').map((s) => parseInt(s, 36)), len = v.map((x) => x & 31), code = v.map((x) => x >>> 5);
+    assert.ok(len.every((l) => l > 0 && l < 32), `table ${k}: lengths`);
+    assert.strictEqual(len.reduce((s, l) => s + 2 ** -l, 0), 1, `table ${k}: Kraft sum`);
+    const bits = v.map((_, i) => code[i].toString(2).padStart(len[i], '0')).sort();
+    for (let i = 1; i < bits.length; i++) assert.ok(!bits[i].startsWith(bits[i - 1]), `table ${k}: ${bits[i - 1]} starts ${bits[i]}`);
+  }
+});
