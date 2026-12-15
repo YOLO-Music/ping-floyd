@@ -105,7 +105,7 @@ export async function driveLinked(room, name, nonce, code, error) {
   if (!res?.ok || !tok.access_token || !tok.refresh_token) return { status: 502, text: 'Google sign-in failed. Try again from Ping Floyd.' };
   // Google's consent screen lets people untick a scope
   if (!String(tok.scope ?? '').split(' ').includes(SCOPE)) return { status: 403, text: 'Ping Floyd needs the Google Drive box ticked. Start again from Ping Floyd and leave it ticked.' };
-  const get = (path, init = {}) => fetch(api(room.env) + path, { ...init, signal: AbortSignal.timeout(15000),
+  const get = (path, init: any = {}) => fetch(api(room.env) + path, { ...init, signal: AbortSignal.timeout(15000),
     headers: { ...init.headers, Authorization: `Bearer ${tok.access_token}` } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const email = String((await get('/drive/v3/about?fields=user(emailAddress)'))?.user?.emailAddress ?? '').slice(0, 100);
   const old = (await room.ctx.storage.get('drive'))?.folder;
@@ -194,7 +194,7 @@ export async function verifyUpload(room, id, size, ticket) {
 // One already gone or trashed is fine; a file outside the room's folder is refused (a metadata read), unless the id is
 // known: one from the room's own takes (it passed verifyUpload), trashed with one call. ticket: a refused upload report's;
 // only the file that ticket started goes (another member's upload, still on its way, stays).
-export async function deleteFile(room, id, known = false, ticket) {
+export async function deleteFile(room, id, known = false, ticket?) {
   if (!fileId(id)) return { error: NOT_OURS };
   if (!known) {
     const r = await call(room, () => [META(id)]);

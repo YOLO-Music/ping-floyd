@@ -60,6 +60,7 @@ jobs:
         run: |
           npm ci
           npm audit --omit=dev --audit-level=high
+          npm run typecheck
           npm test
 
   # the MP3 encoder decoded by Chromium (muted Electron under Xvfb); needs Electron's binary, so its own install

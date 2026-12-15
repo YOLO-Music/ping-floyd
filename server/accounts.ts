@@ -59,7 +59,7 @@ async function pbkdf2(password, salt, n) {
   return b64u(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: n }, key, 256)));
 }
 let argon;
-async function argon2id(password, salt, { m, t, p }) {
+async function argon2id(password, salt, { m, t, p }: Record<string, number>) {
   argon ??= new Argon2(await WebAssembly.instantiate(argonWasm));
   return b64u(argon.hash(password, { salt, memoryCost: m, timeCost: t, parallelism: p, hashLength: 32 }).hash);
 }
@@ -112,11 +112,11 @@ const CHECK = {
   'adminKey:': only(/^[\w-]{8,64}$/),
   'notifyRoom:': only(/^(all|mentions|none)$/),
   'mute:': only(/^\d{1,15}$/), // when it ends (ms since 1970), or 0: until turned back on
-  'notify:': (v) => json(v, 2048, (o) => (isObj(o) && Object.entries(o).every(([k, l]) => k.length <= 40 && ['all', 'mentions', 'none'].includes(l)) ? v : undefined)),
+  'notify:': (v) => json(v, 2048, (o) => (isObj(o) && Object.entries<any>(o).every(([k, l]) => k.length <= 40 && ['all', 'mentions', 'none'].includes(l)) ? v : undefined)),
 };
 // The secrets (sync.js isSecret) come encrypted by the app: only their envelope and size can be checked here, never what's
 // inside (the room list's shape, a key's format). Plaintext from an older app is still checked as before and kept.
-for (const [k, max] of [['rooms', 8000], ['ownerKey', 200], ['adminKey:', 200]]) { const plain = CHECK[k]; CHECK[k] = (v) => sealedOf(v, max) ?? plain(v); }
+for (const [k, max] of [['rooms', 8000], ['ownerKey', 200], ['adminKey:', 200]] as [string, number][]) { const plain = CHECK[k]; CHECK[k] = (v) => sealedOf(v, max) ?? plain(v); }
 for (const k of [...SYNC_KEYS, ...SYNC_PREFIXES]) if (!CHECK[k]) throw new Error(`accounts.js: no check for the synced key ${k}`);
 const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(p))];
 
@@ -195,6 +195,10 @@ async function readJson(req) {
 }
 
 export class Accounts extends DurableObject {
+  // In memory only, made on first use (rules.js limited's maps): a sleeping object forgets them.
+  declare calls: Times; declare polls: Times; declare starts: Times; declare writes: Times; declare hashes: Times;
+  declare daily: Times; declare dailyAll: Times;
+  declare busyFlows: Set<string>; declare dummy: string;
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, user TEXT UNIQUE, pass TEXT, recovery TEXT, settings TEXT, created INTEGER);
@@ -209,7 +213,7 @@ export class Accounts extends DurableObject {
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
       CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, port INTEGER, until INTEGER, done TEXT, proof TEXT)`);
   }
-  sql(q, ...args) { return this.ctx.storage.sql.exec(q, ...args).toArray(); }
+  sql(q: string, ...args): any[] { return this.ctx.storage.sql.exec(q, ...args).toArray(); }
 
   async act(what, body, ip) {
     // tests only (accounts.test.js sets ACCOUNTS_TEST): an account's row as stored, after planting an older hash in it
@@ -355,7 +359,7 @@ export class Accounts extends DurableObject {
     if (error) return error;
     const pass = await hashPassword(body.next), now = Date.now(), set = isObj(body.set) ? body.set : {};
     const doc = JSON.parse(this.sql('SELECT settings FROM accounts WHERE id = ?', me.account)[0].settings); // read after the awaits
-    for (const [k, e] of Object.entries(doc)) {
+    for (const [k, e] of Object.entries<any>(doc)) {
       if (!isSecret(k) || e.v === null) continue;
       const v = typeof set[k]?.v === 'string' && sealedOf(set[k].v) ? checkOf(k)(set[k].v) : undefined;
       if (v) doc[k] = { v, t: Math.max(e.t, now) }; else if (sealedOf(e.v)) delete doc[k];
@@ -478,7 +482,7 @@ export class Accounts extends DurableObject {
   // An app that doesn't say enc: 'v1' (older than encryption) never gets an encrypted value: it would save it as its rooms.
   settings(body, ip, me) {
     const row = this.sql('SELECT settings, ksalt FROM accounts WHERE id = ?', me.account)[0], doc = JSON.parse(row.settings);
-    const answer = (extra) => ({ settings: body.enc === 'v1' ? doc : Object.fromEntries(Object.entries(doc).filter(([k, e]) => !isSecret(k) || !sealedOf(e.v))), ksalt: row.ksalt, ...extra });
+    const answer = (extra?) => ({ settings: body.enc === 'v1' ? doc : Object.fromEntries(Object.entries<any>(doc).filter(([k, e]) => !isSecret(k) || !sealedOf(e.v))), ksalt: row.ksalt, ...extra });
     if (body.set === undefined) return answer();
     if (!isObj(body.set) || Object.keys(body.set).length > 300) return { status: 400, error: 'Bad settings.' };
     const slow = limited(this.writes ??= new Map(), me.device, { n: 30, ms: 60000, error: 'Slow down: too many settings changes.' });
@@ -492,7 +496,7 @@ export class Accounts extends DurableObject {
     const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
     let total = JSON.stringify(doc).length, changed = false;
     const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p)).length;
-    for (const [k, e] of Object.entries(body.set)) {
+    for (const [k, e] of Object.entries<any>(body.set)) {
       const v = !isSynced(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined
         : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;
       const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever

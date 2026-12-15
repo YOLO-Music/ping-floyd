@@ -1,0 +1,17 @@
+// Type checks the room server: npm run typecheck (tsc --noEmit). wrangler builds the .ts itself (esbuild), so nothing is emitted.
+{
+  "compilerOptions": {
+    "target": "es2024",
+    "module": "esnext",
+    "moduleResolution": "bundler", // like wrangler's esbuild: './ip.js' finds ip.ts
+    "lib": ["es2024"],
+    "types": [], // workers-types comes in through env.d.ts, so its overrides there win
+    // Not strict yet: strict with noImplicitAny off is ~20 errors away, full strict ~330 (every untyped parameter).
+    "strict": false,
+    "allowJs": true, // ../renderer/sync.js and presets.js: their types come from the JS (../rules.d.ts for rules.js)
+    "checkJs": false,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["*.ts", "../rules.d.ts"]
+}

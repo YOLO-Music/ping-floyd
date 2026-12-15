@@ -83,6 +83,14 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
   .map((b) => b.toString(16).padStart(2, '0')).join('');
 
 export class Room extends DurableObject {
+  // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
+  declare boardTimes: Times; declare changeTimes: Times; declare chatTimes: Times; declare dmTimes: Times; declare joinTimes: Times;
+  declare openTimes: Times; declare renameTimes: Times; declare signalTimes: Times; declare stateTimes: Times; declare timeTimes: Times;
+  declare togetherTimes: Times; declare jamUploads: Times; declare jamEdits: Times; declare roomSearches: Times;
+  declare searchTimes: Record<string, Times>; declare searchCache: Record<string, Map<string, { at: number, found: any }>>;
+  declare picTimes: Map<string, number>; declare profileTimes: Map<string, number>; declare playTimes: Map<string, number>;
+  declare typedAt: Map<number, number>;
+  declare jamUploading: number;
   constructor(ctx, env) {
     super(ctx, env);
     this.schema();
@@ -143,14 +151,14 @@ export class Room extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  sql(query, ...args) { return this.ctx.storage.sql.exec(query, ...args).toArray(); }
+  sql(query: string, ...args): any[] { return this.ctx.storage.sql.exec(query, ...args).toArray(); }
   send(ws, msg) { try { ws.send(JSON.stringify(msg)); } catch {} } // closing sockets throw; nothing to do
   // Members live in their sockets' attachments, so they survive the room going to sleep.
-  members(except) {
+  members(except?) {
     return this.ctx.getWebSockets().filter((ws) => ws !== except)
       .map((ws) => ({ ws, ...ws.deserializeAttachment() })).filter((m) => m.id).sort((a, b) => a.id - b.id); // join order, like host.js
   }
-  pushRoster(except, gone) {
+  pushRoster(except?, gone?) {
     const members = this.members(except);
     const msg = { t: 'members', ...(gone && { gone }), members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) })) };
     members.forEach((m) => this.send(m.ws, msg));
@@ -448,7 +456,7 @@ export class Room extends DurableObject {
   }
   async resumed(r) {
     if (!(r = await this.resumeOk(r))) return;
-    let was = {};
+    let was: any = {};
     for (const m of this.members().filter((x) => x.id === r.id)) {
       was = m;
       m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
@@ -552,7 +560,7 @@ export class Room extends DurableObject {
     return [...new Uint8Array(await d.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
   // Store a change and tell everyone: the song (or that it's gone), then the list.
-  async jamDone({ song, removed, freed = [], trash = [] }, me, created) {
+  async jamDone({ song, removed, freed = [], trash = [] }, me, created?) {
     if (removed) { // its chat goes with it: messages, pins and riffs' audio, as a deleted channel's
       this.sql('DELETE FROM jam_songs WHERE id = ?', removed);
       this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob", `jam:${removed}`));
@@ -750,7 +758,7 @@ export class Room extends DurableObject {
     this.pushRoster(ws);
   }
 
-  driveLinked(...args) { return driveLinked(this, ...args); } // drive: the OAuth callback, by RPC from the Worker
+  driveLinked(name, nonce, code, error) { return driveLinked(this, name, nonce, code, error); } // drive: the OAuth callback, by RPC from the Worker
   voiceCount() { return this.members().filter((m) => m.voice).length; }
   // On the registry object only:
   async note(room) { await this.ctx.storage.put(`room:${room}`, Date.now()); } // when: inVoice keeps a note made while it asked
