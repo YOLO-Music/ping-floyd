@@ -327,6 +327,7 @@ li:has(> .row-btn) { position: relative; }
 .row-btn:focus-visible { outline: none; }
 .row-btn:focus-visible::after { outline: 2px solid var(--focus); }
 .row-btn ~ .live-pill { position: relative; } /* above the row button's ::after: LIVE opens the call, not the ears */
+#members .row-btn { gap: 12px; } /* a member row's avatar and name, as the row's own gap */
 #members .avatar, .member-tags { flex: none; white-space: nowrap; }
 #members .avatar { width: 32px; font-size: var(--fs-ui); }
 #members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */

@@ -25,7 +25,7 @@ function openDrawer(open) {
   if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
-  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => { x.inert = open; });
+  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => { /** @type {HTMLElement} */ (x).inert = open; });
   if (open) $('rail').querySelector('button')?.focus();
   else if (inside) $('menu-btn').focus();
 }
@@ -50,7 +50,7 @@ document.addEventListener('pointerdown', () => rtc.asleep || rtc.actx?.resume())
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
-document.addEventListener('keydown', (e) => { if (e.key === 'Tab' || !e.target.closest?.('.composer')) document.documentElement.classList.remove('by-pointer'); }, true); // typing a message isn't moving by keyboard
+document.addEventListener('keydown', (e) => { if (e.key === 'Tab' || !(/** @type {Element} */ (e.target)).closest?.('.composer')) document.documentElement.classList.remove('by-pointer'); }, true); // typing a message isn't moving by keyboard
 
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
