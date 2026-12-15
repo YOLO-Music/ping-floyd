@@ -1624,14 +1624,15 @@ test('peek: a member\'s key gives each channel\'s newest message time (deleted o
   // a fresh URL (another cache entry); the first is answered from the cache until it's a minute old
   assert.deepEqual(await (await at('peeky', `?key=${w.peek}&n=2`)).json(), { latest: { general: one.ts, random: two.ts } });
   assert.deepEqual(await (await at('peeky', `?key=${w.peek}`)).json(), { latest: {} });
-  // admin's /password: the old key is refused, the next welcome has the new one
+  // admin's /password: the old key is refused; everyone here and the next welcome get the new one
   a.send({ t: 'admin', do: 'password', password: 'new' });
   await noticeLike(a, /Password changed/);
+  const told = (await b.next('peek')).peek;
   assert.deepEqual(await no(await at('peeky', `?key=${w.peek}&n=3`)), [403, 'No.']);
   const c = client('peeky');
   await c.join('carol', 'new');
   const fresh = (await c.next('welcome')).peek;
-  assert.notEqual(fresh, w.peek);
+  assert.deepEqual([fresh !== w.peek, told], [true, fresh]);
   assert.deepEqual(Object.keys((await (await at('peeky', `?key=${fresh}`)).json()).latest), ['general', 'random']);
   for (const x of [a, b, c, other]) x.ws.close();
 });

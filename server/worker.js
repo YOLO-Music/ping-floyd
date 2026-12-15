@@ -57,8 +57,9 @@ const SOUND_SEARCHES_PER_MINUTE = 10; // per address
 const registry = (env) => env.ROOMS.get(env.ROOMS.idFromName('registry!'));
 
 // Another room's newest message times for a member's rail dot (#275; Room.peek): a GET with the key its welcome gave,
-// answered from Cloudflare's cache for a minute (the key is in the URL, so one entry per room and key: every member of a
-// room shares it), so a room's members polling cost its Durable Object one request a minute at most.
+// answered from Cloudflare's cache for a minute (the key is in the URL: one entry per room and key in each Cloudflare data
+// center). That stops bursts (focus events, several tabs); friends in other cities, polling every 5 min, mostly miss it, so
+// count about one Durable Object request per poll (30 people x 3 other rooms x 12 an hour x 10 h ~ 11k a day of 100k).
 async function peek(req, env, room, ctx) {
   if (req.method !== 'GET') return new Response(null, { status: 405 });
   const hit = await caches.default.match(req);
@@ -737,7 +738,9 @@ export class Room extends DurableObject {
       case 'password': {
         const password = String(msg.password ?? '');
         if (!password) return tell('The new password is empty.');
-        await this.ctx.storage.put('password', await sha(`${this.ctx.id}:${password}`));
+        const hash = await sha(`${this.ctx.id}:${password}`);
+        await this.ctx.storage.put('password', hash);
+        all({ t: 'peek', peek: await sha(`peek:${hash}`) }); // the old key ends: everyone here gets the new one
         return tell('Password changed. People here stay; new joins need the new one.');
       }
       case 'newvoice': case 'deletevoice': {

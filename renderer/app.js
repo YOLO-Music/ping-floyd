@@ -317,6 +317,7 @@ function handle(msg) {
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
       return notice(msg.text);
+    case 'peek': return keepPeek(msg.peek); // the password changed (the old key ended)
     case 'channels':
       state.channels = msg.channels;
       for (const c of msg.channels) state.history[c] ??= [];
@@ -335,7 +336,7 @@ function handle(msg) {
       $('reconnecting').hidden = true;
       state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
-      if (/^[0-9a-f]{64}$/.test(msg.peek)) localStorage[`peek:${urlFor(state.address)}`] = msg.peek; // its rail dot elsewhere (peekRooms)
+      keepPeek(msg.peek); // its rail dot elsewhere (peekRooms)
       saveRoom(state.address, $('password').value);
       signinHint(); // account.js: once, for a guest who used the app before
       delete sessionStorage.left;
@@ -562,6 +563,7 @@ function renderRail() {
 // (the room server's; with the key its welcome gave, never the password), against what this device saw there (seen:<url>).
 // Asked only while the window shows: every 5 minutes and on focus, at most once a minute; the server caches answers a minute.
 const peeked = new Map(); // address -> { channel: ts }
+function keepPeek(key) { if (/^[0-9a-f]{64}$/.test(key)) localStorage[`peek:${urlFor(state.address)}`] = key; } // this room's (its welcome's)
 let peekAt = 0;
 async function peekRooms() {
   if (document.hidden || !state.joined || Date.now() - peekAt < 60e3) return;
@@ -572,7 +574,7 @@ async function peekRooms() {
     if (!key || !isRoom(address) || address === roomId(state.address)) continue;
     try {
       const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}`);
-      if (r.status === 403) { delete localStorage[`peek:${u}`]; peeked.delete(address); } // its password changed: until you join it again
+      if (r.status === 403 && (await r.text()) === 'No.') { delete localStorage[`peek:${u}`]; peeked.delete(address); } // its password changed: until you join it again
       else if (r.ok) peeked.set(address, (await r.json()).latest);
     } catch {} // offline: the dots stay as they were
   }
