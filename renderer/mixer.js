@@ -457,10 +457,11 @@ function drawMeter(m, now, dt) {
   paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
   m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
 }
-// the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock
+// the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock;
+// a timer first: each rAF wake costs a whole frame even when drawMeters skips it, 3 of 4 on a 120 Hz screen
 function nextMeters() {
   const w = $('mixer').ownerDocument.defaultView;
-  w.requestAnimationFrame((t) => drawMeters(t + w.performance.timeOrigin - performance.timeOrigin));
+  w.setTimeout(() => w.requestAnimationFrame((t) => drawMeters(t + w.performance.timeOrigin - performance.timeOrigin)), 25);
 }
 let clipSaid = 0;
 // a meter's style is written only when it moves visibly (1/500 of its height): a still meter costs nothing
