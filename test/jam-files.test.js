@@ -117,8 +117,10 @@ test('dry copies (#512): pending beside the take (never offered on its own), kep
   assert.equal(fs.existsSync(path.join(takes, 'd1-dry.flac')), false);
   await call('keep', { take: 'd3', blob: 'b-d3' }); // no dry copy: as before
   assert.deepEqual(await call('dry', { keys: ['d1', 'd2', 'd3'] }), ['d1', 'd2']);
-  // drop: both files
+  // drop: both files; a kept dry copy (its keep moved it, then failed) stays for the clip that names it
+  put(path.join(dry, 'd2.flac'));
   await call('drop', { take: 'd2' });
+  assert.ok(fs.existsSync(path.join(dry, 'd2.flac')));
   assert.deepEqual(
     fs.readdirSync(takes).filter((n) => n.startsWith('d2')),
     []

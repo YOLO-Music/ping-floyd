@@ -90,7 +90,8 @@ async function jamFiles(cmd, a, e) {
       ?.fh.close()
       .catch(() => {});
     recs.delete(a.take);
-    await Promise.all([...['flac', 'wav'].map((ext) => takeFile(a.take, ext)), ...dryFiles(a.take)].map((f) => fs.promises.rm(f, { force: true })));
+    // and its pending dry copy; a kept one (a keep that moved it, then failed) goes only with its song (forget)
+    await Promise.all(['flac', 'wav'].flatMap((ext) => [takeFile(a.take, ext), takeFile(`${a.take}-dry`, ext)]).map((f) => fs.promises.rm(f, { force: true })));
     return void native.takes.delete(a.take);
   }
   if (cmd === 'dry') {

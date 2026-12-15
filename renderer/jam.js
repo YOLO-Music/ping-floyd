@@ -356,7 +356,16 @@ function gotJamSong({ song, from, created }) {
   } else {
     // files that left the song (a deleted take, a take moved to the Drive) leave the cache, and dry copies (#512) with them
     const clips = song.tracks.flatMap((t) => t.clips);
-    const drys = [...new Set(clips.flatMap((c) => [c, ...(c.lanes ?? [])]).map((x) => x.dry?.key))].filter(Boolean);
+    // only my own takes' (mine: clips by id, lanes by blob): dry/ is one folder for every room, and a key in another
+    // room's song is only checked against that room's songs
+    const drys = [
+      ...new Set(
+        clips
+          .flatMap((c) => [c, ...(c.lanes ?? [])])
+          .filter((x) => song.mine?.has(x.id ?? x.blob))
+          .map((x) => x.dry?.key)
+      )
+    ].filter(Boolean);
     const now = [...clips.flatMap(filesOf).map(({ blob, ext }) => ({ blob, ext })), ...drys.map((dry) => ({ dry }))];
     const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => sameFile(x, c))).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
