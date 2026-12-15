@@ -31,6 +31,7 @@ declare namespace Cloudflare {
     JAM_DRIVE_MAX?: string;
     JAM_DRIVE_TICKET_MS?: string;
     JAM_ROOM_MAX?: string;
+    JOIN_LIMIT?: string;
     JOIN_WAIT_MS?: string;
     KLIPY_API?: string;
     MYINSTANTS?: string;
