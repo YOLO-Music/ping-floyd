@@ -1,6 +1,6 @@
 // Voice: joining, voice channels, the voice bar, per-person volume, the call grid and stage, screen share, camera.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
-// Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
+// Who's in voice, two ways, both kept between renders (renderVoice runs on every roster, media change and 2 s latency poll):
 // - a compact list in the sidebar (computers): name and delay; click a name for their volume;
 // - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;
 //   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers in the call view
@@ -82,7 +82,7 @@ function paintBars(bars, q) {
 // their own Mute or Deafen (the roster's; yours from your buttons, at once), apart from the muted-for-you badge
 const micBadge = () => el('span', { className: 'mic-badge', role: 'img', hidden: true });
 function paintMic(badge, mic) {
-  if (badge.dataset.mic === mic) return; // renderVoice runs several times a second while people talk
+  if (badge.dataset.mic === mic) return; // renderVoice runs often (rosters, the 2 s latency poll)
   badge.dataset.mic = mic;
   badge.hidden = !mic;
   if (mic) setIcon(badge, mic === 'deaf' ? 'headphone-off' : 'mic-off', mic === 'deaf' ? 'Deafened' : 'Muted');
@@ -224,26 +224,33 @@ function watchLevel(stream, id, analyser = null) { // a friend's stream brings i
   const src = analyser ? null : actx.createMediaStreamSource(stream);
   analyser ??= new AnalyserNode(actx, { fftSize: 512 });
   src?.connect(analyser);
-  const w = { stream, id, analyser, buf: new Uint8Array(analyser.fftSize) };
+  const w = { stream, id, analyser, buf: new Uint8Array(analyser.fftSize), hold: 0 };
   watched.add(w);
   watchTimer ||= setInterval(speakingTick, 100);
   return () => { watched.delete(w); if (!watched.size) { clearInterval(watchTimer); watchTimer = 0; } src?.disconnect(); state.speaking.delete(id); renderVoice(); };
 }
-// one timer for every speaking light; none read while the page is hidden (no ring to see: the tray)
+// one timer for every speaking light; none read while the page is hidden (no ring to see: the tray). A light stays on 300 ms
+// past the last loud read (no flicker between words) but goes off at once when the track is muted. A flip only toggles the
+// row's and tile's class (style.css draws the ring on the compositor): never a renderVoice, several times a second per talker.
 const watched = new Set();
 let watchTimer = 0;
 function speakingTick() {
   if (document.hidden) return;
-  let changed = false;
-  for (const { stream, id, analyser, buf } of watched) {
-    analyser.getByteTimeDomainData(buf);
+  const now = performance.now();
+  for (const w of watched) {
+    w.analyser.getByteTimeDomainData(w.buf);
     let peak = 0;
-    for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
-    const on = peak > 8 && stream.getAudioTracks()[0]?.enabled !== false; // about -24 dBFS; a muted mix's bus still has sound
-    if (on && id === state.me) handTalk();
-    if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); changed = true; }
+    for (const v of w.buf) peak = Math.max(peak, Math.abs(v - 128));
+    const live = w.stream.getAudioTracks()[0]?.enabled !== false; // a muted mix's bus still has sound
+    const loud = live && peak > 8; // about -24 dBFS
+    if (loud) w.hold = now + 300;
+    const on = live && now < w.hold;
+    if (loud && w.id === state.me) handTalk();
+    if (on === state.speaking.has(w.id)) continue;
+    on ? state.speaking.add(w.id) : state.speaking.delete(w.id);
+    voiceRows.get(w.id)?.li.classList.toggle('speaking', on);
+    voiceTiles.get(w.id)?.tile.classList.toggle('speaking', on);
   }
-  if (changed) renderVoice();
 }
 
 async function joinVoice(channel) {
