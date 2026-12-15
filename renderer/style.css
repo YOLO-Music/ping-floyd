@@ -1274,6 +1274,7 @@ button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit
 .pop-close:hover { background: var(--line-2); color: var(--text); filter: none; }
 .pop-body { display: grid; gap: 10px; color: var(--muted); }
 .pop-body .hint { margin: 0; line-height: var(--lh); }
+.pop-body .hint.dry-same { color: var(--led-amber-text); } /* Record a dry copy with nothing processed (mixer.js dryToggle) */
 .pop-body > label { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text); }
 .pop-body > label > select { flex: 0 1 60%; min-width: 0; }
 .pop-body > label.gate-toggle { justify-content: flex-start; gap: 8px; }

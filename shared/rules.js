@@ -1536,3 +1536,10 @@ function eventsFor(events, me) {
   return { t: 'events', events: now.map(({ byKey, ...e }) => e), mine: now.filter((e) => ownEvent(e, me)).map((e) => e.id) };
 }
 Object.assign(module.exports, { EVENTS, eventsNow, eventChange, eventsFor });
+
+// Lite join (#542): { t: 'join', lite: { since: { <channel>: ts } } } for a room the app isn't showing. No resume and no
+// history: only each channel's messages after its since (at most LITE_SEND), and each channel's newest ts (as peek).
+// The since time per channel of the room (0 when missing or junk), or null: a full join.
+const LITE_SEND = 50;
+const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
+Object.assign(module.exports, { LITE_SEND, liteOf });
