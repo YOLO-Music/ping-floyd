@@ -38,7 +38,7 @@ document.addEventListener('touchend', (e) => {
   swipe = null;
 }, { passive: true });
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
-document.addEventListener('pointerdown', () => rtc.actx?.resume());
+document.addEventListener('pointerdown', () => rtc.asleep || rtc.actx?.resume()); // not one stopMic put to sleep
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
@@ -347,6 +347,8 @@ function handle(msg) {
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.history = msg.history;
+      // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
+      state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -423,6 +425,7 @@ function handle(msg) {
     case 'chat': {
       const h = state.history[msg.msg.channel] ??= []; // a song's chat not opened yet (chat.js song chat)
       h.push(msg.msg);
+      if (msg.msg.from === state.me) state.mine?.add(msg.msg.id);
       if (h.length > 1000) h.shift(); // the server keeps 1000 too; older ones come from it (search, pins)
       gotSongChat(msg.msg);
       const here = msg.msg.channel === state.channel && !state.dm;
