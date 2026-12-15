@@ -49,7 +49,7 @@ const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // rendere
 const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
-const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: plain(r.name, 32), text: String(r.text ?? '').slice(0, 100) } } : {});
+const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: plain(String(r.name ?? ''), 32), text: String(r.text ?? '').slice(0, 100) } } : {});
 const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin'].includes(msg.t) && channels.includes(msg.channel) && okId(msg.id);
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
