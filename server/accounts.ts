@@ -204,7 +204,7 @@ const discordOn = (env) => !!(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET
 // The callback serves /auth/discord and /oauth/discord either way. Check a new one before switching: open discord/start's
 // url with this redirect_uri in a browser signed in to Discord ("Invalid OAuth2 redirect_uri" = not registered; Discord's
 // page and API answer the same without a Discord session, so curl can't tell).
-const DISCORD_REDIRECT = (env) => env.DISCORD_REDIRECT ?? 'https://ping.shittydev.com/oauth/discord';
+const DISCORD_REDIRECT = (env) => env.DISCORD_REDIRECT ?? 'https://ping.shittydev.com/auth/discord'; // registered 2026-12-15
 // The cookie that carries the web proof from the callback to discord/finish (never in a URL: Chrome flagged the callback, #556)
 const PROOF_COOKIE = (proof, age) => `pf_discord=${proof}; Path=/account/discord/finish; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
 const FLOW = /^[\w-]{22}$/; // b64u of 16 random bytes
