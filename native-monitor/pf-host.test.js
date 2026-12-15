@@ -944,6 +944,25 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
 });
 
+test('console: meters {on: false} stops the levels events (on by default), on brings them back', NATIVE, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  let levels = 0;
+  h.p.stdio[3].on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok);
+  assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
+  assert.ok((await h.fresh('levels')).strips.a.peak > -60, 'levels flow by default');
+  assert.ok((await h.send('meters', { on: false })).ok);
+  levels = 0;
+  await sleep(400);
+  assert.strictEqual(levels, 0, 'no levels events while off');
+  assert.ok((await h.feed(100)).length > 0, 'the engine itself goes on');
+  assert.ok((await h.send('meters', { on: true })).ok);
+  assert.ok((await h.fresh('levels')).strips.a.peak > -60, 'levels again once on');
+});
+
 test('console: 16 strips record 5 s with nothing dropped', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());

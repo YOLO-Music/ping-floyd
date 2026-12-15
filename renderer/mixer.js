@@ -24,7 +24,7 @@ state.apps = []; // [{ name, label }] open apps whose sound can be mixed (Window
 async function fillDevices() {
   window.pingFloyd?.listApps().then((apps) => { state.apps = apps; renderMixer(); }).catch(() => {}); // Windows only; slow-ish, so not awaited
   state.devices = await navigator.mediaDevices.enumerateDevices();
-  await listNative();
+  if ($('mixer').open || rtc.inputs.some((x) => x.type === 'guitar')) await listNative(); // else a device change would start pf-host for nothing
   $('output-device').replaceChildren(...state.devices.filter((d) => d.kind === 'audiooutput')
     .map((d) => new Option(d.label || 'Unnamed device', d.deviceId, false, d.deviceId === state.outputId)));
   renderMixer();
@@ -584,9 +584,18 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
 };
 function popMixer() {
   mixWin = popOut($('mixer'), 'mixer', 'Mixer', () => { dockMixer(); $('mixer').close(); });
-  if (mixWin) { $('mixer').show(); mixWin.addEventListener('resize', fitMixer); }
+  if (mixWin) { $('mixer').show(); mixWin.addEventListener('resize', fitMixer); mixWin.document.addEventListener('visibilitychange', nativeMeters); }
   return !!mixWin;
 }
+// pf-host's levels (20 a second, through main) only while a meter shows them: the mixer or a song open where it can be seen
+// (main keeps them off until told; a reload says off again)
+function nativeMeters() {
+  const seen = (d) => d.open && !d.ownerDocument.hidden, on = seen($('mixer')) || seen($('jam-dialog'));
+  if (on !== nativeMeters.on) window.pingFloyd?.native?.call('meters', { on: nativeMeters.on = on }).catch(() => {});
+}
+nativeMeters();
+document.addEventListener('visibilitychange', nativeMeters);
+for (const d of ['mixer', 'jam-dialog']) $(d).addEventListener('toggle', nativeMeters); // opened or closed by any path
 // The rack comes first: the faders (--fh, the 6 dB ticks follow it) get what's left once the tallest strip shows its well
 // whole, down to 120 px; past that the wells scroll, and only when even they are at their least do the faders go to 80 px.
 // Up to 200 px in the web dialog (as before), 440 px in the mixer's own window, which the user sizes.
