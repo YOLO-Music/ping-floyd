@@ -2328,7 +2328,7 @@ const siteUp = async () => {
       // #581: closing the song suspended its context, so the next Play waits on resume(). Play then Stop in that wait stops
       // (the second press used to play it again), and a Play cut short by closing the song leaves nothing playing (no tick)
       const quick = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
-      await jam.ctx.suspend(); const r = { suspended: jam.ctx.state }; // as the close left it (openSong may resume it for a click) $('jam-play').click(); $('jam-play').click(); await wait(400); r.twice = [!!jam.playing, !!jam.starting, $('jam-play').getAttribute('aria-label')];
+      await jam.ctx.suspend(); const r = { suspended: jam.ctx.state }; /* as the close left it (openSong may resume it for a click) */ $('jam-play').click(); $('jam-play').click(); await wait(400); r.twice = [!!jam.playing, !!jam.starting, $('jam-play').getAttribute('aria-label')];
       await jam.ctx.suspend(); $('jam-play').click(); $('jam-close').click(); await wait(400); r.closed = [!!jam.playing, !!jam.starting, $('jam-dialog').open]; return r`);
       check(
         "jam: Play then Stop while the song's audio starts stays stopped; closing the song then leaves nothing playing",
