@@ -306,6 +306,7 @@ function handle(msg) {
       state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
       if (msg.key) localStorage[keyFor(state.address)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address, $('password').value);
+      signinHint(); // account.js: once, for a guest who used the app before
       delete sessionStorage.left;
       state.joined = true;
       state.drive = null;

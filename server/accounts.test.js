@@ -368,6 +368,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   assert.match(first.token, /^[\w-]{43}$/);
   assert.match(first.ksalt, /^[\w-]{22}$/);
   assert.equal(first.pass, false);
+  assert.equal(first.made, true, 'a new account: the app uploads this device\'s settings as at a sign-up');
   assert.equal(first.recovery, undefined);
   assert.equal((await a.finish()).status, 410, 'the result is picked up once');
   const row = await call('peek', { user: 'nelly.nel' }, ip);
@@ -377,7 +378,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   assert.deepStrictEqual([dev.pass, dev.discord, dev.devices[0].label], [false, true, 'Test app']);
   // again: the same account, a new session
   const again = await (await viaDiscord(ip)).finish();
-  assert.deepStrictEqual([again.status, again.user], [200, 'nelly.nel']);
+  assert.deepStrictEqual([again.status, again.user, again.made], [200, 'nelly.nel', false]);
   assert.notEqual(again.token, first.token);
   // another Discord user with the same name: a suffix; a name of junk: "discord…"
   dc.user = { id: '2222222222222222', username: 'nelly.nel' };

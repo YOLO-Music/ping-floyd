@@ -131,6 +131,8 @@ function applySettings(remote, first) {
     if (!synced(k, skip) || UNITED.includes(k)) continue;
     if (first) {
       if (v === null) continue;
+      // a working admin key here is never replaced (both work: the room keeps every key's hash); this one goes up instead
+      if (k.startsWith('adminKey:') && localStorage[k]) continue;
       const value = k === 'rooms' ? roomsUnion(v, localStorage[k]) : v;
       put(k, value);
       stamps[k] = value === v ? [t, syncHash(v)] : [Date.now(), syncHash(value), true];
@@ -250,7 +252,7 @@ function discordWait(flow, first = 1500) {
 }
 // Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
 async function discordDone(out) {
-  if (!out.linked) return signedIn(out, 'discord');
+  if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up
   acct.info = { ...acct.info, discord: true };
   acct.linkedAs = out.name;
   paintAccount();
@@ -314,6 +316,7 @@ function openAccount() {
   discordCheck();
 }
 function paintAccount() {
+  if (localStorage.account) $('signin-hint').hidden = true;
   const user = (localStorage.account && sessionStorage.accountUser) || 'you', signed = !!localStorage.account, m = MODES[acct.mode];
   $('account-open').replaceChildren(...(signed ? ['Signed in as ', el('strong', { textContent: user }), ' · Manage'] : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device']));
   $('us-sync-status').textContent = signed ? `Signed in as ${user}: your settings sync` : 'Optional: keeps your settings on every device';
@@ -435,13 +438,25 @@ async function listDevices() {
 }
 // A sign-out you ask for (a 401 just forgets the token: forgetAccount): the settings stay, and you choose whether this
 // device keeps the secrets that came with the account too (a borrowed computer, say)
+// Remove them takes only what the account holds (encrypted, the same value: the next sign-in brings it back); what only
+// this device has always stays (a guest's admin key, a Discord-only account without a passphrase), so admin is never lost
 async function signOutHere(body) {
+  const key = localStorage.accountKey, doc = key ? await accountCall('settings').then((r) => r.settings, () => ({})) : {};
+  const mine = Object.keys(localStorage).filter((k) => k === 'rooms' || k === 'ownerKey' || k.startsWith('adminKey:')), held = [];
+  for (const k of mine) {
+    const v = sealedOf(doc[k]?.v) ? await openValue(key, k, doc[k].v) : null;
+    if (v !== null && (k === 'rooms' ? roomsIn(localStorage[k], v) : v === localStorage[k])) held.push(k);
+  }
   await accountCall('logout', body).catch(() => {});
   forgetAccount();
-  if (!(await askYes('Also remove your rooms, admin keys and jam key from this device?', 'Remove them'))) return;
-  for (const k of Object.keys(localStorage)) if (['rooms', 'ownerKey', 'ownerKeysOld'].includes(k) || k.startsWith('adminKey:')) localStorage.removeItem(k);
+  if (!held.length) return;
+  const stay = held.length < mine.length ? " Rooms and admin keys only on this device stay, so you don't lose admin." : '';
+  if (!(await askYes(`Also remove your rooms, admin keys and jam key from this device?${stay}`, 'Remove them'))) return;
+  for (const k of held) localStorage.removeItem(k);
   renderRooms();
 }
+// every room saved here (with its password) is in the account's list
+const roomsIn = (here, there) => { try { const t = JSON.parse(there); return JSON.parse(here).every((r) => t.some((x) => x.address === r.address && x.password === r.password)); } catch { return false; } };
 $('acct-signout').onclick = () => signOutHere({});
 $('acct-everywhere').onclick = () => ask('Sign out on every device, this one too? Your settings stay on each device.', 'Sign out everywhere', () => signOutHere({ all: true }));
 // A new password: the account's secrets are encrypted again under its key (opened with this device's key, or the old
@@ -491,5 +506,13 @@ $('acct-newcode').onclick = async () => {
     showRecovery(recovery);
   } catch (err) { $('acct-in-error').textContent = err.message; }
 };
+// ---------- the one-time sign-in hint: someone who used the app before (a name saved before this page loaded) launches
+// straight into their last room and never sees the join screen's link, so after a join a card says so, once per device
+const hintable = !!localStorage.name;
+function signinHint() { if (hintable && !localStorage.account && !localStorage.signinHinted) $('signin-hint').hidden = false; }
+const hintDone = () => { localStorage.signinHinted = '1'; $('signin-hint').hidden = true; };
+$('signin-hint-go').onclick = () => { hintDone(); openAccount(); };
+$('signin-hint-no').onclick = hintDone;
+
 paintAccount();
 discordCheck(); // whether to show Continue with Discord (a GET the Worker answers itself)

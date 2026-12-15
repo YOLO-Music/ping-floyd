@@ -214,6 +214,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       await t.cdp('Page.navigate', { url: SITE });
     }
     await sleep(2000);
+    for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
     await shot(A, 'web-1-connect-phone.png');
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
@@ -1974,6 +1975,33 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
       && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
       && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
+    // the one-time sign-in hint (account.js signinHint): a returning guest (a name saved before the page loaded) gets a
+    // corner card after the launch's auto-join, focus left alone; Not now ends it for good; a fresh profile never sees it
+    const hintBack = async (T, pre) => { await T.run(`${pre}; location.reload()`); await sleep(1500); return waitFor(T, `return document.readyState === 'complete' && !$('app').hidden && state.me && true`, 20000); };
+    const hintOf = (T) => T.run(`const h = $('signin-hint'), r = h.getBoundingClientRect(), tabs = document.querySelector('.tabs')?.getBoundingClientRect();
+      return { shown: !h.hidden && r.height > 0, label: h.getAttribute('aria-label'), focus: h.contains(document.activeElement), modal: !!document.querySelector('dialog[open]'),
+        inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, aboveTabs: !tabs?.height || r.bottom <= tabs.top + 1, tall: Math.min(...[...h.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height)) }`);
+    for (const [T, size] of [[B, 'computer'], [A, 'phone']]) {
+      await hintBack(T, `delete localStorage.signinHinted`);
+      const h = await hintOf(T);
+      check(`sign-in hint (${size}): a returning guest gets the card after joining, labelled, not modal, focus left alone, on screen${size === 'phone' ? ' above the tabs, 44 px buttons' : ''}`,
+        h.shown && h.label && !h.focus && !h.modal && h.inside && (size === 'computer' || (h.aboveTabs && h.tall >= 44)), JSON.stringify(h));
+      await shot(T, `web-14k-signin-hint-${size}.png`);
+    }
+    await A.run(`$('signin-hint-no').click()`);
+    await hintBack(A, '');
+    const hintGone = await A.run(`return { flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }`);
+    check('sign-in hint: Not now hides it for good (after a reload too)', hintGone.flag === '1' && !hintGone.shown, JSON.stringify(hintGone));
+    const hintGo = await B.run(`$('signin-hint-go').click(); const r = { open: $('account-dialog').open, flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }; $('account-dialog').close(); return r`);
+    check('sign-in hint: Sign in opens the account dialog and ends the hint', hintGo.open && hintGo.flag === '1' && !hintGo.shown, JSON.stringify(hintGo));
+    // a fresh profile (no name when the page loaded): the join screen's link is enough
+    const bWas = await B.run(`return { name: localStorage.name, room: localStorage.address }`);
+    await B.run(`sessionStorage.left = 1; delete localStorage.signinHinted; delete localStorage.name; location.reload()`); await sleep(2000);
+    await waitFor(B, `return document.readyState === 'complete' && !$('connect').classList.contains('joining') && true`, 15000);
+    await B.run(`$('name').value = ${JSON.stringify(bWas.name)}; $('address').value = ${JSON.stringify(bWas.room)}; $('password').value = savedRooms().find((r) => r.address === ${JSON.stringify(bWas.room)})?.password ?? 'pw'; $('connect-form').requestSubmit()`);
+    await waitFor(B, `return !$('app').hidden && state.me && true`, 15000);
+    const fresh = await B.run(`const r = { shown: !$('signin-hint').hidden, name: localStorage.name }; localStorage.signinHinted = '1'; return r`);
+    check('sign-in hint: never on a fresh profile (no saved name at launch)', !fresh.shown, JSON.stringify(fresh));
     // the sign-in surfaces, both tabs guests here (SHOTS: web-14a–h; a computer, then a phone): the form with Continue with
     // Discord first (the fake Discord is on), its fields and links, focus on the username; then each state
     for (const [T, size, [inS, upS, codeS, waitS]] of [[B, 'computer', ['a', 'c', 'e', 'g']], [A, 'phone', ['b', 'd', 'f', 'h']]]) {
@@ -2047,12 +2075,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       r.ask = $('confirm-text').textContent; $('confirm-dialog').querySelector('button[value="cancel"]').click(); await new Promise((r) => setTimeout(r, 200)); // keep them
       Object.assign(r, { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }); $('account-dialog').close(); return r`);
     check('account: the devices list (this one and the other), Sign out asks about the rooms and keys, and No keeps this device\'s settings',
-      devices.ask === 'Also remove your rooms, admin keys and jam key from this device?' && devices.rooms > 0 && devices.signedIn && /This device/.test(devices.rows) && /Last used/.test(devices.rows) && devices.out && devices.kept === 'teal' && devices.form, JSON.stringify(devices));
+      devices.ask?.startsWith('Also remove your rooms, admin keys and jam key from this device?') && devices.rooms > 0 && devices.signedIn && /This device/.test(devices.rows) && /Last used/.test(devices.rows) && devices.out && devices.kept === 'teal' && devices.form, JSON.stringify(devices));
     const guestJoin = await B.run(`const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (String(d).includes('"t":"join"')) window.lastJoin = JSON.parse(d); return s.call(this, d); };
       const me0 = state.me; $('password').value = 'pw'; connect('webtest'); for (let i = 0; i < 100 && !(window.lastJoin && state.me && state.me !== me0 && !$('app').hidden); i++) await new Promise((r) => setTimeout(r, 100));
       return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name, old: window.lastJoin?.ownerKeysOld }`);
     check('account: signed out, it joins as a guest, its older jam key in the join (what it made stays its own)', guestJoin.joined && !guestJoin.account && !!guestJoin.name && guestJoin.old?.[0] === guestB.key, JSON.stringify(guestJoin));
     // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
+    const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
     const outA = await A.run(`openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
       $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage.rooms; i++) await new Promise((r) => setTimeout(r, 100)); $('account-dialog').close();
       return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`);
@@ -2060,6 +2089,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // Sign in with Discord on the web (the fake Discord approves at once): A, a guest, goes to its authorize page and back to
     // /oauth/discord, then /?discord=<flow>, and ends signed in as a new account, Discord-only: no sync key, so its rooms
     // stay on this tab until a passphrase is typed (then they go up encrypted)
+    const nelly = { ...dc.user }; // the fake Discord's user for A
+    await A.run(`Object.assign(localStorage, ${'${JSON.stringify(aKeys)}'}); saveRoom('kept-here', 'pw-local')`); // a guest who is admin of rooms, only on this device
     await A.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
     const dIn = await waitFor(A, `return document.readyState === 'complete' && localStorage.account && $('account-dialog').open && acct.info
       && { user: sessionStorage.accountUser, url: location.search, key: !!localStorage.accountKey, title: $('account-title').textContent, phrase: !$('acct-phrase-form').hidden,
@@ -2068,7 +2099,16 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       dIn?.user === 'nelly.nel' && dIn.url === '' && dIn.title === 'Account' && dc.asked.includes('GET /oauth2/authorize') && dc.asked.includes('POST /api/oauth2/token'), JSON.stringify({ dIn, asked: dc.asked }));
     check('Discord-only account: Linked (Unlink off until a password), Set a password without a current one, and the passphrase offered (no sync key here)',
       dIn && !dIn.key && dIn.phrase && /^Linked/.test(dIn.dc) && dIn.link === 'Unlink' && dIn.unlink && dIn.setPass === 'Set a password' && dIn.cur, JSON.stringify(dIn));
-    await A.run(`saveRoom('kept-here', 'pw-local')`);
+    const keysOf = (T) => T.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
+    check('Discord: the guest\'s admin keys and rooms stay on the device after signing in', JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys) && Object.keys(aKeys).length > 0
+      && await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`), JSON.stringify(aKeys));
+    // signing out of a Discord-only account without a passphrase: nothing of this is in the account, so nothing is removed
+    await A.run(`$('acct-signout').click(); await new Promise((r) => setTimeout(r, 1500)); if ($('confirm-dialog').open) $('confirm-yes').click(); await new Promise((r) => setTimeout(r, 300))`);
+    const keptOut = { keys: await keysOf(A), account: await A.run('return !!localStorage.account'), room: await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`) };
+    check('Sign out (Discord-only, no passphrase): admin keys and rooms only on this device stay', !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys), JSON.stringify(keptOut));
+    await A.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
+    await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
+    check('Discord: signing in again finds the same account, keys still here', await A.run('return sessionStorage.accountUser') === 'nelly.nel' && JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys));
     const aTok = await A.run('return localStorage.account');
     const doc = async () => (await (await fetch(`${SITE}/account/settings`, { method: 'POST', body: JSON.stringify({ token: aTok, enc: 'v1' }) })).json()).settings ?? {};
     await waitFor(A, `const s = JSON.parse(localStorage.accountSync ?? '{}'); return s.name && !Object.values(s).some((x) => x[2])`, 15000);
@@ -2084,6 +2124,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await waitFor(A, `return !$('app').hidden && state.me`, 15000);
     const usA = await A.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' }); return $('us-sync-status').textContent + ' | ' + $('us-sync').textContent`);
     check('User settings → Account says who is signed in, with Manage', /Signed in as nelly\.nel/.test(usA) && /Manage$/.test(usA), usA);
+    check('a guest admin who signed in with Discord is still admin in the room', await A.run('return amAdmin()'));
     await A.run(`$('us-sync').click(); for (let i = 0; i < 50 && !acct.info; i++) await new Promise((r) => setTimeout(r, 100))`); // Manage: the account dialog
     await shot(A, 'web-14j-user-settings-account-phone.png');
     await A.run(`$('account-dialog').close()`);
@@ -2113,6 +2154,29 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await B.run(`$('us-sync').click(); for (let i = 0; i < 50 && !acct.info; i++) await new Promise((r) => setTimeout(r, 100))`);
     await shot(B, 'web-14i-user-settings-account-computer.png');
     await B.run(`$('account-dialog').close()`);
+    const bKey = 'adminKey:wss://e2e.test/room/b-room';
+    await B.run(`localStorage['${bKey}'] = 'b-admin-key-1'`);
+    await waitFor(B, `return document.readyState === 'complete' && JSON.parse(localStorage.accountSync ?? '{}')['${bKey}'] && !JSON.parse(localStorage.accountSync)['${bKey}'][2] && true`, 15000);
+    const removed = await B.run(`openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
+      const ask = $('confirm-text').textContent; $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage['${bKey}']; i++) await new Promise((r) => setTimeout(r, 100));
+      return { ask, key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`);
+    check('Sign out, Remove them (password account): an admin key the account holds goes from the device', !removed.account && removed.key === null && /^Also remove/.test(removed.ask), JSON.stringify(removed));
+    await B.run(`openAccount(); acct.mode = 'in'; paintAccount(); $('acct-user').value = 'bob-acct'; $('acct-pass').value = 'bob password 1'; $('acct-form').requestSubmit()`);
+    await waitFor(B, `return document.readyState === 'complete' && localStorage.account && localStorage['${bKey}'] === 'b-admin-key-1' && true`, 20000);
+    check('… and signing in again brings it back', await B.run(`return localStorage['${bKey}']`) === 'b-admin-key-1');
+    // a fresh device: B signs out (Remove them), signs in with A's Discord, has none of A's keys until the passphrase
+    await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
+      $('confirm-yes').click(); await new Promise((r) => setTimeout(r, 500)); $('account-dialog').close()`);
+    const aWeb = Object.keys(aKeys).find((k) => k.endsWith('/room/webtest')) ?? Object.keys(aKeys)[0];
+    await B.run(`delete localStorage['${aWeb}']`); // as on a device that never had it
+    dc.user = nelly;
+    await B.run(`openAccount(); for (let i = 0; i < 50 && $('acct-discord-box').hidden; i++) await new Promise((r) => setTimeout(r, 100)); $('acct-discord').click()`);
+    await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
+    const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
+    check('a second device signed in with Discord: none of the account\'s secrets until the passphrase', before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
+    await B.run(`$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`);
+    await waitFor(B, `return document.readyState === 'complete' && localStorage['${aWeb}'] && true`, 20000);
+    check('… the passphrase brings the admin key from the first device', await B.run(`return localStorage['${aWeb}']`) === aKeys[aWeb], aWeb);
     await statusChecks(A);
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));

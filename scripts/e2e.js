@@ -1584,6 +1584,7 @@ if (require.main !== module) return;
     const A = await page(9401);
     let B = await page(9402);
     await sleep(1000);
+    for (const X of [A, B]) await X(`localStorage.signinHinted = '1'`); // the one-time sign-in hint (account.js) stays out of these checks
 
     await A(`$('name').value = 'alice'; $('password').value = 'pw'; $('host-btn').click();`);
     await sleep(800);

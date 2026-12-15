@@ -422,10 +422,10 @@ export class Accounts extends DurableObject {
     this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)', account, user, '{}', Date.now(), b64u(random(16)), id);
     this.spend(`new:${ip}`, 3600000);
     this.spend('new:all', 864e5);
-    return { account };
+    return { account, made: true };
   }
   // The app picks the result up, once: { waiting } until Discord has answered; then a session as a password sign-in gives
-  // ({ token, user, ksalt, pass: false when Discord-only }), or { linked, name }, or the error. The row goes either way.
+  // ({ token, user, ksalt, pass: false when Discord-only, made: a new account }), or { linked, name }, or the error. The row goes either way.
   async ['discord/finish'](body, ip) {
     if (typeof body.flow !== 'string' || !FLOW.test(body.flow)) return { status: 400, error: 'Bad request.' };
     const f = this.sql('SELECT link, device, until, done FROM flows WHERE id = ?', body.flow)[0];
@@ -441,7 +441,7 @@ export class Accounts extends DurableObject {
     if (r.linked) return { linked: true, name: r.name };
     const acct = this.sql('SELECT id, user, ksalt, pass FROM accounts WHERE id = ?', r.account)[0];
     if (!acct) return { status: 410, error: AGAIN };
-    return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass };
+    return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass, made: !!r.made };
   }
   // Unlink: only with a password, so nobody locks themselves out
   ['discord/unlink'](body, ip, me) {
