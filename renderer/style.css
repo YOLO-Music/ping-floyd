@@ -1259,6 +1259,17 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
   .account-dialog .text-link { font-size: var(--fs-md); }
   .account-dialog .dialog-x { width: 44px; height: 44px; }
 }
+/* phones: the GIFs, the soundboard and the person card are bottom sheets like Account; all four slide up, with a grab bar
+   (decoration only, over the person card's band). Reduced motion: the global block drops the slide */
+@keyframes pf-sheet { from { opacity: 0; transform: translateY(24px); } }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  :is(#gif-dialog, #sound-dialog, .person-dialog) { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  :is(.account-dialog, #gif-dialog, #sound-dialog, .person-dialog)[open] { animation: pf-sheet var(--t-3) var(--ease); }
+  :is(.account-dialog, #gif-dialog, #sound-dialog, .person-dialog)::before { content: ""; position: absolute; z-index: 2; top: 6px; left: calc(50% - 18px); width: 36px; height: 4px; border-radius: 2px; background: var(--line-2); }
+  .person-dialog::before { background: rgba(255, 255, 255, .5); } /* on the band */
+  /* every section header as tall as one with a + (40 px on a phone), so DIRECT MESSAGES and JAMS keep the same rhythm */
+  .drawer h2 { min-height: 40px; display: flex; align-items: center; margin: 12px 8px 0 16px; }
+}
 /* ---------- jam room (jam.js, jam-timeline.js, jam-play.js): the song list in the sidebar, and a song's timeline filling the
    window, in the mixer's tokens and lamps: a header with the song's actions, one control bar (transport, an LCD on --well, the
    modes as icon lamps, ⚙), a ruler with the cycle brace, track headers with lamps (M amber, S green, R red), regions in the
