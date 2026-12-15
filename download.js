@@ -28,6 +28,7 @@ async function cleanWork(work) {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 });
 }
 
+/** @param {string} url @param {string} file @param {{ size?: number, sha512?: string, sha256?: string, onProgress?: (pct: number) => void, fetch?: typeof fetch, idleMs?: number }} [opts] */
 async function download(url, file, { size, sha512, sha256, onProgress = () => {}, fetch: get = fetch, idleMs = 60000 } = {}) {
   if (!size || !(sha512 || sha256)) throw new Error('download: size and hash required'); // never fail open
   const ctl = new AbortController();

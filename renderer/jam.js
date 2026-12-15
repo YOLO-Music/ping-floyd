@@ -414,6 +414,7 @@ async function record() {
   jamStatus(no);
   if (no) return;
   const nat = strips.filter((i) => i.type === 'guitar'), web = strips.filter((i) => i.type !== 'guitar');
+  /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
   const rec = jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips };
   paintTransport();
   const giveUp = (text, locked = true) => { // Cancel, a failure, or no lock
@@ -758,6 +759,7 @@ async function ticketFor(msg, cancelled) {
     }
   }
 }
+/** @param {string} song @param {any} meta @param {{ file?: any, bytes?: any }} what */
 async function upload(song, meta, { file, bytes }) {
   const ticket = await ticketFor({ song, ...meta });
   if (ticket.drive) { // the room's Google Drive: main PUTs it there from disk (no CORS in main), then the room checks the file

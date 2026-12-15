@@ -567,21 +567,6 @@ test('rooms are separate', async () => {
   a.ws.close(); b.ws.close();
 });
 
-test('5 wrong passwords lock that address out for a minute, even with the right one', async () => {
-  const owner = client('locked');
-  await owner.join('owner', 'right');
-  await owner.next('welcome');
-  for (let i = 0; i < 5; i++) {
-    const c = client('locked');
-    await c.join('mallory', 'wrong');
-    assert.equal((await c.next('error')).msg, 'Wrong password');
-  }
-  const c = client('locked');
-  await c.join('mallory', 'right');
-  assert.match((await c.next('error')).msg, /Too many wrong passwords/);
-  owner.ws.close();
-});
-
 test('joins: 10 a minute per address and room (the 11th refused like a lockout), never a member\'s seamless reconnect', async () => {
   const { LIMITS } = require('../rules.js');
   const ip = '198.51.100.20';

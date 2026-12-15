@@ -9,6 +9,7 @@ const SMF_PPQ = 480, SMF_MAX = 2 ** 20, SMF_NOTES = 4096; // rules.js JAM.PPQ an
 // the sustain pedal (CC 64) folded into note lengths; tempo and time signature: the first of each. A part is one track's
 // notes on one channel (a format 0 file holds every channel in one track). dropped: what a region can't keep (pitch bend,
 // other controllers, aftertouch, program changes), for the status line.
+/** @returns {{ bpm?: number, beats?: number, parts: { name: string, channel: number, notes: any[] }[], dropped: string[] }} */
 function parseMid(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (b.length > SMF_MAX) throw new Error('That MIDI file is over 1 MB.');
