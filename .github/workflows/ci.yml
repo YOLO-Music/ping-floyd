@@ -42,6 +42,12 @@ jobs:
       - run: npm run typecheck # tsc, no emit: scripts/typecheck.js (CLAUDE.md: Type checking)
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
+      # here, not in npm test: npm test also runs in the release build, after the version bump is on main.
+      # Not blocking yet: main's text still names files and functions that are gone (13 at the split, PR #232);
+      # drop continue-on-error once a docs PR fixes them. CLAUDE.md's size is checked in npm test (split-docs.test.js).
+      - name: Docs point at files and names that exist
+        continue-on-error: true
+        run: node scripts/check-docs.js
 
   # the room server's tests on local workerd (own job: runs beside `test`, not after it)
   server:
