@@ -2,12 +2,15 @@
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- text chat ----------
 function renderChannels() {
+  const drafts = draftsRead();
   $('channels').replaceChildren(...state.channels.map((c) => {
     const li = document.createElement('li');
     const b = document.createElement('button');
     b.className = 'channel';
     b.textContent = `# ${c}`;
     unreadBadge(b, c);
+    b.classList.toggle('draft', c in drafts);
+    if (c in drafts) b.title = 'You have an unsent draft here';
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
     li.append(b);
@@ -20,6 +23,7 @@ function renderChannels() {
 }
 
 function renderMessages() {
+  showDraft();
   if (state.dm) return renderDm();
   below = 0;
   drawHistory($('messages'), state.channel);
@@ -257,26 +261,39 @@ $('chat-form').onsubmit = (e) => {
   if (!online()) return notice('Reconnecting to the room… Your message stays in the box: send it once it\'s back.');
   if (!runCommand(text.trim())) { send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() }); lastSent = { text, at: Date.now() }; }
   $('chat-input').value = '';
-  sessionStorage.removeItem(draftKey()); // not saveDraft: in a DM it would keep the channel's sent draft
+  saveDraft(state.channel, '');
   $('suggest').hidden = true;
 };
-// The message box's text per room for this tab, so a reload (a new web version, a reconnect, a room switch) keeps a
-// half-typed message and its channel; a "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
-let lastSent = null;
-const draftKey = () => `draft:${roomId(state.address)}`;
-function saveDraft() {
-  if (state.dm) return;
-  const text = $('chat-input').value;
-  if (text.trim()) sessionStorage[draftKey()] = JSON.stringify({ channel: state.channel, text }); else sessionStorage.removeItem(draftKey());
-}
-$('chat-input').addEventListener('input', saveDraft);
-function restoreDraft() { // after a welcome, before the channel is drawn
+// Drafts: one per channel in localStorage (`drafts:<room>`, {channel: {t: text, at: ms}}), so switching channels, a reload and a
+// restart keep what you were typing, and a pencil marks the channel. Small (DRAFT_MAX of them, none past 7 days), local only (it
+// isn't in sync.js's lists: never on the account). A "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
+const DRAFT_MAX = 50, DRAFT_AGE = 7 * 864e5;
+let lastSent = null, draftFor = null; // draftFor: the channel whose draft the box shows
+const draftsKey = () => `drafts:${roomId(state.address)}`;
+function draftsRead() { // the live ones, newest first
   let d;
-  try { d = JSON.parse(sessionStorage[draftKey()] ?? 'null'); } catch {}
-  if (!d?.text || $('chat-input').value) return;
-  if (state.channels.includes(d.channel)) state.channel = d.channel;
-  $('chat-input').value = d.text;
+  try { d = JSON.parse(localStorage[draftsKey()]); } catch {}
+  const live = Object.entries(d && typeof d === 'object' ? d : {}).filter(([, v]) => typeof v?.t === 'string' && v.t && v.at > Date.now() - DRAFT_AGE);
+  return Object.fromEntries(live.sort((x, y) => y[1].at - x[1].at).slice(0, DRAFT_MAX));
+}
+function saveDraft(c = state.channel, text = $('chat-input').value) {
+  if (state.dm) return;
+  const d = draftsRead(), had = c in d;
+  if (text.trim()) d[c] = { t: text, at: Date.now() }; else delete d[c];
+  if (Object.keys(d).length) localStorage[draftsKey()] = JSON.stringify(d); else localStorage.removeItem(draftsKey());
+  if (had !== (c in d)) renderChannels(); // the pencil
+}
+$('chat-input').addEventListener('input', () => saveDraft());
+function showDraft() { // the box holds the open channel's draft (renderMessages: a channel or DM was opened)
+  const c = state.dm ? null : state.channel;
+  if (c === draftFor) return;
+  draftFor = c;
+  $('chat-input').value = (c && draftsRead()[c]?.t) || '';
   fitInput();
+}
+function restoreDraft() { // after a welcome, before the channel is drawn: back in the channel you were typing in a minute ago
+  const [c, d] = Object.entries(draftsRead())[0] ?? [];
+  if (c && Date.now() - d.at < 36e5 && !$('chat-input').value && state.channels.includes(c)) state.channel = c;
 }
 function chatNotice(text) {
   if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000) return;
