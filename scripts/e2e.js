@@ -1292,7 +1292,7 @@ async function jamChecks(A, B, hostDir) {
   const dryWav = await A(`const w = wav16(Int16Array.from({ length: 24000 }, (_, i) => Math.sin(i / 7) * 9000), 48000); return btoa(String.fromCharCode(...new Uint8Array(w.buffer)))`);
   fs.mkdirSync(path.join(hostDir, 'dry'), { recursive: true });
   fs.writeFileSync(path.join(hostDir, 'dry', 'e2e-dry.wav'), Buffer.from(dryWav, 'base64'));
-  const mixed = await A(`const c = jam.song.tracks[0].clips[0], on = (id) => $(id).getAttribute('aria-pressed'), r = {};
+  const mixView = await A(`const c = jam.song.tracks[0].clips[0], on = (id) => $(id).getAttribute('aria-pressed'), r = {};
     r.jam = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden];
     $('jam-mode-mix').click(); r.mix = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden, $('jam-mix-note').textContent, !!document.querySelector('#jam-rows .jam-dry')];
     c.dry = { key: 'e2e-dry' }; jam.rows.clear(); renderSong(); // findDry asks main ('dry'), which finds the file
@@ -1304,14 +1304,14 @@ async function jamChecks(A, B, hostDir) {
   const bobMix = await B(`return [$('jam-mode-mix').getAttribute('aria-pressed'), !!document.querySelector('#jam-rows .jam-dry'), heard(jam.song)[0][0].dryTake ?? null]`);
   check(
     'jam Mix: the Jam / Mix switch is your own (bob stays in Jam); Mix with no dry takes says "No dry takes yet"; a take with its dry take here flips Wet/Dry and Dry plays that file; Jam puts it back',
-    mixed.jam.join() === 'true,false,true' &&
-      mixed.mix.join() === 'false,true,false,No dry takes yet,false' &&
-      mixed.wet.join() === 'Wet,false,true' &&
-      mixed.dry === 'Dry' &&
-      mixed.plays.join() === `e2e-dry,24000,${48000 * 4}` &&
-      mixed.back.join() === 'true,false,,' &&
+    mixView.jam.join() === 'true,false,true' &&
+      mixView.mix.join() === 'false,true,false,No dry takes yet,false' &&
+      mixView.wet.join() === 'Wet,false,true' &&
+      mixView.dry === 'Dry' &&
+      mixView.plays.join() === `e2e-dry,24000,${48000 * 4}` &&
+      mixView.back.join() === 'true,false,,' &&
       bobMix.join() === 'false,false,',
-    JSON.stringify({ mixed, bobMix })
+    JSON.stringify({ mixView, bobMix })
   );
   // a take that won't download says so on the clip (not just the status line), and Retry loads it
   const failed = await B(`const c = jam.song.tracks[0].clips[0], key = jam.key;
