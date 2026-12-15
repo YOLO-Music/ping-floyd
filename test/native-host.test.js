@@ -77,7 +77,8 @@ test('a plug-in window still shown keeps pf-host running after the interface clo
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
   const dir = path.join(userData, 'takes');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'real.flac.wav'), Buffer.alloc(50000)); // pf-host's FLAC conversion never ran: the WAV is the take
+  fs.writeFileSync(path.join(dir, 'real.flac.wav'), Buffer.alloc(50000)); // pf-host stopped mid-take: the WAV is the take
+  fs.writeFileSync(path.join(dir, 'real.part.flac'), Buffer.alloc(30000)); // and its live FLAC, never finished: deleted
   fs.writeFileSync(path.join(dir, 'empty.flac.wav'), Buffer.alloc(80)); // a WAV header
   fs.writeFileSync(path.join(dir, 'quiet.flac'), Buffer.alloc(200)); // a finished FLAC of silence: ~180 bytes a second
   for (const t of ['real', 'empty', 'quiet', 'none']) native.takes.set(t, null);
