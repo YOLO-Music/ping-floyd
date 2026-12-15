@@ -1021,7 +1021,7 @@ function audioOk(ext, b, partial = false, wide = false) {
 }
 // a plausible MPEG audio frame header (sync; version, layer, bitrate and rate not reserved) in the first 4 KB after any
 // ID3v2 tag (skipped by its size). shortcut: one header, not the next frame at its length; check that too if non-audio slips through
-// wide: a file already in a room (0.3.0 took any bytes): the frame may come after more than 4 KB of junk. Never for uploads.
+// wide: a file already in a room (0.3.0 took any bytes): the frame may come within its first MB (JAM.CHUNK), past 4 KB of junk. Never for uploads.
 function mp3Ok(b, partial, wide) {
   let at = 0;
   if (hasAt(b, 0, 'ID3')) {
@@ -1029,7 +1029,7 @@ function mp3Ok(b, partial, wide) {
     at = 10 + (b[5] & 0x10 ? 10 : 0) + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]);
     if (partial && at + 4 > b.length) return true;
   }
-  for (const end = Math.min(wide ? Infinity : at + 4096, b.length - 4); at <= end; at++) {
+  for (const end = Math.min(at + (wide ? JAM.CHUNK : 4096), b.length - 4); at <= end; at++) {
     const x = b[at + 1], y = b[at + 2];
     if (b[at] === 0xff && (x & 0xe0) === 0xe0 && (x & 0x18) !== 0x08 && (x & 0x06) !== 0 && y >> 4 !== 15 && (y & 0x0c) !== 0x0c) return true;
   }
