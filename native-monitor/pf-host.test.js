@@ -1136,6 +1136,9 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   // one at a time; render.stop cancels (its file goes); refusals
   const slow = path.join(dir, 'slow.wav');
   assert.ok((await h.send('render', { render: 'slow', file: slow, length: 48000 * 30, rt: true, sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] })).ok);
+  const t0 = Date.now(); // the render runs on its own thread: commands still answer (it runs 30 s; under load a reply may take a moment)
+  assert.ok((await h.send('stats')).ok, 'stats during a render');
+  assert.ok(Date.now() - t0 < 5000, `stats took ${Date.now() - t0} ms during a render`);
   assert.match((await h.send('render', { ...base, render: 'two', file: path.join(dir, 'two.wav'), sound: { kind: 'keys' }, notes: [] })).error, /a render is running/);
   assert.strictEqual((await h.send('render.stop', { render: 'nope' })).ok, false, 'an unknown render');
   assert.ok((await h.send('render.stop', { render: 'slow' })).ok);

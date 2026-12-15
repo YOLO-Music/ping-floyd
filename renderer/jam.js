@@ -44,7 +44,7 @@ const jam = {
   folds: new Set(), // loop takes whose take folder is open (clip ids): yours only
   undo: [], redo: [], // your own edits in the open song (jam-timeline.js doEdit, jam-pass.js editStep)
   editWait: false, remap: null, // an edit sent, its answer not back yet; a part a split brings back, found by place (editDone)
-  due: new Map(), bounceTimer: 0, bouncing: false, renders: new Map(), // bounces: `${song} ${clip}` -> { song, clip } waiting; pf-host renders by id
+  due: new Map(), bounceTimer: 0, bouncing: false, lastBounce: 0, renders: new Map(), // bounces: `${song} ${clip}` -> { song, clip, v } waiting; pf-host renders by id
   bounceState: new Map(), // `${song} ${track}` -> 'busy' (rendering or uploading), or why its last bounce failed
   staleBy: new Map(), // open song: clip id -> the name of whose change left it stale (their app bounces it)
 };
@@ -227,10 +227,14 @@ function gotJamSong({ song, from, created }) {
   if (song.deleted) return $('jam-dialog').close();
   const was = jam.song;
   jam.song = song;
-  // MIDI your change left stale: your app bounces it; someone else's: theirs (shortcut: an app without pf-host never will: Bounce now)
+  // MIDI your change left stale: your app bounces it; someone else's: theirs, else (no pf-host there) ours 30–45 s on (bounceLate)
   const due = bounceDue(was, song);
   if (from === state.me) bounceSoon(song, due);
-  else if (from) due.forEach((id) => jam.staleBy.set(id, nameOf(from)));
+  else if (from) {
+    const auto = due.filter((id) => clipIn(song, id).t?.sound?.kind !== 'plugin'); // what their app bounces by itself
+    auto.forEach((id) => jam.staleBy.set(id, nameOf(from)));
+    if (auto.length && canBounce()) bounceLate(song, auto);
+  }
   editDone(false);
   markSeen(song);
   renderSong();
@@ -756,17 +760,35 @@ const drivePut = (ticket, file) => jamFile('drive', { url: ticket.drive, ...file
 // at a time and never during a take (takeEnded runs them after), then upload like an import (the caps, the ration, a
 // linked Drive, the record lock) as the region's bounce; the room marks it fresh if its v still matches (rules.js
 // jamAdd), so everyone's playable has it. The track's header says Bouncing…, or why it failed with Retry.
-const BOUNCE_REST = 1500;
+const BOUNCE_REST = 1500, BOUNCE_GAP = 12000, RENDER_MAX = 120000, BOUNCE_LATE = 30000;
 const canBounce = () => !!window.pingFloyd?.native && rtc.nativeOk; // desktop (the web e2e stubs it)
 const needsBounce = (c) => !!c.notes && (c.stale || !c.blob);
-function bounceSoon(song, ids, wait = BOUNCE_REST) {
-  if (!canBounce() || !ids.length) return;
-  for (const clip of ids) { jam.due.set(`${song.id} ${clip}`, { song, clip }); jam.staleBy.delete(clip); }
+const clipIn = (song, id) => { for (const t of song.tracks) for (const c of t.clips) if (c.id === id) return { t, c }; return {}; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// manual: Bounce now and Retry. Auto-bounces render only the built-in sounds: a VST3 instrument loads on pf-host's
+// message thread, which would stall its commands (meters, a lost device) mid-session; shortcut: until it loads off it.
+function bounceSoon(song, ids, wait = BOUNCE_REST, manual = false) {
+  if (!canBounce()) return;
+  for (const clip of ids) {
+    const { t, c } = clipIn(song, clip);
+    if (!c || (!manual && t.sound?.kind === 'plugin')) continue;
+    jam.due.set(`${song.id} ${clip}`, { song, clip, v: c.v });
+    jam.staleBy.delete(clip);
+  }
+  if (!jam.due.size) return;
   clearTimeout(jam.bounceTimer);
   jam.bounceTimer = setTimeout(runBounces, wait);
 }
 // Bounce now (a region's menu) and Retry: every region on the track that needs it, at once
-const bounceTrack = (t) => jam.song && bounceSoon(jam.song, t.clips.filter(needsBounce).map((c) => c.id), 0);
+const bounceTrack = (t) => jam.song && bounceSoon(jam.song, t.clips.filter(needsBounce).map((c) => c.id), 0, true);
+// a friend's change: their app bounces it; if it's still stale at that v 30–45 s on (their app closed, the web app), ours does
+function bounceLate(song, ids) {
+  const vs = new Map(ids.map((id) => [id, clipIn(song, id).c?.v]));
+  setTimeout(() => {
+    if (jam.song?.id !== song.id) return; // closed: the next opener's change (or its Bounce now) does it
+    bounceSoon(jam.song, ids.filter((id) => { const { c } = clipIn(jam.song, id); return c && needsBounce(c) && c.v === vs.get(id); }));
+  }, BOUNCE_LATE + Math.random() * 15000); // spread: not every friend's app at once
+}
 function paintBounce(at, how) {
   if (how) jam.bounceState.set(at, how); else jam.bounceState.delete(at);
   if (jam.song) renderSong();
@@ -777,19 +799,19 @@ async function runBounces() {
   try {
     for (const k of [...jam.due.keys()]) { // what's due now; edits meanwhile wait for their own rest (below)
       if (jam.rec) break; // the rest after the take
-      const { song: was, clip } = jam.due.get(k) ?? {};
-      if (!was) continue;
+      const due = jam.due.get(k);
+      if (!due) continue;
       jam.due.delete(k);
-      const song = jam.song?.id === was.id ? jam.song : was; // as it is now, if it's open
-      const t = song.tracks.find((x) => x.sound && x.clips.some((c) => c.id === clip)), c = t?.clips.find((x) => x.id === clip);
-      if (!c || !needsBounce(c)) continue; // gone, or bounced meanwhile
+      const song = jam.song?.id === due.song.id ? jam.song : due.song; // as it is now, if it's open
+      const { t, c } = clipIn(song, due.clip);
+      if (!c || !t.sound || !needsBounce(c) || c.v !== due.v) continue; // gone, bounced or changed meanwhile (a change queues its own)
       const at = `${song.id} ${t.id}`;
       paintBounce(at, 'busy');
       try {
         await bounce(song, t, c);
         paintBounce(at, null);
       } catch (e) {
-        if (jam.rec) { jam.due.set(k, { song, clip }); paintBounce(at, null); break; } // a take stopped the render: again after it
+        if (jam.rec) { jam.due.set(k, due); paintBounce(at, null); break; } // a take stopped the render: again after it
         paintBounce(at, e.message);
         if (jam.openId === song.id) jamStatus(`Couldn't bounce “${t.name}”: ${e.message}`);
       }
@@ -799,12 +821,33 @@ async function runBounces() {
 }
 async function bounce(song, t, c) {
   const render = `${song.id}-${c.id}-${c.v}`.replace(/[^\w-]/g, '_'); // what it renders: its notes' version (sound, tempo and trims bump it)
-  const done = new Promise((res, rej) => jam.renders.set(render, { res, rej }));
+  let timer;
+  const done = new Promise((res, rej) => {
+    jam.renders.set(render, { res, rej });
+    timer = setTimeout(() => { // a hung render would hold every later bounce
+      jam.renders.delete(render);
+      ncall('jam.render.stop', { render }).catch(() => {});
+      rej(new Error('The bounce took too long.'));
+    }, RENDER_MAX);
+  });
   await ncall('jam.render', { render, notes: renderNotes(c, song.bpm), length: c.length, sound: t.sound, rt: t.sound.rt === true })
-    .catch((e) => { jam.renders.delete(render); throw e; });
-  const r = await done, file = { blob: `r-${render}`, ext: r.ext }, bytes = await jamFile('get', file);
-  const blob = await upload(song.id, { track: t.id, bounce: c.id, name: t.name, ext: r.ext, size: bytes.byteLength, pre: r.pre, tail: r.tail, end: r.end, v: c.v }, { file, bytes });
-  await jamFile('move', { ...file, to: blob }).catch(() => {}); // else downloaded again
+    .catch((e) => { jam.renders.delete(render); clearTimeout(timer); throw e; });
+  const r = await done.finally(() => clearTimeout(timer)), file = { blob: `r-${render}`, ext: r.ext };
+  try {
+    const still = () => { // not changed or bounced meanwhile (else a newer bounce is queued, or none is needed)
+      const cur = clipIn(jam.song?.id === song.id ? jam.song : song, c.id).c;
+      if (!cur || cur.v !== c.v || !needsBounce(cur)) throw null;
+    };
+    still();
+    await sleep(jam.lastBounce + BOUNCE_GAP - Date.now()); // leave the upload ration (10 a minute) to takes and imports
+    still();
+    jam.lastBounce = Date.now();
+    const blob = await upload(song.id, { track: t.id, bounce: c.id, name: t.name, ext: r.ext, size: r.size, pre: r.pre, tail: r.tail, end: r.end, v: c.v }, { file });
+    await jamFile('move', { ...file, to: blob }).catch(() => {}); // else downloaded again
+  } catch (e) {
+    jamFile('forget', { clips: [file] }).catch(() => {});
+    if (e) throw e;
+  }
 }
 // pf-host's render events (jam-play.js gotJamEngine): a render's end; a crash or a take starting ends it with render.error
 function gotRender(ev) {

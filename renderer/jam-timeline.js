@@ -262,7 +262,7 @@ function trackRow(t, i, ro, rec) {
   if (bouncing === 'busy') title.append(el('span', { className: 'jam-bounce', textContent: 'Bouncing…', title: 'Rendering its MIDI to audio and uploading it' }));
   else if (bouncing && t.clips.some(needsBounce)) { // Retry: the reason in its name and tooltip (bounced since by someone else: gone)
     const retry = el('button', { type: 'button', className: 'jam-bounce failed', textContent: 'Retry bounce', title: `Bounce failed: ${bouncing}`, onclick: () => bounceTrack(t) });
-    retry.setAttribute('aria-label', `Bounce failed: ${bouncing} Bounce ${name} again`);
+    retry.setAttribute('aria-label', `Bounce failed: ${bouncing.replace(/\.$/, '')}. Bounce ${name} again`);
     title.append(retry);
   }
   if (desktop && t.clips.every(mine)) {
@@ -323,7 +323,7 @@ function clipBox(t, c, color, ro, lane) {
   // a MIDI region: its notes drawn (paintNotes); its bounce plays, or none yet, or an old one ("Out of date")
   const waits = c.stale && jam.staleBy.get(c.id); // whose change left it stale: their app bounces it
   const midi = c.notes && (waits ? `Waiting for ${waits}'s app to bounce` : c.blob ? (c.stale ? 'Out of date' : '') : 'Not bounced yet');
-  box.setAttribute('aria-label', `${c.notes ? `MIDI region by ${c.by}, ${notesHeard(c, jam.song.bpm).length / 4} notes` : `Take by ${c.by}`}, ${(c.length / RATE).toFixed(1)} s${which ? `, ${which.toLowerCase()} of ${c.lanes.length}` : ''}${gain && `, gain ${gain}`}${midi ? `, ${midi.toLowerCase()}` : ''}`);
+  box.setAttribute('aria-label', `${c.notes ? `MIDI region by ${c.by}, ${notesHeard(c, jam.song.bpm).length / 4} notes` : `Take by ${c.by}`}, ${(c.length / RATE).toFixed(1)} s${which ? `, ${which.toLowerCase()} of ${c.lanes.length}` : ''}${gain && `, gain ${gain}`}${midi ? `, ${waits ? midi : midi.toLowerCase()}` : ''}`); // not the name
   box.setAttribute('aria-valuemin', 1);
   box.setAttribute('aria-valuemax', Math.ceil((RATE * 3600) / bar()));
   if (ro) box.setAttribute('aria-readonly', 'true');

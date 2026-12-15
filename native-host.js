@@ -578,7 +578,9 @@ function renderDone({ file, ...m }) {
     ext = 'wav';
     try { fs.renameSync(file, cached({ blob: `r-${m.render}`, ext })); } catch (e) { console.warn('jam: render rename', e.message); }
   }
-  return { ...m, ext };
+  let size = 0; // for the upload ticket: the page needn't read the file
+  try { size = fs.statSync(cached({ blob: `r-${m.render}`, ext })).size; } catch {}
+  return { ...m, ext, size };
 }
 // The page's jam commands for pf-host, checked (positions: whole 48 kHz samples)
 async function jamRun(cmd, a) {
@@ -632,7 +634,7 @@ async function jamRun(cmd, a) {
   if (cmd === 'render') {
     if (native.rendering) throw new Error('a render is running'); // before the rm: it could take the running one's file
     const file = cached({ blob: `r-${a.render}`, ext: 'flac' }); // a plain id, or it throws
-    if (!Array.isArray(a.notes) || !a.notes.every(Number.isInteger)) throw new Error('Notes are whole numbers.');
+    if (!Array.isArray(a.notes) || a.notes.length > 4 * JAM.NOTES || !a.notes.every(Number.isInteger)) throw new Error(`Notes are whole numbers, up to ${JAM.NOTES}.`);
     let sound = { kind: String(a.sound?.kind) }, plugin; // a built-in kind (pf-host refuses others)
     if (a.sound?.kind === 'plugin') {
       const insts = pluginsLoad()?.plugins.filter((p) => p.inst) ?? [];
