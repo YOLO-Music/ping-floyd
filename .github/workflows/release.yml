@@ -145,6 +145,7 @@ jobs:
       - if: runner.os != 'Linux'
         uses: ./.github/actions/pf-host
       - run: npm test # includes pf-host's protocol tests on its null device where it was built
+        env: { PF_NATIVE_REQUIRED: "${{ runner.os != 'Linux' && '1' || '' }}" } # built there: a missing pf-host fails, never skips
       # electron-builder only warns about a missing extraResources file, so check: never ship without the engine
       - name: pf-host is built
         if: runner.os != 'Linux'
@@ -170,10 +171,10 @@ jobs:
       - if: runner.os == 'macOS'
         env:
           CERT: ${{ secrets.MAC_SIGN_P12 != '' }}
-        # pf-host --scan runs the shipped (thinned, stripped) binary itself; the x64 one through Rosetta
+        # pf-host --scan runs the shipped (thinned, stripped) binary itself; the x64 one through Rosetta; build.electronFuses flipped
         run: |
           for app in dist/mac*/*.app; do
-            codesign --verify --deep --strict --verbose=2 "$app" && codesign -d -r- "$app" && test -x "$app/Contents/Resources/pf-host"  && { [ "$CERT" != true ] || codesign -d -r- "$app" 2>&1 | grep -q 'certificate leaf = H"'; }  && perl -e 'alarm 120; exec @ARGV' "$app/Contents/Resources/pf-host" --scan | grep '"done"' >/dev/null  || { echo "::error::$app failed the signature or pf-host check"; exit 1; }
+            codesign --verify --deep --strict --verbose=2 "$app" && codesign -d -r- "$app" && test -x "$app/Contents/Resources/pf-host"  && { [ "$CERT" != true ] || codesign -d -r- "$app" 2>&1 | grep -q 'certificate leaf = H"'; }  && npx @electron/fuses read --app "$app" | grep -q 'RunAsNode is Disabled'  && perl -e 'alarm 120; exec @ARGV' "$app/Contents/Resources/pf-host" --scan | grep '"done"' >/dev/null  || { echo "::error::$app failed the signature, fuses or pf-host check"; exit 1; }
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

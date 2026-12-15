@@ -6,7 +6,7 @@ function renderChannels() {
     const li = document.createElement('li');
     const b = document.createElement('button');
     b.className = 'channel';
-    b.textContent = `# ${c}`;
+    b.append(iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
     unreadBadge(b, c);
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
@@ -14,24 +14,35 @@ function renderChannels() {
     return li;
   }));
   $('channel-title').textContent = `# ${state.channel}`;
+  $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
   paintNotify();
   renderDms();
 }
 
+const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
 function renderMessages() {
+  previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
   if (state.dm) return renderDm();
   below = 0;
-  drawHistory($('messages'), state.channel);
+  // its top only when the whole history is here: a join brings the newest SEND
+  // shortcut: the welcome's size cap can send fewer, so a busy channel with big messages may show it over a cut history; exact if the server said "that's all"
+  const c = state.channel, start = (state.history[c]?.length ?? 0) < SEND && channelStart(el('span', { className: 'start-disc' }, iconOf('hash')), `Welcome to #${c}!`, `This is the start of the #${c} channel.`);
+  drawHistory($('messages'), c, start);
   stuck = atBottom();
   paintJump();
   chatShown();
 }
-// a channel's loaded messages into a list (the channel's, or a song chat's), its New line in view (else the bottom)
-function drawHistory(box, c) {
+// The top of a channel or DM, like Discord's: a big disc (a # or their picture), a welcome, what this is; the first row of
+// the list (above the history, and live messages go under it), never a message (no data-id: no tools, no grouping)
+function channelStart(disc, title, line, sub) {
+  return el('li', { className: 'channel-start' }, disc, el('h2', { textContent: title }), el('p', { textContent: line }), ...(sub ? [el('p', { className: 'channel-start-sub', textContent: sub })] : []));
+}
+// a channel's loaded messages into a list (the channel's, or a song chat's) under its top row if any, its New line in view (else the bottom)
+function drawHistory(box, c, top) {
   const since = seen[c]; // before it's marked seen
   let fresh = since !== undefined;
-  box.replaceChildren();
+  box.replaceChildren(...(top ? [top] : []));
   (state.history[c] ?? []).forEach((m, i, h) => {
     const isNew = fresh && m.ts > since && m.from !== state.me;
     if (isNew) fresh = false;
@@ -92,16 +103,16 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
   const fileId = m.text.match(FILE_TAG)?.[1];
-  const card = fileId && fileCard(m, fileId); // a file: its card says the 📎 line (files.js)
-  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')));
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
+  const card = fileId && fileCard(m, fileId, !!sent.length); // a file: its card says the 📎 line (files.js); a picture's is its caption
+  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')));
   const linked = imagesIn(m.text);
   const images = [...sent, ...linked].slice(0, MAX_PICS);
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
   const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
   if (!onlyLinks && !(m.riff && !m.edited) && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
-  if (card) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
+  if (card && !sent.length) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
   if (m.riff) li.append(riffPlayer(m));
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
@@ -120,10 +131,12 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
       if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
+      if (pic === sent[0] && card) fig.append(card); // a sent picture is its file: name, size, Download
       wrap.append(fig);
     }
     li.append(wrap);
   }
+  if (box.id === 'messages') linkPreview(li, m.text, () => { if (follow()) box.scrollTop = box.scrollHeight; });
   messageTools(li, m);
   box.append(li);
   if (nearBottom || (scroll && m.from === state.me)) box.scrollTop = box.scrollHeight;
@@ -166,6 +179,65 @@ function imageHost(u) {
 function imagesIn(text) {
   const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
   return [...new Set(links)].filter((l) => l.length <= 1000).map(imageOf).filter(Boolean).slice(0, MAX_PICS);
+}
+
+// ---------- link previews ----------
+// The first YouTube, Spotify, SoundCloud or Bandcamp link in a message gets a card under it, like Discord's embed. The
+// room server fetches it (worker.js previewTarget: the exact URL shapes), so friends' addresses never reach those
+// sites; the thumbnail loads from the provider's image host like any chat picture. No player or iframe (the CSP and
+// the no-navigation rule): the card is a link, so the desktop app opens it in the browser (main.js shell.openExternal).
+// Asked once a message scrolls into view, once per link per session.
+const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
+const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1db954'], soundcloud: ['SoundCloud', '#ff5500'], bandcamp: ['Bandcamp', '#1da0c3'] };
+// shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
+const previews = new Map(); // link -> the server's answer, or the cards waiting for it
+const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
+const previewSeen = new IntersectionObserver((seen) => seen.forEach(({ isIntersecting, target }) => {
+  if (isIntersecting) { previewSeen.unobserve(target); previewAsks.get(target)?.(); }
+}));
+const hostOf = (link) => { try { return new URL(link).hostname; } catch { return ''; } };
+function linkPreview(li, text, grew) {
+  const link = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, ''))
+    .find((l) => l.length <= 500 && PREVIEW_HOST.test(hostOf(l)));
+  if (!link) return;
+  const card = el('a', { className: 'embed', href: link, target: '_blank', rel: 'noopener noreferrer', hidden: true });
+  li.append(card);
+  const show = (got) => fillPreview(card, got.preview, grew);
+  const got = previews.get(link);
+  if (got && !Array.isArray(got)) return show(got);
+  previewAsks.set(li, () => {
+    const now = previews.get(link);
+    if (Array.isArray(now)) now.push(show);
+    else if (now) show(now);
+    else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
+  });
+  previewSeen.observe(li);
+}
+// app.js: the server's answer, {preview} or {error}: the card stays hidden, and a later drawing of the message asks again
+// (a rate limit passes; the server caches a link with no preview)
+function gotPreview(msg) {
+  const waiting = previews.get(msg.url);
+  if (!Array.isArray(waiting)) return;
+  if (msg.error) return previews.delete(msg.url);
+  previews.set(msg.url, msg);
+  waiting.forEach((show) => show(msg));
+}
+function fillPreview(card, p, grew) {
+  const [site, color] = PREVIEW_LOOK[p?.provider] ?? [];
+  if (!site || typeof p.title !== 'string') return;
+  card.style.setProperty('--bar', color);
+  card.append(el('span', { className: 'embed-site', textContent: site }));
+  if (typeof p.author === 'string') card.append(el('span', { className: 'embed-author', textContent: p.author }));
+  card.append(el('span', { className: 'embed-title', textContent: p.title }));
+  if (typeof p.thumb === 'string' && p.thumb.startsWith('https://')) {
+    const img = el('img', { src: p.thumb, alt: '', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+    if (p.w > 0 && p.h > 0) { img.width = p.w; img.height = p.h; } // reserves its space
+    img.onload = grew;
+    img.onerror = () => img.remove();
+    card.append(img);
+  }
+  card.hidden = false;
+  grew();
 }
 
 // Tap a picture: full size (fit to the window), with its link to copy. Tap anywhere or Esc to close.
@@ -498,26 +570,22 @@ function askToNotify() {
   addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
 }
 const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @mentions'], none: ['bell-off', 'Nothing'] };
-// a channel's bell (or a song chat's: its panel has its own)
+// a channel's bell (or a song chat's: its panel has its own); its icon shows the level, a click opens bellMenu
 function paintNotify(btn = $('notify-btn'), c = state.channel) {
   const [icon, what] = isMuted(c) ? ['bell-off', 'Muted'] : BELLS[levelOf(c)];
-  setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`);
-  setPressed(btn, !isMuted(c) && levelOf(c) === 'all');
+  setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`); // three levels: the name says which (no aria-pressed)
 }
 paintNotify();
-function cycleBell(c, btn, say = notice) {
-  const next = LEVELS[(LEVELS.indexOf(levelOf(c)) + 1) % LEVELS.length];
-  levels[c] = next;
+function setLevel(c, btn, v) {
+  levels[c] = v;
   localStorage[levelsKey()] = JSON.stringify(levels);
   paintNotify(btn, c);
   paintUnread();
-  if (isMuted(c)) say(`${chatName(c)} is muted: no notifications or sounds, and unread shows only a dot, until the mute ends.`); else say(`${chatName(c)}: ${{ all: 'notifications for every message while Ping Floyd is in the background.', mentions: 'notifications only when someone mentions you.', none: 'no notifications, sounds or badge.' }[next]}`);
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
 }
-$('notify-btn').onclick = () => cycleBell(state.channel, $('notify-btn'));
-$('notify-more').onclick = () => bellMenu(state.channel, $('notify-more'));
-$('jam-chat-more').onclick = () => bellMenu(songChannel(), $('jam-chat-more'));
-// The bell's menu (the same popover menu as the song's): mute this channel or the whole room for a while, and the room's default
+$('notify-btn').onclick = () => bellMenu(state.channel, $('notify-btn'));
+$('jam-chat-bell').onclick = () => bellMenu(songChannel(), $('jam-chat-bell'));
+// The bell's menu (the same popover menu as the song's): this channel's level, mute it or the whole room for a while, the room's default
 const MUTES = [['15 minutes', 15 * 60e3], ['1 hour', 3600e3], ['8 hours', 8 * 3600e3], ['24 hours', 24 * 3600e3], ['Until I turn it back on', 0]];
 function setMute(key, ms) { // ms undefined: unmute
   for (const k of Object.keys(localStorage)) if (k.startsWith('mute:') && !muteOn(localStorage[k])) delete localStorage[k]; // the ended ones
@@ -530,8 +598,9 @@ function bellMenu(c, anchor) {
   const group = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
     : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
   openMenu(anchor, [
+    [`Notify me about ${chatName(c)}`, null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
     ...group(chatName(c), chanKey),
-    ...(isSongChat(c) ? [] : [["This room's default", null], ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, () => {
+    ...(isSongChat(c) ? [] : [["This room's default", null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => {
       localStorage[rk] = v; paintNotify(); paintUnread(); renderChannels();
     }, undefined, localStorage[rk] === v])]),
     ...group(`Room ${urlFor(state.address).split('/').pop()}`, roomKey),
@@ -647,11 +716,15 @@ function gotSearch(msg) {
 // touch screens have a ⋯ button instead.
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
 let replyTo = null; // { id, name, text, channel }
+let popped = ''; // `${id} ${emoji}`: the reaction you just clicked, which pops as its message comes back (never someone else's)
 
 function messageTools(li, m) {
   if (!m.id) return;
   li.dataset.id = m.id;
   const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
+  const react = (emoji) => { popped = `${m.id} ${emoji}`; change('react', { emoji }); };
+  const pop = popped.startsWith(`${m.id} `) ? popped : ''; // this redraw is your click's echo
+  if (pop) popped = '';
   // an emoji's text, or a Lucide icon (its label is the tooltip and what screen readers say)
   const tool = (label, text, onclick, icon) => {
     const b = el('button', { type: 'button', textContent: text, title: label, onclick });
@@ -681,18 +754,20 @@ function messageTools(li, m) {
   const reacted = Object.entries(m.reactions ?? {});
   if (reacted.length) {
     li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
-      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => change('react', { emoji }));
-      chip.className = 'reaction';
+      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => react(emoji));
+      chip.className = pop === `${m.id} ${emoji}` ? 'reaction pop' : 'reaction';
+      chip.onanimationend = () => chip.classList.remove('pop'); // once: not again when the chat is shown again
       chip.title = names.join(', ');
       chip.setAttribute('aria-pressed', names.includes(me));
       return chip;
     })));
   }
-  const mine = m.from === state.me; // ids change every join: "mine" is what you sent this visit
+  // the server's list (welcome, jamChat: by our install's key, so any visit) plus what we send; an older server: this visit's
+  const mine = state.mine ? state.mine.has(m.id) : m.from === state.me;
   const tools = el('div', { className: 'msg-tools' });
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
-    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
+    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
@@ -819,6 +894,14 @@ function startEdit(li, m) {
   box.focus();
 }
 
+// ↑ in an empty message box edits your newest message in this channel, like Discord
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || state.dm || $('chat-input').value || !$('suggest').hidden) return;
+  const m = state.history[state.channel]?.findLast((x) => x.from === state.me && !FILE_TAG.test(x.text));
+  const li = m && $('messages').querySelector(`li[data-id="${m.id}"]`);
+  if (li) { e.preventDefault(); startEdit(li, m); }
+});
+
 $('pins-btn').onclick = () => {
   $('pins-title').textContent = `Pinned in #${state.channel}`;
   $('pins-list').replaceChildren(el('li', { className: 'hint', textContent: 'Loading…' }));
@@ -892,13 +975,14 @@ function paintSongChat() { // the Chat button's count and the message box's word
   $('jam-chat-input').placeholder = `Message ${songOf(c)?.name ?? 'this song'}`;
 }
 const songRationed = new Set(); // song chats whose last open came without history: the room rationed that read (LIMITS.open)
-function gotSongHistory({ channel: c, msgs, rationed }) { // {t:'jamChat'}: opening the song
+function gotSongHistory({ channel: c, msgs, rationed, mine }) { // {t:'jamChat'}: opening the song
   if (!isSongChat(c)) return;
   if (rationed === true) return songRationed.add(c); // what we have stays; the next open fetches it (songOpened)
   if (!Array.isArray(msgs)) return;
   songRationed.delete(c);
   songChats.add(c);
   state.history[c] = msgs;
+  if (Array.isArray(mine)) mine.forEach((id) => state.mine?.add(id));
   if (!(c in seen)) { // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
     seen[c] = firstLive.has(c) ? firstLive.get(c) - 1 : (msgs.at(-1)?.ts ?? 0);
     localStorage[seenKey()] = JSON.stringify(seen);
@@ -948,7 +1032,6 @@ function songChatEscape() {
 }
 $('jam-chat-btn').onclick = () => openSongChat();
 $('jam-chat-back').onclick = () => openSongChat(false);
-$('jam-chat-bell').onclick = () => cycleBell(songChannel(), $('jam-chat-bell'), jamStatus);
 $('jam-chat-reply-x').onclick = cancelReply;
 $('jam-chat-form').onsubmit = (e) => {
   e.preventDefault();
@@ -965,7 +1048,7 @@ $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')
 longPress($('jam-chat-list'));
 
 // User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
-const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
+const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-mute': 'soundMute', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
 function paintSwitches() {
   for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
@@ -973,6 +1056,8 @@ function paintSwitches() {
   $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
   const blocked = 'Notification' in window && Notification.permission === 'denied';
   $('us-toast-hint').hidden = !blocked;
+  $('us-toast').disabled = blocked; // not ON while nothing can show
+  if (blocked) setPressed($('us-toast'), false);
   $('us-toast-hint').textContent = blocked ? (desktop ? "Notifications are blocked: allow Ping Floyd in your system's notification settings." : "Notifications are blocked: click the lock by the address, allow Notifications, then reload.") : '';
 }
 for (const [id, key] of Object.entries(SWITCHES)) {

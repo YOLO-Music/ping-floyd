@@ -163,7 +163,7 @@ async function call(room, make, again = true) {
 // Google's last answer carries the file's id) or { error }. Then check what arrived with verifyUpload. The size is
 // checked by the caller (rules.js jamChange). ticket: the room's upload ticket, kept on the file, so a refused report
 // trashes only the reporter's own upload (verifyUpload, deleteFile).
-export async function startUpload(room, { name, size, type = 'application/octet-stream', ticket }) {
+export async function startUpload(room, { name, size, type = 'application/octet-stream', ticket }: { name: any, size: any, type?: string, ticket?: any }) {
   const r = await call(room, (folder) => ['/upload/drive/v3/files?uploadType=resumable', { method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': String(type).slice(0, 100), 'X-Upload-Content-Length': String(size) },
     body: JSON.stringify({ name: String(name ?? 'take').slice(0, 100), parents: [folder], appProperties: { room: room.ctx.id.toString(), ...(ticket && { ticket }) } }) }]);
