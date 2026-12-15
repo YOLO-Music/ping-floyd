@@ -2763,6 +2763,11 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   const pass = require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-play.js'), 'utf8').match(/\nfunction pass\([\s\S]*?\n\}/)[0] + '\npass',
     { RATE: 48000, beat: () => 24000, loopRange: () => l1, loopUntil, playable: () => [], jam: { loop: { on: true }, rec: { at: 144000 }, song: null } });
   assert.ok(pass(1, 0).until * 48000 > 144000);
+  // Play from the song's end on starts at the top (#439), but not while looping nor in an empty song (frame() stops neither)
+  const playFrom = (pos, end, on = false) => require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-play.js'), 'utf8')
+    .match(/\nconst playFrom = .*/)[0] + '\nplayFrom()', { nowPos: () => pos, songEnd: () => end, jam: { loop: { on } } });
+  assert.deepEqual([playFrom(300000, 288000), playFrom(288000, 288000), playFrom(100000, 288000), playFrom(300000, 288000, true), playFrom(300000, 0)],
+    [0, 0, 100000, 300000, 300000]);
 });
 
 test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf), on pf-host\'s clock when it plays (pfOffset, fileRate)', () => {
