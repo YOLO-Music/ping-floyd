@@ -97,7 +97,7 @@ const codeHash = (code) => sha(`recovery:${code.toUpperCase().replace(/[^A-Z0-9]
 
 // Strings at the trust boundary: the right type and size, or undefined
 const str = (v, min, max) => (typeof v === 'string' && [...v].length >= min && [...v].length <= max ? v : undefined);
-const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+const isObj = (o): o is Untrusted => !!o && typeof o === 'object' && !Array.isArray(o);
 const json = (v, max, keep) => {
   if (v.length > max) return;
   try {
@@ -162,7 +162,7 @@ const CHECK = {
           str(s.room, 1, 200) &&
           str(s.channel, 1, 40) &&
           Number.isInteger(s.id) &&
-          s.id > 0 &&
+          (s.id as number) > 0 &&
           str(s.name ?? '', 0, 32) !== undefined &&
           str(s.snippet ?? '', 0, 80) !== undefined &&
           (s.ts === undefined || Number.isFinite(s.ts)) &&
@@ -255,7 +255,7 @@ export async function accountHttp(req, env) {
     return out(500, { error: 'The account server failed. Try again.' });
   }
 }
-async function readJson(req) {
+async function readJson(req): Promise<unknown> {
   if (Number(req.headers.get('Content-Length')) > BODY_MAX) return;
   let text = '';
   const dec = new TextDecoder();
@@ -302,7 +302,7 @@ export class Accounts extends DurableObject {
     return this.ctx.storage.sql.exec(q, ...args).toArray();
   }
 
-  async act(what, body, ip) {
+  async act(what, body: Untrusted, ip) {
     // tests only (accounts.test.js sets ACCOUNTS_TEST): an account's row as stored, after planting an older hash in it
     if (what === 'peek' && this.env.ACCOUNTS_TEST) {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
@@ -356,7 +356,7 @@ export class Accounts extends DurableObject {
     return { status: 403, error: WRONG };
   }
   // a sign-in's credentials: the account, or an error to send. An unknown username costs the same hash as a known one.
-  async credentials(body, ip, proof) {
+  async credentials(body: Untrusted, ip, proof) {
     const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
     const secret = proof === 'code' ? str(body.code, 1, 64) : str(body.password, 1, 256);
     if (!USER.test(user) || !secret) return { error: { status: 400, error: WRONG } };
@@ -401,7 +401,7 @@ export class Accounts extends DurableObject {
   }
 
   // ---------- actions: each answers an object (status: the HTTP status, 200 when missing)
-  async signup(body, ip) {
+  async signup(body: Untrusted, ip) {
     const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
     if (!USER.test(user)) return { status: 400, error: 'A username is 3 to 32 letters, digits, dots, dashes or underscores.' };
     if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
@@ -430,7 +430,7 @@ export class Accounts extends DurableObject {
     this.spend(`day:${ip}`, LIMITS.signup.ms);
     return { token: await this.signedIn(id, body.device, ip), user, recovery, ksalt };
   }
-  async login(body, ip) {
+  async login(body: Untrusted, ip) {
     if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' };
     const { acct, error } = await this.credentials(body, ip, 'password');
     return error ?? { token: await this.signedIn(acct.id, body.device, ip), user: acct.user, ksalt: acct.ksalt };
@@ -443,7 +443,7 @@ export class Accounts extends DurableObject {
   // A forgotten password: the recovery code sets a new one, signs out every device, and is replaced (shown once again).
   // The encrypted secrets go (their key came from the old password: nobody can read them now) and the sync key gets a
   // new salt; each device that still has its own copies sends them back, encrypted anew, when it signs in.
-  async recover(body, ip) {
+  async recover(body: Untrusted, ip) {
     if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
     if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' };
     const { acct, error } = await this.credentials(body, ip, 'code');
@@ -458,19 +458,19 @@ export class Accounts extends DurableObject {
   }
   // On each launch: the session lives 30 more days (the token stays the same: two tabs share it); written at most once a
   // day per device (each launch writing a row would spend the free plan's daily writes)
-  refresh(body, ip, me) {
+  refresh(body: Untrusted, ip, me) {
     const now = Date.now();
     this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ? AND last < ?', now, now + SESSION_MS, me.hash, now - 864e5);
     return { user: me.user, device: me.device };
   }
   // This device (nothing given), another of yours (device: its id), or all of them (all: true)
-  logout(body, ip, me) {
+  logout(body: Untrusted, ip, me) {
     if (body.all === true) this.sql('DELETE FROM devices WHERE account = ?', me.account);
     else if (body.device !== undefined) this.sql('DELETE FROM devices WHERE account = ? AND id = ?', me.account, String(body.device).slice(0, 20));
     else this.sql('DELETE FROM devices WHERE hash = ?', me.hash);
     return { ok: true };
   }
-  devices(body, ip, me) {
+  devices(body: Untrusted, ip, me) {
     // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)
     return {
       devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })),
@@ -482,14 +482,14 @@ export class Accounts extends DurableObject {
   // They replace the stored ones in the same write as the password, whatever their t (never refused as older, rationed
   // or too big: one left sealed under the old key would be lost); any other encrypted secret goes, as in a reset.
   // A Discord-only account (no password yet) sets its first one with its session alone.
-  async password(body, ip, me) {
+  async password(body: Untrusted, ip, me) {
     if (!str(body.next, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
     if (!me.pass && this.busy()) return { status: 429, error: BUSY };
     const { acct, error } = me.pass ? await this.credentials({ user: me.user, password: body.password }, ip, 'password') : { acct: this.sql('SELECT ksalt FROM accounts WHERE id = ?', me.account)[0] };
     if (error) return error;
     const pass = await hashPassword(body.next),
       now = Date.now(),
-      set = isObj(body.set) ? body.set : {};
+      set = (isObj(body.set) ? body.set : {}) as Record<string, Untrusted>; // each entry's v is checked below
     const doc = JSON.parse(this.sql('SELECT settings FROM accounts WHERE id = ?', me.account)[0].settings); // read after the awaits
     for (const [k, e] of Object.entries<any>(doc)) {
       if (!isSecret(k) || e.v === null) continue;
@@ -502,21 +502,21 @@ export class Accounts extends DurableObject {
     return { ok: true, ksalt: acct.ksalt };
   }
   // A device signed in with Discord types the account's password to open the synced secrets: checked like a sign-in
-  async unlock(body, ip, me) {
+  async unlock(body: Untrusted, ip, me) {
     const { error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
     return error ?? { ok: true };
   }
 
   // ---------- Sign in with Discord (see discordCallback). Start: { url, flow }; link: true (with the session) links
   // Discord to this account instead of signing in. web: the web page; else port: the desktop app's 127.0.0.1 port.
-  async ['discord/start'](body, ip) {
+  async ['discord/start'](body: Untrusted, ip) {
     if (!discordOn(this.env)) return { status: 503, error: NO_DISCORD };
     const me = body.link === true ? await this.session(body.token) : null;
     if (body.link === true && !me) return { status: 401, error: SIGNED_OUT };
     const slow = limited((this.starts ??= new Map()), ip, { n: 10, ms: 600000, error: 'Too many Discord sign-ins from here. Wait a few minutes.' }); // each is a row
     if (slow) return { status: 429, error: slow };
     // desktop: the app's 127.0.0.1 port, where the callback sends the proof (web: none, the proof comes back to the page)
-    const port = body.web === true ? null : Number.isInteger(body.port) && body.port >= 1024 && body.port <= 65535 ? body.port : 0;
+    const port = body.web === true ? null : Number.isInteger(body.port) && (body.port as number) >= 1024 && (body.port as number) <= 65535 ? body.port : 0;
     if (port === 0) return { status: 400, error: 'Bad request.' };
     const now = Date.now(),
       flow = b64u(random(16)),
@@ -593,7 +593,7 @@ export class Accounts extends DurableObject {
   // no or a wrong proof: the app's may still be on its way); then the account is found, made or linked, and a session
   // as a password sign-in gives ({ token, user, ksalt, pass: false when Discord-only, made: a new account }), or
   // { linked, name }, or the error. The row goes either way.
-  async ['discord/finish'](body, ip) {
+  async ['discord/finish'](body: Untrusted, ip) {
     if (typeof body.flow !== 'string' || !FLOW.test(body.flow)) return { status: 400, error: 'Bad request.' };
     const proof = typeof body.proof === 'string' && /^[\w-]{43}$/.test(body.proof) ? await sha(body.proof) : null; // before the row is read: no await from here to its delete
     const f = this.sql('SELECT link, device, until, done, proof FROM flows WHERE id = ?', body.flow)[0];
@@ -637,13 +637,13 @@ export class Accounts extends DurableObject {
     return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass, made: !owner };
   }
   // Unlink: only with a password, so nobody locks themselves out
-  ['discord/unlink'](body, ip, me) {
+  ['discord/unlink'](body: Untrusted, ip, me) {
     if (!me.pass) return { status: 400, error: 'Set a password first, so you can still sign in without Discord.' };
     this.sql('UPDATE accounts SET discord = NULL WHERE id = ?', me.account);
     return { ok: true };
   }
   // A new recovery code (the old one stops working): only with the password, since the code itself is never kept
-  async recovery(body, ip, me) {
+  async recovery(body: Untrusted, ip, me) {
     const { error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
     if (error) return error;
     const recovery = newCode();
@@ -653,7 +653,7 @@ export class Accounts extends DurableObject {
   // Settings: { set: { key: { v: string | null (removed), t: when it changed, ms } } } merges, newest per key wins;
   // the answer is the whole doc and ksalt. Keys or values outside the allowlist are left out (skipped), never stored.
   // An app that doesn't say enc: 'v1' (older than encryption) never gets an encrypted value: it would save it as its rooms.
-  settings(body, ip, me) {
+  settings(body: Untrusted, ip, me) {
     const row = this.sql('SELECT settings, ksalt FROM accounts WHERE id = ?', me.account)[0],
       doc = JSON.parse(row.settings);
     const answer = (extra?) => ({ settings: body.enc === 'v1' ? doc : Object.fromEntries(Object.entries<any>(doc).filter(([k, e]) => !isSecret(k) || !sealedOf(e.v))), ksalt: row.ksalt, ...extra });
