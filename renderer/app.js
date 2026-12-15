@@ -497,6 +497,7 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'events': return gotEvents(msg.events);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();
