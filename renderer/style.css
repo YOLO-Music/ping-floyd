@@ -545,6 +545,10 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .pins-list { display: grid; gap: 6px; max-height: 60vh; overflow-y: auto; }
 .fwd { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--muted); }
 .fwd .icon { width: 14px; height: 14px; }
+.saved-row { display: grid; gap: 4px; }
+.saved-ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.saved-when { flex: 1; font-size: var(--fs-sm); color: var(--muted); }
+.pin-item:disabled { opacity: .55; cursor: default; }
 .pin-item { display: block; width: 100%; text-align: left; background: var(--surface); color: var(--text); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); }
 .pin-item:hover { background: var(--raised); filter: none; }
 .pin-item time { margin-left: 8px; font-size: var(--fs-sm); color: var(--muted); }

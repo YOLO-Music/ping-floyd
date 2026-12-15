@@ -8,12 +8,19 @@ const { SYNC_KEYS, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
   for (const k of ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'msgSoundKind', 'jamAlerts', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundMute', 'soundBoard', 'songLevel',
     'notifyRoom:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general',
-    'scenes', 'stripPresets', 'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
+    'scenes', 'stripPresets', 'saved', 'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
   for (const k of ['inputs', 'outputId', 'camera', 'speaker', 'zoom', 'jamOffset:Mic', 'jamTake:1', 'midi', 'account', 'accountSync', 'address',
     'accountKey', 'accountKsalt', 'adminKey:', 'notify:', 'mute:', 'notifyRoom:', `adminKey:${'x'.repeat(200)}`, 'notifyAsked', 'seen:x', 'drafts:wss://ping.shittydev.com/room/band', 'soundVolume']) assert.ok(!isSynced(k), k);
   // every synced key is one the page really uses
   const src = fs.readdirSync(path.join(__dirname, 'renderer')).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8')).join('\n');
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`localStorage(\\.${k}\\b|\\['${k}'\\])`), k);
+});
+
+test('saved for later: a synced key whose capped list (50 rows, clamped fields) fits the account\'s size limit', () => {
+  const { SYNC_MAX } = require('./renderer/sync.js');
+  assert.ok(SYNC_KEYS.includes('saved'));
+  const row = { room: 'wss://ping.shittydev.com/room/' + 'r'.repeat(40), channel: 'jam:' + 'c'.repeat(30), id: 999999, ts: 1797225438292, name: 'n'.repeat(32), snippet: 's'.repeat(80), remindAt: 1797225438292, done: 1 };
+  assert.ok(JSON.stringify(Array(50).fill(row)).length < SYNC_MAX / 2, 'the worst case is under half the account\'s budget');
 });
 
 test('roomsUnion: the account\'s rooms first, then this device\'s others, 10 kept; junk is no rooms', () => {

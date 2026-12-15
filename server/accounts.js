@@ -110,6 +110,9 @@ const CHECK = {
   scenes: (v) => json(v, SCENES_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(scenesFrom(v)) : undefined)),
   stripPresets: (v) => json(v, PRESETS_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(presetsFrom(v)) : undefined)),
   presetsGone: (v) => json(v, 4096, (a) => (Array.isArray(a) ? JSON.stringify(goneFrom(v)) : undefined)), // deleted ones' ids
+  // Saved for later (renderer/chat.js): message refs and a snippet only, up to 50
+  saved: (v) => json(v, 32768, (a) => (Array.isArray(a) && a.length <= 50 && a.every((s) => isObj(s) && str(s.room, 1, 200) && str(s.channel, 1, 40) && Number.isInteger(s.id) && s.id > 0
+    && str(s.name ?? '', 0, 32) !== undefined && str(s.snippet ?? '', 0, 80) !== undefined && (s.ts === undefined || Number.isFinite(s.ts)) && (s.remindAt === undefined || Number.isFinite(s.remindAt))) ? v : undefined)),
   'adminKey:': only(/^[\w-]{8,64}$/),
   'notifyRoom:': only(/^(all|mentions|none)$/),
   'mute:': only(/^\d{1,15}$/), // when it ends (ms since 1970), or 0: until turned back on

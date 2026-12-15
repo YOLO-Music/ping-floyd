@@ -809,6 +809,7 @@ function messageTools(li, m) {
     ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
     ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
+    tool(isLater(m) ? 'Remove from Saved' : 'Save for later', '', () => toggleLater(m), isLater(m) ? 'bookmark-x' : 'bookmark'),
     ...(mine && !m.poll && !m.fwd && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
     ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
@@ -1062,7 +1063,7 @@ $('emoji-btn').onclick = () => {
   });
 };
 
-// ---------- forward
+// ---------- forward and save for later
 // "Forwarded from Sam in #song-3": the original's author, place and time (the server wrote fwd; text only)
 function fwdLine(f) {
   const where = isSongChat(f.channel) ? (songOf(f.channel)?.name ?? 'a song') : `#${f.channel}`;
@@ -1082,6 +1083,70 @@ function forwardPick(m) {
     ...[...dms].filter(([, c]) => !c.left).map(([id, c]) => to(`@${c.name}`, { t: 'dm', to: id })));
   $('forward-dialog').showModal();
 }
+// Saved: a personal list in localStorage.saved (it follows an account: sync.js), refs plus a short snippet, no message text kept
+const SAVED_MAX = 50; // keep in step with the sync's size cap (65536 characters: 50 rows are ~10 KB)
+function laterList() { // read the way a synced value must be: junk dropped, fields clamped
+  try {
+    const l = JSON.parse(localStorage.saved ?? '[]');
+    return (Array.isArray(l) ? l : []).filter((s) => s && typeof s.room === 'string' && typeof s.channel === 'string' && Number.isInteger(s.id)).slice(0, SAVED_MAX)
+      .map((s) => ({ room: s.room.slice(0, 200), channel: s.channel.slice(0, 40), id: s.id, ts: Number(s.ts) || 0, name: String(s.name ?? '').slice(0, 32), snippet: String(s.snippet ?? '').slice(0, 80),
+        ...(Number.isFinite(s.remindAt) && { remindAt: s.remindAt }), ...(s.done && { done: 1 }) }));
+  } catch { return []; }
+}
+const setLater = (l) => { localStorage.saved = JSON.stringify(l); };
+const sameRef = (a) => (b) => a.room === b.room && a.channel === b.channel && a.id === b.id; // a row is found by what it refers to, never by position: a sync may reorder the list
+const sameMsg = (m) => sameRef({ room: urlFor(state.address), channel: m.channel, id: m.id });
+const isLater = (m) => laterList().some(sameMsg(m));
+function toggleLater(m) {
+  const l = laterList();
+  if (l.some(sameMsg(m))) return setLater(l.filter((s) => !sameMsg(m)(s)));
+  if (l.length >= SAVED_MAX) return notice(`Saved holds ${SAVED_MAX} messages. Remove one first.`);
+  setLater([{ room: urlFor(state.address), channel: m.channel, id: m.id, ts: m.ts, name: m.name, snippet: m.text.replace(FILE_TAG, '').trim().slice(0, 80) }, ...l]);
+  notice('Saved for later. Find it under the bookmark.');
+}
+const REMIND = [['', 'No reminder'], ['60', 'In 1 hour'], ['180', 'In 3 hours'], ['tomorrow', 'Tomorrow morning']];
+function remindAtOf(v) {
+  if (v !== 'tomorrow') return Date.now() + Number(v) * 60000;
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return d.setHours(9, 0, 0, 0);
+}
+function showLater() {
+  const l = laterList();
+  $('saved-list').replaceChildren(...l.map((s) => {
+    const here = s.room === urlFor(state.address);
+    const jump = el('button', { type: 'button', className: 'pin-item', title: here ? 'Show it in the chat' : 'Saved in another room' },
+      el('strong', { textContent: s.name }), el('time', { textContent: s.channel.startsWith('jam:') ? 'in a song' : `#${s.channel}` }), el('span', { textContent: s.snippet }));
+    jump.disabled = !here || !state.channels.includes(s.channel) && !isSongChat(s.channel);
+    jump.onclick = () => { $('saved-dialog').close(); openChannel(s.channel, s.ts); };
+    const pick = el('select', { className: 'saved-remind' }, ...REMIND.map(([v, t]) => el('option', { value: v, textContent: t })));
+    pick.setAttribute('aria-label', `Remind me about the message from ${s.name}`);
+    const when = el('span', { className: 'saved-when', textContent: s.done ? 'Reminder sent' : s.remindAt ? `Reminder ${new Date(s.remindAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '' });
+    pick.onchange = () => {
+      const now = laterList();
+      setLater(now.map((x) => { const { remindAt, done, ...rest } = x; return sameRef(s)(x) ? { ...rest, ...(pick.value && { remindAt: remindAtOf(pick.value) }) } : x; }));
+      showLater();
+    };
+    const x = setIcon(el('button', { type: 'button', className: 'btn-ghost' }), 'x', 'Remove from Saved');
+    x.onclick = () => { setLater(laterList().filter((r) => !sameRef(s)(r))); showLater(); };
+    return el('li', { className: 'saved-row' }, jump, el('div', { className: 'saved-ctl' }, pick, when, x));
+  }));
+  if (!l.length) $('saved-list').append(el('li', { className: 'hint', textContent: 'Nothing saved yet. Save a message with its bookmark button.' }));
+}
+$('saved-btn').onclick = () => { showLater(); $('saved-dialog').showModal(); };
+// Reminders are local: every 30 s (and at launch: ones missed while closed) a due one is a notification, once
+function remindDue() {
+  const l = laterList(), now = Date.now();
+  const due = l.filter((s) => s.remindAt <= now && !s.done);
+  if (!due.length) return;
+  setLater(l.map((s) => (due.includes(s) ? { ...s, done: 1 } : s)));
+  for (const s of due) notice(`Reminder: ${s.name}: ${s.snippet}`); // in the app too: a notification may not show (no permission, Android)
+  for (const s of due) toast(`Reminder: ${s.name}`, s.snippet, `saved-${s.channel}-${s.id}`, () => s.room === urlFor(state.address) && openChannel(s.channel, s.ts), false, true);
+  if ($('saved-dialog').open) showLater();
+}
+setInterval(remindDue, 30000);
+setTimeout(remindDue, 5000);
+
 // ---------- song chat: each jam song has its own chat, `jam:<song id>` (rules.js chatChannels): ordinary messages, never
 // in state.channels. The room sends its history when the song is opened ({t:'jamChat'}, before the song), live messages
 // like any channel's. It shows in the song's side panel (#jam-chat, docked or in the song's own window: $ looks there), drawn
