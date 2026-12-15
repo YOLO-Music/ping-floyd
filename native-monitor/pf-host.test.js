@@ -160,6 +160,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     for (const f of ['a.wav', 'b.wav']) {
       const loaded = await h.send('track', { load: path.join(dir, f), volume: 1, loop: true, seek: 0 });
       assert.ok(loaded.ok && loaded.name === f && Math.abs(loaded.dur - 3) < 0.01 && !loaded.playing, JSON.stringify(loaded));
+      await h.feed(100); // a load while playing fades the old track's last block out; its PCM may come after the reply, so it's dropped here
       assert.ok((await h.send('track', { play: true })).ok);
       const b = await h.feed(1500);
       const at = clicks(side(b, 0));
