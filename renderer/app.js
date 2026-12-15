@@ -488,8 +488,17 @@ function handle(msg) {
     case 'error':
       stopRetry();
       if (!state.joined) {
+        // a private server (server/accounts.ts isPrivate): signed in, the join's 1 s identity wait may have run out (or held
+        // an older token), so once more with a new one and 5 s; then the message, and Host (the desktop's) is the way
+        if (msg.code === 'privateServer' && localStorage.account && !state.privateRetried) {
+          const address = state.address;
+          state.privateRetried = true;
+          state.ws = null; // its close neither retries nor says "Could not reach"
+          return identityFor(urlFor(address), 5000, true).then((id) => (id ? connect(address) : handle(msg)));
+        }
+        state.privateRetried = false;
         unswitch();
-        return showConnectError(msg.msg);
+        return showConnectError(msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
       }
       // removed by an admin: start clean on the join screen, without rejoining
       sessionStorage.removed = msg.msg;
@@ -530,6 +539,7 @@ function handle(msg) {
       renderMessages();
       return;
     case 'welcome': {
+      state.privateRetried = false;
       // a reconnect in this page (ws.onclose) must get our id back, for its secret: calls, DMs and the roster are keyed by
       // it. Anything else (an older server, a secret the room didn't know, a restarted host handing out the same id anew):
       // start clean, as before seamless reconnects
@@ -840,7 +850,8 @@ async function peekRooms() {
       key = localStorage[`peek:${u}`];
     if (!key || !isRoom(address) || address === roomId(state.address)) continue;
     try {
-      const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}`);
+      const id = await identityFor(u); // a private server's peeks need an allowed account's, as its joins do
+      const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}${id ? `&id=${encodeURIComponent(id)}` : ''}`);
       if (r.status === 403 && (await r.text()) === 'No.') {
         delete localStorage[`peek:${u}`];
         peeked.delete(address);

@@ -1,5 +1,5 @@
 // Signed identities (#541, the network design on #494): the Accounts object signs { sub: the account id, aud: a room's
-// origin, exp, kid } with its Ed25519 key, so a room (or later a host) learns who someone is without their session token,
+// origin, exp, kid, ok: true when the account may use a private server (accounts.ts allowedName) } with its Ed25519 key, so a room (or later a host) learns who someone is without their session token,
 // and a token given to one origin is no use at another. Plain WebCrypto: the room server and Node (tests, hosts) alike.
 // The token: base64url(JSON payload) + '.' + base64url(signature over that first part).
 const enc = new TextEncoder();
@@ -32,15 +32,15 @@ export async function newIdentityKey() {
   };
 }
 
-export async function signIdentity(k, sub: string, aud: string, now = Date.now()) {
-  const body = b64u(enc.encode(JSON.stringify({ sub, aud, exp: now + IDENTITY_MS, kid: k.kid })));
+export async function signIdentity(k, sub: string, aud: string, now = Date.now(), ok = false) {
+  const body = b64u(enc.encode(JSON.stringify({ sub, aud, exp: now + IDENTITY_MS, kid: k.kid, ...(ok && { ok: true }) })));
   const priv = await crypto.subtle.importKey('jwk', k.priv, ED, false, ['sign']);
   return `${body}.${b64u(new Uint8Array(await crypto.subtle.sign(ED, priv, enc.encode(body))))}`;
 }
 
-// The account id a token proves to this aud with this public key ({ kid, key }), or null: malformed, another key,
-// another aud, expired, or a changed byte
-export async function identityOf(token, aud: string, k, now = Date.now()): Promise<string | null> {
+// { sub: the account id, ok } a token proves to this aud with this public key ({ kid, key }), or null: malformed, another
+// key, another aud, expired, or a changed byte
+export async function identityOf(token, aud: string, k, now = Date.now()): Promise<{ sub: string; ok: boolean } | null> {
   if (typeof token !== 'string' || token.length > 1000 || !k) return null;
   const [body, sig, more] = token.split('.');
   if (!body || !sig || more !== undefined) return null;
@@ -48,7 +48,7 @@ export async function identityOf(token, aud: string, k, now = Date.now()): Promi
     const p = JSON.parse(new TextDecoder().decode(unb64u(body)));
     if (p.kid !== k.kid || p.aud !== aud || !(p.exp > now) || typeof p.sub !== 'string' || !/^[\w-]{1,64}$/.test(p.sub)) return null;
     const pub = await crypto.subtle.importKey('raw', unb64u(k.key), ED, false, ['verify']);
-    return (await crypto.subtle.verify(ED, pub, unb64u(sig), enc.encode(body))) ? p.sub : null;
+    return (await crypto.subtle.verify(ED, pub, unb64u(sig), enc.encode(body))) ? { sub: p.sub, ok: p.ok === true } : null;
   } catch {
     return null;
   }

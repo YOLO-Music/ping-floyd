@@ -455,6 +455,26 @@ const siteUp = async () => {
 
     const ipError = await A.run(`$('name').value='ann'; $('password').value='pw'; $('address').value='100.64.0.5'; $('connect-form').requestSubmit(); return $('connect-error').textContent`);
     check('an IP address is refused with a clear message', /join by room name/.test(ipError), ipError);
+    // a private server's refusal (server/accounts.ts isPrivate): signed in, one retry with a new identity and a 5 s wait;
+    // refused again, the message, and on the web that Host needs the desktop app (identityFor and connect stubbed)
+    const priv = await A.run(`const was = { connect, identityFor, account: localStorage.account, address: state.address }, calls = [];
+      connect = (a) => calls.push('connect ' + a); identityFor = async (u, wait, fresh) => (calls.push(wait + ' ' + fresh), 'tok');
+      localStorage.account = 'x'.repeat(43); state.address = 'devs';
+      const no = { t: 'error', code: 'privateServer', msg: 'This server is private. Host your own room with Host in the desktop app.' };
+      handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
+      handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
+      delete localStorage.account; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent;
+      connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
+      showConnectError(''); return r`);
+    check(
+      'a private server: signed in, one retry with a fresh identity (5 s) before the message; signed out, the message at once; the web says Host needs the desktop app',
+      JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
+        priv.after === 2 &&
+        priv.out === 2 &&
+        priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
+        priv.outShown === priv.shown,
+      JSON.stringify(priv)
+    );
 
     for (const [t, n, size] of [
       [A, 'ann', 'phone'],

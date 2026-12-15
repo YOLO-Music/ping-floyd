@@ -3370,7 +3370,7 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   const aud = 'ws://ping.shittydev.com'; // the room's own origin: wrangler dev hands it wrangler.toml's route, over http (live: https, so wss)
   const { identity } = await http('/account/identity', { token, aud });
   const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
-  const sub = await identityOf(identity, aud, key);
+  const { sub } = await identityOf(identity, aud, key);
   const elsewhere = (await http('/account/identity', { token, aud: 'ws://10.0.0.5:7777' })).identity;
   const [body, sig] = identity.split('.');
   const changed = `${body}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
@@ -3389,6 +3389,8 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   const who = (id) => m.find((x) => x.id === id).who;
   assert.equal(who(ids.ok), `a:${sub}`);
   for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
+});
+
 test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no cleanup; a full join right after writes 2 (its resume and nextId): the idle alarm moves at most once a day. A lite welcome sends at most 50 messages a channel, the newest; 10 rooms take lite joins from one address', async () => {
   const fs = require('fs'),
     os = require('os'),

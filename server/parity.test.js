@@ -26,6 +26,9 @@ const DIFFERENT = {
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' }
+  // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
+  // account's identity (privateServer); host.js never does, on purpose: Host is how everyone else runs rooms. Both run
+  // here without the secret, so they agree; accounts.test.js checks the private server.
   // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
   // Rate limits: host.js exempts its own loopback admin (on host.js every test socket is loopback), so a case that leans
   // on a limit sends as a non-admin (adminAndMember's bob). The room server's per-room search cap is its own.
