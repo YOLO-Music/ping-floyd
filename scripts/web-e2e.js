@@ -332,7 +332,7 @@ const startWrangler = () =>
       '--var',
       `DISCORD_API:http://127.0.0.1:${DISCORD}/api`,
       '--var',
-      `DISCORD_REDIRECT:${SITE}/oauth/discord`,
+      `DISCORD_REDIRECT:${SITE}/auth/discord`,
       '--var',
       'JOIN_LIMIT:30'
     ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
@@ -5251,7 +5251,7 @@ const siteUp = async () => {
         JSON.stringify(outA)
       );
       // Sign in with Discord on the web (the fake Discord approves at once): A, a guest, goes to its authorize page and back to
-      // /oauth/discord, then /?discord=<flow>, and ends signed in as a new account, Discord-only: no sync key, so its rooms
+      // /auth/discord, then /?discord=1 (the proof in a cookie), and ends signed in as a new account, Discord-only: no sync key, so its rooms
       // stay on this tab until a passphrase is typed (then they go up encrypted)
       const nelly = { ...dc.user }; // the fake Discord's user for A
       await A.run(`Object.assign(localStorage, ${JSON.stringify(aKeys)}); saveRoom('kept-here', 'pw-local')`); // a guest who is admin of rooms, only on this device

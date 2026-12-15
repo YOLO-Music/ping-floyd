@@ -3491,6 +3491,137 @@ test('jam MIDI: a split while a bounce is on its way, then joined across bounces
   assert.deepEqual([clips().length, clips()[0].length, clips()[0].notes, clips()[0].stale], [1, 164571, [0, 480, 60, 100, 960, 480, 62, 100], true]);
 });
 
+// The synthetic room for take sync (#537): a made-up song (a bass loop repeating every bar, a melody, drums: the same
+// hat, snare and kick samples each time) played through a room into a mic. `seed` picks the tempo, kick and notes.
+const syncRng = (seed) => () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296) * 2 - 1;
+function syncSong(seed, n, drums = true) {
+  const r = syncRng(seed),
+    x = new Float32Array(n),
+    beat = 22000 + (seed % 5) * 1000,
+    kick = 50 + (seed % 7) * 5;
+  const hat = Float32Array.from({ length: 2400 }, (_, i) => r() * Math.exp(-i / 300)),
+    snare = Float32Array.from({ length: 9600 }, (_, i) => r() * Math.exp(-i / 2000)),
+    riff = [0, 1, 2, 3].map(() => 55 * 2 ** (Math.floor((r() + 1) * 6) / 12));
+  const add = (at, src, g) => src.forEach((v, i) => at + i < n && (x[at + i] += g * v));
+  for (let b = 0; b * beat < n; b++) {
+    const at = b * beat;
+    if (drums) {
+      add(at, hat, 0.15);
+      add(at + beat / 2, hat, 0.1);
+      if (b % 2) add(at, snare, 0.3);
+      else for (let i = 0; i < 9600 && at + i < n; i++) x[at + i] += 0.5 * Math.sin(((2 * Math.PI * kick * i) / 48000) * (1 + 2 * Math.exp(-i / 400))) * Math.exp(-i / 3000);
+    }
+    const f = riff[b % 4],
+      g = 110 * 2 ** (Math.floor((r() + 1) * 12) / 12);
+    for (let i = 0; i < beat && at + i < n; i++) {
+      const t = i / 48000;
+      x[at + i] +=
+        Math.exp(-t * 4) *
+        (0.2 * Math.sin(2 * Math.PI * f * t) +
+          0.1 * Math.sin(4 * Math.PI * f * t) +
+          0.12 * (Math.sin(2 * Math.PI * g * t) + 0.5 * Math.sin(4 * Math.PI * g * t) + 0.3 * Math.sin(6 * Math.PI * g * t)));
+    }
+  }
+  return x;
+}
+// a 2nd-order Butterworth (RBJ's cookbook biquad): 'lp' or 'hp' at f Hz
+function syncBiquad(x, type, f) {
+  const w = (2 * Math.PI * f) / 48000,
+    al = Math.sin(w) / Math.SQRT2,
+    c = Math.cos(w),
+    b = type === 'lp' ? [(1 - c) / 2, 1 - c, (1 - c) / 2] : [(1 + c) / 2, -(1 + c), (1 + c) / 2],
+    a = [1 + al, -2 * c, 1 - al],
+    y = new Float32Array(x.length);
+  let x1 = 0,
+    x2 = 0,
+    y1 = 0,
+    y2 = 0;
+  x.forEach((v, i) => {
+    y[i] = (b[0] * v + b[1] * x1 + b[2] * x2 - a[1] * y1 - a[2] * y2) / a[0];
+    [x2, x1, y2, y1] = [x1, v, y1, y[i]];
+  });
+  return y;
+}
+const syncRms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
+// What the mic records (48 kHz): the song from sample `at` on, its clock `ppm` fast, through a speaker's band and the
+// room (the direct sound, a desk reflection 1.5 ms later at -6 dB, a 0.3 s tail), `bleed` dB under a musician playing
+// other notes along (no drums), over white noise 10 dB under the bleed (at -20 dB). Only SyncTake's windows are made: it drops the rest.
+function syncTakeOf({ src, at, frames, ppm = 0, band = 'laptop', bleed = -20, seed = 7 }) {
+  const { SYNC_WINDOW, SYNC_EVERY } = require('../renderer/jam-sync');
+  const r = syncRng(seed),
+    out = new Float32Array(frames),
+    rate = 1 + ppm * 1e-6,
+    player = syncSong(seed + 99, frames, false),
+    paths = [
+      [0, 1],
+      [72, 0.5]
+    ];
+  for (let k = 0; k < 60; k++) {
+    const d = 96 + Math.floor(((r() + 1) / 2) * 14300);
+    paths.push([d, 0.4 * r() * Math.exp(-d / 3000)]);
+  }
+  const S = (p) => {
+    const i = Math.floor(p),
+      f = p - i;
+    return (src[i] ?? 0) * (1 - f) + (src[i + 1] ?? 0) * f;
+  };
+  for (let w = 0; w + SYNC_WINDOW <= frames; w += SYNC_EVERY) {
+    const pre = 4800, // the filters settle
+      seg = new Float32Array(SYNC_WINDOW + pre);
+    for (const [d, g] of paths) for (let i = 0; i < seg.length; i++) seg[i] += g * S(at + (w - pre + i) * rate - d);
+    const y = (band === 'laptop' ? syncBiquad(seg, 'hp', 150) : syncBiquad(syncBiquad(syncBiquad(seg, 'hp', 150), 'lp', 8000), 'lp', 8000)).subarray(pre),
+      g = (0.03 * 10 ** (bleed / 20)) / syncRms(y),
+      m = 0.03 / syncRms(player.subarray(w, w + SYNC_WINDOW));
+    for (let i = 0; i < SYNC_WINDOW; i++) out[w + i] = g * y[i] + m * player[w + i] + 0.03 * 10 ** (-30 / 20) * r();
+  }
+  return out;
+}
+// The take through SyncTake as jam-rec.js's 24-bit chunks, then findSong with each window's reference rendered from
+// `src` around `guess` (the song sample today's placement puts at take frame 0) ± 300 ms
+function syncFind(rec, src, guess, channels = 1) {
+  const { SyncTake, decimate, findSong, SYNC_WINDOW } = require('../renderer/jam-sync');
+  const take = new SyncTake(),
+    bytes = new Uint8Array(rec.length * 3 * channels),
+    pad = 14400;
+  rec.forEach((v, i) => {
+    const s = Math.round(Math.max(-1, Math.min(1, v)) * 8388607);
+    for (let c = 0, o = i * channels * 3; c < channels; c++, o += 3) [bytes[o], bytes[o + 1], bytes[o + 2]] = [s & 255, (s >> 8) & 255, (s >> 16) & 255];
+  });
+  for (let o = 0; o < bytes.length; o += 12288 * 3 * channels) take.add(bytes.subarray(o, o + 12288 * 3 * channels), channels);
+  const refs = take.windows.map((w) => {
+    const a = Math.round(guess + w.at) - pad;
+    return { at: a, x: decimate(src.subarray(a, a + SYNC_WINDOW + 2 * pad)) };
+  });
+  return findSong(take.windows, refs);
+}
+
+test('jam take sync (jam-sync.js): the song found in a synthetic room take within 0.5 ms and 5 ppm; null when the mic heard none of it', () => {
+  const frames = 42 * 48000,
+    song = syncSong(1, frames + 100000),
+    at = 50000;
+  // a laptop's speaker (high-passed at 150 Hz), its clock 100 ppm fast, recorded in stereo; placed 146 ms early today
+  let found = syncFind(syncTakeOf({ src: song, at, frames, ppm: 100 }), song, at + 7000, 2);
+  assert.ok(Math.abs(found.at - at) <= 24 && Math.abs((found.rate - 1) * 1e6 - 100) <= 5 && found.windows >= 4, JSON.stringify(found));
+  // the same speaker over a Bluetooth headset's band (8 kHz), 100 ppm slow; 250 ms late (a speaker's misreported latency)
+  found = syncFind(syncTakeOf({ src: song, at, frames, ppm: -100, band: 'bluetooth' }), song, at - 12000);
+  assert.ok(Math.abs(found.at - at) <= 24 && Math.abs((found.rate - 1) * 1e6 + 100) <= 5 && found.windows >= 4, JSON.stringify(found));
+  assert.equal(syncFind(new Float32Array(frames), song, at), null, 'silence');
+  assert.equal(syncFind(syncTakeOf({ src: song, at, frames, bleed: -200 }), song, at), null, 'the musician and noise only');
+  assert.equal(syncFind(syncTakeOf({ src: song, at, frames, bleed: -80 }), song, at), null, 'what echo cancellation leaves (-60 dB)');
+  assert.equal(syncFind(syncTakeOf({ src: syncSong(2, frames + 100000), at, frames }), song, at), null, 'a different song');
+});
+
+// 6 dB on the whitened correlation: PHAT shrinks the weaker path's peak, so in the air that's about 2 dB
+test('jam take sync: the earliest peak within 6 dB wins (a louder reflection 1.5 ms later is the desk, not the speaker)', () => {
+  const { syncLag } = require('../renderer/jam-sync');
+  const r = syncRng(3),
+    ref = Float32Array.from({ length: 41600 }, () => r()),
+    x = Float32Array.from({ length: 32000 }, (_, i) => 0.8 * ref[i + 1600] + ref[i + 1600 - 24]);
+  assert.ok(Math.abs(syncLag(x, ref).lag - 1600) < 0.1);
+  const y = Float32Array.from({ length: 32000 }, (_, i) => 0.4 * ref[i + 1600] + ref[i + 1600 - 24]); // under 6 dB: the loud one
+  assert.ok(Math.abs(syncLag(y, ref).lag - 1576) < 0.1);
+});
+
 test('jam: a take plays its last full pass (a short first pass punched in mid-loop, a short last one cut by Stop)', () => {
   const { takePlace, punchEnds } = require('../renderer/jam-pass');
   const p = (start, at, length) => ({ start, in: at, length, extra: 1 });
