@@ -2018,6 +2018,15 @@ if (mine('late')) { quiet = false;
     check('mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
       nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
         && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
+    // mute, deafen and leave blips (playCue stubbed above): the toggles each cue, deafened only its own, the User settings switch silences them
+    const mcue = await B.run(`const was = [state.inVoice, state.muted, state.deafened]; state.inVoice = true; state.muted = false; state.deafened = false;
+      __cues.length = 0; toggleMute(); toggleMute(); $('deafen-btn').click(); toggleMute(); $('deafen-btn').click();
+      stateCue('disconnect'); state.deafened = true; stateCue('disconnect'); stateCue('mute'); state.deafened = false; // the leave cue, then none while deafened
+      const on = __cues.join(); __cues.length = 0; $('me-settings').click(); $('us-snd-mute').click(); const sw = $('us-snd-mute').getAttribute('aria-pressed') + localStorage.soundMute;
+      toggleMute(); $('deafen-btn').click(); $('deafen-btn').click(); toggleMute(); const off = __cues.length;
+      $('us-snd-mute').click(); $('user-settings').close(); [state.inVoice, state.muted, state.deafened] = was; applyMicState(); return { on, sw, off, back: localStorage.soundMute ?? null }`);
+    check('mute, unmute, deafen and undeafen each play a cue, and so does leaving (none for either while deafened, bar Deafen itself); the Mute, deafen and leave switch off silences them',
+      mcue.on === 'mute,unmute,deafen,undeafen,disconnect' && mcue.sw === 'falseoff' && mcue.off === 0 && mcue.back === null, JSON.stringify(mcue));
     await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
     // the message sound's choices: Uh-oh by default, Classic, a Custom file (on this device only, in IndexedDB)
     const msnd = await B.run(`$('me-settings').click();
@@ -2321,6 +2330,23 @@ if (mine('signin')) { quiet = false;
     await hintBack(A, '');
     const hintGone = await A.run(`return { flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }`);
     check('sign-in hint: Not now hides it for good (after a reload too)', hintGone.flag === '1' && !hintGone.shown, JSON.stringify(hintGone));
+    // your own message after a reload (a new member id): still yours to edit (the welcome's mine, by the install's ownerKey)
+    const typo = await A.run(`$('chat-input').value = 'tpyo before reload'; $('chat-form').requestSubmit();
+      const find = () => state.history[state.channel]?.find((m) => m.text === 'tpyo before reload');
+      for (let i = 0; i < 30 && !find(); i++) await new Promise((r) => setTimeout(r, 100));
+      return { me: state.me, id: find()?.id, channel: state.channel }`);
+    await hintBack(A, '');
+    const fixed = await A.run(`const c = ${JSON.stringify(typo.channel)}, id = ${Number(typo.id)}, now = () => state.history[c]?.find((m) => m.id === id);
+      if (state.channel !== c) openChannel(c);
+      await new Promise((r) => setTimeout(r, 300));
+      const li = document.querySelector('#messages li[data-id="' + id + '"]'); li?.dispatchEvent(new PointerEvent('pointerenter'));
+      const edit = li?.querySelector('.msg-tools [aria-label="Edit"]'), r = { me: state.me, mine: !!state.mine?.has(id), edit: !!edit };
+      edit?.click(); const box = li?.querySelector('.edit-box');
+      if (box) { box.value = 'typo fixed after reload'; box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); }
+      for (let i = 0; i < 30 && now()?.text !== 'typo fixed after reload'; i++) await new Promise((res) => setTimeout(res, 100));
+      return { ...r, text: now()?.text, edited: !!now()?.edited }`);
+    check('after a reload (a new member id) your own earlier message still offers Edit, and the edit goes through',
+      typo.id && fixed.me !== typo.me && fixed.mine && fixed.edit && fixed.text === 'typo fixed after reload' && fixed.edited, JSON.stringify({ typo, fixed }));
     const hintGo = await B.run(`$('signin-hint-go').click(); const r = { open: $('account-dialog').open, flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }; $('account-dialog').close(); return r`);
     check('sign-in hint: Sign in opens the account dialog and ends the hint', hintGo.open && hintGo.flag === '1' && !hintGo.shown, JSON.stringify(hintGo));
     // a fresh profile (no name when the page loaded): the join screen's link is enough

@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { JAM } = require('./rules');
 const fxInstall = require('./fx-install');
-const { WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
+const { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
 const { cached, takeFile, jamInt, jamNum, jamBool } = require('./jam-files');
 
 // ---------- native guitar engine (native-monitor/engine: pf-host, Windows and macOS)
@@ -27,7 +27,7 @@ const { cached, takeFile, jamInt, jamNum, jamBool } = require('./jam-files');
 // A test copy (--mute-audio, which doesn't reach pf-host) or PF_NATIVE_NULL gets only pf-host's null device (no audio
 // I/O, test tones) and never a real interface: nothing a test runs can play through speakers.
 const NATIVE_TEST = !!process.env.PF_NATIVE_NULL || process.argv.includes('--mute-audio');
-// Linux has no native engine (guitar isn't offered there, as on the web). macOS: Contents/Resources/pf-host, signed
+// Windows and macOS only (CI's e2e-linux runs the desktop app here: no engine, guitar not offered, as on the web). macOS: Contents/Resources/pf-host, signed
 // with the app; a child of the app, so macOS asks for the microphone as Ping Floyd (its Info.plist text).
 const NATIVE_TYPE = { win32: 'ASIO', darwin: 'CoreAudio' }[process.platform];
 // the aux device's type (pf-host opens it input-only beside the interface): Windows audio shared, CoreAudio, the null aux in tests
@@ -38,7 +38,7 @@ const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesP
 const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, aux: null, master: null, crashes: [],
   strips: [], ids: 0, adding: null, suspect: null, plugins: null, scanning: null, track: null, trackSend: false, // the track bus's Send (the page's)
   takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
-// strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, restored, applied, missing, error, mix }]
+// strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, applied, missing, error, mix }]
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
 // rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
 // aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
@@ -216,7 +216,7 @@ async function stripsSet(list) {
     try { rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8')); } catch {} // none yet
     const r = rack && typeof rack === 'object' ? rack : { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false }) }; // a vocal: no amp, heard
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
-    Object.assign(st, { rack: r, restored: !!rack, applied: false });
+    Object.assign(st, { rack: r, applied: false });
   }
   // the monitor pair is the interface's: a new strip takes the running one, so adding a strip never moves Hear on
   const outputs = (next.find((s) => s.applied) ?? next[0]).rack.outputs;
@@ -230,7 +230,7 @@ async function stripsSet(list) {
   for (const st of next) {
     if (st.applied && st.missing && st.rack.ampOn !== false) await ampLoad(st); // Check again: installed meanwhile?
     const rack = st.applied ? await rackView(st) : await rackApply(st);
-    out[st.key] = { rack, restored: st.restored, missing: !!st.missing, error: st.error || undefined };
+    out[st.key] = { rack, missing: !!st.missing, error: st.error || undefined };
   }
   return out;
 }
@@ -440,7 +440,7 @@ async function nativeRun(cmd, args = {}) {
   if (cmd === 'strips') {
     if (!native.opened) throw new Error('Your interface isn\'t open.');
     const list = Array.isArray(args.list) ? args.list : [];
-    if (!list.length || list.length > 16) throw new Error('1 to 16 interface strips.');
+    if (!list.length || list.length > GUITARS) throw new Error(`1 to ${GUITARS} interface strips.`);
     const keys = list.map((x) => String(x?.key));
     if (keys.some((k) => !RACK_KEY.test(k)) || new Set(keys).size !== keys.length) throw new Error('Bad guitar strip key.');
     if (list.some((x) => x.aux === true) && !native.aux) throw new Error('Your other input isn\'t open.');
@@ -451,15 +451,6 @@ async function nativeRun(cmd, args = {}) {
     native.strips = native.strips.filter((s) => s.key !== args.key); // pf-host drops it with the page's next strip list
     written.delete(rackFile(args.key));
     return fs.promises.rm(rackFile(args.key), { force: true });
-  }
-  if (cmd === 'setState') { // a state saved by an older version (the page's IndexedDB): once, into a strip with no saved rack
-    const st = stripOf(String(args.key));
-    if (typeof args.state !== 'string' || !st?.applied || st.restored) return {};
-    const reply = await nativeCmd('setState', { strip: st.id, state: args.state });
-    st.rack.amp = args.state; // saved (and replayed at every launch) only once pf-host took it
-    st.restored = true;
-    rackSave(st);
-    return reply;
   }
   if (cmd === 'plugins') { // the effects to pick from, or {inst: true} the instruments (never their files): the built-in effects even when the scan fails
     let error = '';
