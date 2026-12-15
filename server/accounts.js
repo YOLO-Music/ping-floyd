@@ -34,7 +34,9 @@ const PASSWORD_MIN = 10;
 const SHORT = `A password is ${PASSWORD_MIN} to 256 characters.`;
 const BUSY = 'Sign-in is busy. Try again in a minute.';
 // Rows written are the free plan's scarcest daily budget (~100k, shared by every Durable Object), so writes are rationed:
-const HASHES_PER_MINUTE = 600; // password hashes, all addresses together (in memory): sign-in can't be made to burn CPU all day
+// password hashes, all addresses together (in memory): sign-in can't be made to burn CPU all day. Argon2id costs about
+// what PBKDF2 did here (~19 ms in local workerd), so the count stays: ≤ ~11 s of the object's CPU a minute
+const HASHES_PER_MINUTE = 600;
 const SIGNINS_PER_HOUR = 10; // successful sign-ins, sign-ups and recoveries per address (each writes a session row)
 const SIGNUPS_PER_HOUR = 5; // sign-up attempts per address (a taken username says so: this slows the probing)
 const SIGNUPS_PER_DAY = 50; // new accounts in all: a flood makes sign-up busy for the day, not full for ever
