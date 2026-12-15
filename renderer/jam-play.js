@@ -180,9 +180,11 @@ function frame() {
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 function paintHead(seeked = false) {
   const pos = Math.max(0, nowPos());
-  $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
-  $('jam-time').textContent = jamClock(pos / RATE);
-  $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+  // a transform only: a custom property here was inherited by every lane, a whole-timeline restyle each frame (style.css .jam-ph)
+  $('jam-ph').style.transform = $('jam-ph-top').style.transform = `translateX(${px(pos)}px)`;
+  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; }; // the same text again still lays out
+  set('jam-time', jamClock(pos / RATE));
+  set('jam-bar', (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`);
   const said = `bar ${Math.floor(pos / bar()) + 1}, beat ${Math.floor((pos % bar()) / beat()) + 1}`, ruler = $('jam-ruler-canvas'); // the playhead's slider (jam-timeline.js)
   if (jamPlaying() && !seeked) return; // playing, the slider's value is left alone (it'd be said twice a second): a seek or the stop sets it
   if (ruler.getAttribute('aria-valuetext') === said) return;

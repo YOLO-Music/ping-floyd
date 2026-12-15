@@ -546,18 +546,18 @@ let peakHolds = new WeakMap(); // the highest peak per input (MASTER_HOLD: To ca
 const MASTER_HOLD = {};
 function peakButton(m, label, key, pk = el('button', { type: 'button', className: 'peak', title: 'Highest peak since reset, in dBFS. Click to reset.' })) {
   if (!peakHolds.has(key)) peakHolds.set(key, { max: -100 });
-  Object.assign(m, { pk, hold: peakHolds.get(key), pkText: null });
+  Object.assign(m, { pk, pkHold: peakHolds.get(key), pkText: null });
   const say = () => pk.setAttribute('aria-label', `${label} peak: ${m.pkText} dB, reset`); // on focus and a click, not at 30 fps
   pk.onfocus = say;
-  pk.onclick = () => { m.hold.max = -100; m.pkText = null; peakNum(m, -100); say(); };
+  pk.onclick = () => { m.pkHold.max = -100; m.pkText = null; peakNum(m, -100); say(); };
   peakNum(m, -100);
   say();
   return pk;
 }
 function peakNum(m, peak) {
-  if (peak <= m.hold.max && m.pkText) return;
-  m.hold.max = Math.max(m.hold.max, peak);
-  const v = Math.round(m.hold.max * 10) / 10, t = dbText(v).replace(' dB', '');
+  if (peak <= m.pkHold.max && m.pkText) return;
+  m.pkHold.max = Math.max(m.pkHold.max, peak);
+  const v = Math.round(m.pkHold.max * 10) / 10, t = dbText(v).replace(' dB', '');
   if (t === m.pkText) return;
   m.pkText = t;
   m.pk.textContent = t;
