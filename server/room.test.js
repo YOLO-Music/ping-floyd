@@ -20,6 +20,83 @@ test.after(() => worker?.stop());
 const { client: connect } = require('./test-client');
 const client = (room, o = {}) => connect(room, { port: worker.port, ...o }); // the shared worker unless a test starts its own
 
+test('scheduled jams: one storage value, to everyone and in a welcome; Going by name; its maker deletes it (by ownerKey), nobody else; rationed', async () => {
+  const a = client('jams-cal'); // alice made the room: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  assert.deepEqual((await a.next('events')).events, []); // its own message after the welcome
+  const b = client('jams-cal');
+  await b.send({ t: 'join', name: 'bob', password: 'pw', ownerKey: 'bob-owner-key-0123456789abcdef' });
+  await b.next('welcome'); await b.next('events');
+  b.send({ t: 'event', do: 'add', title: ' Thursday   jam ', when: Date.now() + 3600e3, voice: 'lounge' });
+  const [ev] = (await a.next('events')).events;
+  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going, typeof ev.byKey], ['Thursday jam', 'lounge', 'bob', ['bob'], 'string']);
+  a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
+  assert.deepEqual((await a.next('events')).events[0].going, ['bob', 'alice']);
+  const c = client('jams-cal');
+  await c.join('bob2', 'pw'); // another install: not bob's key
+  await c.next('welcome');
+  const wc = await c.next('events');
+  assert.deepEqual(wc.events.map((e) => [e.title, e.going]), [['Thursday jam', ['bob', 'alice']]]);
+  c.send({ t: 'event', do: 'delete', id: ev.id });
+  assert.match((await noticeLike(c, /delete|Slow/)), /Only whoever made it/);
+  b.send({ t: 'event', do: 'add', title: 'Past', when: Date.now() - 3600e3 });
+  assert.equal(await noticeLike(b, /time/), 'Pick a time in the coming year.');
+  b.send({ t: 'event', do: 'delete', id: ev.id }); // its maker, by key
+  assert.deepEqual((await a.next('events')).events, []);
+  a.send({ t: 'event', do: 'add', title: 'Mine', when: Date.now() + 60e3 });
+  const mine = (await a.next('events')).events[0];
+  // ten changes per 10 s per address: the rest refused with a notice (each is a write)
+  for (let i = 0; i < 10; i++) a.send({ t: 'event', do: 'rsvp', id: mine.id, going: i % 2 === 1 });
+  assert.match(await noticeLike(a, /Slow down/), /scheduled jams/);
+  for (const x of [a, b, c]) x.ws.close();
+});
+
+test('peek: a member\'s key gives each channel\'s newest message time (deleted ones skipped), cached a minute; anyone else gets a bare 403; a new password ends the key', async () => {
+  const at = (room, q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek${q}`);
+  const no = async (r) => [r.status, await r.text()];
+  assert.deepEqual(await no(await at('peeky')), [403, 'No.']); // no such room: the same answer as a wrong key
+  const a = client('peeky');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const w = await a.next('peek'); // its own message after the welcome
+  assert.match(w.peek, /^[0-9a-f]{64}$/);
+  const b = client('peeky');
+  await b.join('bob', 'pw');
+  await b.next('welcome'); assert.equal((await b.next('peek')).peek, w.peek); // one key per room (and password)
+  for (const q of ['', '?key=', '?key=nope', `?key=${w.peek.toUpperCase()}`]) assert.deepEqual(await no(await at('peeky', q)), [403, 'No.'], q);
+  const other = client('peeky-2');
+  await other.join('eve', 'pw'); // same password, another room: another key
+  await other.next('welcome'); assert.notEqual((await other.next('peek')).peek, w.peek);
+  assert.deepEqual(await no(await at('peeky-2', `?key=${w.peek}`)), [403, 'No.']);
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/peeky/peek?key=${w.peek}`, { method: 'POST' })).status, 405);
+  const empty = await at('peeky', `?key=${w.peek}`);
+  assert.equal(empty.headers.get('access-control-allow-origin'), '*'); // the desktop app's page is a file
+  assert.deepEqual(await empty.json(), { latest: {} });
+  a.send({ t: 'chat', channel: 'general', text: 'one' });
+  const one = (await b.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'random', text: 'two' });
+  const two = (await b.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'random', text: 'three' });
+  const three = (await b.next('chat')).msg;
+  a.send({ t: 'delete', channel: 'random', id: three.id });
+  await b.next('update');
+  // a fresh URL (another cache entry); the first is answered from the cache until it's a minute old
+  assert.deepEqual(await (await at('peeky', `?key=${w.peek}&n=2`)).json(), { latest: { general: one.ts, random: two.ts } });
+  assert.deepEqual(await (await at('peeky', `?key=${w.peek}`)).json(), { latest: {} });
+  // admin's /password: the old key is refused; everyone here and the next welcome get the new one
+  a.send({ t: 'admin', do: 'password', password: 'new' });
+  await noticeLike(a, /Password changed/);
+  const told = (await b.next('peek')).peek;
+  assert.deepEqual(await no(await at('peeky', `?key=${w.peek}&n=3`)), [403, 'No.']);
+  const c = client('peeky');
+  await c.join('carol', 'new');
+  await c.next('welcome'); const fresh = (await c.next('peek')).peek;
+  assert.deepEqual([fresh !== w.peek, told], [true, fresh]);
+  assert.deepEqual(Object.keys((await (await at('peeky', `?key=${fresh}`)).json()).latest), ['general', 'random']);
+  for (const x of [a, b, c, other]) x.ws.close();
+});
+
 test('first join sets the password; members, signaling, chat history, roster on leave, ping', async () => {
   const blank = client('band');
   await blank.join('eve', '');
@@ -1655,78 +1732,4 @@ test('seamless reconnect: the same id back for its secret (resumed), over a sock
     assert.ok(wd2.id !== wd.id && !wd2.resumed);
     [a3, b2, d2].forEach((x) => x.ws.close());
   } finally { await w.stop(); }
-});
-
-test('peek: a member\'s key gives each channel\'s newest message time (deleted ones skipped), cached a minute; anyone else gets a bare 403; a new password ends the key', async () => {
-  const at = (room, q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek${q}`);
-  const no = async (r) => [r.status, await r.text()];
-  assert.deepEqual(await no(await at('peeky')), [403, 'No.']); // no such room: the same answer as a wrong key
-  const a = client('peeky');
-  await a.join('alice', 'pw');
-  const w = await a.next('welcome');
-  assert.match(w.peek, /^[0-9a-f]{64}$/);
-  const b = client('peeky');
-  await b.join('bob', 'pw');
-  assert.equal((await b.next('welcome')).peek, w.peek); // one key per room (and password)
-  for (const q of ['', '?key=', '?key=nope', `?key=${w.peek.toUpperCase()}`]) assert.deepEqual(await no(await at('peeky', q)), [403, 'No.'], q);
-  const other = client('peeky-2');
-  await other.join('eve', 'pw'); // same password, another room: another key
-  assert.notEqual((await other.next('welcome')).peek, w.peek);
-  assert.deepEqual(await no(await at('peeky-2', `?key=${w.peek}`)), [403, 'No.']);
-  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/peeky/peek?key=${w.peek}`, { method: 'POST' })).status, 405);
-  const empty = await at('peeky', `?key=${w.peek}`);
-  assert.equal(empty.headers.get('access-control-allow-origin'), '*'); // the desktop app's page is a file
-  assert.deepEqual(await empty.json(), { latest: {} });
-  a.send({ t: 'chat', channel: 'general', text: 'one' });
-  const one = (await b.next('chat')).msg;
-  a.send({ t: 'chat', channel: 'random', text: 'two' });
-  const two = (await b.next('chat')).msg;
-  a.send({ t: 'chat', channel: 'random', text: 'three' });
-  const three = (await b.next('chat')).msg;
-  a.send({ t: 'delete', channel: 'random', id: three.id });
-  await b.next('update');
-  // a fresh URL (another cache entry); the first is answered from the cache until it's a minute old
-  assert.deepEqual(await (await at('peeky', `?key=${w.peek}&n=2`)).json(), { latest: { general: one.ts, random: two.ts } });
-  assert.deepEqual(await (await at('peeky', `?key=${w.peek}`)).json(), { latest: {} });
-  // admin's /password: the old key is refused; everyone here and the next welcome get the new one
-  a.send({ t: 'admin', do: 'password', password: 'new' });
-  await noticeLike(a, /Password changed/);
-  const told = (await b.next('peek')).peek;
-  assert.deepEqual(await no(await at('peeky', `?key=${w.peek}&n=3`)), [403, 'No.']);
-  const c = client('peeky');
-  await c.join('carol', 'new');
-  const fresh = (await c.next('welcome')).peek;
-  assert.deepEqual([fresh !== w.peek, told], [true, fresh]);
-  assert.deepEqual(Object.keys((await (await at('peeky', `?key=${fresh}`)).json()).latest), ['general', 'random']);
-  for (const x of [a, b, c, other]) x.ws.close();
-});
-
-test('scheduled jams: one storage value, to everyone and in a welcome; Going by name; its maker deletes it (by ownerKey), nobody else; rationed', async () => {
-  const a = client('jams-cal'); // alice made the room: admin
-  await a.join('alice', 'pw');
-  assert.deepEqual((await a.next('welcome')).events, []);
-  const b = client('jams-cal');
-  await b.send({ t: 'join', name: 'bob', password: 'pw', ownerKey: 'bob-owner-key-0123456789abcdef' });
-  await b.next('welcome');
-  b.send({ t: 'event', do: 'add', title: ' Thursday   jam ', when: Date.now() + 3600e3, voice: 'lounge' });
-  const [ev] = (await a.next('events')).events;
-  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going, typeof ev.byKey], ['Thursday jam', 'lounge', 'bob', ['bob'], 'string']);
-  a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
-  assert.deepEqual((await a.next('events')).events[0].going, ['bob', 'alice']);
-  const c = client('jams-cal');
-  await c.join('bob2', 'pw'); // another install: not bob's key
-  const wc = await c.next('welcome');
-  assert.deepEqual(wc.events.map((e) => [e.title, e.going]), [['Thursday jam', ['bob', 'alice']]]);
-  c.send({ t: 'event', do: 'delete', id: ev.id });
-  assert.match((await noticeLike(c, /delete|Slow/)), /Only whoever made it/);
-  b.send({ t: 'event', do: 'add', title: 'Past', when: Date.now() - 3600e3 });
-  assert.equal(await noticeLike(b, /time/), 'Pick a time in the coming year.');
-  b.send({ t: 'event', do: 'delete', id: ev.id }); // its maker, by key
-  assert.deepEqual((await a.next('events')).events, []);
-  a.send({ t: 'event', do: 'add', title: 'Mine', when: Date.now() + 60e3 });
-  const mine = (await a.next('events')).events[0];
-  // ten changes per 10 s per address: the rest refused with a notice (each is a write)
-  for (let i = 0; i < 10; i++) a.send({ t: 'event', do: 'rsvp', id: mine.id, going: i % 2 === 1 });
-  assert.match(await noticeLike(a, /Slow down/), /scheduled jams/);
-  for (const x of [a, b, c]) x.ws.close();
 });

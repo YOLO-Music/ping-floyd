@@ -83,9 +83,11 @@ test('host: scheduled jams go to everyone, come in a welcome, survive a restart;
   await host.ready;
   const a = client(), b = client();
   await a.join('alice', 'pw');
-  assert.deepEqual((await a.next('welcome')).events, []);
+  await a.next('welcome');
+  assert.deepEqual((await a.next('events')).events, []); // its own message after the welcome
   await b.join('bob', 'pw');
   a.send({ t: 'admin', do: 'unadmin', id: (await b.next('welcome')).id }); // b: a friend, not admin (127.0.0.2 isn't on a Mac's loopback)
+  await b.next('events');
   await noticeLike(b, /no longer an admin/);
   b.send({ t: 'event', do: 'add', title: 'Jam', when: Date.now() + 3600e3, voice: 'lounge' });
   const [ev] = (await a.next('events')).events;
@@ -109,7 +111,7 @@ test('host: scheduled jams go to everyone, come in a welcome, survive a restart;
   const c = client();
   await c.join('carol', 'pw');
   const wc = await c.next('welcome');
-  assert.deepEqual([wc.events.map((e) => e.title), wc.channels], [['Jam'], ['general', 'random']]); // not a channel
+  assert.deepEqual([(await c.next('events')).events.map((e) => e.title), wc.channels], [['Jam'], ['general', 'random']]); // not a channel
   c.ws.close();
   await host.close();
 });

@@ -7,7 +7,8 @@ const REMIND_MS = 10 * 60e3;
 // id -> its timer; ids already said (a later list sets the timers again; kept for the tab, so a reload doesn't say it twice)
 const reminders = new Map(), reminded = new Set(JSON.parse(sessionStorage.reminded ?? '[]'));
 let eventAsked = 0; // when we last sent a change: a notice soon after is its refusal (admin.js shows it in the dialog)
-function gotEvents(list) { // a welcome's, and every change's
+function gotEvents(list) { // after each welcome, and every change's (an older server sends none: no button)
+  $('events-btn').hidden = false;
   const had = new Set(scheduled.map((e) => e.id));
   scheduled = Array.isArray(list) ? list : [];
   if (scheduled.some((e) => !had.has(e.id) && e.by === myName())) $('event-title').value = ''; // ours landed (a refusal keeps the title)

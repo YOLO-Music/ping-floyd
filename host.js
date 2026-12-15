@@ -361,10 +361,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
           ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), voiceChannels,
-          ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, events: eventsNow(events), // not the songs' chats: those come on opening the song
+          ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song
           jams: jamList(jams), jamKey,
         });
-        return pushRoster();
+        pushRoster();
+        return send(ws, { t: 'events', events: eventsNow(events) }); // scheduled jams: their own message (the welcome is where every change adds a field)
       }
 
       const me = members.get(id);
