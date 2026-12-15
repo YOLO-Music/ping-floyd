@@ -7,7 +7,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // the next notice matching re (others, e.g. "alice added #x", are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
 // a body that starts the way its extension says (rules.js audioOk), in place
-const audio = (b, ext = 'flac') => { b.set(Buffer.from({ flac: 'fLaC', mp3: 'ID3', wav: 'RIFF\0\0\0\0WAVE', aiff: 'FORM\0\0\0\0AIFF' }[ext]), 0); return b; };
+const audio = (b, ext = 'flac') => { b.set(Buffer.from({ flac: 'fLaC', mp3: '\xff\xfb\x90\x64', wav: 'RIFF\0\0\0\0WAVE', aiff: 'FORM\0\0\0\0AIFF' }[ext], 'latin1'), 0); return b; };
 
 let worker;
 test.before(async () => {

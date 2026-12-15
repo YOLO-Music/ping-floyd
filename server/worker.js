@@ -621,7 +621,7 @@ export class Room extends DurableObject {
     const id = crypto.randomUUID(); // never reused
     const buf = new Uint8Array(JAM.CHUNK);
     let n = 0, fill = 0, got = 0;
-    const flush = () => { if (!n && !audioOk(up.ext, buf.subarray(0, fill))) throw { status: 415, error: `That file isn't ${up.ext} audio.` }; if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer); fill = 0; }; // the first row: its header must match (audioOk)
+    const flush = () => { if (!n && !audioOk(up.ext, buf.subarray(0, fill), up.size > fill)) throw { status: 415, error: `That file isn't ${up.ext} audio.` }; if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer); fill = 0; }; // the first row: its header must match (audioOk)
     try {
       // rows are written as they come, unlisted (no song names this blob) until jamDone; any failure deletes them
       for (const reader = req.body?.getReader(); reader;) {

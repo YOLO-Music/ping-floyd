@@ -8,7 +8,7 @@ const hostJs = require('./host');
 const { mungeOpus, QUALITY, micRate, struggling } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
 // a body that starts the way its extension says (rules.js audioOk), in place
-const audio = (b, ext = 'flac') => { b.set(Buffer.from({ flac: 'fLaC', mp3: 'ID3', wav: 'RIFF\0\0\0\0WAVE' }[ext]), 0); return b; };
+const audio = (b, ext = 'flac') => { b.set(Buffer.from({ flac: 'fLaC', mp3: '\xff\xfb\x90\x64', wav: 'RIFF\0\0\0\0WAVE' }[ext], 'latin1'), 0); return b; };
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
