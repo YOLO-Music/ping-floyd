@@ -504,7 +504,8 @@ function gotJamEngine(ev) {
   if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || (ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message))) {
     jam.eng = null; // loaded again on the next play
-    if (jam.rec && ev.event !== 'restarted') {
+    // only a take with a pf-host part (its strips' takes, or its clock): a browser-only take carries on (pf-host's idle quit, #465)
+    if ((jam.rec?.takes?.length || jam.rec?.clock) && ev.event !== 'restarted') {
       // the take so far is kept (main: pending), offered to upload
       const rec = jam.rec;
       jam.rec = null;

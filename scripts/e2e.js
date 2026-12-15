@@ -1259,12 +1259,16 @@ async function jamChecks(A, B, hostDir) {
     await until(() => $('jam-bar').textContent === 'count-in', 1000); r.counting = $('jam-bar').textContent; r.held = rtc.holds.has('rec'); // the bar's text follows on a frame
     // a room switch mid-take only asks to stop the take (no reload): the take records on and lands below
     switchRoom('elsewhere', ''); r.switchAsk = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); r.stillRec = jam.rec?.state === 'recording';
+    // pf-host's idle quit (its 'stopped') mid-take: this take has no pf-host part, so it records on (#465)
+    gotJamEngine({ event: 'stopped' }); r.idleQuit = [jam.rec?.state, $('jam-status').textContent];
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
     $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
+    // a take with a pf-host part (its strips' takes, or pf-host's clock for a browser strip) still ends on it, saying so
+    r.pfEnds = [{ takes: [{ key: 'k', take: 'none' }] }, { clock: [] }].map((part) => { jam.rec = { state: 'recording', ...part }; gotJamEngine({ event: 'stopped' }); const out = [!!jam.rec, $('jam-status').textContent]; jamStatus(''); return out; });
     // then Play plays (a friend: nothing played after a take until a restart): the playhead moves and the song's output
     // has sound; again after its context's output failed (Chromium's error; closed here: a context that never plays again)
     const plays = async () => { seek(0); $('jam-play').click(); await wait(300); const a = new AnalyserNode(jam.ctx, { fftSize: 2048 }), d = new Float32Array(2048); jam.master.connect(a);
@@ -1298,6 +1302,14 @@ async function jamChecks(A, B, hostDir) {
       !web.after &&
       webSeen.tracks,
     JSON.stringify({ ...web, want })
+  );
+  check(
+    "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (its takes, or its clock) still ends, saying the engine stopped",
+    web.idleQuit?.[0] === 'recording' &&
+      !/engine stopped/.test(web.idleQuit[1]) &&
+      web.length > 1.9 * 48000 &&
+      web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)),
+    JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds })
   );
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check(
