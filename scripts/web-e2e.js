@@ -2256,7 +2256,9 @@ const siteUp = async () => {
       );
       await B.run(`$('jam-play').click()`);
       shared.after = await waitFor(A, `return !together.play && !jamPlaying() && rtc.playsFor`, 5000);
-      shared.b = await B.run(`return [rtc.playsFor, $('jam-plays-for').value, !!together.play].join()`);
+      // B's Stop ends B's play too only when the room relays it back (as for A): A can get there first (CI flaked: "all,all,true")
+      const bRead = `return [rtc.playsFor, $('jam-plays-for').value, !!together.play].join()`;
+      shared.b = (await waitFor(B, `return !together.play && (() => { ${bRead} })()`, 5000)) || (await B.run(bRead));
       await A.run(`$('jam-dialog').open && $('jam-close').click()`);
       // a pick never outlives the channel: Into the call, Leave: Just me, no track send; picked again out of voice, joining resets it too
       const leftPick = await B.run(`setPlaysFor('call'); $('leave-btn').click(); return [rtc.playsFor, rtc.trackSend].join()`);

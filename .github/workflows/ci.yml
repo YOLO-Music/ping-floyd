@@ -21,7 +21,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 8 # a green run takes ~1.5 min: a hang fails fast
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -48,7 +48,7 @@ jobs:
   # the room server's tests on local workerd (own job: runs beside `test`, not after it)
   server:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 8 # a green run takes ~1.5 min: a hang fails fast
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -86,7 +86,7 @@ jobs:
       - run: xvfb-run -a node scripts/mp3-check.js
 
   # Pull requests that touch only docs (.md, .claude/) or pf-host's sources (native/engine/: nothing on a PR
-  # builds pf-host, so neither e2e runs them; run native-mac.yml by hand on engine PRs) skip the e2e jobs below. A job
+  # builds pf-host, so neither e2e runs them; native-mac.yml runs on such PRs) skip the e2e jobs below. A job
   # skipped by its `if` counts as passed, so they can become required checks later; never filter with `paths` (a
   # required check that never runs stays pending).
   changes:
@@ -134,7 +134,7 @@ jobs:
           E2E_SHARDS: 3
         run: |
           mkdir -p "$SHOTS"
-          node scripts/web-e2e.js 2>&1 | tee "$RUNNER_TEMP/web-e2e.log"
+          timeout 600 node scripts/web-e2e.js 2>&1 | tee "$RUNNER_TEMP/web-e2e.log"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -152,7 +152,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -179,7 +179,7 @@ jobs:
           for i in 1 2; do
             log="$RUNNER_TEMP/e2e-$i.log"
             # a file, not a pipe: Electron copies outlive a cut
-            timeout 1500 xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/e2e.js > "$log" 2>&1 && { cat "$log"; exit 0; }
+            timeout 420 xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/e2e.js > "$log" 2>&1 && { cat "$log"; exit 0; }
             cat "$log"
             grep '^FAIL' "$log" | sed "s/^/::warning::attempt $i: /" || true
             pkill -f "$PWD/node_modules/electron/dist/electron" || true # a cut run's copies would hold their Host ports
