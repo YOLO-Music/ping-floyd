@@ -464,7 +464,16 @@ const siteUp = async () => {
       handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
       handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
       handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
-      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent;
+      // an account from before #613 (Discord linked, no name kept: the identity says relink): Sign in with Discord, which
+      // links (discordStart(true)), keeps the join for after (web: sessionStorage.retry; desktop: acct.rejoin) and rejoins
+      sessionStorage.accountIds = JSON.stringify({ [new URL(urlFor('devs')).origin]: { identity: 'tok', exp: Date.now() + 3e6, relink: true } });
+      state.privateRetried = true; handle(no); r.relink = { text: $('connect-error').textContent, button: !$('relink').hidden };
+      const ds = discordStart, oa = openAccount; let started; discordStart = (l) => (started = l); openAccount = () => {};
+      $('relink').click(); r.relink.started = started; r.relink.retry = storedJson('retry', null, sessionStorage)?.address;
+      discordStart = ds; openAccount = oa; delete sessionStorage.retry;
+      acct.rejoin = { address: 'devs', password: 'pw' }; await discordDone({ linked: true, name: 'x' });
+      r.relink.rejoined = calls.at(-1); r.relink.ids = sessionStorage.accountIds; acct.info = acct.linkedAs = null;
+      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent; r.outButton = !$('relink').hidden;
       connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
       showConnectError(''); return r`);
     check(
@@ -472,9 +481,20 @@ const siteUp = async () => {
       JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
         priv.after === 2 &&
         JSON.stringify(priv.cancelled) === '["5000 true"]' &&
-        priv.out === 3 &&
+        priv.out === 4 &&
         priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
-        priv.outShown === priv.shown,
+        priv.outShown === priv.shown &&
+        !priv.outButton,
+      JSON.stringify(priv)
+    );
+    check(
+      'a private server, an account from before #613: "Sign in with Discord again to confirm your access" and its button, which links Discord and joins again after',
+      priv.relink.text === 'Sign in with Discord again to confirm your access.' &&
+        priv.relink.button &&
+        priv.relink.started === true &&
+        priv.relink.retry === 'devs' &&
+        priv.relink.rejoined === 'connect devs' &&
+        priv.relink.ids === undefined,
       JSON.stringify(priv)
     );
 
@@ -4073,6 +4093,39 @@ const siteUp = async () => {
         JSON.stringify(dbn)
       );
       check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
+      // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
+      const fr = {};
+      for (const [w, h] of [
+        [1440, 900],
+        [390, 844]
+      ]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        fr[w] = await B.run(`const H = () => Math.round($('mixer').getBoundingClientRect().height), r = {}, seen = () => {
+          const p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip'), whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5 && b.left >= Math.max(0, p.left) - 0.5 && b.right <= Math.min(innerWidth, p.right) + 0.5; };
+          return [H(), whole($('mixer-friends').querySelector('.ears-bar')), !!s && [s, ...s.querySelectorAll('.lamp')].every(whole)].join(); };
+        $('mixer-btn').click(); await wait(600); r.inputs = H(); mixerTab('friends'); await wait(300); r.friends = seen(); $('mixer').close();
+        $('mixer-btn').click(); await wait(600); r.reopened = seen(); mixerTab('inputs'); $('mixer').close(); return r`);
+        await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+        await shot(B, `web-5m-mixer-friends-${w}.png`);
+        await B.run(`mixerTab('inputs'); $('mixer').close()`);
+      }
+      // resized while on Friends: the height follows the window (as tall as Inputs at the new size), the friend still whole
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 560, deviceScaleFactor: 1, mobile: false });
+      fr.resized =
+        await B.run(`await wait(300); const H = () => Math.round($('mixer').getBoundingClientRect().height), p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip');
+        const whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5; };
+        const friends = H(), ok = !!s && [s, ...s.querySelectorAll('.lamp')].every(whole); mixerTab('inputs'); await wait(300); const inputs = H(); $('mixer').close();
+        return { inputs, friends: [friends, ok].join() }`);
+      fr.resized.reopened = fr.resized.friends;
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      check(
+        "mixer Friends view at 1440×900 and 390×844, and resized while open on it: as tall as Inputs, the first friend's strip whole on screen (the Output row too where checked), also when it opens on Friends",
+        Object.entries(fr).every(([k, x]) => x.friends === (k === 'resized' ? `${x.inputs},true` : `${x.inputs},true,true`) && x.reopened === x.friends),
+        JSON.stringify(fr)
+      );
       if (SHOTS) {
         // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

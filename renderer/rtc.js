@@ -1274,6 +1274,7 @@ Object.assign(rtc, {
   // 'me' on leaving or switching voice channel, so a private song never goes out by itself.
   playsFor: 'me',
   trackSend: false,
+  trackDry: false, // the jam song in pf-host plays a dry take (Mix, #478; jam-play.js engineSync): only you hear it, so no Send
   setPlaysFor(v) {
     this.playsFor = v;
     this.trackSend = v === 'call';
@@ -1281,6 +1282,6 @@ Object.assign(rtc, {
     this.applyGuitar();
   },
   sendTrack(parts = this.mixParts) {
-    if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
+    if (parts.some((p) => p.native)) return window.pingFloyd.native.call('mix', { track: true, send: this.trackSend && !this.trackDry }).catch(() => {});
   }
 });
