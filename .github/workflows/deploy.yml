@@ -7,8 +7,8 @@
 # workers.dev), up to ~5.5 h. A release's deploy cancels a running manual one; a manual run never cancels a running
 # deploy, it queues (the deploy concurrency group).
 # Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets. Optional: ROOM_CREATORS
-# (#603), the room server's owners by account username, comma-separated: only they and the accounts they add make new
-# rooms. A secret, not a wrangler.toml var, so the names stay out of the public repo; unset or empty: anyone makes rooms.
+# (#603), the room server's first owners, comma-separated, each `discord:<Discord user id>` (recommended) or an account
+# username: only they and the accounts they add make new rooms. A secret, not a wrangler.toml var, so the names stay out of the public repo; unset or empty: anyone makes rooms.
 name: Deploy
 
 on:

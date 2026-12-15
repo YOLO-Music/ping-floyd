@@ -14,7 +14,7 @@ declare namespace Cloudflare {
     DRIVE_KEY?: string;
     DISCORD_CLIENT_ID?: string;
     DISCORD_CLIENT_SECRET?: string;
-    ROOM_CREATORS?: string; // the room server's owners (#603): usernames, comma-separated; unset or empty: anyone makes rooms
+    ROOM_CREATORS?: string; // the room server's first owners (#603): `discord:<id>` or usernames, comma-separated; unset or empty: anyone makes rooms
     // vars: tests and fakes point these elsewhere or shrink the limits
     ACCOUNTS_TEST?: string;
     ADDR_WRITES?: string;

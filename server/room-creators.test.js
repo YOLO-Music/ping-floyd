@@ -9,19 +9,29 @@ const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 const { unstable_dev } = require('wrangler');
 const { client } = require('./test-client');
+const fakeDiscord = require('../scripts/fake-discord.js');
 
 test('ROOM_CREATORS: owners and creators make rooms, others are refused with nothing stored; owners manage roles, never the last owner', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-creators-'));
+  const dc = await fakeDiscord();
+  dc.user = { id: '111122223333444455', username: 'dee.dev' }; // made up
+  const discordVars = {
+    DISCORD_CLIENT_ID: 'dcid',
+    DISCORD_CLIENT_SECRET: 'dsecret',
+    DISCORD_AUTH: `${dc.url}/oauth2/authorize`,
+    DISCORD_API: `${dc.url}/api`,
+    DISCORD_REDIRECT: 'http://127.0.0.1/auth/discord'
+  };
   const start = (owners) =>
     unstable_dev('worker.ts', {
       config: 'wrangler.toml',
       ip: '127.0.0.1',
       persistTo: dir,
       logLevel: 'error',
-      vars: { ROOM_CREATORS: owners, JOIN_LIMIT: '100' },
+      vars: { ROOM_CREATORS: owners, JOIN_LIMIT: '100', ...discordVars },
       experimental: { disableExperimentalWarning: true }
     });
-  let w = await start(' Boss , other-dev'); // case and spaces don't matter; other-dev has no account
+  let w = await start(' Boss , other-dev, discord:111122223333444455'); // case and spaces don't matter; other-dev has no account
   const call = (what, body, ip) =>
     fetch(`http://127.0.0.1:${w.port}/account/${what}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then(async (r) => ({
       status: r.status,
@@ -32,6 +42,19 @@ test('ROOM_CREATORS: owners and creators make rooms, others are refused with not
   const account = async (user) => {
     const { token } = await call('signup', { user, password: 'correct horse' }, ips[user]);
     return { token, identity: (await call('identity', { token, aud }, ips[user])).identity };
+  };
+  // Sign in with Discord as the desktop app does (accounts.test.js viaDiscord): start, Discord approves, the 6-digit code
+  const discordAccount = async (ip) => {
+    const s = await call('discord/start', { device: 'Test app' }, ip);
+    const u = new URL(s.url);
+    const back = new URLSearchParams({ code: dc.approve(s.url), state: u.searchParams.get('state') });
+    const page = await (await fetch(`http://127.0.0.1:${w.port}/auth/discord?${back}`, { headers: { 'CF-Connecting-IP': ip } })).text();
+    const code = page
+      .match(/code in Ping Floyd: (\d{3}) (\d{3})/)
+      .slice(1)
+      .join('');
+    const { token } = await call('discord/finish', { flow: s.flow, code }, ip);
+    return { token, identity: (await call('identity', { token, aud }, ip)).identity };
   };
   const set = (who, body) => call('creators', { token: who.token, ...body }, '10.0.7.9');
   // the first message a join gets: welcome or error
@@ -57,19 +80,29 @@ test('ROOM_CREATORS: owners and creators make rooms, others are refused with not
     assert.equal((await join('r-boss', 'boss', boss.identity)).t, 'welcome'); // a ROOM_CREATORS owner
     assert.equal((await join('r-boss', 'stranger')).t, 'welcome'); // an existing room: the password, signed out, not listed
 
+    // a discord: entry: no owner until that Discord account signs in; a password account with its Discord name isn't one
+    const dee = await account('dee.dev');
+    assert.equal((await join('r-dee', 'dee', dee.identity)).why, 'invite-only');
+    assert.deepEqual((await call('devices', { token: boss.token }, ips.boss)).creators, [{ user: 'boss', role: 'owner', fixed: true }]);
+    const deeDiscord = await discordAccount('10.0.7.5');
+    assert.equal((await join('r-dee-2', 'dee', deeDiscord.identity)).t, 'welcome'); // an owner from the first sign-in
+    const fixed = (await call('devices', { token: deeDiscord.token }, '10.0.7.5')).creators;
+    assert.deepEqual(
+      fixed.map((c) => c.fixed),
+      [true, true]
+    );
+    assert.ok(fixed.some((c) => c.user.startsWith('dee.dev-'))); // dee.dev was taken: a suffix
+
     // only an owner sees and changes the list
     assert.equal((await set(amy, { set: 'amy' })).status, 403);
     assert.equal((await call('devices', { token: amy.token }, ips.amy)).creators, undefined);
     assert.equal((await set(boss, { set: 'nobody-here' })).status, 404);
     assert.equal((await set(boss, { remove: 'boss' })).status, 400); // set on the server: not here
-    assert.deepEqual((await set(boss, { set: ' AMY ' })).creators, [
-      { user: 'boss', role: 'owner', fixed: true },
-      { user: 'amy', role: 'creator' }
-    ]);
-    assert.equal((await call('devices', { token: boss.token }, ips.boss)).creators.length, 2);
+    assert.deepEqual((await set(boss, { set: ' AMY ' })).creators.slice(2), [{ user: 'amy', role: 'creator' }]);
+    assert.equal((await call('devices', { token: boss.token }, ips.boss)).creators.length, 3);
     assert.equal((await join('r-amy-2', 'amy', amy.identity)).t, 'welcome'); // a creator makes rooms
     assert.equal((await set(amy, { set: 'cal' })).status, 403); // but can't add anyone
-    assert.deepEqual((await set(boss, { remove: 'amy' })).creators, [{ user: 'boss', role: 'owner', fixed: true }]);
+    assert.equal((await set(boss, { remove: 'amy' })).creators.length, 2);
     assert.equal((await join('r-amy-3', 'amy', amy.identity)).why, 'invite-only'); // removed: at once, same identity
     assert.equal((await join('r-amy-2', 'amy', amy.identity)).t, 'welcome'); // her room stays hers to join
 
@@ -89,8 +122,9 @@ test('ROOM_CREATORS: owners and creators make rooms, others are refused with not
     assert.equal((await set(amy, { set: 'amy' })).status, 403);
   } finally {
     await w.stop();
+    dc.server.close();
   }
-  // refused names left no tables: only r-boss, r-amy-2 and r-cal (and the server's own quota!) have any
+  // refused names left no tables: only r-boss, r-dee-2, r-amy-2 and r-cal (and the server's own quota!) have any
   const rooms = path.join(dir, 'v3/do/ping-floyd-Room');
   let made = 0;
   for (const f of fs.readdirSync(rooms).filter((f) => f.endsWith('.sqlite'))) {
@@ -103,5 +137,5 @@ test('ROOM_CREATORS: owners and creators make rooms, others are refused with not
     if (n && !JSON.stringify(name ?? '').includes('!')) made++; // quota!, registry!: the server's own
   }
   fs.rmSync(dir, { recursive: true, force: true });
-  assert.equal(made, 3);
+  assert.equal(made, 4);
 });

@@ -231,11 +231,13 @@ const sixDigits = () => {
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
-// The room server's first owners (#603): the ROOM_CREATORS secret, account usernames, comma-separated. Empty: anyone makes
-// rooms. Owners add creators and more owners in the app (the creators table, by account id); these can't be removed there.
-// shortcut: owners by username is safe only while a username is never renamed or freed (no rename or delete here) and
-// every listed name already exists (else whoever signs up with it first is an owner); if accounts get rename or delete,
-// move the owner list to account ids.
+// The room server's first owners (#603): the ROOM_CREATORS secret, comma-separated entries, each `discord:<Discord user id>`
+// (recommended: Discord's permanent id, matched against the accounts' discord column whenever that account first signs
+// in, so nobody can take it by registering a name) or an account username. Empty: anyone makes rooms. Owners add creators
+// and more owners in the app (the creators table, by account id); the secret's can't be removed there.
+// shortcut: a username entry is safe only while usernames are never renamed or freed (no rename or delete here) and the
+// name already exists (else whoever signs up with it first is an owner); prefer discord: entries, and if accounts get
+// rename or delete, drop username entries.
 export const roomOwners = (env) =>
   String(env.ROOM_CREATORS ?? '')
     .split(',')
@@ -557,33 +559,39 @@ export class Accounts extends DurableObject {
       devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })),
       pass: !!me.pass,
       discord: !!me.discord,
-      ...(this.isOwner(me.account, me.user) && { creators: this.creatorList() })
+      ...(this.role(me.account) === 'owner' && { creators: this.creatorList() })
     };
   }
   // ---------- room creators (#603): with ROOM_CREATORS set, a new room on the room server needs an owner or a creator.
   // Rooms ask on a create only (mayCreate), so a removal counts from the next one. role: 'owner' or 'creator'.
-  role(account, user) {
-    return roomOwners(this.env).includes(user) ? 'owner' : this.sql('SELECT role FROM creators WHERE account = ?', account)[0]?.role;
+  // a ROOM_CREATORS owner: by username or linked Discord id, read at each check (a listed Discord id that signs in later is one then)
+  envOwner(account) {
+    const owners = roomOwners(this.env);
+    const a = owners.length && this.sql('SELECT user, discord FROM accounts WHERE id = ?', account)[0];
+    return !!a && (owners.includes(a.user) || (a.discord != null && owners.includes(`discord:${a.discord}`)));
   }
-  isOwner(account, user) {
-    return this.role(account, user) === 'owner';
+  role(account) {
+    return this.envOwner(account) ? 'owner' : this.sql('SELECT role FROM creators WHERE account = ?', account)[0]?.role;
   }
-  // fixed: a ROOM_CREATORS owner (only the secret changes it); a listed name with no account yet isn't shown
+  // fixed: a ROOM_CREATORS owner (only the secret changes it); an entry with no account yet isn't shown
   creatorList() {
     const env = roomOwners(this.env);
-    const fixed = this.sql(`SELECT user FROM accounts WHERE user IN (${env.map(() => '?').join()})`, ...env).map(({ user }) => ({ user, role: 'owner', fixed: true }));
-    const rest = this.sql('SELECT a.user, c.role FROM creators c JOIN accounts a ON a.id = c.account ORDER BY a.user').filter((r) => !env.includes(r.user));
-    return [...fixed.sort((a, b) => a.user.localeCompare(b.user)), ...rest];
+    const ids = env.filter((e) => e.startsWith('discord:')).map((e) => e.slice(8)),
+      names = env.filter((e) => !e.startsWith('discord:'));
+    const q = (list) => list.map(() => '?').join();
+    const fixed = this.sql(`SELECT id, user FROM accounts WHERE user IN (${q(names)}) OR discord IN (${q(ids)}) ORDER BY user`, ...names, ...ids);
+    const rest = this.sql('SELECT c.account AS id, a.user, c.role FROM creators c JOIN accounts a ON a.id = c.account ORDER BY a.user').filter((r) => !fixed.some((f) => f.id === r.id));
+    return [...fixed.map(({ user }) => ({ user, role: 'owner', fixed: true })), ...rest.map(({ user, role }) => ({ user, role }))];
   }
   // { set: username, role } adds or changes someone; { remove: username } takes them off. Owners only; never the last owner.
   creators(body: Untrusted, ip, me) {
-    if (!this.isOwner(me.account, me.user)) return { status: 403, error: 'Only owners can change who makes rooms.' };
+    if (this.role(me.account) !== 'owner') return { status: 403, error: 'Only owners can change who makes rooms.' };
     const name = str(body.set, 1, 64) ?? str(body.remove, 1, 64);
     if (name) {
       const user = name.trim().toLowerCase();
       const id = this.sql('SELECT id FROM accounts WHERE user = ?', user)[0]?.id;
       if (!id) return { status: 404, error: 'No account has that username.' };
-      if (roomOwners(this.env).includes(user)) return { status: 400, error: "That owner is set on the server, so they can't be changed here." };
+      if (this.envOwner(id)) return { status: 400, error: "That owner is set on the server, so they can't be changed here." };
       const role = body.remove === undefined && body.role === 'owner' ? 'owner' : body.remove === undefined ? 'creator' : null;
       const owners = this.creatorList().filter((c) => c.role === 'owner');
       if (role !== 'owner' && owners.length === 1 && owners[0].user === user) return { status: 400, error: 'Keep at least one owner.' };
@@ -595,8 +603,7 @@ export class Accounts extends DurableObject {
   // Called by a Room (RPC, never over HTTP): may the account this signed identity proves to aud make a new room?
   async mayCreate(token, aud) {
     const sub = await identityOf(token, aud, await this.idKey());
-    const user = sub && this.sql('SELECT user FROM accounts WHERE id = ?', sub)[0]?.user;
-    return !!user && !!this.role(sub, user);
+    return !!sub && !!this.role(sub);
   }
   // A new password; set: the account's secrets the app encrypted again under the new password's key (the server can't).
   // They replace the stored ones in the same write as the password, whatever their t (never refused as older, rationed
