@@ -10,6 +10,18 @@ description: Build pf-host (Windows or macOS), or restore it when its sources ar
 runs:
   using: composite
   steps:
+    # The compiler is in both keys: a new one rebuilds the binary, and link-time-optimized objects only link with the
+    # compiler that made them (the runner image's version changes weekly; its compiler rarely). CMakeLists.txt holds the
+    # JUCE version (GIT_TAG). Windows: the default VC tools version, the one msvc-dev-cmd's vcvarsall sets up.
+    - id: cc
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then
+          vs=$("C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          cc="msvc-$(tr -d '\r\n ' < "$vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt")"
+          [ "$cc" != msvc- ] || { echo "::error::no VC tools version under $vs"; exit 1; }
+        else cc=$(clang --version | sed -n 1p); fi
+        echo "id=$ImageOS-${cc//[^A-Za-z0-9.]/-}" >> "$GITHUB_OUTPUT"
     # pf-host.cpp, CMakeLists.txt (the JUCE version, flags) and the build scripts: everything the binary is made from
     - id: bin
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -18,20 +30,12 @@ runs:
         path: |
           native/engine/build/out/pf-host_artefacts/Release/pf-host
           native/engine/build/out/pf-host_artefacts/Release/pf-host.exe
-        key: pf-host-bin-${{ runner.os }}-${{ hashFiles('native/engine/*') }}
+        key: pf-host-bin-${{ steps.cc.outputs.id }}-${{ hashFiles('native/engine/*') }}
     - if: runner.os == 'Windows' && steps.bin.outputs.cache-hit != 'true'
       uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0: cl, link and VS's CMake and Ninja on PATH; build.cmd then skips vcvars64
     - if: runner.os == 'macOS' && steps.bin.outputs.cache-hit != 'true'
       shell: bash
       run: brew install ninja
-    # The compiler is in the build dir's key: link-time-optimized objects only link with the compiler that made them
-    # (the runner image's version changes weekly; its compiler rarely). CMakeLists.txt holds the JUCE version (GIT_TAG).
-    - id: cc
-      if: steps.bin.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        if [ "$RUNNER_OS" = Windows ]; then cc="msvc-${VCToolsVersion:?msvc-dev-cmd sets it}"; else cc=$(clang --version | sed -n 1p); fi
-        echo "id=$ImageOS-${cc//[^A-Za-z0-9.]/-}" >> "$GITHUB_OUTPUT"
     - id: dir
       if: steps.bin.outputs.cache-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
