@@ -29,10 +29,15 @@ function launch(port, extraArgs = []) {
   return proc;
 }
 
+// Deletes a temporary folder and never fails the run: Windows holds a profile a while after Electron's main process
+// exits (its GPU and renderer children), and that EPERM once failed shards whose checks had all passed
+function cleanup(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`info  left ${dir} (${e.code ?? e.message})`); }
+}
 // Quit a launched copy and delete its temporary profile (wait for exit: Windows won't delete files in use).
 async function stop(proc) {
-  if (proc.exitCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); });
-  fs.rmSync(proc.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  if (proc.exitCode === null && proc.signalCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); }); // a copy killed by a signal already exited
+  cleanup(proc.dir);
 }
 
 async function page(port, tries = 60) {
@@ -148,7 +153,7 @@ async function keyChecks(X) {
   const view = await X(`return document.body.dataset.view`);
   await X.key('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2); await sleep(300); // ⌘ : Ctrl
   const sw = await X(`const r = { open: $('switcher').open, focus: document.activeElement?.id }; $('switcher-input').value = 'rand'; $('switcher-input').dispatchEvent(new Event('input'));
-    r.first = $('switcher-list').firstElementChild?.firstChild.textContent; return r`);
+    r.first = $('switcher-list').firstElementChild?.querySelector('strong').textContent; return r`);
   await X.key('Enter', 'Enter', 13); await sleep(400);
   Object.assign(sw, await X(`const r = { closed: !$('switcher').open, title: $('channel-title').textContent, view: document.body.dataset.view };
     $('channels').querySelector('.channel').click(); setView(${JSON.stringify(view)}); return r`));
@@ -278,12 +283,12 @@ async function nativeChecks(X, Y, xPid, dir) {
     t.click(); r.pm = [person(n).guitarMuted, t.getAttribute('aria-label') === \`Unmute \${n}'s instrument\`, silent(el), same()].join();
     t.click(); s.value = 40; s.dispatchEvent(new Event('input')); r.pv = [el.el.volume, same()].join();
     s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(n).guitarMuted, !silent(el), el.el.volume].join(); $('ears-pop').close();
-    $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 1000)); // My ears in the mixer's own window: X's strip, both faders, the meters moving
+    $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); await new Promise((ok) => setTimeout(ok, 500)); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
     const list = $('ears-list'), mv = list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`);
     r.ears = [list.ownerDocument !== document, [...list.querySelectorAll('.ear-strip')].map((x) => x.getAttribute('aria-label')).join(), !!list.querySelector(\`[aria-label="\${n}'s voice volume"]\`), !!mv].join();
     r.drawn = [...list.querySelectorAll('.ear-meter b')].some((b) => b.style.transform);
     mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
-    $('mixer').close(); return r`);
+    $('mixer-tab-inputs').click(); $('mixer').close(); return r`);
   check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
     mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
   check('guitar track: the quick popover\'s Instrument fader and mute change only their guitar', mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
@@ -336,6 +341,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     await until(() => part.native.rack.post.length);
     r.post = part.native.rack.post.map((x) => x.name).join(); r.empty2 = !!$('strips').querySelector('.fx-empty');
     r.chip = [...$('strips').querySelectorAll('.slot button')].map((b) => b.getAttribute('aria-label') + (b.disabled ? ' (off)' : '')).join('|');
+    r.slot = $('strips').querySelector('[aria-label^="Input 1 rack"]').getAttribute('aria-label'); $('strips').querySelector('[aria-label^="Input 1 rack"]').click(); await wait(100); // the chain is in the strip's settings
     q(\`\${name} on\`).click(); await until(() => part.native.rack.post[0]?.bypass);
     r.bypass = [part.native.rack.post[0]?.bypass, !!$('strips').querySelector('.slot.off'), q(\`\${name} on\`).getAttribute('aria-pressed')].join();
     q(\`\${name} options\`).click(); await wait(100); r.menu =[!!document.querySelector('.slot-pop:popover-open'), document.activeElement?.getAttribute('aria-label')].join();
@@ -345,6 +351,7 @@ async function nativeChecks(X, Y, xPid, dir) {
       for (const t of ['dragover', 'drop']) to.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true })); await until(done); };
     await dragTo('Add an effect after the amp', () => part.native.rack.post.length); r.dragged = [part.native.rack.pre.length, part.native.rack.post.length].join();
     await dragTo('Add an effect before the amp', () => part.native.rack.pre.length); r.dragged += '/' + [part.native.rack.pre.length, part.native.rack.post.length].join();
+    popOpen = null; $('strips').querySelector('.strip-pop.open')?.hidePopover(); // the Rack slot opened it: closed, so the next render doesn't take focus into it
     return r`);
   check('native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver\'s names',
     rack.strip === 'PRE,AMP,POST' && /^Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you've installed\. Get free effectsInstall free effects /.test(rack.empty)
@@ -354,8 +361,8 @@ async function nativeChecks(X, Y, xPid, dir) {
   check('native rack: + opens the effects list (scanned in its own process), grouped by category, the Built-in group first (Reverb, Delay, EQ, Compressor: no VST3 needed)',
     rack.dialog && rack.groups.split(',')[0] === 'Built-in' && rack.builtins === 'Reverb/Ping Floyd,Delay/Ping Floyd,EQ/Ping Floyd,Compressor/Ping Floyd' && rack.name === 'Reverb', JSON.stringify(rack));
   if (rack.name) {
-    check('native rack: search, add after the amp, insert slot by keyboard (its LED, its name opens it, its menu: replace, up, down, to PRE, remove), bypass, move across the amp by menu and by dragging',
-      /No effect matches/.test(rack.nothing) && rack.closed && rack.post === rack.name && !rack.empty2
+    check('native rack: search, add after the amp, insert slot by keyboard (its LED, its name opens it, its menu: replace, up, down, to PRE, remove), bypass, move across the amp by menu and by dragging; the strip\'s Rack slot counts it and opens the chain',
+      /No effect matches/.test(rack.nothing) && rack.closed && rack.post === rack.name && !rack.empty2 && rack.slot === 'Input 1 rack: TONE3000, 1 effect'
         && rack.chip === `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} down (off)|Move ${rack.name} to PRE|Remove ${rack.name}`
         && rack.bypass === 'true,true,false' && rack.menu === `true,Replace ${rack.name}` && rack.moved === '1,0' && rack.dragged === '0,1/1,0', JSON.stringify(rack));
   } else console.log('SKIP  native rack effects (no effects list)');
@@ -1929,6 +1936,7 @@ async function runShard(k, n) {
         const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
         if (!src) throw new Error('no screen sources (screen-capture permission?)');
         await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
+        check('a share comes as a Watch card; Watch shows it', await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000));
         const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
         check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
         if (process.platform !== 'linux') { // Linux shares video only
@@ -2059,8 +2067,8 @@ async function runShard(k, n) {
     check('run', false, e.message);
   } finally {
     await Promise.all(procs.map(stop));
-    fs.rmSync(path.dirname(wav), { recursive: true, force: true });
-    fs.rmSync(process.env.PF_EXPORT_DIR, { recursive: true, force: true });
+    cleanup(path.dirname(wav));
+    cleanup(process.env.PF_EXPORT_DIR);
   }
   console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
   process.exit(failed ? 1 : 0);
