@@ -737,8 +737,8 @@ if (mine('call')) { quiet = false;
     const energy = await B.run(`let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`);
     check('voice audio arrives', energy > 0.1, `energy ${energy.toFixed(2)}`);
     await A.run(LR_TONE);
-    await sleep(2500);
-    const lr = await B.run(LR_HEARD('ann'));
+    let lr; // listened for until both sides carry their tone: on a loaded Mac A's new tone took longer than one fixed 2.5 s wait (#333)
+    for (const end = Date.now() + 15000; !lrOk(lr = await B.run(LR_HEARD('ann'))) && Date.now() < end;); // each listen is 2 s
     check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
     await A.run(TONE);
     // Seamless reconnect: the room server restarts mid-call (as a deploy: every socket goes, the storage stays). Calls are
