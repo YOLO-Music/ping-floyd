@@ -323,7 +323,10 @@ function moveTrack(t, to) {
 // take folder (takeFolder) and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).
 function clipBox(t, c, color, ro, lane) {
   const w = el('div', { className: 'jam-clipw' });
-  if (!jam.seenClips.has(c.id)) { jam.seenClips.add(c.id); w.classList.add('new'); } // a region lands (style.css): once, not when its row is made again
+  if (!jam.seenClips.has(c.id)) { // a region lands (style.css): once, not when its row is made again,
+    jam.seenClips.add(c.id); // and not a split's part (another region of the track plays its file)
+    if (!c.blob || !t.clips.some((o) => o !== c && o.blob === c.blob)) w.classList.add('new');
+  }
   w.style.setProperty('--w', c.length / RATE);
   const box = el('div', { className: 'jam-clip', tabIndex: 0, title: `Take by ${c.by}${ro ? '' : ': drag to move (snaps to beats; Alt or Shift: free), its edges to trim, its top corners to fade'}` });
   box.setAttribute('role', 'slider');
