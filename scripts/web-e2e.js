@@ -345,6 +345,18 @@ if (mine('chat')) { check.quiet = false;
       } finally { window.RTCPeerConnection = SP; window.setTimeout = ST; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fx'); }`);
     check('files: a transfer whose data channel never opens frees its slot at the 30 s timer; one that opened is kept',
       serve.held === 7 && serve.left === 1 && serve.openLeft && serve.closed, JSON.stringify(serve));
+    // an asker that says "ready" once its end is open gets nothing before it: sent at once from ondatachannel, the name line was sometimes lost (#412)
+    const waits = await B.run(`const SP = window.RTCPeerConnection, SS = rtc.sendSignal;
+      window.RTCPeerConnection = class { constructor() { this.iceGatheringState = 'complete'; } setRemoteDescription() {} async setLocalDescription() {} close() {} addEventListener() {} };
+      rtc.sendSignal = () => {}; sharedFiles.set('fy', { name: 'y.bin', size: 0, type: '', slice: () => new Blob([]) });
+      try {
+        await serveFile(1, { want: 'fy', xfer: 'r', description: {}, ready: true });
+        const sent = [], dc = { readyState: 'open', send: (x) => sent.push(x) }; [...serving].pop().ondatachannel({ channel: dc });
+        await wait(20); const before = sent.length; dc.onmessage({ data: 'ready' }); await wait(20);
+        return { before, first: sent[0] };
+      } finally { window.RTCPeerConnection = SP; rtc.sendSignal = SS; serving.forEach((p) => p.close()); serving.clear(); sharedFiles.delete('fy'); }`);
+    check('files: the sender waits for the asker\'s "ready" (its end open) before sending anything, then sends the name line first',
+      waits.before === 0 && JSON.parse(waits.first ?? '{}').name === 'y.bin', JSON.stringify(waits));
     // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
     // (a frame between: a box that shrinks while at the bottom stays at the bottom)
     await B.run(`$('messages').style.maxHeight = '120px'; await wait(100); $('messages').scrollTop = 0; await wait(200)`);

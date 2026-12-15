@@ -298,6 +298,9 @@ function engState(r) {
   if (!r || typeof r !== 'object') return;
   if (jam.rec?.clock && r.playing && Number.isFinite(r.pos)) jam.rec.clock.push({ t: performance.now(), pos: r.pos }); // a browser strip's take: pf-host's clock (pfOffset)
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
+  // pf-host's FLAC takes: the biggest so far (bytes, of `encoded` samples), plus what isn't encoded yet at its worst (24-bit
+  // stereo uncompressed: 6 bytes a sample; FLAC's last 4096-sample block) and a second more for the 4x-a-second events and the stop
+  if (jam.rec?.state === 'recording' && jam.rec.takes?.length && !state.drive?.linked && r.bytes + (r.recorded - r.encoded + 4096 + RATE) * 6 > JAM_FILE_MAX) { jamStatus(JAM_FULL); stopRecording(); }
   paintTransport();
   if (!jamPlaying()) paintHead(); // stopped: the playhead's slider catches up
 }
