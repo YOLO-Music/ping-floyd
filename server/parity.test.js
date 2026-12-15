@@ -91,6 +91,8 @@ async function until(c, t, ok) {
   return m;
 }
 const roster = async (c, ok) => (await until(c, 'members', (m) => ok(m.members))).members;
+// member id as c's next roster shows it once ok(that member) holds
+const memberIn = async (c, id, ok) => (await roster(c, (m) => ok(m.find((x) => x.id === id)))).find((x) => x.id === id);
 const noticeLike = async (c, re) => (await until(c, 'notice', (m) => re.test(m.text))).text;
 const nothing = async (c, t, ms = 300) => assert.equal(await c.next(t, ms), undefined, `no ${t} expected`);
 const PIC = 'data:image/jpeg;base64,/9j/AA==';
@@ -474,7 +476,7 @@ const cases = {
   'clip flag: in the roster only while in voice, the channel told; junk ignored; leaving voice ends it': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
-    const alice = async (ok) => (await roster(b, (m) => ok(m.find((x) => x.id === a.id)))).find((x) => x.id === a.id);
+    const alice = (ok) => memberIn(b, a.id, ok);
     b.send({ t: 'voice', joined: true, channel: 'lounge' });
     a.send({ t: 'clip', on: true }); // not in voice: ignored
     a.send({ t: 'voice', joined: true, channel: 'lounge' });
@@ -621,7 +623,7 @@ const cases = {
   'mute, deafen, raised hand and status: in the roster (the first three only while in voice); no change, no roster': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
-    const alice = async (ok) => (await roster(b, (m) => ok(m.find((x) => x.id === a.id)))).find((x) => x.id === a.id);
+    const alice = (ok) => memberIn(b, a.id, ok);
     a.send({ t: 'mic', muted: true, deafened: false }); // not in voice: ignored
     a.send({ t: 'hand', up: true });
     a.send({ t: 'status', status: ' writing ', presence: 'dnd', activity: 'Reaper', x: 1 });
@@ -782,12 +784,9 @@ const cases = {
     a.send({ t: 'jam', do: 'new', name: 'Riff' });
     const song = (await a.next('jamSong')).song;
     a.send({ t: 'jam', do: 'lock', song: song.id });
-    assert.equal((await alice(b, (m) => m.rec)).rec, song.id);
+    assert.equal((await memberIn(b, a.id, (m) => m.rec)).rec, song.id);
     a.send({ t: 'jam', do: 'unlock' });
-    await alice(b, (m) => !m.rec);
-    async function alice(c, ok) {
-      return (await roster(c, (m) => ok(m.find((x) => x.id === a.id)))).find((x) => x.id === a.id);
-    }
+    await memberIn(b, a.id, (m) => !m.rec);
   },
   // ---------- declared differences: each backend's own answer
   'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {
