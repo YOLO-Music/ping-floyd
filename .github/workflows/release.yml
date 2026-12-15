@@ -113,6 +113,9 @@ jobs:
         # rebuilds from scratch mid-release; bump it on purpose. (macos-15 sat unacquired for 15 min, twice, while
         # macos-latest got runners.) A mac job that never gets a runner is re-run by rerun-unacquired.yml.
         os: [windows-latest, macos-26, ubuntu-latest]
+    # MAC_SIGN_P12/MAC_SIGN_PASSWORD live only in the "mac-signing" environment (deployment policy: branch main and tags
+    # v*), so only the mac build of a main or v* run can read the signing key; elsewhere no environment, no key, ad-hoc.
+    environment: ${{ matrix.os == 'macos-26' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'mac-signing' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60 # a cold pf-host build (JUCE from scratch) included; time in the queue doesn't count
     steps:
@@ -147,11 +150,31 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: ls -l native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host${{ runner.os == 'Windows' && '.exe' || '' }}
-      - run: npx electron-builder --publish never
+      # The mac app is signed with the self-signed certificate in MAC_SIGN_P12 (scripts/mac-sign-cert.sh made it): one
+      # designated requirement for every build, so macOS keeps the mic/camera/screen permissions across updates.
+      # electron-builder imports it from CSC_LINK into a temp keychain and scripts/mac-sign.js (build.mac.sign) signs with
+      # it. Only the mac gets CSC_LINK (Windows would try it for Authenticode); without the secret it is ad-hoc as before.
+      - shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            if [ -n "$MAC_SIGN_P12" ]; then export CSC_LINK="$MAC_SIGN_P12" CSC_KEY_PASSWORD="$MAC_SIGN_PASSWORD"
+            else echo "::warning::No MAC_SIGN_P12 secret: the mac app is ad-hoc signed, so Macs ask for the mic again after this update (and a certificate-signed install refuses it in the app)."; fi
+          fi
+          npx electron-builder --publish never
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false # no certificate; the mac app is ad-hoc signed (build.mac.identity "-")
+          CSC_IDENTITY_AUTO_DISCOVERY: false # never a certificate found by itself (build.mac.identity "-")
+          MAC_SIGN_P12: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_P12 || '' }}
+          MAC_SIGN_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_PASSWORD || '' }}
+      # with the secret, every app must carry the certificate's requirement: a silent ad-hoc build would be refused by
+      # every certificate-signed install
       - if: runner.os == 'macOS'
-        run: for app in dist/mac*/*.app; do codesign --verify --deep --strict --verbose=2 "$app" && test -x "$app/Contents/Resources/pf-host" || exit 1; done
+        env:
+          CERT: ${{ secrets.MAC_SIGN_P12 != '' }}
+        run: |
+          for app in dist/mac*/*.app; do
+            codesign --verify --deep --strict --verbose=2 "$app" && codesign -d -r- "$app" && test -x "$app/Contents/Resources/pf-host" \
+              && { [ "$CERT" != true ] || codesign -d -r- "$app" 2>&1 | grep -q 'certificate leaf = H"'; } || { echo "::error::$app failed the signature check"; exit 1; }
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-${{ matrix.os }}
