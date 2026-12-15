@@ -602,14 +602,22 @@ function renderDone({ file, ...m }) {
   try { size = fs.statSync(cached({ blob: `r-${m.render}`, ext })).size; } catch {}
   return { ...m, ext, size };
 }
-// The page's jam commands for pf-host, checked (positions: whole 48 kHz samples)
+// A whole number the page always sends whole and in range (a position in 48 kHz samples, a track index): anything else
+// is refused, never replaced by a stand-in (a seek to 0, a 1-sample clip). dflt: what leaving it out means, where allowed.
+function jamWhole(v, lo, hi, what, dflt) {
+  if (v === undefined && dflt !== undefined) return dflt;
+  if (!Number.isInteger(v) || v < lo || v > hi) throw new Error(`${what} must be a whole number, ${lo} to ${hi}.`);
+  return v;
+}
+// The page's jam commands for pf-host, checked (positions: whole 48 kHz samples). The tempo keeps its stand-ins: the page
+// ignores a jam.tempo refusal (an older engine has none), so refusing would silently leave the old tempo playing.
 async function jamRun(cmd, a) {
   const HOUR = JAM.RATE * 3600;
   if (['play', 'stop', 'state'].includes(cmd)) return nativeCmd(`jam.${cmd}`);
-  if (cmd === 'seek') return nativeCmd('jam.seek', { pos: jamInt(a.pos, 0, HOUR) ?? 0 });
+  if (cmd === 'seek') return nativeCmd('jam.seek', { pos: jamWhole(a.pos, 0, HOUR, 'pos') });
   if (cmd === 'loop') { // {start, end}, or {} for off
     if (a.end === undefined) return nativeCmd('jam.loop', {});
-    return nativeCmd('jam.loop', { start: jamInt(a.start, 0, HOUR) ?? 0, end: jamInt(a.end, 0, HOUR) ?? 0 });
+    return nativeCmd('jam.loop', { start: jamWhole(a.start, 0, HOUR, 'start'), end: jamWhole(a.end, 0, HOUR, 'end') });
   }
   if (cmd === 'record') {
     if (jamBool(a.on) && native.rendering?.apart) stopApart(native.rendering); // a take comes first, as pf-host stops its own
@@ -619,7 +627,7 @@ async function jamRun(cmd, a) {
     return nativeCmd('jam.tempo', { bpm: jamNum(a.bpm, 20, 300) ?? 120, beats: jamInt(a.beats, 1, 12) ?? 4, click: jamBool(a.click), level: jamNum(a.level, 0, 1) ?? 0.5, countIn: jamInt(a.countIn, 0, 2) ?? 0 });
   }
   if (cmd === 'mix') {
-    const m = { track: jamInt(a.track, 0, 15) ?? -1 };
+    const m = { track: jamWhole(a.track, 0, JAM.TRACKS - 1, 'track') };
     if (a.gain !== undefined) m.gain = jamNum(a.gain, 0, 2) ?? 1;
     if (a.pan !== undefined) m.pan = jamNum(a.pan, -1, 1) ?? 0;
     for (const k of ['mute', 'solo', 'stereo']) if (typeof a[k] === 'boolean') m[k] = a[k];
@@ -633,8 +641,8 @@ async function jamRun(cmd, a) {
       clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
         const file = cached(c);
         if (!fs.existsSync(file)) throw new Error('A clip isn\'t downloaded yet.');
-        const length = jamInt(c.length, 1, HOUR) ?? 1, fadeIn = Math.min(jamInt(c.fadeIn, 0, HOUR) ?? 0, length); // fades: whole samples, within the clip
-        return { file, start: jamInt(c.start, 0, HOUR) ?? 0, in: jamInt(c.in, 0, HOUR) ?? 0, length, gain: jamNum(c.gain, 0, 4) ?? 1, fadeIn, fadeOut: Math.min(jamInt(c.fadeOut, 0, HOUR) ?? 0, length - fadeIn) };
+        const length = jamWhole(c.length, 1, HOUR, 'a clip\'s length'), fadeIn = Math.min(jamWhole(c.fadeIn, 0, HOUR, 'a fade', 0), length); // fades: whole samples, within the clip
+        return { file, start: jamWhole(c.start, 0, HOUR, 'a clip\'s start'), in: jamWhole(c.in, 0, HOUR, 'a clip\'s in', 0), length, gain: jamNum(c.gain, 0, 4) ?? 1, fadeIn, fadeOut: Math.min(jamWhole(c.fadeOut, 0, HOUR, 'a fade', 0), length - fadeIn) };
       }),
     })) });
   }
@@ -647,7 +655,7 @@ async function jamRun(cmd, a) {
     const takes = keys.map((key) => ({ key, strip: stripFor(key).id, take: crypto.randomUUID() }));
     await fs.promises.mkdir(path.dirname(takeFile(takes[0].take)), { recursive: true });
     // adjust: the "Recording offset" (converter delay the driver doesn't report), in samples
-    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take) })), adjust: jamInt(a.adjust, -48000, 48000) ?? 0 });
+    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take) })), adjust: jamWhole(a.adjust, -48000, 48000, 'adjust', 0) });
     for (const t of takes) native.takes.set(t.take, null); // armed: recording until take.done
     return { ...reply, take: takes[0].take, takes: takes.map(({ key, take }) => ({ key, take })) };
   }
@@ -668,8 +676,8 @@ async function jamRun(cmd, a) {
     if (native.rendering) throw new Error('a render is running'); // no await between this and the claim; before the rm: it could take the running one's file
     const r = native.rendering = { render: a.render, plugin, file, apart: !!plugin }; // if pf-host dies now, the plug-in did it
     for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
-    const args = { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR) ?? 1,
-      pre: jamInt(a.pre, 0, 2 * JAM.RATE) ?? JAM.RATE / 2, tail: jamInt(a.tail, 0, 10 * JAM.RATE) ?? 10 * JAM.RATE, sound, rt: jamBool(a.rt) };
+    const args = { render: String(a.render), file, notes: a.notes, length: jamWhole(a.length, 1, HOUR, 'length'),
+      pre: jamWhole(a.pre, 0, 2 * JAM.RATE, 'pre', JAM.RATE / 2), tail: jamWhole(a.tail, 0, 10 * JAM.RATE, 'tail', 10 * JAM.RATE), sound, rt: jamBool(a.rt) };
     if (r.stopped) { native.rendering = null; throw new Error('stopped'); } // stopped while the old files went
     if (plugin) return renderApart(r, args);
     try { return await nativeCmd('render', args); } catch (e) { native.rendering = null; throw e; }
@@ -828,4 +836,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun };
+module.exports = { native, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun, jamWhole };
