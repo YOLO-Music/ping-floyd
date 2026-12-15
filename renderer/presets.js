@@ -3,15 +3,38 @@
 // recall maps them onto this computer. The page (scenes.js), server/accounts.js and presets.test.js share this one copy:
 // a plain script that also sets module.exports. Plug-in states never live here: on desktop main keeps a scene's racks in
 // userData/presets/<id>.json (native-host.js), referred to by each strip's key.
-const SCENES_MAX = 12, PRESETS_MAX = 24, SCENE_INPUTS = 24;
-const SCENES_CHARS = 12288, PRESETS_CHARS = 6144; // localStorage.scenes / stripPresets as JSON: they sync inside an account's 64 KB
+const SCENES_MAX = 12,
+  PRESETS_MAX = 24,
+  SCENE_INPUTS = 24;
+const SCENES_CHARS = 12288,
+  PRESETS_CHARS = 6144; // localStorage.scenes / stripPresets as JSON: they sync inside an account's 64 KB
 const GONE_MAX = 100; // localStorage.presetsGone: the ids deleted on any device (synced), so a sync never brings one back
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // An input's saved fields (mixer.js) and their kinds: a number is a string's most characters, [lo, hi] a number range,
 // a list of strings the values allowed, true a boolean. Listen and Solo are never kept (Hear on speakers would feed back).
 const NS = ['off', 'standard', 'strong'];
-const INPUT = { id: 200, label: 200, app: 200, name: 24, color: 12, type: ['guitar'], key: 64, gain: [0, 8], channel: [0, 63], threshold: [-100, 0], trim: [-24, 24], pan: [-1, 1],
-  ns: NS, nsMusic: NS, muted: true, send: true, music: true, gate: true, agc: true, vocal: true };
+const INPUT = {
+  id: 200,
+  label: 200,
+  app: 200,
+  name: 24,
+  color: 12,
+  type: ['guitar'],
+  key: 64,
+  gain: [0, 8],
+  channel: [0, 63],
+  threshold: [-100, 0],
+  trim: [-24, 24],
+  pan: [-1, 1],
+  ns: NS,
+  nsMusic: NS,
+  muted: true,
+  send: true,
+  music: true,
+  gate: true,
+  agc: true,
+  vocal: true
+};
 const NATIVE = { type: 40, device: 200, output: 200, buffer: [64, 256], shared: true };
 // A strip preset keeps the processing, never the source (device, app, channel, interface); gain, pan, name and color only when asked
 const PROCESSING = ['type', 'vocal', 'music', 'trim', 'ns', 'nsMusic', 'gate', 'threshold', 'agc'];
@@ -22,7 +45,14 @@ function cleanFields(o, schema) {
   const out = {};
   for (const [k, kind] of Object.entries(schema)) {
     const v = o[k];
-    if (kind === true) { if (typeof v === 'boolean') out[k] = v; } else if (typeof kind === 'number') { if (typeof v === 'string') out[k] = v.slice(0, kind); } else if (typeof kind[0] === 'string') { if (kind.includes(v)) out[k] = v; } else if (v === null && k === 'channel') out[k] = null; // null: In 1 + 2
+    if (kind === true) {
+      if (typeof v === 'boolean') out[k] = v;
+    } else if (typeof kind === 'number') {
+      if (typeof v === 'string') out[k] = v.slice(0, kind);
+    } else if (typeof kind[0] === 'string') {
+      if (kind.includes(v)) out[k] = v;
+    } else if (v === null && k === 'channel')
+      out[k] = null; // null: In 1 + 2
     else if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.min(kind[1], Math.max(kind[0], k === 'channel' || k === 'buffer' ? Math.round(v) : v));
   }
   return out;
@@ -50,10 +80,17 @@ function presetOf(p) {
 // localStorage.scenes / stripPresets (or an account's copy) → the good ones, ids unique, capped
 function savedList(text, check, max) {
   let a;
-  try { a = JSON.parse(text ?? '[]'); } catch { return []; }
+  try {
+    a = JSON.parse(text ?? '[]');
+  } catch {
+    return [];
+  }
   if (!Array.isArray(a)) return [];
   const seen = new Set();
-  return a.map(check).filter((x) => x && !seen.has(x.id) && seen.add(x.id)).slice(0, max);
+  return a
+    .map(check)
+    .filter((x) => x && !seen.has(x.id) && seen.add(x.id))
+    .slice(0, max);
 }
 const scenesFrom = (text) => savedList(text, sceneOf, SCENES_MAX);
 const presetsFrom = (text) => savedList(text, presetOf, PRESETS_MAX);
@@ -96,12 +133,20 @@ function deviceFor(input, mics) {
 // copy (racks: [[saved key, new key]]), and what had to be left out: Low latency where there is no pf-host (lowOk), app
 // strips where they can't be captured (appsOk)
 function recallScene(scene, { mics = [], lowOk = false, appsOk = false, newKey }) {
-  const inputs = [], racks = [], skipped = [];
+  const inputs = [],
+    racks = [],
+    skipped = [];
   for (const saved of scene.inputs) {
-    if ((saved.type && !lowOk) || (saved.app && !appsOk)) { skipped.push(saved.name || saved.app || saved.native?.device || saved.label || 'Input'); continue; }
+    if ((saved.type && !lowOk) || (saved.app && !appsOk)) {
+      skipped.push(saved.name || saved.app || saved.native?.device || saved.label || 'Input');
+      continue;
+    }
     const { key, ...rest } = saved; // a strip with Low latency off gets no key (none of the live strips' can repeat)
     const input = { ...rest, id: deviceFor(saved, mics), gain: saved.gain ?? 1, muted: !!saved.muted };
-    if (saved.type) { input.key = newKey(); if (key) racks.push([key, input.key]); }
+    if (saved.type) {
+      input.key = newKey();
+      if (key) racks.push([key, input.key]);
+    }
     inputs.push(input);
   }
   return { inputs, racks, skipped };
@@ -118,4 +163,28 @@ function presetOnto(input, preset, newKey) {
   return { input: out, racks: key ? [[key, out.key, input.key]] : [] };
 }
 
-if (typeof module !== 'undefined') module.exports = { SCENES_MAX, PRESETS_MAX, SCENES_CHARS, PRESETS_CHARS, GONE_MAX, UUID, inputOf, sceneOf, presetOf, scenesFrom, presetsFrom, goneFrom, goneUnion, listUnion, sceneInputs, mixSig, presetFrom, lowOf, presetFits, deviceFor, recallScene, presetOnto };
+if (typeof module !== 'undefined')
+  module.exports = {
+    SCENES_MAX,
+    PRESETS_MAX,
+    SCENES_CHARS,
+    PRESETS_CHARS,
+    GONE_MAX,
+    UUID,
+    inputOf,
+    sceneOf,
+    presetOf,
+    scenesFrom,
+    presetsFrom,
+    goneFrom,
+    goneUnion,
+    listUnion,
+    sceneInputs,
+    mixSig,
+    presetFrom,
+    lowOf,
+    presetFits,
+    deviceFor,
+    recallScene,
+    presetOnto
+  };

@@ -3,15 +3,20 @@
 // ---------- text chat ----------
 function renderChannels() {
   const drafts = draftsRead();
-  $('channels').replaceChildren(...state.channels.map((c) => {
-    const b = el('button', { className: 'channel', onclick: () => showChannel(c) }, iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
-    unreadBadge(b, c);
-    b.classList.toggle('draft', c in drafts);
-    if (c in drafts) b.title = 'You have an unsent draft here';
-    b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
-    b.oncontextmenu = (e) => { e.preventDefault(); channelMenu(c, b); }; // also Shift+F10, and a long press on a phone
-    return el('li', {}, b);
-  }));
+  $('channels').replaceChildren(
+    ...state.channels.map((c) => {
+      const b = el('button', { className: 'channel', onclick: () => showChannel(c) }, iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
+      unreadBadge(b, c);
+      b.classList.toggle('draft', c in drafts);
+      if (c in drafts) b.title = 'You have an unsent draft here';
+      b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
+      b.oncontextmenu = (e) => {
+        e.preventDefault();
+        channelMenu(c, b);
+      }; // also Shift+F10, and a long press on a phone
+      return el('li', {}, b);
+    })
+  );
   $('channel-title').textContent = `# ${state.channel}`;
   $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
@@ -36,7 +41,8 @@ function renderMessages() {
   below = 0;
   // its top only when the whole history is here: a join brings the newest SEND
   // shortcut: the welcome's size cap can send fewer, so a busy channel with big messages may show it over a cut history; exact if the server said "that's all"
-  const c = state.channel, start = (state.history[c]?.length ?? 0) < SEND && channelStart(el('span', { className: 'start-disc' }, iconOf('hash')), `Welcome to #${c}!`, `This is the start of the #${c} channel.`);
+  const c = state.channel,
+    start = (state.history[c]?.length ?? 0) < SEND && channelStart(el('span', { className: 'start-disc' }, iconOf('hash')), `Welcome to #${c}!`, `This is the start of the #${c} channel.`);
   drawHistory($('messages'), c, start);
   stuck = atBottom();
   paintJump();
@@ -45,7 +51,14 @@ function renderMessages() {
 // The top of a channel or DM, like Discord's: a big disc (a # or their picture), a welcome, what this is; the first row of
 // the list (above the history, and live messages go under it), never a message (no data-id: no tools, no grouping)
 function channelStart(disc, title, line, sub) {
-  return el('li', { className: 'channel-start' }, disc, el('h2', { textContent: title }), el('p', { textContent: line }), ...(sub ? [el('p', { className: 'channel-start-sub', textContent: sub })] : []));
+  return el(
+    'li',
+    { className: 'channel-start' },
+    disc,
+    el('h2', { textContent: title }),
+    el('p', { textContent: line }),
+    ...(sub ? [el('p', { className: 'channel-start-sub', textContent: sub })] : [])
+  );
 }
 // a channel's loaded messages into a list (the channel's, or a song chat's) under its top row if any, its New line in view (else the bottom)
 function drawHistory(box, c, top) {
@@ -65,12 +78,16 @@ function drawHistory(box, c, top) {
 // A new message from someone else in the chat on screen, said once (the lists aren't live regions: drawHistory refills them)
 function sayChat(m, said = $('chat-said')) {
   if (m.from === state.me) return;
-  const text = m.text.replace(FILE_TAG, '').replace(/\|\|[\s\S]+?\|\|/g, 'spoiler').trim();
+  const text = m.text
+    .replace(FILE_TAG, '')
+    .replace(/\|\|[\s\S]+?\|\|/g, 'spoiler')
+    .trim();
   said.textContent = `${m.name}: ${text || 'a file'}`;
 }
 
 // Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
-let stuck = true, below = 0; // at the bottom (new messages scroll into view); messages that arrived below the view
+let stuck = true,
+  below = 0; // at the bottom (new messages scroll into view); messages that arrived below the view
 const atBottom = (box = $('messages')) => box.scrollHeight - box.scrollTop - box.clientHeight < 80;
 function paintJump() {
   if (stuck) below = 0;
@@ -78,9 +95,20 @@ function paintJump() {
   $('jump-btn').hidden = stuck;
   if ($('jump-text').textContent !== text) $('jump-text').textContent = text;
 }
-$('messages').addEventListener('scroll', () => { if (atBottom() !== stuck) { stuck = !stuck; paintJump(); } }, { passive: true });
+$('messages').addEventListener(
+  'scroll',
+  () => {
+    if (atBottom() !== stuck) {
+      stuck = !stuck;
+      paintJump();
+    }
+  },
+  { passive: true }
+);
 // the box got smaller (the riff or reply bar, the phone keyboard, the window): no scroll event comes, so stay at the bottom
-new ResizeObserver(() => { if (stuck) $('messages').scrollTop = $('messages').scrollHeight; }).observe($('messages'));
+new ResizeObserver(() => {
+  if (stuck) $('messages').scrollTop = $('messages').scrollHeight;
+}).observe($('messages'));
 $('jump-btn').onclick = () => {
   const box = $('messages');
   box.scrollTo({ top: box.scrollHeight, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
@@ -101,11 +129,15 @@ function breaksBefore(m, prev, isNew) {
 // a message's time: the time of day, its full date and time as the tooltip
 function timeOf(ts) {
   const d = new Date(ts);
-  return el('time', { dateTime: d.toISOString(), title: d.toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }),
-    textContent: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
+  return el('time', {
+    dateTime: d.toISOString(),
+    title: d.toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }),
+    textContent: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  });
 }
 
-function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scroll = true) { // box: a song chat's list too; prev: the element above it (grouping); scroll false: the caller scrolls (a whole list drawn, a redraw)
+function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scroll = true) {
+  // box: a song chat's list too; prev: the element above it (grouping); scroll false: the caller scrolls (a whole list drawn, a redraw)
   const nearBottom = scroll && atBottom(box);
   // a picture that loaded: to the bottom only if the list is there now (not if you scrolled away, or to the New line or a found message)
   const follow = () => (box.id === 'messages' ? stuck : songStuck) || (scroll && m.from === state.me);
@@ -129,16 +161,25 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
   const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
   if (!onlyLinks && !(m.riff && !m.edited) && !m.poll && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
-  if (card && !sent.length) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
+  if (card && !sent.length) {
+    li.append(card);
+    audioFile(m, fileId, card);
+  } // an audio file: its player in the card (riff.js)
   if (m.riff) li.append(riffPlayer(m));
   if (m.poll) li.append(pollCard(m)); // its text (question and options) is for older apps
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
     for (const pic of images) {
       const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
-      if (pic.w && pic.h) { img.width = pic.w; img.height = pic.h; } // reserves its space, so the chat doesn't jump
-      img.onload = () => { if (follow()) box.scrollTop = box.scrollHeight; }; // size wasn't known; not if you scrolled away (or to the New line)
-      img.onerror = () => { // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      if (pic.w && pic.h) {
+        img.width = pic.w;
+        img.height = pic.h;
+      } // reserves its space, so the chat doesn't jump
+      img.onload = () => {
+        if (follow()) box.scrollTop = box.scrollHeight;
+      }; // size wasn't known; not if you scrolled away (or to the New line)
+      img.onerror = () => {
+        // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
         img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
         [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
         if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
@@ -154,7 +195,10 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
     }
     li.append(wrap);
   }
-  if (box.id === 'messages') linkPreview(li, m.text, () => { if (follow()) box.scrollTop = box.scrollHeight; });
+  if (box.id === 'messages')
+    linkPreview(li, m.text, () => {
+      if (follow()) box.scrollTop = box.scrollHeight;
+    });
   messageTools(li, m);
   box.append(li);
   if (nearBottom || (scroll && m.from === state.me)) box.scrollTop = box.scrollHeight;
@@ -170,33 +214,52 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
 const MAX_PICS = 4;
 function imageOf(link) {
   let u;
-  try { u = new URL(link); } catch { return null; }
+  try {
+    u = new URL(link);
+  } catch {
+    return null;
+  }
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   const host = u.hostname;
-  let src = null, gif = false;
-  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) { src = u.href; gif = true; }
-  else if (/^(www\.)?giphy\.com$/.test(host)) {
+  let src = null,
+    gif = false;
+  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) {
+    src = u.href;
+    gif = true;
+  } else if (/^(www\.)?giphy\.com$/.test(host)) {
     const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
-    if (id) { src = `https://media.giphy.com/media/${id}/giphy.gif`; gif = true; }
+    if (id) {
+      src = `https://media.giphy.com/media/${id}/giphy.gif`;
+      gif = true;
+    }
   } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
     src = u.href;
     gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
   }
   if (!src) return null;
-  const size = (k) => { const n = Number(u.searchParams.get(k)); return n > 0 && n < 5000 ? n : 0; };
+  const size = (k) => {
+    const n = Number(u.searchParams.get(k));
+    return n > 0 && n < 5000 ? n : 0;
+  };
   const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
   return { link, src, gif, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
 }
 // Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
 function imageHost(u) {
-  return (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images')
-    || /^lh\d\.googleusercontent\.com$/.test(u.hostname)
-    || (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/'))
-    || (u.hostname === 'images.unsplash.com' && u.pathname.length > 1);
+  return (
+    (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images') ||
+    /^lh\d\.googleusercontent\.com$/.test(u.hostname) ||
+    (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) ||
+    (u.hostname === 'images.unsplash.com' && u.pathname.length > 1)
+  );
 }
 function imagesIn(text) {
   const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
-  return [...new Set(links)].filter((l) => l.length <= 1000).map(imageOf).filter(Boolean).slice(0, MAX_PICS);
+  return [...new Set(links)]
+    .filter((l) => l.length <= 1000)
+    .map(imageOf)
+    .filter(Boolean)
+    .slice(0, MAX_PICS);
 }
 
 // ---------- link previews ----------
@@ -210,13 +273,23 @@ const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1
 // shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
 const previews = new Map(); // link -> the server's answer, or the cards waiting for it
 const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
-const previewSeen = new IntersectionObserver((seen) => seen.forEach(({ isIntersecting, target }) => {
-  if (isIntersecting) { previewSeen.unobserve(target); previewAsks.get(target)?.(); }
-}));
-const hostOf = (link) => { try { return new URL(link).hostname; } catch { return ''; } };
+const previewSeen = new IntersectionObserver((seen) =>
+  seen.forEach(({ isIntersecting, target }) => {
+    if (isIntersecting) {
+      previewSeen.unobserve(target);
+      previewAsks.get(target)?.();
+    }
+  })
+);
+const hostOf = (link) => {
+  try {
+    return new URL(link).hostname;
+  } catch {
+    return '';
+  }
+};
 function linkPreview(li, text, grew) {
-  const link = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, ''))
-    .find((l) => l.length <= 500 && PREVIEW_HOST.test(hostOf(l)));
+  const link = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')).find((l) => l.length <= 500 && PREVIEW_HOST.test(hostOf(l)));
   if (!link) return;
   const card = el('a', { className: 'embed', href: link, target: '_blank', rel: 'noopener noreferrer', hidden: true });
   li.append(card);
@@ -249,7 +322,10 @@ function fillPreview(card, p, grew) {
   card.append(el('span', { className: 'embed-title', textContent: p.title }));
   if (typeof p.thumb === 'string' && p.thumb.startsWith('https://')) {
     const img = el('img', { src: p.thumb, alt: '', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
-    if (p.w > 0 && p.h > 0) { img.width = p.w; img.height = p.h; } // reserves its space
+    if (p.w > 0 && p.h > 0) {
+      img.width = p.w;
+      img.height = p.h;
+    } // reserves its space
     img.onload = grew;
     img.onerror = () => img.remove();
     card.append(img);
@@ -265,8 +341,12 @@ function viewImage(pic) {
   $('viewer-link').textContent = pic.link;
   $('viewer').showModal();
 }
-$('viewer').onclick = (e) => { if (e.target !== $('viewer-link')) $('viewer').close(); };
-$('viewer').onclose = () => { $('viewer-img').removeAttribute('src'); };
+$('viewer').onclick = (e) => {
+  if (e.target !== $('viewer-link')) $('viewer').close();
+};
+$('viewer').onclose = () => {
+  $('viewer-img').removeAttribute('src');
+};
 
 const gifCache = new Map(); // search + page -> { results, next }, for this session
 let gifQuery = '';
@@ -284,7 +364,8 @@ function gotGifs(msg) {
   if (msg.results) gifCache.set(`${msg.q}\n${msg.pos ?? ''}`, page);
   if (msg.q !== gifQuery || !$('gif-dialog').open) return;
   if (msg.error) {
-    if (msg.pos) $('gif-results').querySelector('.gif-more')?.remove(); else $('gif-results').replaceChildren(); // keep what's shown
+    if (msg.pos) $('gif-results').querySelector('.gif-more')?.remove();
+    else $('gif-results').replaceChildren(); // keep what's shown
     $('gif-error').textContent = msg.error;
     return;
   }
@@ -302,7 +383,10 @@ function showGifs({ results, next }, more) {
       let link = r.url;
       try {
         const u = new URL(r.url);
-        if (r.w && r.h) { u.searchParams.set('ww', r.w); u.searchParams.set('hh', r.h); }
+        if (r.w && r.h) {
+          u.searchParams.set('ww', r.w);
+          u.searchParams.set('hh', r.h);
+        }
         if (q) u.searchParams.set('gq', q);
         link = u.href;
       } catch {}
@@ -311,11 +395,19 @@ function showGifs({ results, next }, more) {
     };
     return b;
   });
-  if (more) $('gif-results').append(...picks); else { $('gif-results').replaceChildren(...picks); $('gif-results').scrollTop = 0; }
+  if (more) $('gif-results').append(...picks);
+  else {
+    $('gif-results').replaceChildren(...picks);
+    $('gif-results').scrollTop = 0;
+  }
   if (!next) return;
   // a button, not endless scrolling: each page is a KLIPY search, and those are rationed
   const b = el('button', { type: 'button', className: 'secondary gif-more', textContent: 'More GIFs' });
-  b.onclick = () => { b.disabled = true; b.textContent = 'Loading…'; searchGifs(gifQuery, next); };
+  b.onclick = () => {
+    b.disabled = true;
+    b.textContent = 'Loading…';
+    searchGifs(gifQuery, next);
+  };
   $('gif-results').append(b);
 }
 $('gif-btn').onclick = () => {
@@ -324,14 +416,24 @@ $('gif-btn').onclick = () => {
   searchGifs(''); // trending
   if (matchMedia('(pointer: fine)').matches) $('gif-search').focus(); // phones: don't pop the keyboard over the GIFs
 };
-searchBox($('gif-search'), () => { const q = $('gif-search').value.trim().toLowerCase(); searchGifs(q.length >= 2 ? q : ''); }, 600);
+searchBox(
+  $('gif-search'),
+  () => {
+    const q = $('gif-search').value.trim().toLowerCase();
+    searchGifs(q.length >= 2 ? q : '');
+  },
+  600
+);
 
 $('chat-form').onsubmit = (e) => {
   e.preventDefault();
   const text = $('chat-input').value;
   if (!text.trim()) return;
-  if (!online()) return notice('Reconnecting to the room… Your message stays in the box: send it once it\'s back.');
-  if (!runCommand(text.trim())) { send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() }); lastSent = { text, at: Date.now() }; }
+  if (!online()) return notice("Reconnecting to the room… Your message stays in the box: send it once it's back.");
+  if (!runCommand(text.trim())) {
+    send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
+    lastSent = { text, at: Date.now() };
+  }
   $('chat-input').value = '';
   saveDraft(state.channel, '');
   hideSuggest();
@@ -339,37 +441,48 @@ $('chat-form').onsubmit = (e) => {
 // Drafts: one per channel in localStorage (`drafts:<room>`, {channel: {t: text, at: ms}}), so switching channels, a reload and a
 // restart keep what you were typing, and a pencil marks the channel. Small (DRAFT_MAX of them, none past 7 days), local only (it
 // isn't in sync.js's lists: never on the account). A "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
-const DRAFT_MAX = 50, DRAFT_AGE = 7 * 864e5;
-let lastSent = null, draftFor = null; // draftFor: the channel whose draft the box shows
+const DRAFT_MAX = 50,
+  DRAFT_AGE = 7 * 864e5;
+let lastSent = null,
+  draftFor = null; // draftFor: the channel whose draft the box shows
 const draftsKey = () => `drafts:${roomId(state.address)}`;
-function draftsRead() { // the live ones, newest first
+function draftsRead() {
+  // the live ones, newest first
   let d;
-  try { d = JSON.parse(localStorage[draftsKey()]); } catch {}
+  try {
+    d = JSON.parse(localStorage[draftsKey()]);
+  } catch {}
   const live = Object.entries(d && typeof d === 'object' ? d : {}).filter(([, v]) => typeof v?.t === 'string' && v.t && v.at > Date.now() - DRAFT_AGE);
   return Object.fromEntries(live.sort((x, y) => y[1].at - x[1].at).slice(0, DRAFT_MAX));
 }
 function saveDraft(c = state.channel, text = $('chat-input').value) {
   if (state.dm) return;
-  const d = draftsRead(), had = c in d;
-  if (text.trim()) d[c] = { t: text, at: Date.now() }; else delete d[c];
-  if (Object.keys(d).length) localStorage[draftsKey()] = JSON.stringify(d); else localStorage.removeItem(draftsKey());
-  if (had !== (c in d)) renderChannels(); // the pencil
+  const d = draftsRead(),
+    had = c in d;
+  if (text.trim()) d[c] = { t: text, at: Date.now() };
+  else delete d[c];
+  if (Object.keys(d).length) localStorage[draftsKey()] = JSON.stringify(d);
+  else localStorage.removeItem(draftsKey());
+  if (had !== c in d) renderChannels(); // the pencil
 }
 $('chat-input').addEventListener('input', () => saveDraft());
-function showDraft() { // the box holds the open channel's draft (renderMessages: a channel or DM was opened)
+function showDraft() {
+  // the box holds the open channel's draft (renderMessages: a channel or DM was opened)
   const c = state.dm ? null : state.channel;
   if (c === draftFor) return;
   draftFor = c;
   $('chat-input').value = (c && draftsRead()[c]?.t) || '';
   fitInput();
 }
-function restoreDraft() { // after a welcome, before the channel is drawn: back in the channel you were typing in a minute ago
+function restoreDraft() {
+  // after a welcome, before the channel is drawn: back in the channel you were typing in a minute ago
   const [c, d] = Object.entries(draftsRead())[0] ?? [];
   if (c && draftFor === null && Date.now() - d.at < 36e5 && !$('chat-input').value && state.channels.includes(c)) state.channel = c; // only at load: a reconnect's welcome mustn't move you
 }
 function chatNotice(text) {
   if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000) return;
-  if (isSongChat(lastSent.channel)) { // the song's own box: the notice lands in the main chat behind the song
+  if (isSongChat(lastSent.channel)) {
+    // the song's own box: the notice lands in the main chat behind the song
     if ($('jam-chat-input').value) return;
     $('jam-chat-input').value = lastSent.text;
     lastSent = null;
@@ -387,19 +500,22 @@ function chatNotice(text) {
 // Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
 // wins, and at the same spot the earlier alternative: code first (nothing inside is formatted), then links (so * and _
 // in a URL stay), then spoiler, bold, strike, italic, which are formatted inside too. \x60 is the backquote.
-const FORMAT = new RegExp([
-  String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
-  String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
-  String.raw`(https?:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
-  String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
-  String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
-  String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
-  String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
-  String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
-  String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
-  String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
-  String.raw`(?<!\w)pf:([\w-]{1,40})\/(\d{1,9})\b`, // a message (13, 14): its Copy link tool
-].join('|'), 'g');
+const FORMAT = new RegExp(
+  [
+    String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
+    String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
+    String.raw`(https?:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
+    String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
+    String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
+    String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
+    String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
+    String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
+    String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
+    String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
+    String.raw`(?<!\w)pf:([\w-]{1,40})\/(\d{1,9})\b` // a message (13, 14): its Copy link tool
+  ].join('|'),
+  'g'
+);
 function formatText(text) {
   const out = document.createDocumentFragment();
   let last = 0;
@@ -420,9 +536,23 @@ function formatText(text) {
       const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, hid);
       s.setAttribute('role', 'button');
       s.setAttribute('aria-label', 'Spoiler');
-      const show = () => { s.classList.add('shown'); hid.removeAttribute('aria-hidden'); for (const a of ['role', 'tabindex', 'title', 'aria-label']) s.removeAttribute(a); };
-      s.onclick = (e) => { if (!s.classList.contains('shown')) { e.stopPropagation(); show(); } };
-      s.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && !s.classList.contains('shown')) { e.preventDefault(); show(); } };
+      const show = () => {
+        s.classList.add('shown');
+        hid.removeAttribute('aria-hidden');
+        for (const a of ['role', 'tabindex', 'title', 'aria-label']) s.removeAttribute(a);
+      };
+      s.onclick = (e) => {
+        if (!s.classList.contains('shown')) {
+          e.stopPropagation();
+          show();
+        }
+      };
+      s.onkeydown = (e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !s.classList.contains('shown')) {
+          e.preventDefault();
+          show();
+        }
+      };
       out.append(s);
     } else out.append(el(bold !== undefined ? 'b' : strike !== undefined ? 's' : 'i', {}, formatText(bold ?? strike ?? i1 ?? i2)));
   }
@@ -432,12 +562,20 @@ function formatText(text) {
 // ```lang blocks: colored by Highlight (highlight.js), the language in the corner, a Copy button
 function codeBlock(code, lang = '') {
   const copy = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon code-copy' }), 'copy', 'Copy code');
-  copy.onclick = () => navigator.clipboard.writeText(code).then(() => {
-    setIcon(copy, 'check', 'Copied');
-    setTimeout(() => setIcon(copy, 'copy', 'Copy code'), 1000);
-  }, () => {});
-  return el('div', { className: 'code-block' }, el('div', { className: 'code-head' }, el('span', { textContent: lang.toLowerCase() }), copy),
-    el('pre', {}, el('code', {}, /** @type {any} */ (Highlight).highlight(code, lang))));
+  copy.onclick = () =>
+    navigator.clipboard.writeText(code).then(
+      () => {
+        setIcon(copy, 'check', 'Copied');
+        setTimeout(() => setIcon(copy, 'copy', 'Copy code'), 1000);
+      },
+      () => {}
+    );
+  return el(
+    'div',
+    { className: 'code-block' },
+    el('div', { className: 'code-head' }, el('span', { textContent: lang.toLowerCase() }), copy),
+    el('pre', {}, el('code', {}, /** @type {any} */ (Highlight).highlight(code, lang)))
+  );
 }
 
 // @mentions: @name of someone here (names may have spaces), or @everyone. Yours are highlighted and notify you.
@@ -477,8 +615,10 @@ const unread = new Map(); // channel -> { n, mentions }
 let seen = {}; // channel -> ts of the newest message seen
 const seenKey = () => `seen:${urlFor(state.address)}`;
 const newest = (c) => state.history[c]?.at(-1)?.ts ?? 0;
-const chatInView = () => !state.dm && document.visibilityState === 'visible' && document.hasFocus() && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
-function loadUnread() { // on welcome
+const chatInView = () =>
+  !state.dm && document.visibilityState === 'visible' && document.hasFocus() && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
+function loadUnread() {
+  // on welcome
   seen = storedJson(seenKey(), null) ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
   unread.clear();
   loadLevels();
@@ -486,7 +626,8 @@ function loadUnread() { // on welcome
   paintUnread(); // welcome's renderMessages marks the open channel seen (after drawing its New line)
   askToNotify();
 }
-function recount(c) { // a channel's unread from its history (on welcome; after an unread message is edited or deleted)
+function recount(c) {
+  // a channel's unread from its history (on welcome; after an unread message is edited or deleted)
   unread.delete(c);
   for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
 }
@@ -517,16 +658,21 @@ function markUnread(m) {
   markChannelSeen(m.channel, m.ts - 1);
   if (m.channel === state.channel) renderMessages(); // its New line moves here
 }
-function chatShown() { // the open channel counts as seen while it's on screen
+function chatShown() {
+  // the open channel counts as seen while it's on screen
   songChatShown(); // and an open song's chat
   paintTyping();
   if (kept && kept !== state.channel) kept = null;
   if (!state.joined || !chatInView() || kept) return;
   seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
   localStorage[seenKey()] = JSON.stringify(seen);
-  if (unread.delete(state.channel)) { renderChannels(); paintUnread(); }
+  if (unread.delete(state.channel)) {
+    renderChannels();
+    paintUnread();
+  }
 }
-function unreadBadge(b, c) { // called by renderChannels
+function unreadBadge(b, c) {
+  // called by renderChannels
   const u = unread.get(c);
   b.classList.toggle('unread', !!u);
   b.classList.toggle('muted', isMuted(c));
@@ -536,37 +682,60 @@ let songsPainted = '';
 function paintUnread() {
   // a song chat's dot in the Jams list (jam.js): the list is rebuilt only when which songs have one changes (a rebuild
   // drops keyboard focus), not per message; the open song's Chat count is painted on its own
-  const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c]) => c).sort().join();
-  if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } else paintSongChat();
+  const songs = [...unread]
+    .filter(([c]) => isSongChat(c))
+    .map(([c]) => c)
+    .sort()
+    .join();
+  if (songs !== songsPainted) {
+    songsPainted = songs;
+    window.renderJams?.();
+  } else paintSongChat();
   const counted = (/** @type {any[]} */ [c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
   const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
   document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
   // desktop: the taskbar overlay / Dock badge and the tray icon (main.js); a number for mentions and DMs, else a dot
-  const b = badgeOf([...unread].filter(counted), levelOf, [...dms.values()].reduce((s, c) => s + (c.unread || 0), 0), isMuted, localStorage.notifyBadge !== 'off');
+  const b = badgeOf(
+    [...unread].filter(counted),
+    levelOf,
+    [...dms.values()].reduce((s, c) => s + (c.unread || 0), 0),
+    isMuted,
+    localStorage.notifyBadge !== 'off'
+  );
   if (!window.pingFloyd || `${b.count}/${b.dot}` === badgeSent) return;
   badgeSent = `${b.count}/${b.dot}`;
   window.pingFloyd.badge({ ...b, image: b.count || b.dot ? badgeImage(b.count) : '' });
 }
 let badgeSent = '0/false'; // main starts with none
-function badgeImage(count) { // Windows' taskbar overlay: a red circle with the number (9+), or a smaller dot
-  const c = document.createElement('canvas'), g = c.getContext('2d');
+function badgeImage(count) {
+  // Windows' taskbar overlay: a red circle with the number (9+), or a smaller dot
+  const c = document.createElement('canvas'),
+    g = c.getContext('2d');
   c.width = c.height = 32;
   g.fillStyle = '#f23f43';
-  g.beginPath(); g.arc(16, 16, count ? 16 : 10, 0, 2 * Math.PI); g.fill();
+  g.beginPath();
+  g.arc(16, 16, count ? 16 : 10, 0, 2 * Math.PI);
+  g.fill();
   if (count) {
     Object.assign(g, { fillStyle: '#fff', font: 'bold 20px sans-serif', textAlign: 'center', textBaseline: 'middle' });
     g.fillText(count > 9 ? '9+' : String(count), 16, 17);
   }
   return c.toDataURL('image/png');
 }
-function noteChat(m) { // every chat message that arrives (a song chat's too)
+function noteChat(m) {
+  // every chat message that arrives (a song chat's too)
   typing.delete(m.from);
   if (m.fwd && m.from === state.me) notice(`Forwarded to ${chatName(m.channel)}.`);
   const song = isSongChat(m.channel);
   const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
   if (here) (song ? songChatShown : chatShown)();
-  else if (m.from !== state.me) { countUnread(m.channel, m); if (!song) renderChannels(); paintUnread(); paintTyping(); } // a song chat isn't in the channel list
+  else if (m.from !== state.me) {
+    countUnread(m.channel, m);
+    if (!song) renderChannels();
+    paintUnread();
+    paintTyping();
+  } // a song chat isn't in the channel list
   raise(m, { level: levelOf(m.channel), here, title: `${m.name} in ${chatName(m.channel)}`, tag: `chat-${m.channel}`, open: () => openChannel(m.channel, m.ts) });
 }
 document.addEventListener('visibilitychange', chatShown);
@@ -579,12 +748,15 @@ document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('cli
 const away = () => document.hidden || !document.hasFocus();
 const levelsKey = () => `notify:${urlFor(state.address)}`;
 let levels = {}; // channel -> level, this room's (loadLevels on welcome)
-function loadLevels() { levels = storedJson(levelsKey(), {}); }
+function loadLevels() {
+  levels = storedJson(levelsKey(), {});
+}
 // no level of its own: a song's chat follows User settings' Song chats (All), a text channel this room's default
 // (`notifyRoom:<url>`), else the old single bell (`notify`), else Only @mentions
 const levelIn = (v, d) => (LEVELS.includes(v) ? v : d);
-const levelOf = (c) => levels[c] ?? (isSongChat(c) ? levelIn(localStorage.songLevel, 'all')
-  : levelIn(localStorage[`notifyRoom:${state.address ? urlFor(state.address) : ''}`], localStorage.notify === 'all' ? 'all' : 'mentions'));
+const levelOf = (c) =>
+  levels[c] ??
+  (isSongChat(c) ? levelIn(localStorage.songLevel, 'all') : levelIn(localStorage[`notifyRoom:${state.address ? urlFor(state.address) : ''}`], localStorage.notify === 'all' ? 'all' : 'mentions'));
 // A mute is a time (ms since 1970; 0 = until turned back on) in `mute:<url>` (the room) or `mute:<url>:<channel>`, checked
 // when used (alerts.js muteOn), never by a timer
 const roomMuteKey = (address = state.address) => `mute:${urlFor(address)}`;
@@ -593,9 +765,21 @@ let pingAt = 0;
 /** @param {any} m @param {{ dm?: boolean, level?: string, here: boolean, title: string, tag: string, open: () => void }} opts */
 function raise(m, { dm = false, level, here, title, tag, open }) {
   if (m.from === state.me) return;
-  const a = alertOf({ level, dm, mention: mentionsMe(m), away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off',
-    toast: localStorage.notifyToast !== 'off', flash: localStorage.notifyFlash !== 'off', muted: isMuted(m.channel) });
-  if (a.sound && Date.now() - pingAt > 1000) { // one ping a second at most
+  const a = alertOf({
+    level,
+    dm,
+    mention: mentionsMe(m),
+    away: away(),
+    here,
+    dnd: localStorage.dnd === '1',
+    deafened: state.deafened,
+    sound: localStorage.msgSound !== 'off',
+    toast: localStorage.notifyToast !== 'off',
+    flash: localStorage.notifyFlash !== 'off',
+    muted: isMuted(m.channel)
+  });
+  if (a.sound && Date.now() - pingAt > 1000) {
+    // one ping a second at most
     pingAt = Date.now();
     playCue('message');
   }
@@ -609,13 +793,28 @@ function toast(title, body, tag, open, silent = false, test = false) {
   if (Date.now() - (toastAt.get(tag) ?? 0) < 3000) return; // a burst in one channel (or song) is one notification
   toastAt.set(tag, Date.now());
   let n;
-  try { n = new Notification(title, { body: body.replace(FILE_TAG, '').slice(0, 200), tag, silent }); }
-  catch { return; } // Android Chrome throws: it shows notifications only from a service worker
-  n.onclick = () => { window.focus(); window.pingFloyd?.showWindow(); open(); n.close(); };
+  try {
+    n = new Notification(title, { body: body.replace(FILE_TAG, '').slice(0, 200), tag, silent });
+  } catch {
+    return;
+  } // Android Chrome throws: it shows notifications only from a service worker
+  n.onclick = () => {
+    window.focus();
+    window.pingFloyd?.showWindow();
+    open();
+    n.close();
+  };
 }
 function askToNotify() {
   if (desktop || !('Notification' in window) || Notification.permission !== 'default' || localStorage.notifyAsked) return;
-  addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
+  addEventListener(
+    'click',
+    () => {
+      localStorage.notifyAsked = 1;
+      Notification.requestPermission()?.catch(() => {});
+    },
+    { once: true }
+  );
 }
 const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @mentions'], none: ['bell-off', 'Nothing'] };
 // a channel's bell (or a song chat's: its panel has its own); its icon shows the level, a click opens bellMenu
@@ -634,36 +833,85 @@ function setLevel(c, btn, v) {
 $('notify-btn').onclick = () => bellMenu(state.channel, $('notify-btn'));
 $('jam-chat-bell').onclick = () => bellMenu(songChannel(), $('jam-chat-bell'));
 // The bell's menu (the same popover menu as the song's): this channel's level, mute it or the whole room for a while, the room's default
-const MUTES = [['15 minutes', 15 * 60e3], ['1 hour', 3600e3], ['8 hours', 8 * 3600e3], ['24 hours', 24 * 3600e3], ['Until I turn it back on', 0]];
-function setMute(key, ms) { // ms undefined: unmute
+const MUTES = [
+  ['15 minutes', 15 * 60e3],
+  ['1 hour', 3600e3],
+  ['8 hours', 8 * 3600e3],
+  ['24 hours', 24 * 3600e3],
+  ['Until I turn it back on', 0]
+];
+function setMute(key, ms) {
+  // ms undefined: unmute
   for (const k of Object.keys(localStorage)) if (k.startsWith('mute:') && !muteOn(localStorage[k])) delete localStorage[k]; // the ended ones
-  if (ms === undefined) delete localStorage[key]; else localStorage[key] = ms ? Date.now() + ms : 0;
-  paintNotify(); if (!$('jam-chat').hidden) paintNotify($('jam-chat-bell'), songChannel());
-  renderChannels(); renderRail(); paintUnread();
+  if (ms === undefined) delete localStorage[key];
+  else localStorage[key] = ms ? Date.now() + ms : 0;
+  paintNotify();
+  if (!$('jam-chat').hidden) paintNotify($('jam-chat-bell'), songChannel());
+  renderChannels();
+  renderRail();
+  paintUnread();
 }
-const muteGroup = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
-  : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
+const muteGroup = (title, key) =>
+  muteOn(localStorage[key])
+    ? [
+        [title, null],
+        ['Unmute', () => setMute(key)]
+      ]
+    : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
 // a text channel's right-click menu: Mark as read, its notification level, a mute for it
 function channelMenu(c, anchor) {
-  const back = (act) => () => { act(); $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus(); }; // the list was redrawn: its row again
-  openMenu(anchor, [['Mark as read', back(() => markRead(c))], ['Notifications', null],
-    ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, back(() => {
-      levels[c] = v;
-      localStorage[levelsKey()] = JSON.stringify(levels);
-      paintNotify(); paintUnread(); renderChannels();
-    }), undefined, levelOf(c) === v]),
-    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest])]);
+  const back = (act) => () => {
+    act();
+    $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus();
+  }; // the list was redrawn: its row again
+  openMenu(anchor, [
+    ['Mark as read', back(() => markRead(c))],
+    ['Notifications', null],
+    ...[
+      ['all', 'All messages'],
+      ['mentions', 'Only @mentions'],
+      ['none', 'Nothing']
+    ].map(([v, t]) => [
+      t,
+      back(() => {
+        levels[c] = v;
+        localStorage[levelsKey()] = JSON.stringify(levels);
+        paintNotify();
+        paintUnread();
+        renderChannels();
+      }),
+      undefined,
+      levelOf(c) === v
+    ]),
+    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest])
+  ]);
 }
 function bellMenu(c, anchor) {
-  const chanKey = `${roomMuteKey()}:${c}`, roomKey = roomMuteKey(), rk = `notifyRoom:${urlFor(state.address)}`;
+  const chanKey = `${roomMuteKey()}:${c}`,
+    roomKey = roomMuteKey(),
+    rk = `notifyRoom:${urlFor(state.address)}`;
   const group = muteGroup;
   openMenu(anchor, [
-    [`Notify me about ${chatName(c)}`, null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
+    [`Notify me about ${chatName(c)}`, null],
+    ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
     ...group(chatName(c), chanKey),
-    ...(isSongChat(c) ? [] : [["This room's default", null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => {
-      localStorage[rk] = v; paintNotify(); paintUnread(); renderChannels();
-    }, undefined, localStorage[rk] === v])]),
-    ...group(`Room ${urlFor(state.address).split('/').pop()}`, roomKey),
+    ...(isSongChat(c)
+      ? []
+      : [
+          ["This room's default", null],
+          ...Object.entries(BELLS).map(([v, [, t]]) => [
+            t,
+            () => {
+              localStorage[rk] = v;
+              paintNotify();
+              paintUnread();
+              renderChannels();
+            },
+            undefined,
+            localStorage[rk] === v
+          ])
+        ]),
+    ...group(`Room ${urlFor(state.address).split('/').pop()}`, roomKey)
   ]);
 }
 function paintDnd() {
@@ -671,15 +919,20 @@ function paintDnd() {
 }
 paintDnd();
 $('dnd-btn').onclick = () => {
-  if (localStorage.dnd === '1') delete localStorage.dnd; else localStorage.dnd = '1';
+  if (localStorage.dnd === '1') delete localStorage.dnd;
+  else localStorage.dnd = '1';
   paintDnd();
 };
 // Opens a channel (from a notification or a search result) and shows that message if it is loaded.
 function openChannel(c, ts) {
-  if (isSongChat(c) && songOf(c)) { // a song's chat: the song, its chat open (the message shows once its history is in)
+  if (isSongChat(c) && songOf(c)) {
+    // a song's chat: the song, its chat open (the message shows once its history is in)
     if ($('search-dialog').open) $('search-dialog').close();
     openSong(c.slice(4));
-    if (jam.openId === c.slice(4)) { songChatAt = ts; openSongChat(true); } // (not while recording in another song)
+    if (jam.openId === c.slice(4)) {
+      songChatAt = ts;
+      openSongChat(true);
+    } // (not while recording in another song)
     return;
   }
   if (!state.channels.includes(c)) return;
@@ -721,13 +974,18 @@ function paintTyping() {
   if (names.length > 2 || !names.length) $('typing').textContent = text;
   else $('typing').replaceChildren(...names.flatMap((n, i) => [i ? ' and ' : '', el('strong', { textContent: n })]), verb); // the names stand out
 }
-const fitInput = (t = $('chat-input')) => { t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
+const fitInput = (t = $('chat-input')) => {
+  t.style.height = 'auto';
+  if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`;
+}; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
 $('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
 $('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
 // Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
 let shortest = innerHeight;
-$('chat-input').addEventListener('focus', () => { shortest = innerHeight; });
+$('chat-input').addEventListener('focus', () => {
+  shortest = innerHeight;
+});
 addEventListener('resize', () => {
   shortest = Math.min(shortest, innerHeight);
   if (document.activeElement === $('chat-input') && innerHeight > shortest + 150) $('chat-input').blur();
@@ -740,26 +998,36 @@ $('chat-input').addEventListener('input', () => {
   if (!state.dm) send({ t: 'typing', channel: state.channel }); // DMs show no typing (the channel would see it)
 });
 // Enter sends; Shift+Enter, or Enter inside an unclosed ``` block, is a new line, like Discord (a song chat's box too)
-const enterSends = (input, form) => input.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return; // defaultPrevented: a suggestion was picked
-  if (((input.value.slice(0, input.selectionStart)).match(/```/g) ?? []).length % 2) return;
-  e.preventDefault();
-  form.requestSubmit();
-});
+const enterSends = (input, form) =>
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return; // defaultPrevented: a suggestion was picked
+    if ((input.value.slice(0, input.selectionStart).match(/```/g) ?? []).length % 2) return;
+    e.preventDefault();
+    form.requestSubmit();
+  });
 enterSends($('chat-input'), $('chat-form'));
-$('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); });
+$('chat-form').addEventListener('submit', () => {
+  typingSent = 0;
+  fitInput();
+});
 
 // Search: all channels on the server (stored chat, not only what's loaded), newest first.
-let searchQ = '', inbox = null; // the q we asked for; inbox: set while this dialog shows the mentions list: { q, since }
+let searchQ = '',
+  inbox = null; // the q we asked for; inbox: set while this dialog shows the mentions list: { q, since }
 const mentionKey = () => `mentionsSeen:${urlFor(state.address)}`;
-function openSearch(mentions) { // the mentions inbox is a search for @you (older rows too), shown in the search dialog
+function openSearch(mentions) {
+  // the mentions inbox is a search for @you (older rows too), shown in the search dialog
   const field = $('search-input').closest('.search-field');
-  if (mentions || inbox) { $('search-results').replaceChildren(); $('search-error').textContent = ''; }
+  if (mentions || inbox) {
+    $('search-results').replaceChildren();
+    $('search-error').textContent = '';
+  }
   inbox = mentions ? { q: `@${myName()}`.slice(0, 100), since: +localStorage[mentionKey()] || 0 } : null;
   $('search-title').textContent = mentions ? 'Mentions' : 'Search messages';
   field.hidden = !!mentions;
   $('search-dialog').showModal();
-  if (mentions) send({ t: 'search', q: inbox.q }); else $('search-input').select();
+  if (mentions) send({ t: 'search', q: inbox.q });
+  else $('search-input').select();
 }
 $('search-btn').onclick = () => openSearch(false);
 $('mentions-btn').onclick = () => openSearch(true);
@@ -767,26 +1035,38 @@ function runSearch() {
   const f = searchFilters($('search-input').value);
   $('search-error').textContent = '';
   searchQ = f.q.length >= 2 ? f.q.slice(0, 100) : '';
-  if (searchQ || Object.keys(f).length > 1) send({ t: 'search', ...f, q: searchQ }); else $('search-results').replaceChildren();
+  if (searchQ || Object.keys(f).length > 1) send({ t: 'search', ...f, q: searchQ });
+  else $('search-results').replaceChildren();
 }
 searchBox($('search-input'), runSearch, 400);
 function gotSearch(msg) {
   if (msg.q !== (inbox ? inbox.q : searchQ)) return; // an older search
-  if (msg.error) { $('search-error').textContent = msg.error; return; }
+  if (msg.error) {
+    $('search-error').textContent = msg.error;
+    return;
+  }
   // shortcut: the server's LIKE '@Al' also returns @Alex and keeps only the newest 50, so a short name can see too few; upgrade with a word-boundary filter in the search
   if (inbox) msg = { ...msg, results: msg.results.filter((r) => r.name !== myName() && mentionOf([myName()]).test(r.text)) }; // @Al also matches @Alex
   if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: inbox ? 'Nobody has mentioned you yet.' : 'No messages found.' }));
   const since = inbox?.since;
   if (inbox) localStorage[mentionKey()] = Math.max(since, msg.results[0].ts); // seen now; this list still lights the new ones
-  $('search-results').replaceChildren(...msg.results.map((r) => {
-    const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    const go = el('button', { type: 'button', className: 'link search-go', textContent: `${isSongChat(r.channel) ? `♫ ${songOf(r.channel)?.name ?? 'a song'}` : `# ${r.channel}`} · ${r.name} · ${when}` });
-    go.setAttribute('aria-label', `Go to ${r.name}'s message in ${chatName(r.channel)}, ${when}`);
-    go.onclick = () => openChannel(r.channel, r.ts);
-    const li = el('li', { className: since !== undefined && r.ts > since ? 'unread-mention' : '' }, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
-    li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); }; // keyboard: its Go button
-    return li;
-  }));
+  $('search-results').replaceChildren(
+    ...msg.results.map((r) => {
+      const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      const go = el('button', {
+        type: 'button',
+        className: 'link search-go',
+        textContent: `${isSongChat(r.channel) ? `♫ ${songOf(r.channel)?.name ?? 'a song'}` : `# ${r.channel}`} · ${r.name} · ${when}`
+      });
+      go.setAttribute('aria-label', `Go to ${r.name}'s message in ${chatName(r.channel)}, ${when}`);
+      go.onclick = () => openChannel(r.channel, r.ts);
+      const li = el('li', { className: since !== undefined && r.ts > since ? 'unread-mention' : '' }, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
+      li.onclick = (e) => {
+        if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts);
+      }; // keyboard: its Go button
+      return li;
+    })
+  );
 }
 
 // ---------- messages: reactions, replies, edits, pins ----------
@@ -808,14 +1088,27 @@ function sendPoll(arg) {
 }
 const pollText = (p) => `📊 ${p.question}\n${p.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`; // same as rules.js pollText: a host without polls keeps this text
 function pollCard(m) {
-  const p = m.poll, votes = Object.entries(p.votes ?? {}), mine = p.votes?.[myName()];
+  const p = m.poll,
+    votes = Object.entries(p.votes ?? {}),
+    mine = p.votes?.[myName()];
   const closed = p.ends && Date.now() > p.ends;
   const opts = p.options.map((o, i) => {
     const who = votes.filter(([, v]) => v === i).map(([n]) => n);
     const bar = el('span', { className: 'poll-bar' });
-    bar.style.width = `${votes.length ? Math.round(100 * who.length / votes.length) : 0}%`;
-    const b = el('button', { type: 'button', className: 'poll-opt', title: who.join(', ') || 'No votes yet', disabled: !!closed, onclick: () => send({ t: 'vote', channel: m.channel, id: m.id, option: mine === i ? null : i }) },
-      bar, el('span', { textContent: o }), el('span', { textContent: String(who.length) }));
+    bar.style.width = `${votes.length ? Math.round((100 * who.length) / votes.length) : 0}%`;
+    const b = el(
+      'button',
+      {
+        type: 'button',
+        className: 'poll-opt',
+        title: who.join(', ') || 'No votes yet',
+        disabled: !!closed,
+        onclick: () => send({ t: 'vote', channel: m.channel, id: m.id, option: mine === i ? null : i })
+      },
+      bar,
+      el('span', { textContent: o }),
+      el('span', { textContent: String(who.length) })
+    );
     b.setAttribute('aria-pressed', mine === i);
     return b;
   });
@@ -827,7 +1120,10 @@ function messageTools(li, m) {
   if (!m.id) return;
   li.dataset.id = m.id;
   const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
-  const react = (emoji) => { popped = `${m.id} ${emoji}`; change('react', { emoji }); };
+  const react = (emoji) => {
+    popped = `${m.id} ${emoji}`;
+    change('react', { emoji });
+  };
   const pop = popped.startsWith(`${m.id} `) ? popped : ''; // this redraw is your click's echo
   if (pop) popped = '';
   // an emoji's text, or a Lucide icon (its label is the tooltip and what screen readers say)
@@ -850,44 +1146,64 @@ function messageTools(li, m) {
     const now = h.find((x) => x.id === m.reply.id);
     const gone = !now && m.reply.id > (h.find((x) => x.id)?.id ?? Infinity);
     const text = now ? now.text.replace(FILE_TAG, '').trim().slice(0, 100) : gone ? 'Original message was deleted' : m.reply.text;
-    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => flashAt(boxOf(m.channel), ['id', m.reply.id], true) },
-      el('strong', { textContent: m.reply.name }), text);
+    const quote = el(
+      'button',
+      { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => flashAt(boxOf(m.channel), ['id', m.reply.id], true) },
+      el('strong', { textContent: m.reply.name }),
+      text
+    );
     li.prepend(quote);
   }
   const me = myName();
   const reacted = Object.entries(m.reactions ?? {});
   if (reacted.length) {
-    li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
-      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => react(emoji));
-      chip.className = pop === `${m.id} ${emoji}` ? 'reaction pop' : 'reaction';
-      chip.onanimationend = () => chip.classList.remove('pop'); // once: not again when the chat is shown again
-      chip.replaceChildren(emojiNode(emoji), ` ${names.length}`); // a room emoji's picture
-      chip.title = names.join(', ');
-      chip.setAttribute('aria-pressed', names.includes(me));
-      return chip;
-    })));
+    li.append(
+      el(
+        'div',
+        { className: 'reactions' },
+        ...reacted.map(([emoji, names]) => {
+          const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => react(emoji));
+          chip.className = pop === `${m.id} ${emoji}` ? 'reaction pop' : 'reaction';
+          chip.onanimationend = () => chip.classList.remove('pop'); // once: not again when the chat is shown again
+          chip.replaceChildren(emojiNode(emoji), ` ${names.length}`); // a room emoji's picture
+          chip.title = names.join(', ');
+          chip.setAttribute('aria-pressed', names.includes(me));
+          return chip;
+        })
+      )
+    );
   }
   // the server's list (welcome, jamChat: by our install's key, so any visit) plus what we send; an older server: this visit's
   const mine = state.mine ? state.mine.has(m.id) : m.from === state.me;
   const tools = el('div', { className: 'msg-tools' });
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
-  const fill = () => tools.replaceChildren(
-    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
-    tool('Add reaction', '', () => openEmoji((emoji) => react(emoji)), 'smile-plus'),
-    el('span', { className: 'tools-sep' }),
-    tool('Reply', '', () => startReply(m), 'reply'),
-    ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),
-    tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
-    ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
-    tool(isLater(m) ? 'Remove from Saved' : 'Save for later', '', () => toggleLater(m), isLater(m) ? 'bookmark-x' : 'bookmark'),
-    ...(mine && !m.poll && !m.fwd && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
-    ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
+  const fill = () =>
+    tools.replaceChildren(
+      ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
+      tool('Add reaction', '', () => openEmoji((emoji) => react(emoji)), 'smile-plus'),
+      el('span', { className: 'tools-sep' }),
+      tool('Reply', '', () => startReply(m), 'reply'),
+      ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),
+      tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
+      ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
+      tool(isLater(m) ? 'Remove from Saved' : 'Save for later', '', () => toggleLater(m), isLater(m) ? 'bookmark-x' : 'bookmark'),
+      ...(mine && !m.poll && !m.fwd && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
+      ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : [])
+    );
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
   // (built once on a touch, though: a touch laptop shows them on :hover)
   li.addEventListener('pointerenter', (e) => (e.pointerType !== 'touch' || !tools.childElementCount) && fill());
   li.addEventListener('focusin', (e) => tools.contains(e.target) || fill());
   // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
-  const more = tool('Message actions', '', () => { fill(); li.classList.toggle('tools-open'); }, 'ellipsis');
+  const more = tool(
+    'Message actions',
+    '',
+    () => {
+      fill();
+      li.classList.toggle('tools-open');
+    },
+    'ellipsis'
+  );
   more.className = 'tools-toggle';
   tools.addEventListener('click', () => li.classList.remove('tools-open')); // a tool was picked: the bar goes
   li.append(more, tools);
@@ -899,7 +1215,8 @@ function messageTools(li, m) {
 let pressTimer = 0;
 const pressed = (e) => !e.target.closest('button, a, canvas, textarea, .spoiler') && e.target.closest('li[data-id]');
 const openTools = (li) => li.classList.contains('tools-open') || li.querySelector(':scope > .tools-toggle')?.click();
-function longPress(list) { // the channel's list, and a song chat's
+function longPress(list) {
+  // the channel's list, and a song chat's
   list.addEventListener('pointerdown', (e) => {
     clearTimeout(pressTimer);
     const li = e.pointerType === 'touch' && pressed(e);
@@ -907,7 +1224,11 @@ function longPress(list) { // the channel's list, and a song chat's
   });
   list.addEventListener('contextmenu', (e) => {
     const li = e.pointerType === 'touch' && pressed(e); // a right-click keeps the browser's menu
-    if (li) { e.preventDefault(); clearTimeout(pressTimer); openTools(li); }
+    if (li) {
+      e.preventDefault();
+      clearTimeout(pressTimer);
+      openTools(li);
+    }
   });
   for (const t of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
 }
@@ -916,16 +1237,22 @@ longPress($('messages'));
 $('messages').addEventListener('click', (e) => {
   const li = e.altKey && !state.dm && !e.target.closest('button, a') && e.target.closest('li[data-id]');
   const m = li && state.history[state.channel]?.find((x) => x.id === Number(li.dataset.id));
-  if (m) { e.preventDefault(); markUnread(m); }
+  if (m) {
+    e.preventDefault();
+    markUnread(m);
+  }
 });
 
 // A message's link, pf:<channel>/<id> (room-relative: the same room's app opens it, in any channel it can show). Pasted into a
 // message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
 function copyLink(m, b) {
-  navigator.clipboard.writeText(`pf:${m.channel}/${m.id}`).then(() => {
-    setIcon(b, 'check', 'Copied');
-    setTimeout(() => setIcon(b, 'link', 'Copy link'), 1000);
-  }, () => {});
+  navigator.clipboard.writeText(`pf:${m.channel}/${m.id}`).then(
+    () => {
+      setIcon(b, 'check', 'Copied');
+      setTimeout(() => setIcon(b, 'link', 'Copy link'), 1000);
+    },
+    () => {}
+  );
 }
 function msgLink(c, id) {
   const m = state.history[c]?.find((x) => x.id === id);
@@ -946,11 +1273,16 @@ function messageUpdate(m) {
   if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
   const h = state.history[m.channel] ?? [];
   const i = h.findIndex((x) => x.id === m.id);
-  if (i < 0) return (m.channel === state.channel && !state.dm || songChatOpen(m.channel)) && redraw(m); // not in the list (past the cap), maybe still drawn
+  if (i < 0) return ((m.channel === state.channel && !state.dm) || songChatOpen(m.channel)) && redraw(m); // not in the list (past the cap), maybe still drawn
   const was = h[i];
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
-  if (m.deleted) h.splice(i, 1); else h[i] = m;
-  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) { recount(m.channel); renderChannels(); paintUnread(); } // a mention deleted or edited out
+  if (m.deleted) h.splice(i, 1);
+  else h[i] = m;
+  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) {
+    recount(m.channel);
+    renderChannels();
+    paintUnread();
+  } // a mention deleted or edited out
   if (m.channel !== state.channel && !songChatOpen(m.channel)) return;
   const next = m.deleted && boxOf(m.channel).querySelector(`li[data-id="${m.id}"]`)?.nextElementSibling; // the one below regroups under what is now above it
   redraw(m);
@@ -972,7 +1304,9 @@ function redraw(m) {
   const top = box.scrollTop;
   appendMessage(m, box, old.previousElementSibling, false); // drawn like any message (grouped under what is above it), then moved into the old one's place
   const li = box.lastElementChild;
-  li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
+  li.querySelectorAll('img').forEach((img) => {
+    img.onload = null;
+  }); // its size is known: no jump to the bottom
   old.replaceWith(li);
   box.scrollTop = top;
 }
@@ -985,7 +1319,10 @@ function startReply(m) {
   $(bar).hidden = false;
   $(input).focus();
 }
-function cancelReply() { replyTo = null; $('reply-bar').hidden = $('jam-chat-reply').hidden = true; }
+function cancelReply() {
+  replyTo = null;
+  $('reply-bar').hidden = $('jam-chat-reply').hidden = true;
+}
 // the reply for the message being sent to c ({} if none), and the reply bar goes
 function takeReply(c = state.channel) {
   const r = replyTo?.channel === c && replyTo;
@@ -993,7 +1330,9 @@ function takeReply(c = state.channel) {
   return r ? { reply: { id: r.id, name: r.name, text: r.text } } : {};
 }
 $('reply-cancel').onclick = cancelReply;
-$('chat-input').addEventListener('keydown', (e) => { if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply(); });
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply();
+});
 
 // Inline: Enter saves, Shift+Enter is a new line, Esc cancels. The server's update redraws the message.
 function startEdit(li, m) {
@@ -1009,13 +1348,19 @@ function startEdit(li, m) {
     if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
   };
   box.onkeydown = (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); done(); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      done();
+    }
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     if (box.value.trim() && box.value !== m.text) send({ t: 'edit', channel: m.channel, id: m.id, text: box.value });
     done();
   };
-  if (text) { text.hidden = true; text.after(box); } else li.querySelector('time').after(box);
+  if (text) {
+    text.hidden = true;
+    text.after(box);
+  } else li.querySelector('time').after(box);
   box.focus();
 }
 
@@ -1024,7 +1369,10 @@ $('chat-input').addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowUp' || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || state.dm || $('chat-input').value || !$('suggest').hidden) return;
   const m = state.history[state.channel]?.findLast((x) => x.from === state.me && !FILE_TAG.test(x.text));
   const li = m && $('messages').querySelector(`li[data-id="${m.id}"]`);
-  if (li) { e.preventDefault(); startEdit(li, m); }
+  if (li) {
+    e.preventDefault();
+    startEdit(li, m);
+  }
 });
 
 $('pins-btn').onclick = () => {
@@ -1035,25 +1383,62 @@ $('pins-btn').onclick = () => {
 };
 function showPins(msg) {
   if (!$('pins-dialog').open || msg.channel !== state.channel) return;
-  $('pins-list').replaceChildren(...msg.msgs.map((m) => {
-    const when = new Date(m.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-    const b = el('button', { type: 'button', className: 'pin-item', title: 'Show it in the chat' },
-      el('strong', { textContent: m.name }), el('time', { textContent: when }), el('span', { textContent: m.text.replace(FILE_TAG, '') }));
-    b.onclick = () => { $('pins-dialog').close(); flashAt($('messages'), ['id', m.id], true); };
-    return el('li', {}, b);
-  }));
+  $('pins-list').replaceChildren(
+    ...msg.msgs.map((m) => {
+      const when = new Date(m.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      const b = el(
+        'button',
+        { type: 'button', className: 'pin-item', title: 'Show it in the chat' },
+        el('strong', { textContent: m.name }),
+        el('time', { textContent: when }),
+        el('span', { textContent: m.text.replace(FILE_TAG, '') })
+      );
+      b.onclick = () => {
+        $('pins-dialog').close();
+        flashAt($('messages'), ['id', m.id], true);
+      };
+      return el('li', {}, b);
+    })
+  );
   if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
 }
 
 // ---------- emoji: the picker (the message box's smiley, a message's Add reaction) and : suggestions ----------
 // The list (renderer/emoji.js, ~40 KB: Unicode's emoji and CLDR names) loads the first time either is used.
 // code: the name as typed after a colon ("face with tears of joy" -> face_with_tears_of_joy)
-let emojiList = null, emojiLoading = null;
-const loadEmoji = () => (emojiLoading ??= new Promise((ok, fail) => document.head.append(el('script', { src: workletUrl('emoji.js'), onload: ok,
-  onerror: () => { emojiLoading = null; fail(new Error('no emoji list')); } }))).then(() => (emojiList = EMOJI.flatMap(([group, list]) => list.split('|').map((s) => {
-  const name = s.slice(s.indexOf(' ') + 1);
-  return { e: s.slice(0, s.indexOf(' ')), name, group, code: name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') };
-})))));
+let emojiList = null,
+  emojiLoading = null;
+const loadEmoji = () =>
+  (emojiLoading ??= new Promise((ok, fail) =>
+    document.head.append(
+      el('script', {
+        src: workletUrl('emoji.js'),
+        onload: ok,
+        onerror: () => {
+          emojiLoading = null;
+          fail(new Error('no emoji list'));
+        }
+      })
+    )
+  ).then(
+    () =>
+      (emojiList = EMOJI.flatMap(([group, list]) =>
+        list.split('|').map((s) => {
+          const name = s.slice(s.indexOf(' ') + 1);
+          return {
+            e: s.slice(0, s.indexOf(' ')),
+            name,
+            group,
+            code: name
+              .normalize('NFD')
+              .replace(/\p{M}/gu, '')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_')
+              .replace(/^_|_$/g, '')
+          };
+        })
+      ))
+  ));
 // the room's own emoji (#288), as the list's entries: typed and sent as :name:
 const roomEmoji = () => (state.emoji ?? []).map((x) => ({ e: `:${x.name}:`, name: x.name, group: 'This room', code: x.name, pic: x.pic }));
 // a room emoji's picture (an <img>, never CSS url(): the pictures come from other people), else the text as it is
@@ -1070,13 +1455,29 @@ const emojiFind = (q) => {
 function emojiSuggestions(text) {
   const typed = /(?:^|\s):([\w+-]{2,})$/.exec(text)?.[1];
   if (!typed) return null;
-  if (!emojiList) loadEmoji().then(() => document.activeElement === $('chat-input') && showSuggest(), () => {}); // the room's meanwhile
-  return emojiFind(typed.toLowerCase().replace(/[^a-z0-9]+/g, '_')).slice(0, 8)
+  if (!emojiList)
+    loadEmoji().then(
+      () => document.activeElement === $('chat-input') && showSuggest(),
+      () => {}
+    ); // the room's meanwhile
+  return emojiFind(typed.toLowerCase().replace(/[^a-z0-9]+/g, '_'))
+    .slice(0, 8)
     .map((x) => ({ text: `${text.slice(0, -typed.length - 1)}${x.e} `, label: x.pic ? '' : x.e, pic: x.pic, help: `:${x.code}:` }));
 }
 const pickButton = (x) => {
-  const b = el('button', { type: 'button', className: 'emoji-pick', title: `:${x.code}:`, onclick: () => { $('emoji-dialog').close(); emojiPicked?.(x.e); } },
-    x.pic ? el('img', { className: 'emoji', src: x.pic, alt: '' }) : x.e);
+  const b = el(
+    'button',
+    {
+      type: 'button',
+      className: 'emoji-pick',
+      title: `:${x.code}:`,
+      onclick: () => {
+        $('emoji-dialog').close();
+        emojiPicked?.(x.e);
+      }
+    },
+    x.pic ? el('img', { className: 'emoji', src: x.pic, alt: '' }) : x.e
+  );
   b.setAttribute('aria-label', x.name);
   b.dataset.code = x.code;
   return b;
@@ -1086,7 +1487,8 @@ let emojiPicked = null; // what a pick does: put it in the message box, or react
 function openEmoji(then) {
   emojiPicked = then;
   // like ask(): in the window whose click asked (a song's own window, for its chat's Add reaction); dock() brings it back
-  const d = $('emoji-dialog'), here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document;
+  const d = $('emoji-dialog'),
+    here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document;
   if (d.open) d.close();
   if (d.ownerDocument !== here) here.body.append(d);
   $('emoji-search').value = '';
@@ -1096,18 +1498,27 @@ function openEmoji(then) {
   filterEmoji();
   if ($('emoji-all').querySelector('.emoji-pick')) return;
   $('emoji-all').replaceChildren(el('p', { className: 'hint', textContent: 'Loading…' }));
-  loadEmoji().then(() => {
-    $('emoji-all').replaceChildren(...withGroups(emojiList)); // built once (~1,900 buttons); a search only hides the others
-    filterEmoji();
-  }, () => $('emoji-all').replaceChildren(el('p', { className: 'error', textContent: "Couldn't load the emoji. Close this and try again." })));
+  loadEmoji().then(
+    () => {
+      $('emoji-all').replaceChildren(...withGroups(emojiList)); // built once (~1,900 buttons); a search only hides the others
+      filterEmoji();
+    },
+    () => $('emoji-all').replaceChildren(el('p', { className: 'error', textContent: "Couldn't load the emoji. Close this and try again." }))
+  );
 }
-const emojiQuery = () => $('emoji-search').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+const emojiQuery = () =>
+  $('emoji-search')
+    .value.trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
 function filterEmoji() {
   const q = emojiQuery();
   for (const n of $('emoji-grid').querySelectorAll('.emoji-pick, .emoji-group')) n.hidden = n.matches('h3') ? !!q : !!q && !n.dataset.code.startsWith(q) && !n.dataset.code.includes(`_${q}`);
 }
 $('emoji-search').oninput = filterEmoji;
-$('emoji-search').onkeydown = (e) => { // Enter: the one named that, else the first whose name starts with it ("fire": 🔥, not ❤️‍🔥), else the first shown
+$('emoji-search').onkeydown = (e) => {
+  // Enter: the one named that, else the first whose name starts with it ("fire": 🔥, not ❤️‍🔥), else the first shown
   if (e.key !== 'Enter') return;
   e.preventDefault();
   const shown = [...$('emoji-grid').querySelectorAll('.emoji-pick:not([hidden])')];
@@ -1115,7 +1526,8 @@ $('emoji-search').onkeydown = (e) => { // Enter: the one named that, else the fi
   (shown.find((b) => b.dataset.code === q) ?? shown.find((b) => b.dataset.code.startsWith(q)) ?? shown[0])?.click();
 };
 $('emoji-btn').onclick = () => {
-  const t = $('chat-input'), at = [t.selectionStart, t.selectionEnd]; // the modal dialog loses the box's caret
+  const t = $('chat-input'),
+    at = [t.selectionStart, t.selectionEnd]; // the modal dialog loses the box's caret
   openEmoji((emoji) => {
     t.setRangeText(emoji, ...at, 'end');
     t.focus();
@@ -1135,25 +1547,45 @@ function forwardPick(m) {
   const src = { channel: m.channel, id: m.id };
   const to = (label, msg) => {
     const b = el('button', { type: 'button', className: 'pin-item', textContent: label });
-    b.onclick = () => { $('forward-dialog').close(); send({ ...msg, src }); }; // the server's echo says it went (noteChat, gotDm)
+    b.onclick = () => {
+      $('forward-dialog').close();
+      send({ ...msg, src });
+    }; // the server's echo says it went (noteChat, gotDm)
     return el('li', {}, b);
   };
-  $('forward-list').replaceChildren(...state.channels.map((c) => to(`#${c}`, { t: 'forward', channel: c })),
+  $('forward-list').replaceChildren(
+    ...state.channels.map((c) => to(`#${c}`, { t: 'forward', channel: c })),
     ...jam.list.map((s) => to(`♫ ${s.name}`, { t: 'forward', channel: `jam:${s.id}` })),
-    ...[...dms].filter(([, c]) => !c.left).map(([id, c]) => to(`@${c.name}`, { t: 'dm', to: id })));
+    ...[...dms].filter(([, c]) => !c.left).map(([id, c]) => to(`@${c.name}`, { t: 'dm', to: id }))
+  );
   $('forward-dialog').showModal();
 }
 // Saved: a personal list in localStorage.saved (it follows an account: sync.js), refs plus a short snippet, no message text kept
 const SAVED_MAX = 50; // keep in step with the sync's size cap (65536 characters: 50 rows are ~10 KB)
-function laterList() { // read the way a synced value must be: junk dropped, fields clamped
+function laterList() {
+  // read the way a synced value must be: junk dropped, fields clamped
   try {
     const l = JSON.parse(localStorage.saved ?? '[]');
-    return (Array.isArray(l) ? l : []).filter((s) => s && typeof s.room === 'string' && typeof s.channel === 'string' && Number.isInteger(s.id)).slice(0, SAVED_MAX)
-      .map((s) => ({ room: s.room.slice(0, 200), channel: s.channel.slice(0, 40), id: s.id, ts: Number(s.ts) || 0, name: String(s.name ?? '').slice(0, 32), snippet: String(s.snippet ?? '').slice(0, 80),
-        ...(Number.isFinite(s.remindAt) && { remindAt: s.remindAt }), ...(s.done && { done: 1 }) }));
-  } catch { return []; }
+    return (Array.isArray(l) ? l : [])
+      .filter((s) => s && typeof s.room === 'string' && typeof s.channel === 'string' && Number.isInteger(s.id))
+      .slice(0, SAVED_MAX)
+      .map((s) => ({
+        room: s.room.slice(0, 200),
+        channel: s.channel.slice(0, 40),
+        id: s.id,
+        ts: Number(s.ts) || 0,
+        name: String(s.name ?? '').slice(0, 32),
+        snippet: String(s.snippet ?? '').slice(0, 80),
+        ...(Number.isFinite(s.remindAt) && { remindAt: s.remindAt }),
+        ...(s.done && { done: 1 })
+      }));
+  } catch {
+    return [];
+  }
 }
-const setLater = (l) => { localStorage.saved = JSON.stringify(l); };
+const setLater = (l) => {
+  localStorage.saved = JSON.stringify(l);
+};
 const sameRef = (a) => (b) => a.room === b.room && a.channel === b.channel && a.id === b.id; // a row is found by what it refers to, never by position: a sync may reorder the list
 const sameMsg = (m) => sameRef({ room: urlFor(state.address), channel: m.channel, id: m.id });
 const isLater = (m) => laterList().some(sameMsg(m));
@@ -1164,7 +1596,12 @@ function toggleLater(m) {
   setLater([{ room: urlFor(state.address), channel: m.channel, id: m.id, ts: m.ts, name: m.name, snippet: m.text.replace(FILE_TAG, '').trim().slice(0, 80) }, ...l]);
   notice('Saved for later. Find it under the bookmark.');
 }
-const REMIND = [['', 'No reminder'], ['60', 'In 1 hour'], ['180', 'In 3 hours'], ['tomorrow', 'Tomorrow morning']];
+const REMIND = [
+  ['', 'No reminder'],
+  ['60', 'In 1 hour'],
+  ['180', 'In 3 hours'],
+  ['tomorrow', 'Tomorrow morning']
+];
 function remindAtOf(v) {
   if (v !== 'tomorrow') return Date.now() + Number(v) * 60000;
   const d = new Date();
@@ -1173,30 +1610,55 @@ function remindAtOf(v) {
 }
 function showLater() {
   const l = laterList();
-  $('saved-list').replaceChildren(...l.map((s) => {
-    const here = s.room === urlFor(state.address);
-    const jump = el('button', { type: 'button', className: 'pin-item', title: here ? 'Show it in the chat' : 'Saved in another room' },
-      el('strong', { textContent: s.name }), el('time', { textContent: s.channel.startsWith('jam:') ? 'in a song' : `#${s.channel}` }), el('span', { textContent: s.snippet }));
-    jump.disabled = !here || !state.channels.includes(s.channel) && !isSongChat(s.channel);
-    jump.onclick = () => { $('saved-dialog').close(); openChannel(s.channel, s.ts); };
-    const pick = el('select', { className: 'saved-remind' }, ...REMIND.map(([v, t]) => el('option', { value: v, textContent: t })));
-    pick.setAttribute('aria-label', `Remind me about the message from ${s.name}`);
-    const when = el('span', { className: 'saved-when', textContent: s.done ? 'Reminder sent' : s.remindAt ? `Reminder ${new Date(s.remindAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '' });
-    pick.onchange = () => {
-      const now = laterList();
-      setLater(now.map((x) => { const { remindAt, done, ...rest } = x; return sameRef(s)(x) ? { ...rest, ...(pick.value && { remindAt: remindAtOf(pick.value) }) } : x; }));
-      showLater();
-    };
-    const x = setIcon(el('button', { type: 'button', className: 'btn-ghost' }), 'x', 'Remove from Saved');
-    x.onclick = () => { setLater(laterList().filter((r) => !sameRef(s)(r))); showLater(); };
-    return el('li', { className: 'saved-row' }, jump, el('div', { className: 'saved-ctl' }, pick, when, x));
-  }));
+  $('saved-list').replaceChildren(
+    ...l.map((s) => {
+      const here = s.room === urlFor(state.address);
+      const jump = el(
+        'button',
+        { type: 'button', className: 'pin-item', title: here ? 'Show it in the chat' : 'Saved in another room' },
+        el('strong', { textContent: s.name }),
+        el('time', { textContent: s.channel.startsWith('jam:') ? 'in a song' : `#${s.channel}` }),
+        el('span', { textContent: s.snippet })
+      );
+      jump.disabled = !here || (!state.channels.includes(s.channel) && !isSongChat(s.channel));
+      jump.onclick = () => {
+        $('saved-dialog').close();
+        openChannel(s.channel, s.ts);
+      };
+      const pick = el('select', { className: 'saved-remind' }, ...REMIND.map(([v, t]) => el('option', { value: v, textContent: t })));
+      pick.setAttribute('aria-label', `Remind me about the message from ${s.name}`);
+      const when = el('span', {
+        className: 'saved-when',
+        textContent: s.done ? 'Reminder sent' : s.remindAt ? `Reminder ${new Date(s.remindAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : ''
+      });
+      pick.onchange = () => {
+        const now = laterList();
+        setLater(
+          now.map((x) => {
+            const { remindAt, done, ...rest } = x;
+            return sameRef(s)(x) ? { ...rest, ...(pick.value && { remindAt: remindAtOf(pick.value) }) } : x;
+          })
+        );
+        showLater();
+      };
+      const x = setIcon(el('button', { type: 'button', className: 'btn-ghost' }), 'x', 'Remove from Saved');
+      x.onclick = () => {
+        setLater(laterList().filter((r) => !sameRef(s)(r)));
+        showLater();
+      };
+      return el('li', { className: 'saved-row' }, jump, el('div', { className: 'saved-ctl' }, pick, when, x));
+    })
+  );
   if (!l.length) $('saved-list').append(el('li', { className: 'hint', textContent: 'Nothing saved yet. Save a message with its bookmark button.' }));
 }
-$('saved-btn').onclick = () => { showLater(); $('saved-dialog').showModal(); };
+$('saved-btn').onclick = () => {
+  showLater();
+  $('saved-dialog').showModal();
+};
 // Reminders are local: every 30 s (and at launch: ones missed while closed) a due one is a notification, once
 function remindDue() {
-  const l = laterList(), now = Date.now();
+  const l = laterList(),
+    now = Date.now();
   const due = l.filter((s) => s.remindAt <= now && !s.done);
   if (!due.length) return;
   setLater(l.map((s) => (due.includes(s) ? { ...s, done: 1 } : s)));
@@ -1211,27 +1673,45 @@ setTimeout(remindDue, 5000);
 // in state.channels. The room sends its history when the song is opened ({t:'jamChat'}, before the song), live messages
 // like any channel's. It shows in the song's side panel (#jam-chat, docked or in the song's own window: $ looks there), drawn
 // by appendMessage like the channel's; its unread count is on the song's Chat and a dot in the Jams list (jam.js renderJams).
-function isSongChat(c) { return typeof c === 'string' && c.startsWith('jam:'); }
-function songOf(c) { return isSongChat(c) ? jam.list.find((s) => s.id === c.slice(4)) : undefined; }
-function chatName(c) { return isSongChat(c) ? `“${songOf(c)?.name ?? 'a song'}”` : `#${c}`; }
-function boxOf(c) { return isSongChat(c) ? $('jam-chat-list') : $('messages'); }
+function isSongChat(c) {
+  return typeof c === 'string' && c.startsWith('jam:');
+}
+function songOf(c) {
+  return isSongChat(c) ? jam.list.find((s) => s.id === c.slice(4)) : undefined;
+}
+function chatName(c) {
+  return isSongChat(c) ? `“${songOf(c)?.name ?? 'a song'}”` : `#${c}`;
+}
+function boxOf(c) {
+  return isSongChat(c) ? $('jam-chat-list') : $('messages');
+}
 const songChannel = () => jam.openId && `jam:${jam.openId}`;
-function songChatOpen(c) { return !!c && c === songChannel() && !$('jam-chat').hidden; }
+function songChatOpen(c) {
+  return !!c && c === songChannel() && !$('jam-chat').hidden;
+}
 const songChatInView = (c) => songChatOpen(c) && $('jam-dialog').open && !jview().document.hidden && jview().document.hasFocus(); // the song's own window when popped out
 const songChats = new Set(); // song chats whose history came: a room server without song chat sends none
 let songChatOld = false; // the open song's server has no song chat (said once, in the panel)
 let songChatAt = 0; // a message to show once its history is in (a notification or search result)
 let songStuck = true; // the song chat's list is at its bottom (the main list's stuck)
-$('jam-chat-list').addEventListener('scroll', (e) => { songStuck = atBottom(e.currentTarget); }, { passive: true });
+$('jam-chat-list').addEventListener(
+  'scroll',
+  (e) => {
+    songStuck = atBottom(e.currentTarget);
+  },
+  { passive: true }
+);
 const firstLive = new Map(); // song chat -> the ts of its first message that came live this session (gotSongChat)
-function songChatShown() { // the open song's chat counts as seen while it's on screen
+function songChatShown() {
+  // the open song's chat counts as seen while it's on screen
   const c = songChannel();
   if (!c || !songChatInView(c)) return;
   seen[c] = Math.max(seen[c] ?? 0, newest(c));
   localStorage[seenKey()] = JSON.stringify(seen);
   if (unread.delete(c)) paintUnread();
 }
-function openSongChat(on = $('jam-chat').hidden) { // the song's Chat (and the panel's back button on phones)
+function openSongChat(on = $('jam-chat').hidden) {
+  // the song's Chat (and the panel's back button on phones)
   $('jam-chat').hidden = !on;
   if (!on && isSongChat(replyTo?.channel)) cancelReply();
   paintSongChat();
@@ -1241,7 +1721,8 @@ function openSongChat(on = $('jam-chat').hidden) { // the song's Chat (and the p
   if (!phoneLayout.matches) $('jam-chat-input').focus(); // phones: no keyboard over it at once
 }
 function renderSongChat() {
-  const c = songChannel(), box = $('jam-chat-list');
+  const c = songChannel(),
+    box = $('jam-chat-list');
   if (!c || $('jam-chat').hidden) return;
   $('jam-chat-note').hidden = !songChatOld;
   $('jam-chat-input').disabled = songChatOld;
@@ -1251,7 +1732,8 @@ function renderSongChat() {
   songStuck = atBottom(box); // (its scroll event comes a frame later)
   songChatShown();
 }
-function paintSongChat() { // the Chat button's count and the message box's words (jam.js renderJams)
+function paintSongChat() {
+  // the Chat button's count and the message box's words (jam.js renderJams)
   const c = songChannel();
   if (!c) return;
   const n = unread.get(c)?.n ?? 0;
@@ -1262,7 +1744,8 @@ function paintSongChat() { // the Chat button's count and the message box's word
   $('jam-chat-input').placeholder = `Message ${songOf(c)?.name ?? 'this song'}`;
 }
 const songRationed = new Set(); // song chats whose last open came without history: the room rationed that read (LIMITS.open)
-function gotSongHistory({ channel: c, msgs, rationed, mine }) { // {t:'jamChat'}: opening the song
+function gotSongHistory({ channel: c, msgs, rationed, mine }) {
+  // {t:'jamChat'}: opening the song
   if (!isSongChat(c)) return;
   if (rationed === true) return songRationed.add(c); // what we have stays; the next open fetches it (songOpened)
   if (!Array.isArray(msgs)) return;
@@ -1270,7 +1753,8 @@ function gotSongHistory({ channel: c, msgs, rationed, mine }) { // {t:'jamChat'}
   songChats.add(c);
   state.history[c] = msgs;
   if (Array.isArray(mine)) mine.forEach((id) => state.mine?.add(id));
-  if (!(c in seen)) { // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
+  if (!(c in seen)) {
+    // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
     seen[c] = firstLive.has(c) ? firstLive.get(c) - 1 : (msgs.at(-1)?.ts ?? 0);
     localStorage[seenKey()] = JSON.stringify(seen);
   }
@@ -1281,7 +1765,8 @@ function gotSongHistory({ channel: c, msgs, rationed, mine }) { // {t:'jamChat'}
   if (songChatOpen(c)) renderSongChat();
   songChatAt = 0;
 }
-function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
+function gotSongChat(m) {
+  // a live message (app.js), drawn if its chat is open
   if (isSongChat(m.channel) && !firstLive.has(m.channel)) firstLive.set(m.channel, m.ts);
   if (!songChatOpen(m.channel)) return;
   const box = $('jam-chat-list');
@@ -1290,32 +1775,42 @@ function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
   appendMessage(m, box).classList.add('arrive');
   sayChat(m, $('jam-chat-said'));
 }
-function songOpened(id) { // jam.js: a song opened (its own reply); none of its history before it: an older room server
+function songOpened(id) {
+  // jam.js: a song opened (its own reply); none of its history before it: an older room server
   if (songChats.has(`jam:${id}`)) return; // drawn as it came (a redraw would lose a found message)
   // rationed (LIMITS.open): not an older server, so its chat works, empty until the next open brings the history
   songChatOld = !songRationed.delete(`jam:${id}`);
   songChatAt = 0;
   renderSongChat();
 }
-function resetSongChat() { // jam.js: another song opened
+function resetSongChat() {
+  // jam.js: another song opened
   $('jam-chat').hidden = true;
   $('jam-chat-list').replaceChildren();
   songChatOld = false;
   if (isSongChat(replyTo?.channel)) cancelReply();
 }
-function forgetSongChat(id) { // jam.js: the song was deleted, and its chat with it
+function forgetSongChat(id) {
+  // jam.js: the song was deleted, and its chat with it
   const c = `jam:${id}`;
   delete state.history[c];
   songChats.delete(c);
   firstLive.delete(c);
   if (unread.delete(c)) paintUnread();
-  if (c in seen) { delete seen[c]; localStorage[seenKey()] = JSON.stringify(seen); }
-  if (c in levels) { delete levels[c]; localStorage[levelsKey()] = JSON.stringify(levels); }
+  if (c in seen) {
+    delete seen[c];
+    localStorage[seenKey()] = JSON.stringify(seen);
+  }
+  if (c in levels) {
+    delete levels[c];
+    localStorage[levelsKey()] = JSON.stringify(levels);
+  }
 }
 // Escape in the panel: the reply goes, else the panel (not the song: jam.js's cancel asks this first)
 function songChatEscape() {
   if ($('jam-chat').hidden || !$('jam-chat').contains(jview().document.activeElement)) return false;
-  if (isSongChat(replyTo?.channel)) cancelReply(); else openSongChat(false);
+  if (isSongChat(replyTo?.channel)) cancelReply();
+  else openSongChat(false);
   return true;
 }
 $('jam-chat-btn').onclick = () => openSongChat();
@@ -1323,7 +1818,9 @@ $('jam-chat-back').onclick = () => openSongChat(false);
 $('jam-chat-reply-x').onclick = cancelReply;
 $('jam-chat-form').onsubmit = (e) => {
   e.preventDefault();
-  const input = $('jam-chat-input'), text = input.value, c = songChannel();
+  const input = $('jam-chat-input'),
+    text = input.value,
+    c = songChannel();
   if (!text.trim() || !c || songChatOld) return;
   if (!online()) return jamStatus("Reconnecting to the room… Your message stays in the box: send it once it's back.");
   send({ t: 'chat', channel: c, text, ...takeReply(c) });
@@ -1336,7 +1833,16 @@ $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')
 longPress($('jam-chat-list'));
 
 // User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
-const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-mute': 'soundMute', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
+const SWITCHES = {
+  'us-toast': 'notifyToast',
+  'us-badge': 'notifyBadge',
+  'us-flash': 'notifyFlash',
+  'us-snd-msg': 'msgSound',
+  'us-snd-join': 'soundJoin',
+  'us-snd-mute': 'soundMute',
+  'us-snd-board': 'soundBoard',
+  'us-jam': 'jamAlerts'
+};
 function paintSwitches() {
   for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
@@ -1346,21 +1852,31 @@ function paintSwitches() {
   $('us-toast-hint').hidden = !blocked;
   $('us-toast').disabled = blocked; // not ON while nothing can show
   if (blocked) setPressed($('us-toast'), false);
-  $('us-toast-hint').textContent = blocked ? (desktop ? "Notifications are blocked: allow Ping Floyd in your system's notification settings." : "Notifications are blocked: click the lock by the address, allow Notifications, then reload.") : '';
+  $('us-toast-hint').textContent = blocked
+    ? desktop
+      ? "Notifications are blocked: allow Ping Floyd in your system's notification settings."
+      : 'Notifications are blocked: click the lock by the address, allow Notifications, then reload.'
+    : '';
 }
 for (const [id, key] of Object.entries(SWITCHES)) {
   $(id).onclick = () => {
-    if (localStorage[key] === 'off') delete localStorage[key]; else localStorage[key] = 'off';
+    if (localStorage[key] === 'off') delete localStorage[key];
+    else localStorage[key] = 'off';
     paintSwitches();
     paintUnread(); // the badge switch
   };
 }
 // The message sound's choice. Custom: a file of ≤ 200 KB and ≤ 3 s, kept in IndexedDB on this device (soundboard.js)
-const setKind = (k) => { if (k === 'uhoh') delete localStorage.msgSoundKind; else localStorage.msgSoundKind = k; paintSwitches(); };
+const setKind = (k) => {
+  if (k === 'uhoh') delete localStorage.msgSoundKind;
+  else localStorage.msgSoundKind = k;
+  paintSwitches();
+};
 $('us-snd-kind').onchange = () => {
   $('us-snd-err').textContent = '';
   const k = $('us-snd-kind').value;
-  if (k === 'custom' && !soundHas) $('us-snd-pick').hidden = false; else setKind(k); // chosen only once a file passes; never a file dialog from change (arrow keys fire it)
+  if (k === 'custom' && !soundHas) $('us-snd-pick').hidden = false;
+  else setKind(k); // chosen only once a file passes; never a file dialog from change (arrow keys fire it)
 };
 $('us-snd-pick').onclick = () => $('us-snd-file').click();
 $('us-snd-play').onclick = () => playCue('message');
@@ -1369,21 +1885,34 @@ $('us-snd-file').onchange = async () => {
   $('us-snd-file').value = '';
   $('us-snd-err').textContent = '';
   if (!f) return;
-  const err = (t) => { $('us-snd-err').textContent = t; paintSwitches(); };
+  const err = (t) => {
+    $('us-snd-err').textContent = t;
+    paintSwitches();
+  };
   if (f.size > MSG_FILE_MAX) return err(msgSoundError(f.size, 1));
   const bytes = await f.arrayBuffer();
-  const ctx = cueCtx ??= new AudioContext();
+  const ctx = (cueCtx ??= new AudioContext());
   let buf;
-  try { buf = await ctx.decodeAudioData(bytes.slice(0)); } catch { return err("That isn't a sound this app can play."); }
+  try {
+    buf = await ctx.decodeAudioData(bytes.slice(0));
+  } catch {
+    return err("That isn't a sound this app can play.");
+  }
   const bad = msgSoundError(f.size, buf.duration);
   if (bad) return err(bad);
-  try { await soundPut({ name: f.name.slice(0, 80), bytes }); } catch { return err("This browser won't keep the file."); }
-  customBuf = buf; soundHas = true;
+  try {
+    await soundPut({ name: f.name.slice(0, 80), bytes });
+  } catch {
+    return err("This browser won't keep the file.");
+  }
+  customBuf = buf;
+  soundHas = true;
   setKind('custom');
   $('us-snd-note').textContent = `Using ${f.name.slice(0, 80)}. It stays on this device only.`;
 };
 $('us-song').onchange = () => {
-  if ($('us-song').value === 'all') delete localStorage.songLevel; else localStorage.songLevel = $('us-song').value;
+  if ($('us-song').value === 'all') delete localStorage.songLevel;
+  else localStorage.songLevel = $('us-song').value;
   paintUnread();
 };
 $('us-test-toast').onclick = async () => {

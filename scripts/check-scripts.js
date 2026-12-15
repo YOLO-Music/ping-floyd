@@ -22,10 +22,25 @@ src.forEach((s, i) => {
   }
 });
 
-const js = src.join('\n'), css = read(dir, 'style.css');
+const js = src.join('\n'),
+  css = read(dir, 'style.css');
 const e2e = ['e2e.js', 'web-e2e.js'].map((f) => read(__dirname, f)).join('\n');
 const idsOf = (page) => new Set([...page.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
-const fail = (what, list) => { if (list.length) throw new Error(`${what}: ${[...new Set(list)].join(', ')}`); };
+// a clickable li's lines with no `keyboard: …` note in the statement: on its line, or (Prettier splits a long one) on
+// the line that closes it, the first one back at its indent starting with } or )
+const clickableLis = (code) => {
+  const lines = code.split('\n');
+  const statement = (i) => {
+    const indent = lines[i].match(/^\s*/)[0];
+    let j = i;
+    if (/[{(]\s*$/.test(lines[i])) while (j < lines.length - 1 && !/^[})]/.test(lines[++j].slice(indent.length)));
+    return lines.slice(i, j + 1).join('\n');
+  };
+  return lines.flatMap((l, i) => (/\bli\.(onclick\s*=|addEventListener\(\s*['"]click)/.test(l) && !/keyboard: /.test(statement(i)) ? [l.trim().slice(0, 80)] : []));
+};
+const fail = (what, list) => {
+  if (list.length) throw new Error(`${what}: ${[...new Set(list)].join(', ')}`);
+};
 
 // the index of the quote that closes the string or template opening at i (a template's ${…} may hold more of them)
 function endOf(s, i) {
@@ -34,9 +49,12 @@ function endOf(s, i) {
     else if (s[j] === s[i]) return j;
     else if (s[i] === '`' && s[j] === '$' && s[j + 1] === '{') {
       for (let d = 0, k = j + 1; k < s.length; k++) {
-        if ("'\"`".includes(s[k])) k = endOf(s, k);
+        if ('\'"`'.includes(s[k])) k = endOf(s, k);
         else if (s[k] === '{') d++;
-        else if (s[k] === '}' && --d === 0) { j = k; break; }
+        else if (s[k] === '}' && --d === 0) {
+          j = k;
+          break;
+        }
       }
     }
   }
@@ -46,10 +64,13 @@ function endOf(s, i) {
 function argsAt(s, i) {
   const args = [];
   for (let j = i, depth = 0, from = i + 1; j < s.length; j++) {
-    if ("'\"`".includes(s[j])) j = endOf(s, j);
+    if ('\'"`'.includes(s[j])) j = endOf(s, j);
     else if ('([{'.includes(s[j])) depth++;
     else if (')]}'.includes(s[j]) && --depth === 0) return [...args, s.slice(from, j)];
-    else if (s[j] === ',' && depth === 1) { args.push(s.slice(from, j)); from = j + 1; }
+    else if (s[j] === ',' && depth === 1) {
+      args.push(s.slice(from, j));
+      from = j + 1;
+    }
   }
   return args;
 }
@@ -67,42 +88,68 @@ const checks = {
       else if (m[1] === 'setIcon') used.push(...names(a[1]));
       else for (const pair of a.slice(2)) used.push(...names(pair.match(/^\s*\[\s*('[^']*')/)?.[1]));
     }
-    fail('icons with no <symbol id="i-…"> in index.html', used.filter((n) => !symbols.has(n)));
+    fail(
+      'icons with no <symbol id="i-…"> in index.html',
+      used.filter((n) => !symbols.has(n))
+    );
     const quoted = new Set(names(js));
-    fail('icons in index.html that nothing uses', [...symbols].filter((n) => !used.includes(n) && !quoted.has(n)));
+    fail(
+      'icons in index.html that nothing uses',
+      [...symbols].filter((n) => !used.includes(n) && !quoted.has(n))
+    );
   },
   // every literal $('id') is in its page (status.js: status.html), or made by a script (id: '…')
   ids() {
-    for (const [page, scripts] of [['index.html', js], ['status.html', read(dir, 'status.js')]]) {
+    for (const [page, scripts] of [
+      ['index.html', js],
+      ['status.html', read(dir, 'status.js')]
+    ]) {
       const have = new Set([...idsOf(read(dir, page)), ...[...scripts.matchAll(/\bid: '([\w-]+)'/g)].map((m) => m[1])]);
-      fail(`$('…') of an id not in ${page}`, [...scripts.matchAll(/\$\('([\w-]+)'\)/g)].map((m) => m[1]).filter((id) => !have.has(id)));
+      fail(
+        `$('…') of an id not in ${page}`,
+        [...scripts.matchAll(/\$\('([\w-]+)'\)/g)].map((m) => m[1]).filter((id) => !have.has(id))
+      );
     }
   },
   // every index.html id (but the icons') is used: by a script or the e2e (quoted, or #id in a selector), style.css (#id),
   // or another element's for=, form=, list=, popovertarget= or aria-*; and every aria-labelledby names one that exists
   usedIds() {
-    const ids = idsOf(html), refs = new Set();
+    const ids = idsOf(html),
+      refs = new Set();
     for (const [, v] of html.matchAll(/\b(?:for|form|list|popovertarget|aria-[\w-]+)="([^"]*)"/g)) v.split(/\s+/).forEach((id) => refs.add(id));
     const text = `${js}\n${css}\n${e2e}`;
-    const used = (id) => refs.has(id) || text.includes(`'${id}'`) || text.includes(`"${id}"`) || text.includes(`\`${id}\``)
-      || new RegExp(`#${id.replace(/[$]/g, '\\$&')}(?![\\w-])`).test(text);
-    fail('ids in index.html that nothing uses', [...ids].filter((id) => !id.startsWith('i-') && !used(id)));
-    fail('aria-labelledby of an id not in index.html', [...html.matchAll(/aria-labelledby="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)).filter((id) => !ids.has(id)));
+    const used = (id) => refs.has(id) || text.includes(`'${id}'`) || text.includes(`"${id}"`) || text.includes(`\`${id}\``) || new RegExp(`#${id.replace(/[$]/g, '\\$&')}(?![\\w-])`).test(text);
+    fail(
+      'ids in index.html that nothing uses',
+      [...ids].filter((id) => !id.startsWith('i-') && !used(id))
+    );
+    fail(
+      'aria-labelledby of an id not in index.html',
+      [...html.matchAll(/aria-labelledby="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)).filter((id) => !ids.has(id))
+    );
   },
   // index.html's <script> list is the load order the docs give ("index.html's order: sdp, rtc, …")
   order() {
-    const docs = ['.claude/notes/architecture.md', '.claude/CLAUDE.md'].map((f) => path.join(__dirname, '..', f)).filter((f) => fs.existsSync(f))
-      .map((f) => [f, read(f).match(/index\.html's order: ([^.]+)\./)]).find(([, m]) => m);
+    const docs = ['.claude/notes/architecture.md', '.claude/CLAUDE.md']
+      .map((f) => path.join(__dirname, '..', f))
+      .filter((f) => fs.existsSync(f))
+      .map((f) => [f, read(f).match(/index\.html's order: ([^.]+)\./)])
+      .find(([, m]) => m);
     if (!docs) return console.warn('warning: no "index.html\'s order: …" list in .claude/CLAUDE.md or .claude/notes/architecture.md: the script order is unchecked');
-    const listed = docs[1][1].split(/,\s*/).join(', '), real = files.map((f) => f.replace(/\.js$/, '')).join(', ');
+    const listed = docs[1][1].split(/,\s*/).join(', '),
+      real = files.map((f) => f.replace(/\.js$/, '')).join(', ');
     if (listed !== real) throw new Error(`${path.relative(path.join(__dirname, '..'), docs[0])} lists the scripts as\n  ${listed}\nbut index.html loads\n  ${real}`);
-  },  // screen readers and keyboards: the chat lists are refilled on every switch, so they aren't live regions (chat.js sayChat
+  }, // screen readers and keyboards: the chat lists are refilled on every switch, so they aren't live regions (chat.js sayChat
   // says new messages); a row that does something is a button inside its li, so Tab reaches it (an li's click is only a
   // pointer shortcut, its line saying how the keyboard gets there: "keyboard: …"); the app has one h1 (the channel)
   a11y() {
-    fail('live regions refilled on every switch', ['messages', 'jam-chat-list'].filter((id) => new RegExp(`<[^>]*\\bid="${id}"[^>]*\\baria-live=`).test(html)));
-    fail('clickable li with no button (Tab never reaches it)', js.split('\n').filter((l) => /\bli\.(onclick\s*=|addEventListener\(\s*['"]click)/.test(l) && !/keyboard: /.test(l)).map((l) => l.trim().slice(0, 80)));
-    const shell = html.slice(html.indexOf('<div id="app"'), html.indexOf('<div id="audio-sink"')), h1s = shell.match(/<h1\b/g)?.length ?? 0;
+    fail(
+      'live regions refilled on every switch',
+      ['messages', 'jam-chat-list'].filter((id) => new RegExp(`<[^>]*\\bid="${id}"[^>]*\\baria-live=`).test(html))
+    );
+    fail('clickable li with no button (Tab never reaches it)', clickableLis(js));
+    const shell = html.slice(html.indexOf('<div id="app"'), html.indexOf('<div id="audio-sink"')),
+      h1s = shell.match(/<h1\b/g)?.length ?? 0;
     if (h1s !== 1) throw new Error(`the app shell (#app) has ${h1s} <h1>: it needs one, the channel's title`);
   },
   // WCAG AA (4.5:1) for text whose colors were fixed for it: style.css's rules, var(--…) from :root
@@ -115,19 +162,26 @@ const checks = {
       if (!/^#[\da-f]{3}([\da-f]{3})?$/i.test(v ?? '')) throw new Error(`style.css: no hex ${prop} in "${sel}" (${v})`);
       return v;
     };
-    const lum = (hex) => (hex.length === 4 ? [1, 2, 3].map((i) => parseInt(hex[i] + hex[i], 16)) : [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)))
-      .map((c) => c / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((s, c, i) => s + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const lum = (hex) =>
+      (hex.length === 4 ? [1, 2, 3].map((i) => parseInt(hex[i] + hex[i], 16)) : [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)))
+        .map((c) => c / 255)
+        .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+        .reduce((s, c, i) => s + c * [0.2126, 0.7152, 0.0722][i], 0);
     const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
-    const white = value('button', 'color'), pairs = [
-      ['GIF on the message box', value('.gif-btn:not(:hover)', 'color'), value('.composer', 'background')],
-      ['Update on its button', white, value('.update button', 'background')],
-      ['the web app\'s update pill', white, value('.web-update', 'background')],
-      ['the soundboard\'s ✓ Added on its card', value('.sb-add.added, .sb-add:disabled', 'color'), value('.card', 'background')],
-    ];
-    fail('text under 4.5:1', pairs.filter(([, fg, bg]) => ratio(fg, bg) < 4.5).map(([what, fg, bg]) => `${what} (${fg} on ${bg}: ${ratio(fg, bg).toFixed(2)}:1)`));
-  },
+    const white = value('button', 'color'),
+      pairs = [
+        ['GIF on the message box', value('.gif-btn:not(:hover)', 'color'), value('.composer', 'background')],
+        ['Update on its button', white, value('.update button', 'background')],
+        ["the web app's update pill", white, value('.web-update', 'background')],
+        ["the soundboard's ✓ Added on its card", value('.sb-add.added, .sb-add:disabled', 'color'), value('.card', 'background')]
+      ];
+    fail(
+      'text under 4.5:1',
+      pairs.filter(([, fg, bg]) => ratio(fg, bg) < 4.5).map(([what, fg, bg]) => `${what} (${fg} on ${bg}: ${ratio(fg, bg).toFixed(2)}:1)`)
+    );
+  }
 };
-module.exports = { checks };
+module.exports = { checks, clickableLis };
 if (require.main === module) {
   Object.values(checks).forEach((check) => check());
   console.log(`ok: ${files.join(', ')}`);

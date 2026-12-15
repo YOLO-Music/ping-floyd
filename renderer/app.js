@@ -1,5 +1,7 @@
 /* global rtc, jam, openSong, voiceThere, roomOwnerKey */
-let mixWin = null, jamWin = null, shareWin = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
+let mixWin = null,
+  jamWin = null,
+  shareWin = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
 const PORT = Number(new URLSearchParams(location.search).get('pfPort')) || 7777; // the hosted relay's; main.js adds pfPort only for a test copy shifted by PF_PORT_OFFSET
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
@@ -21,11 +23,14 @@ const showTab = (tab) => document.querySelector(`.tabs [data-tab="${tab}"]`).cli
 // ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
 // Open, what's behind it is inert and the focus goes into it; closed with the focus inside, the focus goes back to ☰.
 function openDrawer(open) {
-  const at = document.activeElement, inside = document.body.classList.contains('drawer-open') && (!at || at === document.body || at.closest('#rail, #drawer')); // body: a pick redrew its list (showChannel)
+  const at = document.activeElement,
+    inside = document.body.classList.contains('drawer-open') && (!at || at === document.body || at.closest('#rail, #drawer')); // body: a pick redrew its list (showChannel)
   if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
-  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => { /** @type {HTMLElement} */ (x).inert = open; });
+  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => {
+    /** @type {HTMLElement} */ (x).inert = open;
+  });
   if (open) $('rail').querySelector('button')?.focus();
   else if (inside) $('menu-btn').focus();
 }
@@ -35,33 +40,56 @@ document.addEventListener('keydown', (e) => {
 $('menu-btn').onclick = () => openDrawer(true);
 $('scrim').onclick = () => openDrawer(false);
 let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
-document.addEventListener('touchstart', (e) => {
-  const { clientX: x, clientY: y } = e.touches[0];
-  swipe = e.touches.length === 1 && (x < 24 || document.body.classList.contains('drawer-open')) ? { x, y } : null;
-}, { passive: true });
-document.addEventListener('touchend', (e) => {
-  const { clientX: x, clientY: y } = e.changedTouches[0];
-  const dx = swipe ? x - swipe.x : 0;
-  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(y - swipe.y)) openDrawer(dx > 0); // sideways, not a scroll
-  swipe = null;
-}, { passive: true });
+document.addEventListener(
+  'touchstart',
+  (e) => {
+    const { clientX: x, clientY: y } = e.touches[0];
+    swipe = e.touches.length === 1 && (x < 24 || document.body.classList.contains('drawer-open')) ? { x, y } : null;
+  },
+  { passive: true }
+);
+document.addEventListener(
+  'touchend',
+  (e) => {
+    const { clientX: x, clientY: y } = e.changedTouches[0];
+    const dx = swipe ? x - swipe.x : 0;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(y - swipe.y)) openDrawer(dx > 0); // sideways, not a scroll
+    swipe = null;
+  },
+  { passive: true }
+);
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
 document.addEventListener('pointerdown', () => rtc.asleep || rtc.actx?.resume()); // not one stopMic put to sleep
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
-document.addEventListener('keydown', (e) => { if (e.key === 'Tab' || !(/** @type {Element} */ (e.target)).closest?.('.composer')) document.documentElement.classList.remove('by-pointer'); }, true); // typing a message isn't moving by keyboard
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (e.key === 'Tab' || !(/** @type {Element} */ (e.target).closest?.('.composer'))) document.documentElement.classList.remove('by-pointer');
+  },
+  true
+); // typing a message isn't moving by keyboard
 
 const state = {
-  ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
-  members: [], inVoice: false, muted: false, deafened: false,
-  voiceChannels: [], voice: /** @type {string | false} */ (false), // the room's voice channels; the one we're in (false: none)
+  ws: null,
+  joined: false,
+  me: null,
+  channels: [],
+  channel: 'general',
+  history: {},
+  members: [],
+  inVoice: false,
+  muted: false,
+  deafened: false,
+  voiceChannels: [],
+  voice: /** @type {string | false} */ (false), // the room's voice channels; the one we're in (false: none)
   speaking: new Set(),
   pics: new Map(), // member id -> profile picture (data: URL)
   latency: new Map(), // peerId -> one-way ms
   latencyLog: new Map(), // peerId -> [{ t, ms }] for the last LOG_MS, drawn in the person dialog
   media: new Map(), // streamId -> { el, peerId, stopLevel }
-  stopMicLevel: null,
+  stopMicLevel: null
 };
 
 // joined and connected: not while reconnecting (a message then would be lost; the welcome re-sends what the room must know)
@@ -71,11 +99,16 @@ const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? 'someone'
 
 // ---------- zoom: the select, or Ctrl/Cmd + = - 0 like Discord ----------
 const ZOOMS = [0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
-const setZoom = (z) => { window.pingFloyd?.setZoom(z); localStorage.zoom = z; $('zoom').value = z; };
+const setZoom = (z) => {
+  window.pingFloyd?.setZoom(z);
+  localStorage.zoom = z;
+  $('zoom').value = z;
+};
 $('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, String(z))));
 $('zoom').onchange = (e) => setZoom(Number(e.target.value));
 setZoom(ZOOMS.includes(Number(localStorage.zoom)) ? Number(localStorage.zoom) : 1);
-function zoomKeys(e) { // also on the mixer's and the song's own windows (popOut)
+function zoomKeys(e) {
+  // also on the mixer's and the song's own windows (popOut)
   if (!(e.ctrlKey || e.metaKey) || e.altKey || !desktop) return; // a browser zooms by itself
   const i = ZOOMS.indexOf(Number(localStorage.zoom));
   const next = { '=': i + 1, '+': i + 1, '-': i - 1, 0: ZOOMS.indexOf(1) }[e.key];
@@ -102,18 +135,30 @@ function noteVersion(v) {
     $('whats-new-pill').hidden = false;
   } else localStorage.lastVersion = v;
 }
-function whatsNewSeen() { localStorage.lastVersion = appVersion; $('whats-new-pill').hidden = true; }
+function whatsNewSeen() {
+  localStorage.lastVersion = appVersion;
+  $('whats-new-pill').hidden = true;
+}
 // From the pill: the releases since the version you came from; from User settings: all the file has. Text only.
 async function openWhatsNew() {
   const from = $('whats-new-pill').hidden ? null : localStorage.lastVersion;
   if (appVersion) whatsNewSeen();
   let all = [];
-  try { all = await (await fetch('whats-new.json', { cache: 'no-cache' })).json(); } catch {}
+  try {
+    all = await (await fetch('whats-new.json', { cache: 'no-cache' })).json();
+  } catch {}
   const mine = all.filter((n) => !appVersion || !newer(n.version, appVersion)); // a newer file than this page: not yet yours
   const since = mine.filter((n) => !from || newer(n.version, from));
-  $('whats-new-list').replaceChildren(...(since.length ? since : mine.slice(0, 1)).map((n) => el('section', { className: 'whats-new-rel' },
-    el('h3', {}, n.version, ' ', el('small', {}, n.date)),
-    ...Object.entries(n.groups).flatMap(([g, items]) => [...(g ? [el('h4', {}, g)] : []), el('ul', {}, ...items.map((t) => el('li', {}, t)))]))));
+  $('whats-new-list').replaceChildren(
+    ...(since.length ? since : mine.slice(0, 1)).map((n) =>
+      el(
+        'section',
+        { className: 'whats-new-rel' },
+        el('h3', {}, n.version, ' ', el('small', {}, n.date)),
+        ...Object.entries(n.groups).flatMap(([g, items]) => [...(g ? [el('h4', {}, g)] : []), el('ul', {}, ...items.map((t) => el('li', {}, t)))])
+      )
+    )
+  );
   if (!all.length) $('whats-new-list').append(el('p', { className: 'hint' }, 'No release notes here yet.'));
   $('whats-new').showModal();
 }
@@ -123,7 +168,9 @@ $('whats-new-x').onclick = whatsNewSeen;
 // ---------- updates (main.js checkForUpdates): version, download progress, then a Restart button like Discord's ----------
 // On the connect card and in the sidebar footer: someone who can't connect needs the update most.
 function renderUpdate(u) {
-  document.querySelectorAll('.version').forEach((el) => { el.textContent = `v${u.current}`; });
+  document.querySelectorAll('.version').forEach((el) => {
+    el.textContent = `v${u.current}`;
+  });
   noteVersion(u.dev ? 'dev' : u.current);
   document.querySelectorAll('.update').forEach((el) => {
     el.hidden = !u.state;
@@ -148,7 +195,11 @@ async function checkBuild() {
   const mine = /** @type {HTMLMetaElement} */ (document.querySelector('meta[name="build"]'))?.content;
   if (desktop || !mine || mine === 'dev' || !$('web-update').hidden) return;
   let live;
-  try { live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1]; } catch { return; }
+  try {
+    live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1];
+  } catch {
+    return;
+  }
   if (!live || live === mine) return;
   const typed = $('password').value && $('password').value !== savedRoom($('address').value)?.password; // a saved one comes back
   if (state.inVoice || (!state.joined && typed)) $('web-update').hidden = false;
@@ -161,8 +212,17 @@ function reloadForUpdate() {
 // A reload that rejoins (a dropped connection, an update) is the same session on the same output: it keeps voice, mute,
 // deafen and Listen (never restored at launch: Listen on speakers would feed back). Not a take's mute: its end never comes.
 function saveRetry(address) {
-  sessionStorage.retry = JSON.stringify({ address, password: $('password').value, voice: state.voice, muted: state.muted && !jam.recMuted, deafened: state.deafened,
-    listen: rtc.inputs.flatMap((x, i) => (x.listen ? [i] : [])), mixer: $('mixer').open, song: $('jam-dialog').open ? jam.openId : null, n: 0 });
+  sessionStorage.retry = JSON.stringify({
+    address,
+    password: $('password').value,
+    voice: state.voice,
+    muted: state.muted && !jam.recMuted,
+    deafened: state.deafened,
+    listen: rtc.inputs.flatMap((x, i) => (x.listen ? [i] : [])),
+    mixer: $('mixer').open,
+    song: $('jam-dialog').open ? jam.openId : null,
+    n: 0
+  });
 }
 $('web-update').onclick = reloadForUpdate;
 if (!desktop) {
@@ -188,12 +248,13 @@ $('connect-form').onsubmit = (e) => {
   stopRetry();
   connect(address);
 };
-function addressError(address) { // also for the room switcher's Join another room
-  if (!address) return 'Enter a room name or the host\'s address, or host a server yourself.';
+function addressError(address) {
+  // also for the room switcher's Join another room
+  if (!address) return "Enter a room name or the host's address, or host a server yourself.";
   if (address.includes('#join=')) return "That invite link isn't valid: ask for a new one."; // (a good one fills in the room)
   if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return 'Room names use letters, numbers and dashes (up to 40).';
   // an https page may not open ws://, so a friend's hosted server is out of reach here
-  if (!desktop && !isRoom(address)) return 'In the browser, join by room name. A server on someone\'s computer needs the desktop app.';
+  if (!desktop && !isRoom(address)) return "In the browser, join by room name. A server on someone's computer needs the desktop app.";
   return '';
 }
 
@@ -214,11 +275,23 @@ $('copy-ip').onclick = () => navigator.clipboard.writeText($('host-ip').textCont
 // Rooms joined on this device, newest first, with the password that worked: the password is typed once, and a room
 // is one tap after that. The name stays a free field, so another device (or this one) can join under another name.
 // shortcut: the password is kept as typed in localStorage (like the admin key); Forget (×) removes it from this device.
-const roomId = (address) => { const a = address.trim(); return isRoom(a) ? a.toLowerCase() : a; };
-function savedRooms() { const r = storedJson('rooms', []); return Array.isArray(r) ? r : []; }
+const roomId = (address) => {
+  const a = address.trim();
+  return isRoom(a) ? a.toLowerCase() : a;
+};
+function savedRooms() {
+  const r = storedJson('rooms', []);
+  return Array.isArray(r) ? r : [];
+}
 const savedRoom = (address) => savedRooms().find((r) => r.address === roomId(address));
-function saveRooms(rooms) { localStorage.rooms = JSON.stringify(rooms.slice(0, 10)); renderRooms(); }
-const forgetRoom = (address) => { delete localStorage[`peek:${urlFor(address)}`]; saveRooms(savedRooms().filter((r) => r.address !== address)); };
+function saveRooms(rooms) {
+  localStorage.rooms = JSON.stringify(rooms.slice(0, 10));
+  renderRooms();
+}
+const forgetRoom = (address) => {
+  delete localStorage[`peek:${urlFor(address)}`];
+  saveRooms(savedRooms().filter((r) => r.address !== address));
+};
 function saveRoom(address, password) {
   if (address === '127.0.0.1') return; // hosting: friends use this computer's address, not this one
   saveRooms([{ address: roomId(address), password }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
@@ -226,23 +299,42 @@ function saveRoom(address, password) {
 function renderRooms() {
   const rooms = savedRooms();
   $('recent').hidden = !rooms.length;
-  $('recent-list').replaceChildren(...rooms.map(({ address, password }) => {
-    const go = el('button', { type: 'button', className: 'recent-go', title: `Join ${address}` }, roomIcon(address), el('span', { className: 'recent-name', textContent: address }));
-    go.onclick = () => { $('address').value = address; $('password').value = password; $('connect-form').requestSubmit(); };
-    const forget = el('button', { type: 'button', className: 'btn-ghost btn-icon', title: 'Forget this room' }, iconOf('x'));
-    forget.setAttribute('aria-label', `Forget ${address}`);
-    forget.onclick = () => {
-      forgetRoom(address);
-      if (roomId($('address').value) === address) $('password').value = '';
-    };
-    return el('li', {}, go, forget);
-  }));
+  $('recent-list').replaceChildren(
+    ...rooms.map(({ address, password }) => {
+      const go = el('button', { type: 'button', className: 'recent-go', title: `Join ${address}` }, roomIcon(address), el('span', { className: 'recent-name', textContent: address }));
+      go.onclick = () => {
+        $('address').value = address;
+        $('password').value = password;
+        $('connect-form').requestSubmit();
+      };
+      const forget = el('button', { type: 'button', className: 'btn-ghost btn-icon', title: 'Forget this room' }, iconOf('x'));
+      forget.setAttribute('aria-label', `Forget ${address}`);
+      forget.onclick = () => {
+        forgetRoom(address);
+        if (roomId($('address').value) === address) $('password').value = '';
+      };
+      return el('li', {}, go, forget);
+    })
+  );
 }
 
-function showConnectError(msg) { $('connect-error').textContent = msg; }
+function showConnectError(msg) {
+  $('connect-error').textContent = msg;
+}
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
-const stopRetry = () => { clearTimeout(state.retryTimer); delete sessionStorage.retry; $('connect').classList.remove('joining'); };
-$('connect-cancel').onclick = () => { stopRetry(); sessionStorage.left = 1; state.ws?.close(); state.ws = null; showConnectError(''); $(localStorage.name ? 'address' : 'name').focus(); };
+const stopRetry = () => {
+  clearTimeout(state.retryTimer);
+  delete sessionStorage.retry;
+  $('connect').classList.remove('joining');
+};
+$('connect-cancel').onclick = () => {
+  stopRetry();
+  sessionStorage.left = 1;
+  state.ws?.close();
+  state.ws = null;
+  showConnectError('');
+  $(localStorage.name ? 'address' : 'name').focus();
+};
 
 // A name is a room on the room server; a dot or colon means a friend hosting (Tailscale or LAN); ws:// is used as is.
 const isRoom = (address) => !/[.:]/.test(address);
@@ -256,8 +348,14 @@ function urlFor(address) {
 const keyFor = (address) => `adminKey:${urlFor(address)}`;
 // who made what (jam songs and takes), per install: 32 random url-safe characters; the servers keep only its hash
 // this install's ownerKeys from before an account's replaced it (account.js, ≤ 2): what they made stays ours
-const ownerKeysOld = () => { const a = storedJson('ownerKeysOld', []); return Array.isArray(a) ? a.slice(0, 2) : []; };
-const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
+const ownerKeysOld = () => {
+  const a = storedJson('ownerKeysOld', []);
+  return Array.isArray(a) ? a.slice(0, 2) : [];
+};
+const ownerKey = () =>
+  (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_'));
 // [ownerKey, ...ownerKeysOld] as this room knows them (sync.js roomOwnerKey), and their SHA-256s first (state.byKeys: an
 // older server's byKey, jam.js owns)
 async function roomKeys(address) {
@@ -267,13 +365,26 @@ async function roomKeys(address) {
 }
 
 // a saved room typed in: its password filled in (the join screen, the rail's +)
-const autofill = (address, password) => { $(address).oninput = () => { if (pasted($(address), $(password))) return; const r = savedRoom($(address).value); if (r) $(password).value = r.password; }; };
+const autofill = (address, password) => {
+  $(address).oninput = () => {
+    if (pasted($(address), $(password))) return;
+    const r = savedRoom($(address).value);
+    if (r) $(password).value = r.password;
+  };
+};
 $('password').value = savedRoom($('address').value)?.password ?? '';
 autofill('address', 'password');
 
 // Invite links (invite.js). Pasted into a Room box: its room and password (the desktop app's way in). In the web app's
 // address: taken out at once (replaceState: not left in the address bar or history), then joined (boot.js launch).
-const pasted = (box, pw) => { const inv = box.value.includes('#join=') && inviteOf(box.value); if (inv) { box.value = inv.address; pw.value = inv.password; } return inv; };
+const pasted = (box, pw) => {
+  const inv = box.value.includes('#join=') && inviteOf(box.value);
+  if (inv) {
+    box.value = inv.address;
+    pw.value = inv.password;
+  }
+  return inv;
+};
 function takeInvite() {
   if (!location.hash.startsWith('#join=')) return null;
   const inv = inviteOf(location.hash);
@@ -284,17 +395,26 @@ function takeInvite() {
 // kept for this tab until launch takes it: a reload first (account.js's settings sync) would otherwise lose it
 const invite = takeInvite() ?? JSON.parse(sessionStorage.invite ?? 'null');
 if (invite) sessionStorage.invite = JSON.stringify(invite);
-addEventListener('hashchange', () => { // a link opened in a tab that has the app already
+addEventListener('hashchange', () => {
+  // a link opened in a tab that has the app already
   if (!location.hash.startsWith('#join=')) return;
   if (!state.joined) return location.reload(); // boot.js's launch takes it
   const inv = takeInvite();
   if (inv && inv.address !== roomId(state.address)) switchRoom(inv.address, inv.password);
 });
 const copied = (link, ok, fail) => navigator.clipboard.writeText(link).then(ok, fail);
-$('invite-btn').onclick = () => copied(inviteLink(SERVER.replace(/^ws/, 'http'), roomId(state.address), savedRoom(state.address)?.password ?? $('password').value),
-  () => notice('Invite link copied. It carries the room password: share it only with friends.'), () => notice("Couldn't copy the invite link."));
-$('invite-app').onclick = () => copied(inviteLink(location.origin, roomId($('address').value), $('password').value),
-  () => showConnectError("Copied: paste it into the desktop app's Room box."), () => showConnectError("Couldn't copy the invite."));
+$('invite-btn').onclick = () =>
+  copied(
+    inviteLink(SERVER.replace(/^ws/, 'http'), roomId(state.address), savedRoom(state.address)?.password ?? $('password').value),
+    () => notice('Invite link copied. It carries the room password: share it only with friends.'),
+    () => notice("Couldn't copy the invite link.")
+  );
+$('invite-app').onclick = () =>
+  copied(
+    inviteLink(location.origin, roomId($('address').value), $('password').value),
+    () => showConnectError("Copied: paste it into the desktop app's Room box."),
+    () => showConnectError("Couldn't copy the invite.")
+  );
 
 function connect(address) {
   state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
@@ -305,10 +425,26 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => roomKeys(address).then(([own, ...old]) => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: own,
-    ...(old.length && { ownerKeysOld: old }),
-    ...(state.reconnecting && { resume: state.resume }) }))); // resume: our member id back, so calls keyed by it go on
-  ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
+  ws.onopen = () =>
+    roomKeys(address).then(([own, ...old]) =>
+      ws.send(
+        JSON.stringify({
+          t: 'join',
+          name: $('name').value.trim(),
+          password: $('password').value,
+          key: localStorage[keyFor(address)],
+          ownerKey: own,
+          ...(old.length && { ownerKeysOld: old }),
+          ...(state.reconnecting && { resume: state.resume })
+        })
+      )
+    ); // resume: our member id back, so calls keyed by it go on
+  ws.onmessage = (e) => {
+    if (state.ws === ws && e.data !== 'pong') {
+      handle(JSON.parse(e.data));
+      renderAdmin();
+    }
+  };
   ws.onclose = () => {
     clearInterval(ping);
     if (state.ws !== ws) return; // replaced by a newer attempt
@@ -317,7 +453,7 @@ function connect(address) {
       // socket comes back, in this page, asking for our id back (state.resume); the welcome re-sends what the room forgot.
       // 1, 2, 4 … 60 s, as the retry below.
       if (state.resume) {
-        const n = state.reconnecting = (state.reconnecting ?? 0) + 1;
+        const n = (state.reconnecting = (state.reconnecting ?? 0) + 1);
         $('reconnecting').hidden = false;
         state.retryTimer = setTimeout(() => connect(address), Math.min(60, 2 ** (n - 1)) * 1000);
         return;
@@ -328,15 +464,17 @@ function connect(address) {
       return location.reload();
     }
     let retry = storedJson('retry', null, sessionStorage);
-    if (retry?.switch) { stopRetry(); retry = null; } // a failed switch to another room: the join screen, no retrying
+    if (retry?.switch) {
+      stopRetry();
+      retry = null;
+    } // a failed switch to another room: the join screen, no retrying
     if (retry) {
       const wait = Math.min(60, 2 ** retry.n); // 1, 2, 4 … 60 s, so a server that's down isn't hammered
       sessionStorage.retry = JSON.stringify({ ...retry, n: retry.n + 1 });
       showConnectError(`Could not connect. Trying again in ${wait} s…`);
       state.retryTimer = setTimeout(() => connect(address), wait * 1000);
     } else if ($('connect-error').textContent === 'Connecting…') {
-      showConnectError(isRoom(address) ? 'Could not reach the room server. Check your internet connection.'
-        : `Could not reach ${address}. Is the host's app open and Tailscale on?`);
+      showConnectError(isRoom(address) ? 'Could not reach the room server. Check your internet connection.' : `Could not reach ${address}. Is the host's app open and Tailscale on?`);
     }
   };
 }
@@ -354,10 +492,13 @@ function handle(msg) {
       localStorage[keyFor(state.address)] = msg.key;
       return;
     case 'drive': // the room's Google Drive for jam audio (server/drive.js): its status, or the sign-in page for an admin
-      if (msg.url) { // only Google's sign-in, and only after our Link click: a server must not pop pages in our browser
+      if (msg.url) {
+        // only Google's sign-in, and only after our Link click: a server must not pop pages in our browser
         if (!state.driveAsked || !msg.url.startsWith('https://accounts.google.com/')) return;
         state.driveAsked = false;
-        window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; // desktop: main opens the browser
+        window.open(msg.url, '_blank');
+        $('set-drive-go').href = msg.url;
+        $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
       window.paintMove?.(); // an open song's Move to Google Drive button
       window.paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
@@ -367,7 +508,8 @@ function handle(msg) {
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
       return notice(msg.text);
-    case 'peek': return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
+    case 'peek':
+      return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
       state.channels = msg.channels;
       state.topics = msg.topics ?? {};
@@ -381,7 +523,11 @@ function handle(msg) {
       // it. Anything else (an older server, a secret the room didn't know, a restarted host handing out the same id anew):
       // start clean, as before seamless reconnects
       const back = !!state.reconnecting;
-      if (back && !(msg.resumed && msg.id === state.me)) { saveRetry(state.address); state.ws = null; return location.reload(); }
+      if (back && !(msg.resumed && msg.id === state.me)) {
+        saveRetry(state.address);
+        state.ws = null;
+        return location.reload();
+      }
       state.reconnecting = 0;
       state.room = state.ws; // our joined socket (pagehide; state.ws is nulled before some reloads)
       $('reconnecting').hidden = true;
@@ -429,13 +575,20 @@ function handle(msg) {
       window.gotJams?.(...state.jamStart);
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
       renderVoiceChannels();
-      if (back) { resumed(); stopRetry(); return; }
-      { // rejoin the voice channel we were in (true: an older app's, the first one), after the roster, as muted, deafened
+      if (back) {
+        resumed();
+        stopRetry();
+        return;
+      }
+      {
+        // rejoin the voice channel we were in (true: an older app's, the first one), after the roster, as muted, deafened
         // and listening as before (saveRetry)
         const { voice: v, muted, deafened, listen = [], mixer, song } = storedJson('retry', {}, sessionStorage);
         Object.assign(state, { muted: !!muted, deafened: !!deafened });
         applyMicState();
-        listen.forEach((i) => { if (rtc.inputs[i]) rtc.inputs[i].listen = true; });
+        listen.forEach((i) => {
+          if (rtc.inputs[i]) rtc.inputs[i].listen = true;
+        });
         if (v) setTimeout(() => joinVoice(voiceThere(v) ? v : state.voiceChannels[0])); // a song's jam voice too, if the song is still there
         // the mixer and an open song come back too (desktop: Electron resumes audio without a tap), so monitoring goes on
         if (desktop && song && window.togglePlay && jam.list.some((s) => s.id === song)) openSong(song); // togglePlay: jam-play.js, the last jam file: openSong needs all three
@@ -469,7 +622,8 @@ function handle(msg) {
       return;
     }
     case 'avatar':
-      if (msg.pic) state.pics.set(msg.id, msg.pic); else state.pics.delete(msg.id);
+      if (msg.pic) state.pics.set(msg.id, msg.pic);
+      else state.pics.delete(msg.id);
       renderMembers();
       renderVoice();
       renderDms(); // DM rows show their picture too
@@ -477,7 +631,7 @@ function handle(msg) {
     case 'profile':
       return gotProfile(msg);
     case 'chat': {
-      const h = state.history[msg.msg.channel] ??= []; // a song's chat not opened yet (chat.js song chat)
+      const h = (state.history[msg.msg.channel] ??= []); // a song's chat not opened yet (chat.js song chat)
       h.push(msg.msg);
       if (msg.msg.from === state.me) state.mine?.add(msg.msg.id);
       if (h.length > 1000) h.shift(); // the server keeps 1000 too; older ones come from it (search, pins)
@@ -485,8 +639,15 @@ function handle(msg) {
       const here = msg.msg.channel === state.channel && !state.dm;
       if (here) $('messages').append(...breaksBefore(msg.msg, h.at(-2), false)); // a new day
       const li = here && appendMessage(msg.msg);
-      if (li) { $('messages').querySelector('.arrive')?.classList.remove('arrive'); li.classList.add('arrive'); } // it rises in (live only; one at a time, so showing the list again replays none but the last)
-      if (li && !atBottom()) { below++; stuck = false; paintJump(); } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
+      if (li) {
+        $('messages').querySelector('.arrive')?.classList.remove('arrive');
+        li.classList.add('arrive');
+      } // it rises in (live only; one at a time, so showing the list again replays none but the last)
+      if (li && !atBottom()) {
+        below++;
+        stuck = false;
+        paintJump();
+      } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
@@ -520,7 +681,8 @@ function handle(msg) {
       state.emoji = msg.emoji;
       if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
       return renderAdmin();
-    case 'events': return gotEvents(msg.events, msg.mine);
+    case 'events':
+      return gotEvents(msg.events, msg.mine);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();
@@ -542,7 +704,8 @@ function handle(msg) {
       return window.gotJamTicket?.(msg);
     case 'voiceChannels':
       state.voiceChannels = msg.voiceChannels;
-      if (state.voice && !voiceThere(state.voice)) { // ours was deleted: the room has us out of voice
+      if (state.voice && !voiceThere(state.voice)) {
+        // ours was deleted: the room has us out of voice
         voiceGone();
       }
       renderVoiceChannels();
@@ -556,7 +719,10 @@ rtc.sendSignal = (to, data) => send({ t: 'signal', to, data });
 // (a restarted room knows only its storage: the voice channel, the click, the clip flag, a take's record lock; the welcome
 // itself re-sends the picture and profile and re-syncs the clock), and the song we have open is asked for again.
 // ours was deleted (the room has us out of voice already)
-function voiceGone() { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
+function voiceGone() {
+  $('leave-btn').click();
+  notice('Your voice channel was deleted, so you left voice.');
+}
 const GHOST_MS = 20000; // friends not back yet stay as they were this long (their apps retry after 1, 2, 4 … s)
 function resumed() {
   if (jam.rec?.lockMsg) send(jam.rec.lockMsg); // before voice: the roster that has us back in voice has it too
@@ -574,7 +740,8 @@ function resumed() {
 }
 // our running click on its own grid, at the bar nearest now: the room takes a start within 10 s (rules.js togetherOf)
 function clickNow() {
-  const k = together.click, bar = k.beats * 60000 / k.bpm;
+  const k = together.click,
+    bar = (k.beats * 60000) / k.bpm;
   return { bpm: k.bpm, beats: k.beats, id: k.id, at: k.at + Math.round((roomNow() - k.at) / bar) * bar };
 }
 // A roster (raw, as the room sent it) with ghosts: members not back yet kept as they were, until they are back (in the room,
@@ -583,9 +750,12 @@ function clickNow() {
 // (their app is reconnecting: an app that leaves says so first, pagehide). A ghost whose call drops, or who never comes
 // back, goes: then we hang up on them (an older app, or the fallback reload, comes back under a new id: its ghost goes as soon as its name is back, and it is called anew).
 function ghosted(list, gone) {
-  const g = state.ghosts ??= new Map(), now = Date.now(), raw = new Map(list.map((m) => [m.id, m]));
+  const g = (state.ghosts ??= new Map()),
+    now = Date.now(),
+    raw = new Map(list.map((m) => [m.id, m]));
   const named = new Map(list.map((m) => [m.name.toLowerCase(), m.id])); // names are unique in a room: theirs under another id is them back anew (a reload)
-  const up = (id) => rtc.peers.get(id)?.pc.connectionState === 'connected', had = g.size;
+  const up = (id) => rtc.peers.get(id)?.pc.connectionState === 'connected',
+    had = g.size;
   g.delete(gone); // kicked or banned: hang up at once
   for (const m of state.members) if (m.id !== state.me && m.id !== gone && sameVoice(m) && !raw.has(m.id) && up(m.id) && !g.has(m.id)) g.set(m.id, { m, until: now + GHOST_MS });
   for (const [id, { m, until }] of g) {
@@ -606,44 +776,61 @@ function ghosted(list, gone) {
 // Sorted by name, not newest first like the join screen: the rail would reshuffle on every switch.
 function renderRail() {
   const here = roomId(state.address);
-  $('rail-rooms').replaceChildren(...savedRooms().sort((a, b) => a.address.localeCompare(b.address)).map(({ address }) => {
-    const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, roomIcon(address));
-    b.setAttribute('aria-label', address);
-    b.setAttribute('aria-current', address === here);
-    const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
-    b.classList.toggle('muted', muted); // dimmed
-    if (muted) b.setAttribute('aria-label', `${address} (muted)`);
-    const u = urlFor(address), dot = !muted && address !== here && roomUnread(peeked.get(address), parsed(`seen:${u}`), roomLevels(u));
-    b.classList.toggle('unread', dot); // Discord's white pill
-    if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
-    b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
-    b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
-      e.preventDefault();
-      if (address === here && jam.rec) return closeSong();
-      ask(`Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`, 'Forget', () => {
-        forgetRoom(address);
-        if (address === here) leaveRoom(); else renderRail();
-      });
-    };
-    return el('li', {}, b);
-  }));
+  $('rail-rooms').replaceChildren(
+    ...savedRooms()
+      .sort((a, b) => a.address.localeCompare(b.address))
+      .map(({ address }) => {
+        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, roomIcon(address));
+        b.setAttribute('aria-label', address);
+        b.setAttribute('aria-current', address === here);
+        const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
+        b.classList.toggle('muted', muted); // dimmed
+        if (muted) b.setAttribute('aria-label', `${address} (muted)`);
+        const u = urlFor(address),
+          dot = !muted && address !== here && roomUnread(peeked.get(address), parsed(`seen:${u}`), roomLevels(u));
+        b.classList.toggle('unread', dot); // Discord's white pill
+        if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
+        b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
+        b.oncontextmenu = (e) => {
+          // also Shift+F10 or the menu key on the focused button
+          e.preventDefault();
+          if (address === here && jam.rec) return closeSong();
+          ask(
+            `Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`,
+            'Forget',
+            () => {
+              forgetRoom(address);
+              if (address === here) leaveRoom();
+              else renderRail();
+            }
+          );
+        };
+        return el('li', {}, b);
+      })
+  );
 }
 // Other rooms' unread (only this one is connected): each saved room's newest message time per channel, from its peek
 // (the room server's; with the key its welcome gave, never the password), against what this device saw there (seen:<url>).
 // Asked only while the window shows: every 5 minutes and on focus, at most once a minute; the server caches answers a minute.
 const peeked = new Map(); // address -> { channel: ts }
-function keepPeek(key) { if (/^[0-9a-f]{64}$/.test(key)) localStorage[`peek:${urlFor(state.address)}`] = key; } // this room's (its welcome's)
+function keepPeek(key) {
+  if (/^[0-9a-f]{64}$/.test(key)) localStorage[`peek:${urlFor(state.address)}`] = key;
+} // this room's (its welcome's)
 let peekAt = 0;
 async function peekRooms() {
   if (document.hidden || !state.joined || Date.now() - peekAt < 60e3) return;
   peekAt = Date.now();
   const was = JSON.stringify([...peeked]);
   for (const { address } of savedRooms()) {
-    const u = urlFor(address), key = localStorage[`peek:${u}`];
+    const u = urlFor(address),
+      key = localStorage[`peek:${u}`];
     if (!key || !isRoom(address) || address === roomId(state.address)) continue;
     try {
       const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}`);
-      if (r.status === 403 && (await r.text()) === 'No.') { delete localStorage[`peek:${u}`]; peeked.delete(address); } // its password changed: until you join it again
+      if (r.status === 403 && (await r.text()) === 'No.') {
+        delete localStorage[`peek:${u}`];
+        peeked.delete(address);
+      } // its password changed: until you join it again
       else if (r.ok) peeked.set(address, (await r.json()).latest);
     } catch {} // offline: the dots stay as they were
   }
@@ -651,9 +838,18 @@ async function peekRooms() {
 }
 setInterval(peekRooms, 5 * 60e3);
 addEventListener('focus', peekRooms);
-const parsed = (k) => { try { return JSON.parse(localStorage[k] ?? 'null'); } catch { return null; } };
+const parsed = (k) => {
+  try {
+    return JSON.parse(localStorage[k] ?? 'null');
+  } catch {
+    return null;
+  }
+};
 // another room's notification level per channel (chat.js levelOf for this one)
-const roomLevels = (u) => { const lv = parsed(`notify:${u}`) ?? {}; return (c) => lv[c] ?? levelIn(localStorage[`notifyRoom:${u}`], localStorage.notify === 'all' ? 'all' : 'mentions'); };
+const roomLevels = (u) => {
+  const lv = parsed(`notify:${u}`) ?? {};
+  return (c) => lv[c] ?? levelIn(localStorage[`notifyRoom:${u}`], localStorage.notify === 'all' ? 'all' : 'mentions');
+};
 // up to 2 words' first letters and the last digits, so "band" and "band2" differ: "B", "B2"; "movie-night-3": "MN3"
 // a room's letter icon, the same in the rail and the join screen's Your rooms (the button's name says the room)
 function roomIcon(address) {
@@ -662,8 +858,14 @@ function roomIcon(address) {
   tint(av, address);
   return av;
 }
-const railLabel = (address) => address.split(/[-._\s]+/).filter((w) => /\D/.test(w)).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
-  + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
+const railLabel = (address) =>
+  address
+    .split(/[-._\s]+/)
+    .filter((w) => /\D/.test(w))
+    .slice(0, 2)
+    .map((w) => [...w][0])
+    .join('')
+    .toUpperCase() + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
 function switchRoom(address, password) {
   const go = () => {
     localStorage.address = address; // the join screen shows this room if the switch fails
@@ -679,15 +881,24 @@ function switchRoom(address, password) {
 // what a reload loses that lives only in this page, said in the question
 const unsent = () => `${riff.rec || riff.take ? ' Your unsent riff will be lost.' : ''}${clip.grab ? ' Your clip will be lost.' : ''}`;
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
-function leaveRoom() { if (jam.rec) return closeSong(); sessionStorage.left = 1; state.ws = null; location.reload(); }
+function leaveRoom() {
+  if (jam.rec) return closeSong();
+  sessionStorage.left = 1;
+  state.ws = null;
+  location.reload();
+}
 $('leave-room').onclick = () => (jam.rec ? closeSong() : ask(`Leave ${$('room-name').textContent}?${state.inVoice ? " You'll leave the call too." : ''}${unsent()}`, 'Leave', leaveRoom));
-$('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
+$('rail-add').onclick = () => {
+  $('room-form').reset();
+  $('room-error').textContent = '';
+  $('room-dialog').showModal();
+};
 $('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
 autofill('room-address', 'room-password');
 $('room-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('room-address').value.trim();
-  const bad = addressError(address) || (roomId(address) === roomId(state.address) ? 'You\'re in this room already.' : '');
+  const bad = addressError(address) || (roomId(address) === roomId(state.address) ? "You're in this room already." : '');
   if (bad) $('room-error').textContent = bad;
   else switchRoom(address, $('room-password').value);
 };
@@ -698,11 +909,20 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 // a JSON value kept in storage (localStorage, or sessionStorage), or fallback when it's missing or not JSON
-function storedJson(key, fallback, store = localStorage) { try { return JSON.parse(store[key]) ?? fallback; } catch { return fallback; } }
+function storedJson(key, fallback, store = localStorage) {
+  try {
+    return JSON.parse(store[key]) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
 // a search box that runs after a pause in typing (searches are rationed on the room server), and at once on Enter
 function searchBox(input, run, ms) {
   let timer = 0;
-  input.oninput = () => { clearTimeout(timer); timer = setTimeout(run, ms); };
+  input.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, ms);
+  };
   input.onkeydown = (e) => {
     if (e.key !== 'Enter') return;
     e.preventDefault(); // the dialog form would close
@@ -721,53 +941,112 @@ function listKeys(e, n, pick) {
 // Drag up or down (Shift: fine), wheel while focused, arrows (Shift: 1), Page Up/Down, Home/End, double-click: centre.
 // live(v) on every change; done(v) on release, and 300 ms after the last key or wheel notch (one edit, not a flood).
 function knob(cls, min, max, value, aria, text, live, done, ro) {
-  const NS = 'http://www.w3.org/2000/svg', svg = (tag, attr, ...kids) => { const n = document.createElementNS(NS, tag); for (const k in attr) n.setAttribute(k, attr[k]); n.append(...kids); return n; };
-  const ptr = svg('line', { class: 'k-ptr', x1: 14, y1: 14, x2: 14, y2: 5 }), arc = svg('path', { class: 'k-val', fill: 'none' }), tip = el('span', { className: 'knob-tip' });
-  const k = el('div', { className: `${cls} knob`, tabIndex: ro ? -1 : 0 }, svg('svg', { viewBox: '0 0 28 28', 'aria-hidden': 'true' }, svg('circle', { class: 'k-body', cx: 14, cy: 14, r: 13 }), arc, ptr), tip);
+  const NS = 'http://www.w3.org/2000/svg',
+    svg = (tag, attr, ...kids) => {
+      const n = document.createElementNS(NS, tag);
+      for (const k in attr) n.setAttribute(k, attr[k]);
+      n.append(...kids);
+      return n;
+    };
+  const ptr = svg('line', { class: 'k-ptr', x1: 14, y1: 14, x2: 14, y2: 5 }),
+    arc = svg('path', { class: 'k-val', fill: 'none' }),
+    tip = el('span', { className: 'knob-tip' });
+  const k = el(
+    'div',
+    { className: `${cls} knob`, tabIndex: ro ? -1 : 0 },
+    svg('svg', { viewBox: '0 0 28 28', 'aria-hidden': 'true' }, svg('circle', { class: 'k-body', cx: 14, cy: 14, r: 13 }), arc, ptr),
+    tip
+  );
   k.setAttribute('role', 'slider');
   k.setAttribute('aria-label', aria);
   k.setAttribute('aria-valuemin', min);
   k.setAttribute('aria-valuemax', max);
   if (ro) k.setAttribute('aria-disabled', 'true');
-  let v = value, moved = false, t = 0;
+  let v = value,
+    moved = false,
+    t = 0;
   const paint = () => {
-    const a = (v / max) * 135, at = (d) => `${(14 + 10.5 * Math.sin(d * Math.PI / 180)).toFixed(2)} ${(14 - 10.5 * Math.cos(d * Math.PI / 180)).toFixed(2)}`;
+    const a = (v / max) * 135,
+      at = (d) => `${(14 + 10.5 * Math.sin((d * Math.PI) / 180)).toFixed(2)} ${(14 - 10.5 * Math.cos((d * Math.PI) / 180)).toFixed(2)}`;
     k.setAttribute('aria-valuenow', v);
-    k.setAttribute('aria-valuetext', tip.textContent = text(v));
+    k.setAttribute('aria-valuetext', (tip.textContent = text(v)));
     ptr.style.transform = `rotate(${a}deg)`;
     arc.setAttribute('d', Math.abs(a) < 0.5 ? '' : `M ${at(0)} A 10.5 10.5 0 0 ${a > 0 ? 1 : 0} ${at(a)}`);
   };
-  const set = (n) => { n = Math.max(min, Math.min(max, Math.round(n))); if (n === v) return; v = n; moved = true; paint(); live(v); };
-  const end = () => { clearTimeout(t); if (moved) done(v); moved = false; };
-  const later = () => { clearTimeout(t); t = setTimeout(end, 300); };
+  const set = (n) => {
+    n = Math.max(min, Math.min(max, Math.round(n)));
+    if (n === v) return;
+    v = n;
+    moved = true;
+    paint();
+    live(v);
+  };
+  const end = () => {
+    clearTimeout(t);
+    if (moved) done(v);
+    moved = false;
+  };
+  const later = () => {
+    clearTimeout(t);
+    t = setTimeout(end, 300);
+  };
   paint();
   if (ro) return k;
-  let from = null, fine = false;
-  k.onpointerdown = (e) => { if (e.button) return; k.setPointerCapture(e.pointerId); from = { y: e.clientY, v }; fine = e.shiftKey; k.classList.add('drag'); };
+  let from = null,
+    fine = false;
+  k.onpointerdown = (e) => {
+    if (e.button) return;
+    k.setPointerCapture(e.pointerId);
+    from = { y: e.clientY, v };
+    fine = e.shiftKey;
+    k.classList.add('drag');
+  };
   k.onpointermove = (e) => {
     if (!from) return;
-    if (e.shiftKey !== fine) { fine = e.shiftKey; from = { y: e.clientY, v }; } // Shift mid-drag: no jump
+    if (e.shiftKey !== fine) {
+      fine = e.shiftKey;
+      from = { y: e.clientY, v };
+    } // Shift mid-drag: no jump
     set(from.v + (from.y - e.clientY) * (fine ? 0.2 : 1.4)); // ~140 px for the whole range
   };
-  k.onpointerup = k.onpointercancel = () => { if (from) { from = null; k.classList.remove('drag'); end(); } };
-  k.ondblclick = () => { set(0); end(); };
-  k.addEventListener('wheel', (e) => {
-    const d = e.deltaY || e.deltaX; // Shift + wheel and sideways swipes arrive as deltaX
-    if (!k.matches(':focus') || !d) return; // otherwise the wheel scrolls the tracks
-    e.preventDefault();
-    set(v + (d < 0 ? 1 : -1) * (e.shiftKey ? 1 : 5));
-    later();
-  }, { passive: false });
+  k.onpointerup = k.onpointercancel = () => {
+    if (from) {
+      from = null;
+      k.classList.remove('drag');
+      end();
+    }
+  };
+  k.ondblclick = () => {
+    set(0);
+    end();
+  };
+  k.addEventListener(
+    'wheel',
+    (e) => {
+      const d = e.deltaY || e.deltaX; // Shift + wheel and sideways swipes arrive as deltaX
+      if (!k.matches(':focus') || !d) return; // otherwise the wheel scrolls the tracks
+      e.preventDefault();
+      set(v + (d < 0 ? 1 : -1) * (e.shiftKey ? 1 : 5));
+      later();
+    },
+    { passive: false }
+  );
   k.onkeydown = (e) => {
-    const s = e.shiftKey ? 1 : 5, d = { ArrowRight: s, ArrowUp: s, ArrowLeft: -s, ArrowDown: -s, PageUp: 25, PageDown: -25 }[e.key];
-    if (d) set(v + d); else if (e.key === 'Home') set(min); else if (e.key === 'End') set(max); else return;
+    const s = e.shiftKey ? 1 : 5,
+      d = { ArrowRight: s, ArrowUp: s, ArrowLeft: -s, ArrowDown: -s, PageUp: 25, PageDown: -25 }[e.key];
+    if (d) set(v + d);
+    else if (e.key === 'Home') set(min);
+    else if (e.key === 'End') set(max);
+    else return;
     e.preventDefault();
     later();
   };
   return k;
 }
 
-function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }
+function setPressed(btn, on) {
+  btn.setAttribute('aria-pressed', on);
+}
 // An icon button (sprite in index.html): the label is its tooltip and what screen readers say.
 function iconOf(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -793,7 +1072,12 @@ function setToggle(btn, on, [onIcon, onTitle], [offIcon, offTitle], label = offT
   if (!btn.closest('.call-dock')) btn.title = btn.dataset.title;
 }
 // your own Mute: a jam take's end no longer undoes it
-function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }
+function toggleMute() {
+  state.muted = !state.muted;
+  if (typeof jam === 'object') jam.recMuted = false;
+  applyMicState();
+  stateCue(state.muted ? 'mute' : 'unmute');
+}
 // tell: false for push-to-talk's presses (friends' badge would blink with each one: it stays "muted" while you hold the key)
 function applyMicState(tell = true) {
   if (tell) sendMic();
@@ -836,7 +1120,10 @@ function popOut(node, kind, title, gone) {
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
   w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
-  for (const type of ['dragover', 'drop']) d.addEventListener(type, (/** @type {DragEvent} */ e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
+  for (const type of ['dragover', 'drop'])
+    d.addEventListener(type, (/** @type {DragEvent} */ e) => {
+      if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+    }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
   // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one
@@ -852,7 +1139,9 @@ function dock(node, w) {
   w.close();
 }
 addEventListener('pagehide', () => {
-  mixWin?.close(); jamWin?.close(); shareWin?.close(); // a reload or quit: main.js closes them too
+  mixWin?.close();
+  jamWin?.close();
+  shareWin?.close(); // a reload or quit: main.js closes them too
   // leaving (quit, leave or switch rooms, an update): friends hang up now, not after a reconnect's grace (ghosted)
   if (state.inVoice && state.room?.readyState === 1) state.room.send(JSON.stringify({ t: 'voice', joined: false }));
 });

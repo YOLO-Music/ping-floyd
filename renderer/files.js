@@ -6,7 +6,9 @@
 // in the room can fetch it, in voice or not. 16 KiB messages work in every browser's data channel.
 // shortcut: the sender must stay in the room, and the receiver holds the file in memory (1 GB cap); store files on
 // Cloudflare R2 if people need them later (R2 needs a card on the Cloudflare account).
-const FILE_MAX = 1024 ** 3, CHUNK = 16 * 1024, FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
+const FILE_MAX = 1024 ** 3,
+  CHUNK = 16 * 1024,
+  FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
 // a file's name without direction overrides (as rules.js's nameFrom drops them): "photo\u202Egpj.exe" shows as photogpj.exe,
 // not photoexe.jpg; the chat's 📎 line, the card, the check against what arrives and the saved file all use it
 const unBidi = (s) => s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
@@ -14,11 +16,12 @@ const sharedFiles = new Map(); // id -> File: ours, while we're in the room
 const downloads = new Map(); // transfer id -> { pc, fail }
 const fileSize = (n) => (n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
 // whole offers and answers, network candidates included: no trickling for a one-off transfer
-const gathered = (pc) => new Promise((/** @type {(v?: any) => void} */ r) => {
-  if (pc.iceGatheringState === 'complete') return r();
-  pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
-  setTimeout(r, 3000);
-});
+const gathered = (pc) =>
+  new Promise((/** @type {(v?: any) => void} */ r) => {
+    if (pc.iceGatheringState === 'complete') return r();
+    pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
+    setTimeout(r, 3000);
+  });
 
 setIcon($('file-btn'), 'paperclip', 'Send a file');
 $('file-btn').onclick = () => $('file-input').click();
@@ -46,8 +49,11 @@ function dropping(n) {
   $('messages').parentElement.dataset.drop = `#${state.channel}`;
   document.body.classList.toggle('dropping', n > 0);
 }
-addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm && !document.querySelector('dialog:modal')) dropping(drags + 1); }); // not over a dialog: the song takes its own drops (jam.js)
-addEventListener('dragleave', (e) => { // WebKit gives no relatedTarget inside the window too: out means the pointer is past an edge
+addEventListener('dragenter', (e) => {
+  if (e.dataTransfer?.types.includes('Files') && state.joined && !state.dm && !document.querySelector('dialog:modal')) dropping(drags + 1);
+}); // not over a dialog: the song takes its own drops (jam.js)
+addEventListener('dragleave', (e) => {
+  // WebKit gives no relatedTarget inside the window too: out means the pointer is past an edge
   const out = !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight);
   if (drags) dropping(out ? 0 : drags - 1);
 });
@@ -74,14 +80,23 @@ async function previewOf(file) {
   let bmp;
   try {
     bmp = await createImageBitmap(file);
-    for (const [max, q] of [[800, 0.75], [800, 0.55], [600, 0.55], [400, 0.5]]) {
+    for (const [max, q] of [
+      [800, 0.75],
+      [800, 0.55],
+      [600, 0.55],
+      [400, 0.5]
+    ]) {
       const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
-      const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+      const w = Math.max(1, Math.round(bmp.width * k)),
+        h = Math.max(1, Math.round(bmp.height * k));
       const image = jpegOf(bmp, w, h, q);
       if (image.length <= 100000) return { image, w, h };
     }
-  } catch {} // a picture this browser can't read (e.g. HEIC): just the file
-  finally { bmp?.close(); } // a big photo is hundreds of MB decoded
+  } catch {
+  } finally {
+    // a picture this browser can't read (e.g. HEIC): just the file
+    bmp?.close();
+  } // a big photo is hundreds of MB decoded
   return {};
 }
 // A JPEG data URL of a picture (or its `crop` [x, y, w, h]) drawn at w × h (also profile pictures: people.js)
@@ -104,11 +119,20 @@ function fileCard(m, id, pic = false) {
   const name = line && unBidi(line);
   if (!name) return null;
   const mine = m.from === state.me;
-  const status = el('span', { className: 'file-status', textContent: m.drive ? "Kept in the room's Drive" : mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
-  const card = el(pic ? 'figcaption' : 'div', { className: pic ? 'pic-file' : 'file-card', title: m.drive ? `Kept in the room's Google Drive: it downloads from there once ${mine ? 'you have' : `${m.name} has`} left.`
-    : mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
+  const status = el('span', { className: 'file-status', textContent: m.drive ? "Kept in the room's Drive" : mine && sharedFiles.has(id) ? "Stays available while you're in the room" : '' });
+  const card = el(
+    pic ? 'figcaption' : 'div',
+    {
+      className: pic ? 'pic-file' : 'file-card',
+      title: m.drive
+        ? `Kept in the room's Google Drive: it downloads from there once ${mine ? 'you have' : `${m.name} has`} left.`
+        : mine
+          ? 'Friends download it from you while you stay in the room.'
+          : `Downloads straight from ${m.name} while they're in the room.`
+    },
     ...(pic ? [] : [iconOf(AUDIO_FILE.test(name) ? 'file-audio' : VIDEO_FILE.test(name) ? 'video' : 'file')]),
-    el('div', { className: 'file-meta' }, el('span', { className: 'file-name', title: name, textContent: name }), el('span', { className: 'file-size', textContent: size }), status));
+    el('div', { className: 'file-meta' }, el('span', { className: 'file-name', title: name, textContent: name }), el('span', { className: 'file-size', textContent: size }), status)
+  );
   if (!mine) {
     const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-get' }), 'download', `Download ${name}`);
     b.onclick = () => downloadFile(m, id, b, name, null, status);
@@ -124,23 +148,45 @@ function fileCard(m, id, pic = false) {
 // A friend's over PLAY_MAX (by the size its card shows) has only Download: a phone's tab would run out of memory.
 // shortcut: a friend's video stays in memory until the page reloads; cap it like riff.js keepUrl if people share many.
 const PLAY_MAX = 200e6;
-const sizeOf = (size) => { const [n, unit] = size.split(' '); return Number(n) * ({ KB: 1e3, MB: 1e6, GB: 1e9 }[unit] ?? NaN); }; // fileSize's text
+const sizeOf = (size) => {
+  const [n, unit] = size.split(' ');
+  return Number(n) * ({ KB: 1e3, MB: 1e6, GB: 1e9 }[unit] ?? NaN);
+}; // fileSize's text
 const VIDEO_FILE = /\.(mp4|m4v|mov|ogv)$/i; // .webm: an audio player (AUDIO_FILE), as before
 const videoUrls = new Map(); // file id -> Blob URL: a redrawn message (a reaction) keeps its video
 function videoIn(card, m, id, name, size, status) {
   if (!videoUrls.has(id) && sharedFiles.has(id)) videoUrls.set(id, URL.createObjectURL(sharedFiles.get(id)));
   const url = videoUrls.get(id);
-  if (url) return card.append(el('video', { className: 'file-video', src: `${url}#t=0.001`, controls: true, playsInline: true, preload: 'auto',
-    onerror: () => { status.textContent = "This video doesn't play here: download it"; } }));
+  if (url)
+    return card.append(
+      el('video', {
+        className: 'file-video',
+        src: `${url}#t=0.001`,
+        controls: true,
+        playsInline: true,
+        preload: 'auto',
+        onerror: () => {
+          status.textContent = "This video doesn't play here: download it";
+        }
+      })
+    );
   if (m.from === state.me || !(sizeOf(size) <= PLAY_MAX)) return; // ours shared before a rejoin: that copy's memory is gone
   const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-play' }), 'play', `Play ${name}`);
-  b.onclick = () => downloadFile(m, id, b, name, (blob) => {
-    if (!blob) return;
-    if (!videoUrls.has(id)) videoUrls.set(id, URL.createObjectURL(blob));
-    if (!card.isConnected) return redraw(state.history[m.channel]?.find((x) => x.id === m.id) ?? m); // drawn again meanwhile (a reaction)
-    b.remove();
-    videoIn(card, m, id, name, size, status);
-  }, status);
+  b.onclick = () =>
+    downloadFile(
+      m,
+      id,
+      b,
+      name,
+      (blob) => {
+        if (!blob) return;
+        if (!videoUrls.has(id)) videoUrls.set(id, URL.createObjectURL(blob));
+        if (!card.isConnected) return redraw(state.history[m.channel]?.find((x) => x.id === m.id) ?? m); // drawn again meanwhile (a reaction)
+        b.remove();
+        videoIn(card, m, id, name, size, status);
+      },
+      status
+    );
   card.append(b);
 }
 
@@ -167,10 +213,15 @@ function keepButton(card, m, id, name, status) {
 // kept there (m.drive).
 async function downloadFile(m, id, b, name, done, status = b) {
   const from = m.from;
-  const say = (text) => { if (status.textContent !== text) status.textContent = text; };
+  const say = (text) => {
+    if (status.textContent !== text) status.textContent = text;
+  };
   const deliver = (blob) => {
     b.disabled = false;
-    if (done) { say(''); return done(blob); }
+    if (done) {
+      say('');
+      return done(blob);
+    }
     const url = URL.createObjectURL(blob);
     el('a', { href: url, download: name }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -179,14 +230,19 @@ async function downloadFile(m, id, b, name, done, status = b) {
   const fromDrive = async () => {
     b.disabled = true;
     say("Downloading from the room's Drive…");
-    try { return deliver(await fetchBlob({ blob: m.drive }, true)); } catch (e) {
+    try {
+      return deliver(await fetchBlob({ blob: m.drive }, true));
+    } catch (e) {
       b.disabled = false;
       say(`${e.message.replace(/\.$/, '')}. Try again`);
       return done?.(null);
     }
   };
   if (!state.members.some((x) => x.id === from)) {
-    if (!m.drive) { say('They left: ask them to send it again'); return done?.(null); }
+    if (!m.drive) {
+      say('They left: ask them to send it again');
+      return done?.(null);
+    }
     return fromDrive();
   }
   b.disabled = true;
@@ -196,7 +252,8 @@ async function downloadFile(m, id, b, name, done, status = b) {
   const dc = pc.createDataChannel('file');
   dc.binaryType = 'arraybuffer';
   dc.onopen = () => dc.send('ready'); // the sender waits for it: sent at once from ondatachannel, its first message was sometimes lost (#412)
-  let meta = null, got = 0;
+  let meta = null,
+    got = 0;
   const parts = [];
   const fail = (why) => {
     if (!downloads.delete(xfer)) return;
@@ -217,7 +274,11 @@ async function downloadFile(m, id, b, name, done, status = b) {
     if (!downloads.has(xfer)) return;
     if (typeof data === 'string' && data.startsWith('ping:')) return dc.send(data); // the sender times these
     if (typeof data === 'string') {
-      try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
+      try {
+        meta = JSON.parse(data);
+      } catch {
+        return fail('Download went wrong');
+      }
       // the file must be the one the chat shows: a modified sender could post photo.jpg and send photo.jpg.exe
       if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || unBidi(meta.name) !== name) return fail('Download went wrong'); // no name line: no download
       return meta.size === 0 && finish();
@@ -242,8 +303,12 @@ async function fileSignal(from, f) {
   if (typeof f.want === 'string') return serveFile(from, f);
   const d = downloads.get(f.xfer);
   if (!d) return;
-  if (f.error) return d.fail(f.error === 'gone' ? 'No longer shared' : f.error === 'busy' ? 'They\'re sending other files' : 'Download went wrong');
-  try { await d.pc.setRemoteDescription(f.description); } catch { d.fail("Couldn't connect"); }
+  if (f.error) return d.fail(f.error === 'gone' ? 'No longer shared' : f.error === 'busy' ? "They're sending other files" : 'Download went wrong');
+  try {
+    await d.pc.setRemoteDescription(f.description);
+  } catch {
+    d.fail("Couldn't connect");
+  }
 }
 
 // While either side is in a call, a file must not fill the line: voice then waits behind it in a router's queue and
@@ -255,7 +320,8 @@ const FILE_RATE_IN_CALL = 300 * 1024; // bytes per second, without pings
 const PACE = { start: 64 * 1024, min: 16 * 1024, max: 4 << 20, queued: 25 }; // bytes/s; ms of extra round trip
 const nextRate = (rate, extraMs) => (extraMs > PACE.queued ? Math.max(PACE.min, rate * 0.7) : Math.min(PACE.max, rate * 1.25));
 // At most SERVE_MAX transfers served at once: each is an RTCPeerConnection, and near Chrome's ~500 new calls fail
-const SERVE_MAX = 8, serving = new Set();
+const SERVE_MAX = 8,
+  serving = new Set();
 async function serveFile(from, { want, xfer, description, voice, pings, ready }) {
   const file = sharedFiles.get(want);
   if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
@@ -263,7 +329,10 @@ async function serveFile(from, { want, xfer, description, voice, pings, ready })
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
   serving.add(pc);
   let started = false; // the data channel opened: a real transfer, however slow
-  const close = () => { serving.delete(pc); pc.close(); };
+  const close = () => {
+    serving.delete(pc);
+    pc.close();
+  };
   setTimeout(() => !started && close(), 30000); // never opened (connecting, or connected with no channel): the asker gave up after 20 s
   pc.ondatachannel = ({ channel: dc }) => {
     dc.bufferedAmountLowThreshold = 1 << 20;
@@ -272,7 +341,9 @@ async function serveFile(from, { want, xfer, description, voice, pings, ready })
       started = true;
       try {
         dc.send(JSON.stringify({ name: unBidi(file.name), size: file.size, type: file.type }));
-        let rate = PACE.start, base = Infinity, next = performance.now(); // bytes/s; quickest ping; when the next piece may go
+        let rate = PACE.start,
+          base = Infinity,
+          next = performance.now(); // bytes/s; quickest ping; when the next piece may go
         if (pings === true) {
           dc.onmessage = ({ data }) => {
             const rtt = performance.now() - Number(String(data).slice(5));
@@ -285,7 +356,10 @@ async function serveFile(from, { want, xfer, description, voice, pings, ready })
         for (let off = 0; off < file.size; off += 1 << 20) {
           const buf = await file.slice(off, off + (1 << 20)).arrayBuffer();
           for (let i = 0; i < buf.byteLength; i += CHUNK) {
-            if (dc.bufferedAmount > 8 << 20) await new Promise((r) => { dc.onbufferedamountlow = r; });
+            if (dc.bufferedAmount > 8 << 20)
+              await new Promise((r) => {
+                dc.onbufferedamountlow = r;
+              });
             if (voice === true || state.inVoice) {
               next = Math.max(next, performance.now()) + (CHUNK / (pings === true ? rate : FILE_RATE_IN_CALL)) * 1000;
               const wait = next - performance.now();
@@ -294,10 +368,17 @@ async function serveFile(from, { want, xfer, description, voice, pings, ready })
             dc.send(buf.slice(i, i + CHUNK));
           }
         }
-      } catch { close(); } // the channel closed under us
+      } catch {
+        close();
+      } // the channel closed under us
     };
-    if (ready === true) dc.onmessage = () => { dc.onmessage = null; go(); }; // the asker's end is open too (askers before #412 never say)
-    else if (dc.readyState === 'open') go(); else dc.onopen = go;
+    if (ready === true)
+      dc.onmessage = () => {
+        dc.onmessage = null;
+        go();
+      }; // the asker's end is open too (askers before #412 never say)
+    else if (dc.readyState === 'open') go();
+    else dc.onopen = go;
   };
   pc.onconnectionstatechange = () => pc.connectionState === 'failed' && close();
   try {

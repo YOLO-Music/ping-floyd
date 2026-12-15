@@ -45,7 +45,10 @@ test('metaOf: the deployed version and build from index.html', () => {
 
 test('fragmentOf: a changes/*.md fragment, grouped as scripts/changelog.js groups it', () => {
   assert.deepEqual(fragmentOf('New:\n- A release page.\n- It shows what is live.\n'), [['New', ['A release page.', 'It shows what is live.']]]);
-  assert.deepEqual(fragmentOf('## Fixed\r\n* Riffs play on iPhone.\r\nbetter\nfaster'), [['Fixed', ['Riffs play on iPhone.']], ['Better', ['faster']]]);
+  assert.deepEqual(fragmentOf('## Fixed\r\n* Riffs play on iPhone.\r\nbetter\nfaster'), [
+    ['Fixed', ['Riffs play on iPhone.']],
+    ['Better', ['faster']]
+  ]);
   assert.deepEqual(fragmentOf('\n\nThe mixer opens quicker.\n'), [['', ['The mixer opens quicker.']]]);
   assert.deepEqual(fragmentOf('Fixed: riffs on iPhone.'), [['', ['Fixed: riffs on iPhone.']]]); // text after the colon: a line, as changelog.js reads it
   assert.deepEqual(fragmentOf(''), []);
@@ -74,8 +77,9 @@ test('jobName: matrix and called-workflow jobs, short', () => {
   assert.equal(jobName('release'), 'release');
 });
 
-test('allowance: the hour\'s calls spread over the refreshes left, a few kept for Refresh', () => {
-  const now = 1_000_000_000_000, min = 60e3;
+test("allowance: the hour's calls spread over the refreshes left, a few kept for Refresh", () => {
+  const now = 1_000_000_000_000,
+    min = 60e3;
   assert.equal(allowance(null, now, 2 * min), Infinity);
   assert.equal(allowance({ remaining: 50, reset: (now + 60 * min) / 1000 }, now, 2 * min), 1); // 45 over 30 refreshes
   assert.equal(allowance({ remaining: 25, reset: (now + 4 * min) / 1000 }, now, 2 * min), 10);
