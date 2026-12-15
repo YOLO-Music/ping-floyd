@@ -59,7 +59,7 @@ async function analyze(page) {
   try {
     const project = api.updateSnapshot({ openProjects: [cfg] }).getProject(cfg);
     const { program, checker } = project;
-    const out = { page, files, decls: new Map(), uses: [], unresolved: new Map(), globalProps: [], src: {} };
+    const out = { page, files, decls: new Map(), uses: [], globalProps: [], src: {}, effects: {} };
     const top = new Map(); // symbol id -> decl
     const sfs = files.map((f) => program.getSourceFile(abs(f)));
     // top-level declarations
@@ -72,7 +72,6 @@ async function analyze(page) {
         if (n.kind === K.Identifier) names.push({ node: n, kind });
         else n.forEachChild((c) => (c.kind === K.BindingElement ? bind(c.name, kind) : c.forEachChild((d) => d.kind === K.BindingElement && bind(d.name, kind))));
       };
-      out.effects ??= {};
       out.effects[f] = 0; // top-level statements that do something when the file runs (not a declaration)
       for (const s of sf.statements) {
         if (s.kind === K.VariableStatement) {
@@ -83,7 +82,7 @@ async function analyze(page) {
       }
       const syms = checker.getSymbolAtLocation(names.map((n) => n.node));
       names.forEach((n, j) => {
-        const d = { file: f, name: n.node.text, kind: n.kind, pos: n.node.getStart(sf), sym: syms[j]?.id };
+        const d = { file: f, name: n.node.text, kind: n.kind };
         out.decls.set(`${f}:${d.name}`, d);
         if (syms[j]) top.set(syms[j].id, d);
       });
@@ -158,16 +157,11 @@ async function analyze(page) {
         const p = n.parent;
         // `window.x` / `globalThis.x` / `self.x`: the classic global behind a top-level var or function
         if (p.kind === K.PropertyAccessExpression && p.name === n && ['window', 'globalThis', 'self'].includes(p.expression.getText?.(sf))) {
-          out.globalProps.push({ file: f, name: n.text, pos: p.getStart(sf), end: p.end, write: !!writeOf(n), text: p.getText(sf) });
+          out.globalProps.push({ file: f, name: n.text, pos: p.getStart(sf), end: p.end, write: !!writeOf(p) });
           return;
         }
         const d = s && top.get(s.id);
-        if (!s && !(p.kind === K.PropertyAccessExpression && p.name === n) && p.kind !== K.PropertyAssignment) {
-          const u = out.unresolved.get(n.text) ?? new Set();
-          out.unresolved.set(n.text, u.add(f));
-        }
         if (!d || d.file === f) return;
-        if (d.pos === n.getStart(sf) && d.file === f) return;
         const w = writeOf(n);
         out.uses.push({
           from: f,
@@ -324,7 +318,8 @@ function moduleOf(f, a, { P }) {
           : `${n}: { get: () => ${n} }`
     );
     tail.push(
-      `// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)\nObject.entries({ ${entries.join(', ')} }).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));`
+      // own properties only: a named element (an id like "dms") is on the prototype, and the page name shadowed it before too
+      `// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)\nObject.entries({ ${entries.join(', ')} }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));`
     );
   }
   const exp = [...p.exports];
