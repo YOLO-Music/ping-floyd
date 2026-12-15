@@ -36,7 +36,8 @@ export async function seal(env, aad, text) {
   const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(aad) }, await aesKey(env), new TextEncoder().encode(text));
   return { iv: b64(iv), enc: b64(enc) };
 }
-export async function unseal(env, aad, { iv, enc }) { // throws on a wrong key, room or a changed blob
+export async function unseal(env, aad, { iv, enc }) {
+  // throws on a wrong key, room or a changed blob
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv), additionalData: new TextEncoder().encode(aad) }, await aesKey(env), unb64(enc)));
 }
 
@@ -68,12 +69,22 @@ export async function driveMessage(room, ws, me, msg) {
   }
   if (!ready(room.env)) return reply({ t: 'notice', text: "Google Drive isn't set up on this server yet." });
   // state = <room>.<nonce>: the nonce is one-time, 10 minutes, and bound to this admin's key; PKCE binds the code to us
-  const nonce = random(), verifier = random();
+  const nonce = random(),
+    verifier = random();
   await room.ctx.storage.put('driveLink', { nonce, verifier, keyHash: me.keyHash, name: me.name, until: Date.now() + DRIVE.LINK_MS });
   const url = new URL(AUTH);
-  for (const [k, v] of Object.entries({ client_id: room.env.GOOGLE_CLIENT_ID, redirect_uri: redirect(room.env), response_type: 'code',
-    scope: SCOPE, access_type: 'offline', prompt: 'consent', state: `${me.room}.${nonce}`,
-    code_challenge: b64url(await sha256(verifier)), code_challenge_method: 'S256' })) url.searchParams.set(k, v);
+  for (const [k, v] of Object.entries({
+    client_id: room.env.GOOGLE_CLIENT_ID,
+    redirect_uri: redirect(room.env),
+    response_type: 'code',
+    scope: SCOPE,
+    access_type: 'offline',
+    prompt: 'consent',
+    state: `${me.room}.${nonce}`,
+    code_challenge: b64url(await sha256(verifier)),
+    code_challenge_method: 'S256'
+  }))
+    url.searchParams.set(k, v);
   reply({ t: 'drive', url: url.href });
 }
 
@@ -86,10 +97,16 @@ export async function oauthCallback(req, env) {
   return page(status, text);
 }
 const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-export const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+export const page = (status, text) =>
+  new Response(
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Ping Floyd</title><body style="font:17px system-ui,sans-serif;background:#313338;color:#dbdee1;display:grid;place-items:center;min-height:90vh;margin:0">
 <p style="max-width:28em;padding:1em;text-align:center">${esc(text)}</p>`,
-{ status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' } });
+    {
+      status,
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' }
+    }
+  );
 
 // In the room's Durable Object (Room.driveLinked): check the state, swap the code for tokens, find or make the folder.
 export async function driveLinked(room, name, nonce, code, error) {
@@ -98,47 +115,84 @@ export async function driveLinked(room, name, nonce, code, error) {
   await room.ctx.storage.delete('driveLink'); // one use
   if (!room.sql('SELECT 1 FROM admins WHERE hash = ?', pending.keyHash ?? '').length) return { status: 403, text: 'Only room admins can link Google Drive.' };
   if (error || !code) return { status: 400, text: error === 'access_denied' ? 'Google Drive was not linked: access was declined.' : 'Google sign-in failed. Try again from Ping Floyd.' };
-  const res = await fetch(room.env.GOOGLE_TOKEN ?? 'https://oauth2.googleapis.com/token', { method: 'POST', signal: AbortSignal.timeout(15000),
-    body: new URLSearchParams({ code, code_verifier: pending.verifier, client_id: room.env.GOOGLE_CLIENT_ID, client_secret: room.env.GOOGLE_CLIENT_SECRET,
-      redirect_uri: redirect(room.env), grant_type: 'authorization_code' }) }).catch(() => null);
+  const res = await fetch(room.env.GOOGLE_TOKEN ?? 'https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    signal: AbortSignal.timeout(15000),
+    body: new URLSearchParams({
+      code,
+      code_verifier: pending.verifier,
+      client_id: room.env.GOOGLE_CLIENT_ID,
+      client_secret: room.env.GOOGLE_CLIENT_SECRET,
+      redirect_uri: redirect(room.env),
+      grant_type: 'authorization_code'
+    })
+  }).catch(() => null);
   const tok = (await res?.json().catch(() => null)) ?? {};
   if (!res?.ok || !tok.access_token || !tok.refresh_token) return { status: 502, text: 'Google sign-in failed. Try again from Ping Floyd.' };
   // Google's consent screen lets people untick a scope
-  if (!String(tok.scope ?? '').split(' ').includes(SCOPE)) return { status: 403, text: 'Ping Floyd needs the Google Drive box ticked. Start again from Ping Floyd and leave it ticked.' };
-  const get = (path, init = {}) => fetch(api(room.env) + path, { ...init, signal: AbortSignal.timeout(15000),
-    headers: { ...init.headers, Authorization: `Bearer ${tok.access_token}` } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (
+    !String(tok.scope ?? '')
+      .split(' ')
+      .includes(SCOPE)
+  )
+    return { status: 403, text: 'Ping Floyd needs the Google Drive box ticked. Start again from Ping Floyd and leave it ticked.' };
+  const get = (path, init = {}) =>
+    fetch(api(room.env) + path, { ...init, signal: AbortSignal.timeout(15000), headers: { ...init.headers, Authorization: `Bearer ${tok.access_token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
   const email = String((await get('/drive/v3/about?fields=user(emailAddress)'))?.user?.emailAddress ?? '').slice(0, 100);
   const old = (await room.ctx.storage.get('drive'))?.folder;
   let folder = old && (await get(`/drive/v3/files/${old}?fields=id,trashed`));
-  folder = folder && !folder.trashed ? folder.id : (await get('/drive/v3/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: `Ping Floyd: ${name}`, mimeType: 'application/vnd.google-apps.folder' }) }))?.id;
+  folder =
+    folder && !folder.trashed
+      ? folder.id
+      : (
+          await get('/drive/v3/files?fields=id', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: `Ping Floyd: ${name}`, mimeType: 'application/vnd.google-apps.folder' })
+          })
+        )?.id;
   if (!folder) return { status: 502, text: 'Google Drive is not answering. Try again from Ping Floyd.' };
   await room.ctx.storage.put('drive', { ...(await seal(room.env, room.ctx.id.toString(), tok.refresh_token)), folder, email });
   room.driveToken = { token: tok.access_token, until: Date.now() + (Number(tok.expires_in) || 3600) * 1000, folder };
   everyone(room, { t: 'drive', linked: true, email });
   everyone(room, { t: 'notice', text: `${pending.name} linked Google Drive${email ? ` (${email})` : ''}: jam recordings are stored there now.` });
-  return { status: 200, text: `Google Drive${email ? ` (${email})` : ''} is linked to the room ${name}. You can close this tab and go back to Ping Floyd. Didn't start this from Ping Floyd? Remove access at https://myaccount.google.com/connections` };
+  return {
+    status: 200,
+    text: `Google Drive${email ? ` (${email})` : ''} is linked to the room ${name}. You can close this tab and go back to Ping Floyd. Didn't start this from Ping Floyd? Remove access at https://myaccount.google.com/connections`
+  };
 }
 
 // A fresh access token (memory only, refreshed a minute before Google's hour runs out): { token, folder } or { error }.
 // The room's jam download route gets it, then streams the file (streamFile).
 export function accessToken(room) {
   if (room.driveToken?.until > Date.now() + 60000) return room.driveToken;
-  return (room.driveRefresh ??= refresh(room).finally(() => { room.driveRefresh = null; })); // one refresh at a time
+  return (room.driveRefresh ??= refresh(room).finally(() => {
+    room.driveRefresh = null;
+  })); // one refresh at a time
 }
 async function refresh(room) {
   const link = await room.ctx.storage.get('drive');
   if (!link?.enc) return { error: link?.broken ? UNLINKED : 'No Google Drive is linked to this room.' };
-  const broken = async () => { // revoked, unused for 6 months, or 7 days old while the consent screen is still "Testing"
+  const broken = async () => {
+    // revoked, unused for 6 months, or 7 days old while the consent screen is still "Testing"
     room.driveToken = null;
     await room.ctx.storage.put('drive', { folder: link.folder, email: link.email, broken: true });
     everyone(room, { t: 'drive', linked: false, email: link.email, error: UNLINKED });
     return { error: UNLINKED };
   };
   let token;
-  try { token = await unseal(room.env, room.ctx.id.toString(), link); } catch { return broken(); } // DRIVE_KEY was changed
-  const res = await fetch(room.env.GOOGLE_TOKEN ?? 'https://oauth2.googleapis.com/token', { method: 'POST', signal: AbortSignal.timeout(15000),
-    body: new URLSearchParams({ refresh_token: token, client_id: room.env.GOOGLE_CLIENT_ID, client_secret: room.env.GOOGLE_CLIENT_SECRET, grant_type: 'refresh_token' }) }).catch(() => null);
+  try {
+    token = await unseal(room.env, room.ctx.id.toString(), link);
+  } catch {
+    return broken();
+  } // DRIVE_KEY was changed
+  const res = await fetch(room.env.GOOGLE_TOKEN ?? 'https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    signal: AbortSignal.timeout(15000),
+    body: new URLSearchParams({ refresh_token: token, client_id: room.env.GOOGLE_CLIENT_ID, client_secret: room.env.GOOGLE_CLIENT_SECRET, grant_type: 'refresh_token' })
+  }).catch(() => null);
   const tok = (await res?.json().catch(() => null)) ?? {};
   // unlinked or relinked while Google answered: this answer is about the old link, so neither keep it nor mark it broken
   if ((await room.ctx.storage.get('drive'))?.enc !== link.enc) return { error: 'Google Drive was just changed. Try again.' };
@@ -152,10 +206,12 @@ async function call(room, make, again = true) {
   const auth = await accessToken(room);
   if (auth.error) return auth;
   const [path, init = {}] = make(auth.folder);
-  const res = await fetch(api(room.env) + path, { ...init, signal: AbortSignal.timeout(15000),
-    headers: { ...init.headers, Authorization: `Bearer ${auth.token}` } }).catch(() => null);
+  const res = await fetch(api(room.env) + path, { ...init, signal: AbortSignal.timeout(15000), headers: { ...init.headers, Authorization: `Bearer ${auth.token}` } }).catch(() => null);
   if (!res) return { error: BUSY };
-  if (res.status === 401 && again) { room.driveToken = null; return call(room, make, false); }
+  if (res.status === 401 && again) {
+    room.driveToken = null;
+    return call(room, make, false);
+  }
   return res.ok ? { res, folder: auth.folder } : { error: await failure(res) };
 }
 
@@ -164,9 +220,14 @@ async function call(room, make, again = true) {
 // checked by the caller (rules.js jamChange). ticket: the room's upload ticket, kept on the file, so a refused report
 // trashes only the reporter's own upload (verifyUpload, deleteFile).
 export async function startUpload(room, { name, size, type = 'application/octet-stream', ticket }) {
-  const r = await call(room, (folder) => ['/upload/drive/v3/files?uploadType=resumable', { method: 'POST',
-    headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': String(type).slice(0, 100), 'X-Upload-Content-Length': String(size) },
-    body: JSON.stringify({ name: String(name ?? 'take').slice(0, 100), parents: [folder], appProperties: { room: room.ctx.id.toString(), ...(ticket && { ticket }) } }) }]);
+  const r = await call(room, (folder) => [
+    '/upload/drive/v3/files?uploadType=resumable',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': String(type).slice(0, 100), 'X-Upload-Content-Length': String(size) },
+      body: JSON.stringify({ name: String(name ?? 'take').slice(0, 100), parents: [folder], appProperties: { room: room.ctx.id.toString(), ...(ticket && { ticket }) } })
+    }
+  ]);
   if (r.error) return r;
   const url = r.res.headers.get('Location');
   return url ? { url } : { error: BUSY };
@@ -186,15 +247,16 @@ export async function verifyUpload(room, id, size, ticket) {
   const r = await call(room, () => [META(id)]);
   if (r.error) return r;
   const f = (await r.res.json().catch(() => null)) ?? {};
-  if (f.trashed || !inRoom(f, r.folder) || f.appProperties?.room !== room.ctx.id.toString() || Number(f.size) !== size
-    || (f.appProperties?.ticket && f.appProperties.ticket !== ticket)) return { error: 'That upload is not the file announced.' };
+  if (f.trashed || !inRoom(f, r.folder) || f.appProperties?.room !== room.ctx.id.toString() || Number(f.size) !== size || (f.appProperties?.ticket && f.appProperties.ticket !== ticket))
+    return { error: 'That upload is not the file announced.' };
   return { id, size, md5: f.md5Checksum }; // md5: a move compares it with the stored take (jamUploaded)
 }
 // A verified file's first n bytes (one ranged read; never more held, should Google send the whole file): bytes or { error }
 export async function fileStart(room, id, n) {
   const r = await call(room, () => [`/drive/v3/files/${id}?alt=media`, { headers: { Range: `bytes=0-${n - 1}` } }]);
   if (r.error) return r;
-  const out = new Uint8Array(n), reader = r.res.body?.getReader();
+  const out = new Uint8Array(n),
+    reader = r.res.body?.getReader();
   let got = 0;
   try {
     while (reader && got < n) {
@@ -204,7 +266,11 @@ export async function fileStart(room, id, n) {
       out.set(value.subarray(0, k), got);
       got += k;
     }
-  } catch { return { error: BUSY }; } finally { reader?.cancel().catch(() => {}); }
+  } catch {
+    return { error: BUSY };
+  } finally {
+    reader?.cancel().catch(() => {});
+  }
   return out.subarray(0, got);
 }
 // A take or track deleted in the room: its file goes to the Drive's trash (the admin can restore it for 30 days).

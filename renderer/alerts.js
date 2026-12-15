@@ -15,7 +15,7 @@ function alertOf({ level = 'mentions', mention = false, dm = false, away = false
   return {
     notify: forYou && away && !dnd && toast,
     sound: forYou && !here && !dnd && !deafened && sound,
-    attention: urgent && away && !dnd && flash,
+    attention: urgent && away && !dnd && flash
   };
 }
 // A mute is stored as a time in ms (0: until turned back on); it counts only while that time is ahead, so an expired one is no mute.
@@ -29,7 +29,8 @@ function muteOn(v, now = Date.now()) {
 /** @param {(channel: string) => boolean} [muted] */
 function badgeOf(unread, levelOf, dmUnread = 0, muted = () => false, show = true) {
   if (!show) return { count: 0, dot: false };
-  let count = dmUnread, dot = false;
+  let count = dmUnread,
+    dot = false;
   for (const [c, u] of unread) {
     if (levelOf(c) === 'none') continue;
     if (!muted(c)) count += u.mentions;
@@ -41,7 +42,12 @@ function badgeOf(unread, levelOf, dmUnread = 0, muted = () => false, show = true
 // there (seen: channel -> ts; none: a room new here, so nothing is new); channels set to Nothing don't count, as in the badge
 function roomUnread(latest, seen, levelOf) {
   if (!latest || typeof latest !== 'object' || !seen || typeof seen !== 'object') return false;
-  return badgeOf(Object.keys(latest).filter((c) => Number(latest[c]) > (Number(seen[c]) || 0)).map((c) => [c, { n: 1, mentions: 0 }]), levelOf).dot;
+  return badgeOf(
+    Object.keys(latest)
+      .filter((c) => Number(latest[c]) > (Number(seen[c]) || 0))
+      .map((c) => [c, { n: 1, mentions: 0 }]),
+    levelOf
+  ).dot;
 }
 
 // The search box: "from:alex in:gear has:link after:2026-12-01 take" -> { q: 'take', from, in, has, before, after }. A filter is
@@ -50,19 +56,26 @@ function roomUnread(latest, seen, levelOf) {
 function searchFilters(raw) {
   const HAS = ['link', 'file', 'image', 'riff'];
   const f = {};
-  const q = String(raw ?? '').replace(/\b(from|in|has|before|after):("[^"]*"|\S+)/gi, (all, k, v) => {
-    k = k.toLowerCase(); v = v.replace(/^"|"$/g, '');
-    if (!v || k in f) return all;
-    if (k === 'has') { if (!HAS.includes(v.toLowerCase())) return all; f.has = v.toLowerCase(); } else if (k === 'from' || k === 'in') f[k] = k === 'in' ? v.replace(/^#/, '') : v;
-    else {
-      const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-      const day = d && new Date(+d[1], d[2] - 1, +d[3]);
-      const t = day && day.getMonth() === d[2] - 1 && day.getDate() === +d[3] && new Date(+d[1], d[2] - 1, +d[3] + (k === 'after' ? 1 : 0)).getTime(); // 2026-13-99 or 02-30: plain text
-      if (!(t > 0)) return all;
-      f[k] = t;
-    }
-    return '';
-  }).replace(/\s+/g, ' ').trim();
+  const q = String(raw ?? '')
+    .replace(/\b(from|in|has|before|after):("[^"]*"|\S+)/gi, (all, k, v) => {
+      k = k.toLowerCase();
+      v = v.replace(/^"|"$/g, '');
+      if (!v || k in f) return all;
+      if (k === 'has') {
+        if (!HAS.includes(v.toLowerCase())) return all;
+        f.has = v.toLowerCase();
+      } else if (k === 'from' || k === 'in') f[k] = k === 'in' ? v.replace(/^#/, '') : v;
+      else {
+        const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+        const day = d && new Date(+d[1], d[2] - 1, +d[3]);
+        const t = day && day.getMonth() === d[2] - 1 && day.getDate() === +d[3] && new Date(+d[1], d[2] - 1, +d[3] + (k === 'after' ? 1 : 0)).getTime(); // 2026-13-99 or 02-30: plain text
+        if (!(t > 0)) return all;
+        f[k] = t;
+      }
+      return '';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
   return { q, ...f };
 }
 

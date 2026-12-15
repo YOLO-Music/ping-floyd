@@ -25,8 +25,12 @@ releaseDate: '2026-12-13T22:22:11.902Z'
 `;
 
 test('latest-mac.yml: the dmg for this arch', () => {
-  assert.deepStrictEqual(mac.parseFeed(YML, 'arm64'), { version: '0.2.34', url: 'PingFloyd-0.2.34-mac-arm64.dmg',
-    sha512: 'kZBFYb4wIN/2FPNu/sGbEDv+l69T+zwSFxcu4Vg+ZqUA99m1x86iYxJl2g7frQhhfpLP2oTpbCnfwsFAFFuzkw==', size: 126923495 });
+  assert.deepStrictEqual(mac.parseFeed(YML, 'arm64'), {
+    version: '0.2.34',
+    url: 'PingFloyd-0.2.34-mac-arm64.dmg',
+    sha512: 'kZBFYb4wIN/2FPNu/sGbEDv+l69T+zwSFxcu4Vg+ZqUA99m1x86iYxJl2g7frQhhfpLP2oTpbCnfwsFAFFuzkw==',
+    size: 126923495
+  });
   assert.strictEqual(mac.parseFeed(YML, 'x64').size, 134155119);
   assert.strictEqual(mac.parseFeed(YML.replace(/\n/g, '\r\n'), 'x64').size, 134155119);
   assert.strictEqual(mac.parseFeed(YML, 'ia32'), null);
@@ -74,7 +78,8 @@ test('download: redirects, size and sha512 checked; prepare cleans up', async (t
   await assert.rejects(download(`${base}/ok.dmg`, file, { size: item.size }), /size and hash required/); // never fails open
 
   // a refused download leaves neither the work folder nor a staged app behind
-  const app = path.join(dir, 'Apps', 'Ping Floyd.app'), work = path.join(dir, 'work');
+  const app = path.join(dir, 'Apps', 'Ping Floyd.app'),
+    work = path.join(dir, 'work');
   fs.mkdirSync(app, { recursive: true });
   fs.mkdirSync(mac.paths(app).dir); // a leftover from before
   await assert.rejects(mac.prepare({ fetch, url: `${base}/big.dmg`, feed: { ...item, version: '9.9.9' }, work, app }), /bigger/);
@@ -82,13 +87,18 @@ test('download: redirects, size and sha512 checked; prepare cleans up', async (t
 });
 
 test('download: a stalled server is given up on', async (t) => {
-  const server = http.createServer((req, res) => { res.writeHead(200); res.write(Buffer.alloc(1000)); }); // never ends
+  const server = http.createServer((req, res) => {
+    res.writeHead(200);
+    res.write(Buffer.alloc(1000));
+  }); // never ends
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  await assert.rejects(download(`http://127.0.0.1:${server.address().port}/x.dmg`, path.join(dir, 'f'),
-    { size: 5000, sha512: 'x', idleMs: 300 }), /stalled/);
+  await assert.rejects(download(`http://127.0.0.1:${server.address().port}/x.dmg`, path.join(dir, 'f'), { size: 5000, sha512: 'x', idleMs: 300 }), /stalled/);
 });
 
 // The running app's requirement, with a fake codesign: a certificate's is kept for the update's check, an ad-hoc cdhash
@@ -98,7 +108,11 @@ test('signer: only a certificate requirement', { skip: process.platform === 'win
   fs.writeFileSync(path.join(bin, 'codesign'), '#!/bin/sh\n[ -n "$FAKE_DR" ] || exit 1\necho "Executable=x" >&2\necho "$FAKE_DR"\n', { mode: 0o755 });
   const { PATH } = process.env;
   process.env.PATH = `${bin}:${PATH}`;
-  t.after(() => { process.env.PATH = PATH; delete process.env.FAKE_DR; fs.rmSync(bin, { recursive: true, force: true }); });
+  t.after(() => {
+    process.env.PATH = PATH;
+    delete process.env.FAKE_DR;
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
   const cert = 'identifier "app.pingfloyd.desktop" and certificate leaf = H"01f70f4240fe3edf48d1f139e44a5e5e9dd9fce8"';
   process.env.FAKE_DR = `designated => ${cert}`;
   assert.strictEqual(await mac.signer('/x.app'), cert);
@@ -113,21 +127,28 @@ test('signer: only a certificate requirement', { skip: process.platform === 'win
 // The swap script with fake codesign and open (first in PATH): runs on Linux and macOS CI
 test('swap: waits, installs, keeps a good install, rolls back', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-swap-'));
-  const bin = path.join(dir, 'bin'), opened = path.join(dir, 'opened'), failed = path.join(dir, 'failed');
+  const bin = path.join(dir, 'bin'),
+    opened = path.join(dir, 'opened'),
+    failed = path.join(dir, 'failed');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'codesign'), '#!/bin/sh\n[ -n "$FAKE_RM" ] && rm -rf "$FAKE_RM"\nexit ${FAKE_CODESIGN:-0}\n', { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'open'), `#!/bin/sh\necho "$@" >> "${opened}"\nexit \${FAKE_OPEN:-0}\n`, { mode: 0o755 });
-  const app = path.join(dir, 'Apps', 'Ping Floyd.app'), { next, old } = mac.paths(app);
+  const app = path.join(dir, 'Apps', 'Ping Floyd.app'),
+    { next, old } = mac.paths(app);
   const which = () => fs.readFileSync(path.join(app, 'which'), 'utf8');
   const setup = () => {
     for (const f of [path.dirname(app), opened, failed]) fs.rmSync(f, { recursive: true, force: true });
-    fs.mkdirSync(app, { recursive: true }); fs.writeFileSync(path.join(app, 'which'), 'old');
-    fs.mkdirSync(next, { recursive: true }); fs.writeFileSync(path.join(next, 'which'), 'new');
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, 'which'), 'old');
+    fs.mkdirSync(next, { recursive: true });
+    fs.writeFileSync(path.join(next, 'which'), 'new');
   };
   // pid: a sleep that isn't our child (a zombie child of ours would pass kill -0 forever: execFileSync blocks reaping)
   const swap = (env = {}, pid = '4194305') => {
-    const r = spawnSync('/bin/sh', ['-c', mac.SWAP, 'pf-update', pid, app, next, old, '1', '9.9.9', failed, '--mute-audio'],
-      { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } });
+    const r = spawnSync('/bin/sh', ['-c', mac.SWAP, 'pf-update', pid, app, next, old, '1', '9.9.9', failed, '--mute-audio'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env }
+    });
     return { code: r.status, log: r.stdout + r.stderr };
   };
 

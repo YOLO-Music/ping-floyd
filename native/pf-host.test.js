@@ -19,9 +19,18 @@ const os = require('os');
 // the CPUs over half used since the test began (os.cpus: Windows has no load average).
 const cpu = () => os.cpus().reduce((a, { times: t }) => ({ idle: a.idle + t.idle, all: a.all + t.user + t.nice + t.sys + t.idle + t.irq }), { idle: 0, all: 0 });
 let cpu0 = cpu();
-const loose = (t) => { const b = busy(); if (b) t.diagnostic('busy: loosened bounds'); return b; }; // the tolerance a busy machine gets, said in the report
-const busySince = () => { cpu0 = cpu(); };
-const busy = () => { const c = cpu(); return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / ((c.all - cpu0.all) || 1) > 0.5; };
+const loose = (t) => {
+  const b = busy();
+  if (b) t.diagnostic('busy: loosened bounds');
+  return b;
+}; // the tolerance a busy machine gets, said in the report
+const busySince = () => {
+  cpu0 = cpu();
+};
+const busy = () => {
+  const c = cpu();
+  return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / (c.all - cpu0.all || 1) > 0.5;
+};
 const path = require('path');
 const { wavHeader } = require('../desktop/export-file');
 
@@ -32,54 +41,104 @@ const NATIVE = { skip: !existsSync(EXE) && 'pf-host not built (npm run native:bu
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // runs check (its asserts) until it passes, at most ms, then throws its last failure: what the engine does is waited for,
 // not a fixed time (a loaded machine's late clocks and PCM backlog, #452), so a wrong level or a real stall still fails
-const until = async (check, ms = 10000) => { for (const t0 = Date.now(); ; await sleep(50)) { try { return await check(); } catch (e) { if (Date.now() - t0 > ms) throw e; } } };
+const until = async (check, ms = 10000) => {
+  for (const t0 = Date.now(); ; await sleep(50)) {
+    try {
+      return await check();
+    } catch (e) {
+      if (Date.now() - t0 > ms) throw e;
+    }
+  }
+};
 
-function start(...args) { // '--test': load {path} takes any file as the amp
+function start(...args) {
+  // '--test': load {path} takes any file as the amp
   const p = spawn(EXE, args, { stdio: ['pipe', 'pipe', 'ignore', 'pipe'] }); // fd 3: replies and events
-  const waiting = new Map(), events = [], eventWaiters = [];
-  let id = 0, buf = '', pcm = [];
+  const waiting = new Map(),
+    events = [],
+    eventWaiters = [];
+  let id = 0,
+    buf = '',
+    pcm = [];
   p.stdout.on('data', (d) => pcm.push(d));
   p.stdio[3].on('data', (d) => {
     buf += d;
     for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
       let m;
-      try { m = JSON.parse(buf.slice(0, i)); } catch { continue; }
-      if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
-      else if (m.event) { events.push(m); eventWaiters.splice(0).forEach((f) => f()); }
+      try {
+        m = JSON.parse(buf.slice(0, i));
+      } catch {
+        continue;
+      }
+      if (m.id && waiting.has(m.id)) {
+        waiting.get(m.id)(m);
+        waiting.delete(m.id);
+      } else if (m.event) {
+        events.push(m);
+        eventWaiters.splice(0).forEach((f) => f());
+      }
     }
   });
-  const send = (cmd, args = {}) => new Promise((resolve, reject) => {
-    const n = ++id;
-    waiting.set(n, resolve);
-    p.stdin.write(JSON.stringify({ id: n, cmd, ...args }) + '\n');
-    setTimeout(() => reject(new Error(`no reply to ${cmd}`)), 15000);
-  });
+  const send = (cmd, args = {}) =>
+    new Promise((resolve, reject) => {
+      const n = ++id;
+      waiting.set(n, resolve);
+      p.stdin.write(JSON.stringify({ id: n, cmd, ...args }) + '\n');
+      setTimeout(() => reject(new Error(`no reply to ${cmd}`)), 15000);
+    });
   const event = async (name) => {
     for (const t = Date.now(); Date.now() - t < 10000;) {
       const e = events.find((x) => x.event === name);
-      if (e) { events.splice(events.indexOf(e), 1); return e; }
-      await new Promise((r) => { eventWaiters.push(r); setTimeout(r, 200); });
+      if (e) {
+        events.splice(events.indexOf(e), 1);
+        return e;
+      }
+      await new Promise((r) => {
+        eventWaiters.push(r);
+        setTimeout(r, 200);
+      });
     }
     throw new Error(`no ${name} event`);
   };
-  const takePcm = () => { const b = Buffer.concat(pcm); pcm = []; return b; };
+  const takePcm = () => {
+    const b = Buffer.concat(pcm);
+    pcm = [];
+    return b;
+  };
   const frames = () => pcm.reduce((n, b) => n + b.length, 0) / 16;
   // ms of PCM (as samples, not wall time: a loaded machine's null clock runs late), from now on
-  const feed = async (ms) => { takePcm(); await until(() => assert.ok(frames() >= ms * 48, `${frames()} frames of ${ms * 48}`), ms + 10000); return takePcm(); };
+  const feed = async (ms) => {
+    takePcm();
+    await until(() => assert.ok(frames() >= ms * 48, `${frames()} frames of ${ms * 48}`), ms + 10000);
+    return takePcm();
+  };
   // a take under way until it holds ms of audio
-  const rec = (ms) => until(async () => { const { recorded } = await send('jam.state'); assert.ok(recorded >= ms * 48, `${recorded} samples recorded of ${ms * 48}`); }, ms + 10000);
+  const rec = (ms) =>
+    until(async () => {
+      const { recorded } = await send('jam.state');
+      assert.ok(recorded >= ms * 48, `${recorded} samples recorded of ${ms * 48}`);
+    }, ms + 10000);
   // the next event after the one under way (older ones are dropped): it covers only what happened from now on
-  const fresh = async (name) => { for (let i; (i = events.findIndex((x) => x.event === name)) >= 0;) events.splice(i, 1); await event(name); return event(name); };
+  const fresh = async (name) => {
+    for (let i; (i = events.findIndex((x) => x.event === name)) >= 0;) events.splice(i, 1);
+    await event(name);
+    return event(name);
+  };
   return { p, send, event, events, takePcm, frames, feed, rec, fresh };
 }
 
 // a channel of the float32 PCM (4 channels: bus 0 L R, bus 1 L R) as numbers, in 16-bit units (full scale 32768) so thresholds read as 16-bit
 const side = (b, c) => Array.from({ length: Math.floor(b.length / 16) }, (_, i) => b.readFloatLE(i * 16 + c * 4) * 32768);
 // its frequency, from rising zero crossings (the null device's inputs 1 and 2 are 110 and 220 Hz)
-const hz = (x) => { let n = 0; for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) n++; return Math.round((n * 48000) / x.length / 10) * 10; };
+const hz = (x) => {
+  let n = 0;
+  for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) n++;
+  return Math.round((n * 48000) / x.length / 10) * 10;
+};
 // a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
 function clickWav(file, rate, seconds, every) {
-  const n = rate * seconds, b = Buffer.alloc(44 + n * 2);
+  const n = rate * seconds,
+    b = Buffer.alloc(44 + n * 2);
   wavHeader(n * 2, 1, 16, rate).copy(b);
   for (let i = 0; i < n; i += every) b.writeInt16LE(29000, 44 + i * 2);
   writeFileSync(file, b);
@@ -89,10 +148,15 @@ const clicks = (x, min = 12000) => x.reduce((a, v, i) => (v > min && v >= (x[i -
 // a 32-bit float WAV (a take pf-host wrote) as one Float32Array per channel
 function readWav(file) {
   const b = readFileSync(file);
-  let ch = 0, bits = 0, data;
+  let ch = 0,
+    bits = 0,
+    data;
   for (let o = 12; o + 8 <= b.length; o += 8 + b.readUInt32LE(o + 4) + (b.readUInt32LE(o + 4) & 1)) {
     const id = b.toString('ascii', o, o + 4);
-    if (id === 'fmt ') { ch = b.readUInt16LE(o + 10); bits = b.readUInt16LE(o + 22); }
+    if (id === 'fmt ') {
+      ch = b.readUInt16LE(o + 10);
+      bits = b.readUInt16LE(o + 22);
+    }
     if (id === 'data') data = b.subarray(o + 8, o + 8 + b.readUInt32LE(o + 4));
   }
   assert.strictEqual(bits, 32, `${file}: a float WAV`);
@@ -100,11 +164,27 @@ function readWav(file) {
   return Array.from({ length: ch }, (_, c) => Float32Array.from({ length: frames }, (_, i) => data.readFloatLE((i * ch + c) * 4)));
 }
 // where sounds start after 2000 quiet samples (the metronome's clicks start at full level)
-const onsets = (x, thr) => { const a = []; let quiet = Infinity; for (let i = 0; i < x.length; i++) { if (Math.abs(x[i]) > thr) { if (quiet > 2000) a.push(i); quiet = 0; } else quiet++; } return a; };
+const onsets = (x, thr) => {
+  const a = [];
+  let quiet = Infinity;
+  for (let i = 0; i < x.length; i++) {
+    if (Math.abs(x[i]) > thr) {
+      if (quiet > 2000) a.push(i);
+      quiet = 0;
+    } else quiet++;
+  }
+  return a;
+};
 // a take's clicks as timeline positions: file sample offset + k plays at start + k
 // a take that isn't a loop take is one clip: its one pass
-const one = (take) => { assert.strictEqual(take.passes.length, 1, JSON.stringify(take)); return take.passes[0]; };
-const takeClicks = (take, ch = 0) => { const c = one(take); return clicks(readWav(take.file)[ch], 0.35).map((k) => c.start + k - c.in); };
+const one = (take) => {
+  assert.strictEqual(take.passes.length, 1, JSON.stringify(take));
+  return take.passes[0];
+};
+const takeClicks = (take, ch = 0) => {
+  const c = one(take);
+  return clicks(readWav(take.file)[ch], 0.35).map((k) => c.start + k - c.in);
+};
 
 test('pf-host protocol on the null device', NATIVE, async (t) => {
   const h = start('--test');
@@ -113,8 +193,13 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
 
   const list = await h.send('list');
   assert.ok(list.ok && list.types.some((x) => x.type === 'null'), 'null device listed');
-  if (process.platform === 'win32') { // WASAPI, for devices with no ASIO driver (listed only: tests never open a real device)
-    for (const type of ['Windows Audio', 'Windows Audio (Exclusive Mode)']) assert.ok(list.types.some((x) => x.type === type), `${type} listed`);
+  if (process.platform === 'win32') {
+    // WASAPI, for devices with no ASIO driver (listed only: tests never open a real device)
+    for (const type of ['Windows Audio', 'Windows Audio (Exclusive Mode)'])
+      assert.ok(
+        list.types.some((x) => x.type === type),
+        `${type} listed`
+      );
     const no = await h.send('open', { type: 'Windows Audio (Exclusive Mode)', device: 'No such mic', output: 'No such speakers' });
     assert.ok(!no.ok && /No such device/.test(no.error), no.error);
   }
@@ -128,7 +213,9 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
   assert.deepStrictEqual([open.inputNames.length, open.outputNames.length], [4, 4], 'the null device has 4 inputs and 4 outputs');
 
   await t.test('PCM flows: float32 4 channels (two stereo buses) 48 kHz, input 1 (110 Hz) on both sides of bus 0, bus 1 silent', async () => {
-    const t0 = Date.now(), b = await h.feed(1000), ms = Date.now() - t0;
+    const t0 = Date.now(),
+      b = await h.feed(1000),
+      ms = Date.now() - t0;
     const frames = b.length / 16;
     assert.ok(side(b, 2).every((v) => v === 0) && side(b, 3).every((v) => v === 0), 'no bus-1 strip: bus 1 is silence');
     assert.ok(frames > ms * 48 * 0.6 && frames < ms * 48 * 1.4, `${frames} frames in ${ms} ms`);
@@ -140,10 +227,16 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
   await t.test('routing: a mono input on both sides, a stereo pair kept stereo, monitoring on the chosen output pair', async () => {
     assert.ok((await h.send('route', { inputs: [1], outputs: [0] })).ok);
     // until: past what was already on its way under the old route (macOS CI's VM: ~25 ms of it, read 210 Hz)
-    await until(async () => { const b = await h.feed(500); assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [220, 220], 'input 2 alone'); });
+    await until(async () => {
+      const b = await h.feed(500);
+      assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [220, 220], 'input 2 alone');
+    });
     assert.ok((await h.send('route', { inputs: [0, 1], outputs: [2] })).ok);
     assert.ok((await h.send('monitor', { on: true })).ok);
-    await until(async () => { const b = await h.feed(500); assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [110, 220], 'inputs 1 + 2 as a stereo pair'); });
+    await until(async () => {
+      const b = await h.feed(500);
+      assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [110, 220], 'inputs 1 + 2 as a stereo pair');
+    });
     const { outPeaks } = await h.fresh('stats');
     assert.ok(outPeaks[0] === 0 && outPeaks[1] === 0 && outPeaks[2] > 0.01 && outPeaks[3] > 0.01, `monitor on outputs 3 + 4 only: ${outPeaks}`);
     assert.ok((await h.send('monitor', { on: false })).ok);
@@ -179,7 +272,10 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
       const ev = await h.event('track');
       assert.ok(ev.playing && ev.pos > 0 && ev.loop && Math.abs(ev.syncMs - 128 / 48) < 0.01, JSON.stringify(ev));
       const { outPeaks } = await h.fresh('stats');
-      assert.ok(outPeaks.every((x) => x === 0), `monitoring off: exact silence on every output: ${outPeaks}`);
+      assert.ok(
+        outPeaks.every((x) => x === 0),
+        `monitoring off: exact silence on every output: ${outPeaks}`
+      );
     }
     const paused = await h.send('track', { play: false, seek: 2.5, loop: false });
     assert.ok(!paused.playing && Math.abs(paused.pos - 2.5) < 0.05 && !paused.loop, JSON.stringify(paused));
@@ -202,13 +298,17 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('monitor', { on: true, guitar: false })).ok, 'track only: the guitar is not on the outputs (no loop)');
     assert.ok((await h.send('track', { load: path.join(dir, 'c.wav'), volume: 0.5, loop: true, seek: 0, play: true })).ok);
     await until(async () => {
-      const x = side(await h.feed(1500), 0), at = clicks(x);
+      const x = side(await h.feed(1500), 0),
+        at = clicks(x);
       const gaps = at.slice(1).map((v, i) => v - at[i]);
       assert.ok(gaps.length >= 8 && gaps.every((g) => g === 4800), `one click every 4800 samples, not two 128 apart: ${gaps}`);
-      assert.ok(at.every((i) => x[i] > 27000), `each click is the track and the played-back track summed: ${at.map((i) => x[i])}`);
+      assert.ok(
+        at.every((i) => x[i] > 27000),
+        `each click is the track and the played-back track summed: ${at.map((i) => x[i])}`
+      );
     });
     const stats = await h.fresh('stats');
-    assert.strictEqual(stats.trackDelaySamples, 128, 'delayed by the null device\'s in + out latency');
+    assert.strictEqual(stats.trackDelaySamples, 128, "delayed by the null device's in + out latency");
     assert.ok(stats.outPeaks[0] > 0.4 && stats.outPeaks[2] === 0, `the track on the monitor outputs, not delayed there: ${stats.outPeaks}`);
     await h.send('track', { unload: true });
     await h.send('monitor', { on: false });
@@ -221,7 +321,10 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
   const statsFrom = () => {
     const stats = () => h.events.filter((x) => x.event === 'stats');
     for (let i; (i = h.events.findIndex((x) => x.event === 'stats')) >= 0;) h.events.splice(i, 1);
-    return async () => { for (const t = Date.now(); !stats().length && Date.now() - t < 10000;) await sleep(50); return stats(); };
+    return async () => {
+      for (const t = Date.now(); !stats().length && Date.now() - t < 10000;) await sleep(50);
+      return stats();
+    };
   };
   await t.test('backing track: a stalled disk (its reader asleep 500 ms) never stalls the callback: the block rate holds, the track plays on in time', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
@@ -232,8 +335,12 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const u0 = (await h.fresh('stats')).trackUnderruns;
     const during = statsFrom();
     assert.ok((await h.send('trackStall', { ms: 500 })).ok);
-    const t0 = Date.now(), b = await h.feed(1500), ms = Date.now() - t0;
-    const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]);
+    const t0 = Date.now(),
+      b = await h.feed(1500),
+      ms = Date.now() - t0;
+    const frames = b.length / 16,
+      at = clicks(side(b, 0)),
+      gaps = at.slice(1).map((v, i) => v - at[i]);
     assert.ok(frames > ms * 48 * 0.9, `PCM kept flowing: ${frames} frames in ${ms} ms`);
     assert.ok(gaps.length >= 12 && gaps.every((g) => g === 4800), `the track played on in time: ${gaps}`);
     const st = await during();
@@ -249,11 +356,20 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('track', { load: path.join(dir, 's.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
     const u0 = (await h.fresh('stats')).trackUnderruns;
     assert.ok((await h.send('trackStall', { ms: 4000 })).ok);
-    const t0 = Date.now(), b = await h.feed(6500), ms = Date.now() - t0;
-    const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]), gap = Math.max(...gaps), k = gaps.indexOf(gap);
+    const t0 = Date.now(),
+      b = await h.feed(6500),
+      ms = Date.now() - t0;
+    const frames = b.length / 16,
+      at = clicks(side(b, 0)),
+      gaps = at.slice(1).map((v, i) => v - at[i]),
+      gap = Math.max(...gaps),
+      k = gaps.indexOf(gap);
     assert.ok(frames > ms * 48 * 0.9, `the callback ran on: ${frames} frames in ${ms} ms`);
     assert.ok(gap >= 48000 && k >= 10 && gaps.length - k >= 10, `clicks, then silence once the ~2.7 s read-ahead ran out, then clicks again: ${gaps}`);
-    assert.ok(at.every((p) => (p - at[0]) % 4800 === 0), `every click after the gap on the same grid as before it (nothing slipped): ${at}`);
+    assert.ok(
+      at.every((p) => (p - at[0]) % 4800 === 0),
+      `every click after the gap on the same grid as before it (nothing slipped): ${at}`
+    );
     assert.ok((await h.send('stats')).trackUnderruns > u0, 'the underruns are counted');
     assert.ok((await h.send('track', { unload: true })).ok);
   });
@@ -263,7 +379,8 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const during = statsFrom();
     h.p.stdout.pause(); // the pipe fills, then pf-host's 1 s FIFO
     await sleep(1500);
-    const ev = await during(), st = await h.send('stats'); // still not reading: the event covers the paused time
+    const ev = await during(),
+      st = await h.send('stats'); // still not reading: the event covers the paused time
     h.p.stdout.resume();
     assert.ok(st.pcmDropped > d0, `dropped: ${d0} -> ${st.pcmDropped}`);
     assert.ok(ev.length && ev.every((x) => x.callbacks > 500), `the callbacks kept counting: ${ev.map((x) => x.callbacks)}`);
@@ -380,7 +497,9 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
     // a click 64 samples after the loop's start and one 32 before its end: both inside the round trip (128), so each
     // comes back after the wrap and must still belong to its own pass
-    const loop = { start: 26400 - 64, end: 40800 + 32 }, len = loop.end - loop.start, inLoop = [26400, 31200, 36000, 40800];
+    const loop = { start: 26400 - 64, end: 40800 + 32 },
+      len = loop.end - loop.start,
+      inLoop = [26400, 31200, 36000, 40800];
     assert.ok((await h.send('jam.loop', loop)).ok);
     assert.ok((await h.send('jam.arm', { file: f('loop.wav') })).ok);
     assert.ok((await h.send('jam.seek', { pos: loop.start })).ok);
@@ -392,7 +511,8 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const done = await h.event('take.done');
     t.diagnostic(`loop take: ${JSON.stringify(done.passes)}`);
     assert.strictEqual(done.dropped, 0);
-    const { passes } = done, x = readWav(done.file)[0];
+    const { passes } = done,
+      x = readWav(done.file)[0];
     assert.ok(passes.length >= 4, `${passes.length} passes`);
     assert.deepStrictEqual(passes[0], { in: 128, start: loop.start, length: len }, 'from the loop start: a full first pass, the round trip skipped');
     passes.forEach((p, i) => {
@@ -410,7 +530,20 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-click-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const f = (n) => path.join(dir, n);
-    for (const bad of [{ bpm: 19 }, { bpm: 301 }, { bpm: '120' }, { beats: 0 }, { beats: 13 }, { beats: 2.5 }, { level: 1.5 }, { level: -0.1 }, { countIn: 3 }, { countIn: 1.5 }, { click: 'yes' }, { bpm: 100, beats: 0 }])
+    for (const bad of [
+      { bpm: 19 },
+      { bpm: 301 },
+      { bpm: '120' },
+      { beats: 0 },
+      { beats: 13 },
+      { beats: 2.5 },
+      { level: 1.5 },
+      { level: -0.1 },
+      { countIn: 3 },
+      { countIn: 1.5 },
+      { click: 'yes' },
+      { bpm: 100, beats: 0 }
+    ])
       assert.strictEqual((await h.send('jam.tempo', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
     assert.deepStrictEqual((await h.send('jam.state')).tempo, { bpm: 120, beats: 4, click: false, level: 0.5, countIn: 0 }, 'the defaults, unchanged by the refusals');
     const tempo = await h.send('jam.tempo', { bpm: 120, beats: 4, click: true, level: 0.75 });
@@ -440,11 +573,16 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('jam.record', { on: true })).ok);
     await h.rec(2600);
     assert.ok((await h.send('jam.stop')).ok);
-    const m2 = await h.event('take.done'), x2 = readWav(m2.file)[0];
+    const m2 = await h.event('take.done'),
+      x2 = readWav(m2.file)[0];
     assert.ok(m2.passes.filter((p) => p.length === 36000).length >= 3, JSON.stringify(m2.passes));
     for (const p of m2.passes) {
       const hits = onsets(x2.subarray(p.in, p.in + p.length), 0.2).map((k) => ({ at: p.start + k, v: x2[p.in + k] }));
-      assert.deepStrictEqual(hits.map((b) => b.at), [96000, 120000].slice(0, hits.length), `pass at ${p.in}`);
+      assert.deepStrictEqual(
+        hits.map((b) => b.at),
+        [96000, 120000].slice(0, hits.length),
+        `pass at ${p.in}`
+      );
       assert.ok(hits.length === (p.length === 36000 ? 2 : hits.length) && hits.every(level), `pass at ${p.in}: ${JSON.stringify(hits)}`);
     }
     assert.ok((await h.send('jam.loop', {})).ok);
@@ -465,7 +603,10 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     // monitoring off: the click is off too
     assert.ok((await h.send('monitor', { on: false })).ok && (await h.send('jam.play')).ok);
     const off = await h.fresh('stats');
-    assert.ok(off.outPeaks.every((x) => x === 0), `monitor off: exact silence: ${off.outPeaks}`);
+    assert.ok(
+      off.outPeaks.every((x) => x === 0),
+      `monitor off: exact silence: ${off.outPeaks}`
+    );
     assert.ok((await h.send('jam.stop')).ok);
   });
 
@@ -474,7 +615,8 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const f = (n) => path.join(dir, n);
     clickWav(f('a.wav'), 48000, 3, 4800);
-    const P = 108000, L = 2 * 3 * (60 / 240) * 48000; // 3 bars of 3/4 at 240 bpm; 2 bars of count-in: 72000 samples
+    const P = 108000,
+      L = 2 * 3 * (60 / 240) * 48000; // 3 bars of 3/4 at 240 bpm; 2 bars of count-in: 72000 samples
     assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: P }] }] })).ok); // clicks at P + 4800m
     assert.ok((await h.send('jam.tempo', { bpm: 240, beats: 3, click: false, level: 0.75, countIn: 2 })).ok);
     assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
@@ -494,7 +636,7 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const rec = await h.send('jam.record', { on: true });
     assert.ok(rec.recording && rec.counting && rec.pos >= P - L && rec.pos < P, JSON.stringify(rec));
     await h.rec(1100); // after the count-in (1.5 s)
-    await until(() => assert.ok(h.frames() >= L + 1100 * 48, 'the call\'s PCM of the count-in and the take'));
+    await until(() => assert.ok(h.frames() >= L + 1100 * 48, "the call's PCM of the count-in and the take"));
     const pcm = h.takePcm();
     assert.ok((await h.send('jam.stop')).ok);
     const done = await h.event('take.done');
@@ -502,9 +644,14 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const hits = takeClicks(done);
     assert.ok(hits[0] === P && hits.length >= 6 && hits.every((p) => (p - P) % 4800 === 0), `recording began at the record point: ${hits}`);
     // the call (the loopback carries the monitor): the count-in's clicks, then the timeline's first click at the record point
-    const x = side(pcm, 0), on = onsets(x, 0.2 * 32768);
+    const x = side(pcm, 0),
+      on = onsets(x, 0.2 * 32768);
     t.diagnostic(`call onsets: ${on.slice(0, 8).map((i, k) => (k ? i - on[0] : 0))}`);
-    assert.deepStrictEqual(on.slice(0, 7).map((i) => i - on[0]), [0, 1, 2, 3, 4, 5, 6].map((k) => k * 12000), 'six beats of count-in, then the record point');
+    assert.deepStrictEqual(
+      on.slice(0, 7).map((i) => i - on[0]),
+      [0, 1, 2, 3, 4, 5, 6].map((k) => k * 12000),
+      'six beats of count-in, then the record point'
+    );
     assert.strictEqual(on[6] - on[0], L, 'the count-in is countIn x beats x 60/bpm x 48000 samples');
     assert.ok(x[on[0]] > 24000 && x[on[3]] > 24000 && [1, 2, 4, 5].every((k) => x[on[k]] < 16000), `accent on each bar's first beat: ${on.slice(0, 6).map((i) => x[i])}`);
 
@@ -522,12 +669,13 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
   });
 
-  await t.test('jam room: a clip\'s gain and linear fades, to the sample (and nothing outside the clip); bad values refused', async () => {
+  await t.test("jam room: a clip's gain and linear fades, to the sample (and nothing outside the clip); bad values refused", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-fade-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const f = (n) => path.join(dir, n);
     // a mono 16-bit WAV of 0.5 (16384) throughout
-    const n = 48000, b = Buffer.alloc(44 + n * 2);
+    const n = 48000,
+      b = Buffer.alloc(44 + n * 2);
     wavHeader(n * 2, 1, 16, 48000).copy(b);
     for (let i = 0; i < n; i++) b.writeInt16LE(16384, 44 + i * 2);
     writeFileSync(f('dc.wav'), b);
@@ -537,8 +685,12 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('jam.load', clip({ fadeIn: 3000, fadeOut: 1800, gain: 4 }))).ok, 'fades filling the clip, gain 4');
     // A: gain 0.5, 64 samples in, 128 out; B: gain 1.5 from its file's sample 1000; C: neither (unity); D: its last 100
     // samples asked for 4800 (cut at the file's end); E, F: at and past the file's end (nothing to play, the song still loads)
-    const A = { start: 24000, in: 0, length: 4800, gain: 0.5, fadeIn: 64, fadeOut: 128 }, B = { start: 33600, in: 1000, length: 2400, gain: 1.5 }, C = { start: 40000, in: 0, length: 960 };
-    const D = { start: 42000, in: 47900, length: 4800 }, E = { start: 0, in: 48000, length: 100 }, F = { start: 0, in: 60000 };
+    const A = { start: 24000, in: 0, length: 4800, gain: 0.5, fadeIn: 64, fadeOut: 128 },
+      B = { start: 33600, in: 1000, length: 2400, gain: 1.5 },
+      C = { start: 40000, in: 0, length: 960 };
+    const D = { start: 42000, in: 47900, length: 4800 },
+      E = { start: 0, in: 48000, length: 100 },
+      F = { start: 0, in: 60000 };
     const song = await h.send('jam.load', { tracks: [{ clips: [A, B, C, D, E, F].map((c) => ({ file: f('dc.wav'), ...c })) }] });
     assert.ok(song.ok && song.tracks === 1, `clips past the file's end don't break the load: ${JSON.stringify(song)}`);
     assert.ok((await h.send('jam.tempo', { countIn: 0, click: false })).ok);
@@ -547,11 +699,16 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('jam.arm', { file: f('g.wav') })).ok && (await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.record', { on: true })).ok);
     await h.rec(1400);
     assert.ok((await h.send('jam.stop')).ok);
-    const g = await h.event('take.done'), take = readWav(g.file), { start, in: at } = one(g);
-    const want = (p) => [A, B, C, { ...D, length: 100 }].reduce((v, c) => {
-      const u = p - c.start, r = c.start + c.length - p, gain = c.gain ?? 1;
-      return u < 0 || r <= 0 ? v : v + 0.5 * gain * (u < (c.fadeIn ?? 0) ? u / c.fadeIn : 1) * (r < (c.fadeOut ?? 0) ? r / c.fadeOut : 1);
-    }, 0);
+    const g = await h.event('take.done'),
+      take = readWav(g.file),
+      { start, in: at } = one(g);
+    const want = (p) =>
+      [A, B, C, { ...D, length: 100 }].reduce((v, c) => {
+        const u = p - c.start,
+          r = c.start + c.length - p,
+          gain = c.gain ?? 1;
+        return u < 0 || r <= 0 ? v : v + 0.5 * gain * (u < (c.fadeIn ?? 0) ? u / c.fadeIn : 1) * (r < (c.fadeOut ?? 0) ? r / c.fadeOut : 1);
+      }, 0);
     const end = D.start + 300;
     assert.ok(start + take[0].length - at > end, `the take reaches past the last clip: ${JSON.stringify(g.passes)}`);
     for (const ch of [0, 1]) {
@@ -559,7 +716,11 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
       for (let p = Math.max(start, 20000); p < end; p++) if (take[ch][p - start + at] !== want(p)) off.push(`${p}: ${take[ch][p - start + at]} not ${want(p)}`);
       assert.deepStrictEqual(off.slice(0, 5), [], `channel ${ch}: every sample exact (${off.length} off)`);
     }
-    assert.deepStrictEqual([want(24000), want(24032), want(24064), want(28800 - 64), want(28799), want(28800), want(34000), want(40500), want(42099), want(42100)], [0, 0.125, 0.25, 0.125, 0.25 / 128, 0, 0.75, 0.5, 0.5, 0], 'the numbers checked');
+    assert.deepStrictEqual(
+      [want(24000), want(24032), want(24064), want(28800 - 64), want(28799), want(28800), want(34000), want(40500), want(42099), want(42100)],
+      [0, 0.125, 0.25, 0.125, 0.25 / 128, 0, 0.75, 0.5, 0.5, 0],
+      'the numbers checked'
+    );
     assert.ok((await h.send('jam.load', { tracks: [] })).ok);
     await h.send('monitor', { on: false });
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
@@ -573,11 +734,9 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const onA = (p) => (p - 2400) % 4800 === 0;
     writeFileSync(f('mine.wav'), 'mine');
     writeFileSync(f('x.flac.wav'), 'mine');
-    for (const arm of [{ file: f('mine.wav') }, { file: f('x.flac') }])
-      assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
+    for (const arm of [{ file: f('mine.wav') }, { file: f('x.flac') }]) assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
     assert.ok(readFileSync(f('mine.wav'), 'utf8') === 'mine' && readFileSync(f('x.flac.wav'), 'utf8') === 'mine', 'existing files untouched');
-    for (const adjust of [48001, -48001, 1.5, '5', true])
-      assert.strictEqual((await h.send('jam.arm', { file: f('adj.wav'), adjust })).ok, false, `adjust ${adjust} refused`);
+    for (const adjust of [48001, -48001, 1.5, '5', true]) assert.strictEqual((await h.send('jam.arm', { file: f('adj.wav'), adjust })).ok, false, `adjust ${adjust} refused`);
 
     // adjust: added to the compensation, so placement moves by exactly that many samples
     assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
@@ -604,15 +763,32 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.strictEqual(readWav(m.file).length, 2, 'the processed take stays stereo');
 
     for (const [cmd, args] of [
-      ['jam.load', { tracks: [1, null, { clips: [null, 5] }] }], ['jam.load', { tracks: [1] }], ['jam.load', { tracks: [null] }],
-      ['jam.load', { tracks: [{ clips: [null] }] }], ['jam.load', { tracks: [{ clips: [5] }] }], ['jam.load', { tracks: [{ clips: 'x' }] }],
-      ['jam.load', { tracks: 'x' }], ['jam.load', {}], ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: '0' }] }] }],
-      ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 0, length: 'all' }] }] }], ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 0, in: [] }] }] }],
-      ['jam.seek', { pos: '5' }], ['jam.seek', { pos: null }], ['jam.seek', {}], ['jam.seek', { pos: -1 }], ['jam.seek', { pos: {} }],
-      ['jam.loop', { start: 'a', end: 96000 }], ['jam.loop', { start: 0, end: '96000' }],
-      ['jam.mix', { track: '0', gain: 1 }], ['jam.mix', {}], ['jam.mix', { track: 99 }],
-      ['jam.arm', { file: 5 }], ['jam.arm', { file: 'rel.wav' }], ['jam.arm', { file: f('a.mp3') }],
-    ]) assert.strictEqual((await h.send(cmd, args)).ok, false, `refused: ${cmd} ${JSON.stringify(args)}`);
+      ['jam.load', { tracks: [1, null, { clips: [null, 5] }] }],
+      ['jam.load', { tracks: [1] }],
+      ['jam.load', { tracks: [null] }],
+      ['jam.load', { tracks: [{ clips: [null] }] }],
+      ['jam.load', { tracks: [{ clips: [5] }] }],
+      ['jam.load', { tracks: [{ clips: 'x' }] }],
+      ['jam.load', { tracks: 'x' }],
+      ['jam.load', {}],
+      ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: '0' }] }] }],
+      ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 0, length: 'all' }] }] }],
+      ['jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 0, in: [] }] }] }],
+      ['jam.seek', { pos: '5' }],
+      ['jam.seek', { pos: null }],
+      ['jam.seek', {}],
+      ['jam.seek', { pos: -1 }],
+      ['jam.seek', { pos: {} }],
+      ['jam.loop', { start: 'a', end: 96000 }],
+      ['jam.loop', { start: 0, end: '96000' }],
+      ['jam.mix', { track: '0', gain: 1 }],
+      ['jam.mix', {}],
+      ['jam.mix', { track: 99 }],
+      ['jam.arm', { file: 5 }],
+      ['jam.arm', { file: 'rel.wav' }],
+      ['jam.arm', { file: f('a.mp3') }]
+    ])
+      assert.strictEqual((await h.send(cmd, args)).ok, false, `refused: ${cmd} ${JSON.stringify(args)}`);
     assert.ok((await h.send('jam.state')).tracks === 1, 'the timeline unchanged');
     assert.ok((await h.send('stats')).ok, 'still answering');
     assert.ok((await h.send('jam.load', { tracks: [] })).ok);
@@ -634,7 +810,7 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   });
 
-  const amp = !!ready.plugin && await h.send('load');
+  const amp = !!ready.plugin && (await h.send('load'));
   await t.test('TONE3000 plug-in: load, state round trip, amp off', { skip: !ready.plugin && 'TONE3000 not installed' }, async () => {
     assert.ok(amp.ok, amp.error);
     assert.strictEqual(amp.name, 'TONE3000');
@@ -657,13 +833,24 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
   });
 
   // pf-host --scan, as native-host.js runs it: its own process
-  const scanned = execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l));
+  const scanned = execFileSync(EXE, ['--scan'], { timeout: 60000 })
+    .toString()
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l));
   const effects = scanned.filter((x) => x.plugin && !x.plugin.inst).map((x) => x.plugin);
   await t.test('scan: JSON lines, every file announced before it is read, done at the end', () => {
     assert.deepStrictEqual(scanned.at(-1), { done: true });
-    for (const e of scanned.filter((x) => x.plugin).map((x) => x.plugin)) assert.ok(e.name && e.uid && e.file && typeof e.category === 'string' && typeof e.inst === 'boolean' && /^[0-9a-f]{1,8}$/.test(e.cid), JSON.stringify(e));
-    if (ready.plugin) assert.ok(effects.some((e) => e.name === 'TONE3000'), 'TONE3000 found');
-    const skipped = execFileSync(EXE, ['--scan', ...scanned.filter((x) => x.scanning).flatMap((x) => ['--skip', x.scanning])], { timeout: 60000 }).toString().trim();
+    for (const e of scanned.filter((x) => x.plugin).map((x) => x.plugin))
+      assert.ok(e.name && e.uid && e.file && typeof e.category === 'string' && typeof e.inst === 'boolean' && /^[0-9a-f]{1,8}$/.test(e.cid), JSON.stringify(e));
+    if (ready.plugin)
+      assert.ok(
+        effects.some((e) => e.name === 'TONE3000'),
+        'TONE3000 found'
+      );
+    const skipped = execFileSync(EXE, ['--scan', ...scanned.filter((x) => x.scanning).flatMap((x) => ['--skip', x.scanning])], { timeout: 60000 })
+      .toString()
+      .trim();
     assert.strictEqual(skipped, '{"done": true}', '--skip leaves those files out');
   });
 
@@ -688,9 +875,12 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.strictEqual((await h.send('getState', { slot: 999 })).ok, false);
     assert.ok((await h.feed(500)).length > 48000 * 16 * 0.3, 'PCM keeps flowing through the rack');
     const stats = await h.event('stats');
-    assert.strictEqual(stats.pluginLatencySamples, rack.latencySamples, 'the readout counts the plug-ins\' latency');
+    assert.strictEqual(stats.pluginLatencySamples, rack.latencySamples, "the readout counts the plug-ins' latency");
     rack = await h.send('remove', { slot: a.slot });
-    assert.deepStrictEqual(rack.post.map((s) => s.slot), [b.slot]);
+    assert.deepStrictEqual(
+      rack.post.map((s) => s.slot),
+      [b.slot]
+    );
     assert.ok((await h.send('remove', { slot: b.slot })).ok);
     assert.strictEqual((await h.send('remove', { slot: b.slot })).ok, false, 'gone');
     for (let k = 0; k < 7; k++) await h.send('add', { side: 'pre', index: 0, file: fx.file, uid: fx.uid });
@@ -699,14 +889,17 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
 
   // Editor windows pop up on screen: only with PF_EDITOR_TEST=1 (CI). PF_EDITOR_SHOT=<file.png> screenshots it (macOS).
   const noEditor = !process.env.PF_EDITOR_TEST && 'editor windows only with PF_EDITOR_TEST=1';
-  await t.test('editor windows: the amp\'s and an effect\'s open and hide', { skip: (!ready.plugin && 'TONE3000 not installed') || noEditor }, async () => {
+  await t.test("editor windows: the amp's and an effect's open and hide", { skip: (!ready.plugin && 'TONE3000 not installed') || noEditor }, async () => {
     const fxSlot = (await h.send('rack')).pre[0]?.slot;
-    if (fxSlot) assert.ok((await h.send('editor', { slot: fxSlot, show: true })).ok, 'an effect\'s window');
+    if (fxSlot) assert.ok((await h.send('editor', { slot: fxSlot, show: true })).ok, "an effect's window");
     const show = await h.send('editor', { show: true });
     assert.ok(show.ok, show.error);
     await new Promise((r) => setTimeout(r, 3000)); // let it draw
-    try { if (process.env.PF_EDITOR_SHOT) require('child_process').execFileSync('screencapture', ['-x', process.env.PF_EDITOR_SHOT]); }
-    catch (e) { t.diagnostic(`no screenshot: ${e.message}`); }
+    try {
+      if (process.env.PF_EDITOR_SHOT) require('child_process').execFileSync('screencapture', ['-x', process.env.PF_EDITOR_SHOT]);
+    } catch (e) {
+      t.diagnostic(`no screenshot: ${e.message}`);
+    }
     const hide = await h.send('editor', { show: false });
     assert.ok(hide.ok);
     if (fxSlot) assert.ok((await h.send('editor', { slot: fxSlot, show: false })).ok);
@@ -741,9 +934,14 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
 test('run without fd 3 (by hand): replies on stderr, nothing on stdout', NATIVE, async (t) => {
   const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(() => p.kill());
-  let err = '', out = 0;
-  p.stdout.on('data', (d) => { out += d.length; });
-  p.stderr.on('data', (d) => { err += d; });
+  let err = '',
+    out = 0;
+  p.stdout.on('data', (d) => {
+    out += d.length;
+  });
+  p.stderr.on('data', (d) => {
+    err += d;
+  });
   for (const t0 = Date.now(); !err.includes('\n') && Date.now() - t0 < 10000;) await sleep(50);
   assert.strictEqual(JSON.parse(err.slice(0, err.indexOf('\n'))).event, 'ready', 'ready is the first stderr line');
   p.stdin.write(`${JSON.stringify({ id: 1, cmd: 'list' })}\n`);
@@ -752,7 +950,7 @@ test('run without fd 3 (by hand): replies on stderr, nothing on stdout', NATIVE,
   assert.strictEqual(out, 0, 'no reply bytes on stdout (the PCM stream)');
 });
 
-test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', NATIVE, async (t) => {
+test("pf-host killed mid-take: the take's WAV keeps all but about the last second", NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -781,8 +979,13 @@ test('pf-host killed mid-take: the take\'s WAV keeps all but about the last seco
 // periods of 110 and 220 Hz), so the other tone adds nothing
 const amp = (x, f) => {
   const n = Math.floor(x.length / 4800) * 4800;
-  let re = 0, im = 0;
-  for (let i = 0; i < n; i++) { const w = (2 * Math.PI * f * i) / 48000; re += x[i] * Math.cos(w); im += x[i] * Math.sin(w); }
+  let re = 0,
+    im = 0;
+  for (let i = 0; i < n; i++) {
+    const w = (2 * Math.PI * f * i) / 48000;
+    re += x[i] * Math.cos(w);
+    im += x[i] * Math.sin(w);
+  }
   return (2 * Math.hypot(re, im)) / n / 32768;
 };
 const near = (v, want, tol = 0.001) => Math.abs(v - want) <= tol;
@@ -792,34 +995,92 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   t.after(() => h.p.kill());
   await h.event('ready');
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
-  assert.strictEqual((await h.send('mix', {})).send, true, 'the one-strip protocol\'s implicit main strip is sent, as before');
+  assert.strictEqual((await h.send('mix', {})).send, true, "the one-strip protocol's implicit main strip is sent, as before");
   const sixteen = Array.from({ length: 16 }, (_, i) => ({ id: `s${i}`, inputs: [i % 4] }));
-  for (const list of [undefined, [], 'x', [...sixteen, { id: 'x', inputs: [0] }], [{ id: 'a' }], [{ id: '', inputs: [0] }], [{ id: 'a'.repeat(33), inputs: [0] }],
-    [{ id: 'a', inputs: [0] }, { id: 'a', inputs: [1] }], [{ id: 'a', inputs: [0, 1, 2] }], [{ id: 'a', inputs: [96] }], [{ id: 'a', inputs: [-1] }], [{ id: 'a', inputs: ['0'] }], [{ id: 5, inputs: [0] }], [null]])
+  for (const list of [
+    undefined,
+    [],
+    'x',
+    [...sixteen, { id: 'x', inputs: [0] }],
+    [{ id: 'a' }],
+    [{ id: '', inputs: [0] }],
+    [{ id: 'a'.repeat(33), inputs: [0] }],
+    [
+      { id: 'a', inputs: [0] },
+      { id: 'a', inputs: [1] }
+    ],
+    [{ id: 'a', inputs: [0, 1, 2] }],
+    [{ id: 'a', inputs: [96] }],
+    [{ id: 'a', inputs: [-1] }],
+    [{ id: 'a', inputs: ['0'] }],
+    [{ id: 5, inputs: [0] }],
+    [null]
+  ])
     assert.strictEqual((await h.send('strips', { list })).ok, false, `refused: ${JSON.stringify(list)?.slice(0, 80)}`);
   assert.strictEqual((await h.send('strips', { list: sixteen })).strips.length, 16, '16 strips');
-  const s = await h.send('strips', { list: [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }] });
-  assert.deepStrictEqual(s.strips, [{ id: 'a', inputs: [0], bus: 0 }, { id: 'b', inputs: [1], bus: 0 }]);
-  for (const bad of [{ strip: 'nope' }, { strip: 'a', gain: 18.1 }, { strip: 'a', gain: '0' }, { strip: 'a', pan: 1.1 }, { strip: 'a', pan: -2 }, { strip: 'a', mute: 1 }, { strip: 'a', send: 'no' }, { strip: 'a', gain: 0, monitor: null }, { strip: 'a', trim: 24.5 }, { strip: 'a', trim: '3' }])
+  const s = await h.send('strips', {
+    list: [
+      { id: 'a', inputs: [0] },
+      { id: 'b', inputs: [1] }
+    ]
+  });
+  assert.deepStrictEqual(s.strips, [
+    { id: 'a', inputs: [0], bus: 0 },
+    { id: 'b', inputs: [1], bus: 0 }
+  ]);
+  for (const bad of [
+    { strip: 'nope' },
+    { strip: 'a', gain: 18.1 },
+    { strip: 'a', gain: '0' },
+    { strip: 'a', pan: 1.1 },
+    { strip: 'a', pan: -2 },
+    { strip: 'a', mute: 1 },
+    { strip: 'a', send: 'no' },
+    { strip: 'a', gain: 0, monitor: null },
+    { strip: 'a', trim: 24.5 },
+    { strip: 'a', trim: '3' }
+  ])
     assert.strictEqual((await h.send('mix', bad)).ok, false, `refused: ${JSON.stringify(bad)}`);
   const { id: _, ...defaults } = await h.send('mix', { strip: 'b' });
-  assert.deepStrictEqual(defaults, { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false, trim: 0 }, 'the defaults (a new strip is private until its mix sends it), unchanged by the refusals');
+  assert.deepStrictEqual(
+    defaults,
+    { ok: true, strip: 'b', gain: 0, pan: 0, mute: false, solo: false, send: false, monitor: false, trim: 0 },
+    'the defaults (a new strip is private until its mix sends it), unchanged by the refusals'
+  );
 
   // a new strip isn't in the call, not even for a block; sent, each at unity
   // each check runs until the call's PCM is past what was on its way before the change (until)
-  const call = (check) => until(async () => { const b = await h.feed(600); check(side(b, 0), side(b, 1)); });
+  const call = (check) =>
+    until(async () => {
+      const b = await h.feed(600);
+      check(side(b, 0), side(b, 1));
+    });
   await call((L, R) => assert.ok(L.every((v) => v === 0) && R.every((v) => v === 0), 'new strips: the call is exact silence'));
   // sent with its fader far down in one mix (a pf-host restart's strips): it starts at that fader, no block at unity
-  h.takePcm(); assert.ok((await h.send('mix', { strip: 'a', gain: -100, send: true })).ok); await sleep(200);
-  assert.ok(side(h.takePcm(), 0).every((v) => Math.abs(v) < 1), 'sent at −100 dB: under −90 dBFS from its first block');
+  h.takePcm();
+  assert.ok((await h.send('mix', { strip: 'a', gain: -100, send: true })).ok);
+  await sleep(200);
+  assert.ok(
+    side(h.takePcm(), 0).every((v) => Math.abs(v) < 1),
+    'sent at −100 dB: under −90 dBFS from its first block'
+  );
   assert.ok((await h.send('mix', { strip: 'a', gain: 0 })).ok);
   for (const strip of ['a', 'b']) assert.ok((await h.send('mix', { strip, send: true })).ok);
   await call((L, R) => {
-    assert.ok([L, R].every((x) => near(amp(x, 110), 0.05) && near(amp(x, 220), 0.05)), `both strips in the call, both sides: ${amp(L, 110)} ${amp(L, 220)}`);
+    assert.ok(
+      [L, R].every((x) => near(amp(x, 110), 0.05) && near(amp(x, 220), 0.05)),
+      `both strips in the call, both sides: ${amp(L, 110)} ${amp(L, 220)}`
+    );
     // the pan at centre is a balance's unity: a mono input exactly the same on both sides, before and after a move away and back
-    assert.ok(L.every((v, i) => v === R[i]), 'centre: L and R sample for sample');
+    assert.ok(
+      L.every((v, i) => v === R[i]),
+      'centre: L and R sample for sample'
+    );
   });
-  assert.ok((await h.fresh('stats')).outPeaks.every((x) => x === 0), 'monitoring off: silence on every output');
+  assert.ok(
+    (await h.fresh('stats')).outPeaks.every((x) => x === 0),
+    'monitoring off: silence on every output'
+  );
   assert.ok((await h.send('mix', { strip: 'a', pan: 0.3 })).ok && (await h.send('mix', { strip: 'a', pan: 0 })).ok);
   await call((L, R) => assert.ok(L.every((v, i) => v === R[i]) && near(amp(L, 110), 0.05), `back at centre: bit-exact, unity: ${amp(L, 110)}`));
 
@@ -846,7 +1107,10 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   const tr = await h.send('mix', { strip: 'a', trim: 6 });
   assert.ok(tr.ok && tr.trim === 6, JSON.stringify(tr));
   // levels events until one is past the change (a loaded machine meters blocks from before it late)
-  await until(async () => { const lt = await h.fresh('levels'); assert.ok(near(lt.strips.a.peak, -14, 0.3) && near(lt.strips.a.in, -26, 0.3) && near(lt.strips.b.peak, -26, 0.3), `a trimmed +6 dB: ${JSON.stringify(lt)}`); });
+  await until(async () => {
+    const lt = await h.fresh('levels');
+    assert.ok(near(lt.strips.a.peak, -14, 0.3) && near(lt.strips.a.in, -26, 0.3) && near(lt.strips.b.peak, -26, 0.3), `a trimmed +6 dB: ${JSON.stringify(lt)}`);
+  });
   assert.strictEqual((await h.send('mix', { strip: 'a', trim: 0 })).trim, 0);
   // solo: the monitor plays only the soloed strip (b, though a has monitor on); the call is unchanged
   assert.ok((await h.send('mix', { strip: 'b', solo: true })).ok);
@@ -858,7 +1122,10 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.ok(near(outPeaks[0], 0.0998, 0.002) && outPeaks[1] === 0, `b's monitor off: ${outPeaks}`);
   assert.ok((await h.send('monitor', { on: false })).ok);
   ({ outPeaks } = await h.fresh('stats'));
-  assert.ok(outPeaks.every((x) => x === 0), `master off: exact silence: ${outPeaks}`);
+  assert.ok(
+    outPeaks.every((x) => x === 0),
+    `master off: exact silence: ${outPeaks}`
+  );
   assert.ok((await h.send('mix', { strip: 'b', mute: true })).ok);
   await until(async () => assert.strictEqual((await h.fresh('levels')).strips.b.peak, -100, 'a muted strip meters silence'));
 
@@ -867,7 +1134,10 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.ok((await h.send('mix', { strip: 'a', gain: 18, pan: 0 })).ok);
   await sleep(100);
   h.takePcm();
-  for (let k = 0; k < 8; k++) { await sleep(120); assert.ok((await h.send('mix', { strip: 'a', mute: k % 2 === 0 })).ok); }
+  for (let k = 0; k < 8; k++) {
+    await sleep(120);
+    assert.ok((await h.send('mix', { strip: 'a', mute: k % 2 === 0 })).ok);
+  }
   await sleep(150);
   const x = side(h.takePcm(), 0);
   const steps = x.slice(1).map((v, i) => Math.abs(v - x[i]));
@@ -876,23 +1146,37 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.ok(Math.max(...steps) < 600, `no step: ${Math.max(...steps)}`);
   // pan ramps the same: the loud strip thrown hard left and hard right never steps on either side
   h.takePcm();
-  for (let k = 0; k < 8; k++) { await sleep(120); assert.ok((await h.send('mix', { strip: 'a', pan: k % 2 ? 1 : -1 })).ok); }
+  for (let k = 0; k < 8; k++) {
+    await sleep(120);
+    assert.ok((await h.send('mix', { strip: 'a', pan: k % 2 ? 1 : -1 })).ok);
+  }
   await sleep(150);
   const pb = h.takePcm();
   for (const c of [0, 1]) {
-    const y = side(pb, c), py = y.slice(1).map((v, i) => Math.abs(v - y[i]));
+    const y = side(pb, c),
+      py = y.slice(1).map((v, i) => Math.abs(v - y[i]));
     t.diagnostic(`pan: side ${c} largest step ${Math.max(...py)}, peak ${Math.max(...y)}`);
     assert.ok(Math.max(...y) > 12000 && y.filter((v) => v === 0).length > 2000, `side ${c}: loud, and silent stretches`);
     assert.ok(Math.max(...py) < 600, `pan: no step on side ${c}: ${Math.max(...py)}`);
   }
   const st = await h.fresh('stats');
-  assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins, x.latencySamples]), [['a', 0, 0], ['b', 0, 0]], JSON.stringify(st.strips));
+  assert.deepStrictEqual(
+    st.strips.map((x) => [x.id, x.plugins, x.latencySamples]),
+    [
+      ['a', 0, 0],
+      ['b', 0, 0]
+    ],
+    JSON.stringify(st.strips)
+  );
 });
 
-test('console: the track bus has its own Send, independent of the strips\' (and still monitored when off)', NATIVE, async (t) => {
+test("console: the track bus has its own Send, independent of the strips' (and still monitored when off)", NATIVE, async (t) => {
   const h = start();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-tsend-'));
-  t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => {
+    h.p.kill();
+    rmSync(dir, { recursive: true, force: true });
+  });
   await h.event('ready');
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   assert.strictEqual((await h.send('strips', { list: [{ id: 'track', inputs: [0] }] })).ok, false, '"track" is no strip\'s id');
@@ -903,7 +1187,11 @@ test('console: the track bus has its own Send, independent of the strips\' (and 
   clickWav(path.join(dir, 't.wav'), 48000, 3, 4800);
   assert.ok((await h.send('track', { load: path.join(dir, 't.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
   // each check runs until the call's PCM is past what was on its way before the change (until)
-  const call = (check) => until(async () => { const x = side(await h.feed(800), 0); check({ tone: amp(x, 110), clicks: clicks(x).length }); });
+  const call = (check) =>
+    until(async () => {
+      const x = side(await h.feed(800), 0);
+      check({ tone: amp(x, 110), clicks: clicks(x).length });
+    });
 
   assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
   assert.strictEqual((await h.send('mix', { strip: 'track', send: false })).send, false);
@@ -929,16 +1217,64 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   const onA = (p) => (p - 2400) % 4800 === 0;
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   // the player plays what they hear: the timeline on outputs 1 + 2 comes back on inputs 3 + 4 after 128 samples
-  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2, 3] }, { id: 'c', inputs: [3] }] })).ok);
+  assert.ok(
+    (
+      await h.send('strips', {
+        list: [
+          { id: 'a', inputs: [2] },
+          { id: 'b', inputs: [2, 3] },
+          { id: 'c', inputs: [3] }
+        ]
+      })
+    ).ok
+  );
   assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
   assert.ok((await h.send('monitor', { on: true })).ok, 'the track only: no strip monitored');
-  for (const arm of [{ takes: 'x' }, { takes: [{ strip: 'a', file: f('x.wav') }, { strip: 'a', file: f('y.wav') }] }, { takes: [{ strip: 'nope', file: f('x.wav') }] },
-    { takes: [{ strip: 'a', file: f('x.wav') }, { strip: 'b', file: f('x.wav') }] }, { takes: [{ strip: 'a', file: f('x.flac') }, { strip: 'b', file: f('x.flac.wav') }] }, { takes: [null] }])
+  for (const arm of [
+    { takes: 'x' },
+    {
+      takes: [
+        { strip: 'a', file: f('x.wav') },
+        { strip: 'a', file: f('y.wav') }
+      ]
+    },
+    { takes: [{ strip: 'nope', file: f('x.wav') }] },
+    {
+      takes: [
+        { strip: 'a', file: f('x.wav') },
+        { strip: 'b', file: f('x.wav') }
+      ]
+    },
+    {
+      takes: [
+        { strip: 'a', file: f('x.flac') },
+        { strip: 'b', file: f('x.flac.wav') }
+      ]
+    },
+    { takes: [null] }
+  ])
     assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
   assert.ok(!existsSync(f('x.wav')) && !existsSync(f('x.flac.wav')), 'refused arms leave no files');
-  const armed = await h.send('jam.arm', { takes: [{ strip: 'a', file: f('ta.wav') }, { strip: 'b', file: f('tb.wav') }, { strip: 'c', file: f('tc.flac') }] });
+  const armed = await h.send('jam.arm', {
+    takes: [
+      { strip: 'a', file: f('ta.wav') },
+      { strip: 'b', file: f('tb.wav') },
+      { strip: 'c', file: f('tc.flac') }
+    ]
+  });
   assert.ok(armed.ok && armed.armed, armed.error);
-  assert.strictEqual((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2, 3] }] })).ok, false, 'an armed strip stays');
+  assert.strictEqual(
+    (
+      await h.send('strips', {
+        list: [
+          { id: 'a', inputs: [2] },
+          { id: 'b', inputs: [2, 3] }
+        ]
+      })
+    ).ok,
+    false,
+    'an armed strip stays'
+  );
   assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
   await h.rec(700);
   const mid = await h.send('jam.state');
@@ -946,15 +1282,20 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   const end = await h.send('jam.state'); // the page stops a take at the room's file cap from these (jam-play.js engState)
   assert.ok((await h.send('jam.stop')).ok);
   const done = await h.event('take.done');
-  const size = statSync(f('tc.flac')).size, bound = end.bytes + (end.recorded - end.encoded + 4096 + 48000) * 6; // the page's
+  const size = statSync(f('tc.flac')).size,
+    bound = end.bytes + (end.recorded - end.encoded + 4096 + 48000) * 6; // the page's
   t.diagnostic(`tc.flac: ${size} bytes; mid-take ${mid.bytes} (${mid.encoded} of ${mid.recorded} samples), at the stop ${end.bytes} (${end.encoded} of ${end.recorded})`);
   assert.ok(mid.bytes > 0 && end.bytes > mid.bytes && end.encoded > mid.encoded, 'the FLAC count grows as the take records');
   assert.ok(end.bytes <= size && size <= bound, `the final FLAC (${size}) between the count (${end.bytes}) and the page's bound (${bound})`);
   t.diagnostic(JSON.stringify(done.takes.map((x) => [x.strip, x.passes])));
   assert.strictEqual(done.dropped, 0);
-  assert.deepStrictEqual(done.takes.map((x) => x.strip), ['a', 'b', 'c']);
-  assert.deepStrictEqual([done.file, done.latencySamples, done.passes], [done.takes[0].file, done.takes[0].latencySamples, done.takes[0].passes], 'the first take\'s fields at the top');
-  for (const k of done.takes) assert.deepStrictEqual([one(k).start, one(k).in, k.latencySamples, one(k).length], [24000 - 128, 0, 128, one(done).length], `${k.strip}: placed one round trip early, same length`);
+  assert.deepStrictEqual(
+    done.takes.map((x) => x.strip),
+    ['a', 'b', 'c']
+  );
+  assert.deepStrictEqual([done.file, done.latencySamples, done.passes], [done.takes[0].file, done.takes[0].latencySamples, done.takes[0].passes], "the first take's fields at the top");
+  for (const k of done.takes)
+    assert.deepStrictEqual([one(k).start, one(k).in, k.latencySamples, one(k).length], [24000 - 128, 0, 128, one(done).length], `${k.strip}: placed one round trip early, same length`);
   assert.ok(done.takes[2].file === f('tc.flac') && existsSync(f('tc.flac')) && !existsSync(f('tc.flac.wav')), 'a FLAC take converted at punch-out');
   const [A, B] = [readWav(f('ta.wav')), readWav(f('tb.wav'))];
   assert.deepStrictEqual([A.length, B.length], [2, 2], 'stereo takes');
@@ -962,52 +1303,102 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   const hits = takeClicks(done.takes[0]);
   assert.ok(hits.length >= 8 && hits.every(onA), `every click on the timeline's: ${hits}`);
   assert.deepStrictEqual(takeClicks(done.takes[1]), hits);
-  assert.deepStrictEqual(clicks(B[1], 0.35), clicks(A[0], 0.35), 'b\'s right side (input 4) in step with its left (input 3)');
+  assert.deepStrictEqual(clicks(B[1], 0.35), clicks(A[0], 0.35), "b's right side (input 4) in step with its left (input 3)");
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
 });
 
-const scanned = existsSync(EXE) ? execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.plugin).map((x) => x.plugin) : [];
-const fxs = scanned.filter((x) => !x.inst), insts = scanned.filter((x) => x.inst);
+const scanned = existsSync(EXE)
+  ? execFileSync(EXE, ['--scan'], { timeout: 60000 })
+      .toString()
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+      .filter((x) => x.plugin)
+      .map((x) => x.plugin)
+  : [];
+const fxs = scanned.filter((x) => !x.inst),
+  insts = scanned.filter((x) => x.inst);
 const fx2 = fxs.find((e) => e.name !== 'TONE3000') ?? fxs[0];
-test('rack: a plug-in with a sidechain gets 2 channels (its main bus stereo, the sidechain off)', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fxs.length && 'no VST3 effect installed') }, async (t) => {
-  const h = start();
-  t.after(() => h.p.kill());
-  await h.event('ready');
-  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
-  const likely = (e) => (/comp/i.test(e.name) ? 2 : 0) + (/dynamics/i.test(e.category) ? 1 : 0); // compressors have sidechains
-  let found;
-  for (const e of [...fxs].sort((a, b) => likely(b) - likely(a)).slice(0, 4)) { // loading every plug-in would take long
-    const a = await h.send('add', { side: 'pre', index: 0, file: e.file, uid: e.uid });
-    if (a.ok && a.inputBuses > 1) { found = e; break; }
-    if (a.ok) await h.send('remove', { slot: a.slot });
+test(
+  'rack: a plug-in with a sidechain gets 2 channels (its main bus stereo, the sidechain off)',
+  { skip: (!existsSync(EXE) && 'pf-host not built') || (!fxs.length && 'no VST3 effect installed') },
+  async (t) => {
+    const h = start();
+    t.after(() => h.p.kill());
+    await h.event('ready');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    const likely = (e) => (/comp/i.test(e.name) ? 2 : 0) + (/dynamics/i.test(e.category) ? 1 : 0); // compressors have sidechains
+    let found;
+    for (const e of [...fxs].sort((a, b) => likely(b) - likely(a)).slice(0, 4)) {
+      // loading every plug-in would take long
+      const a = await h.send('add', { side: 'pre', index: 0, file: e.file, uid: e.uid });
+      if (a.ok && a.inputBuses > 1) {
+        found = e;
+        break;
+      }
+      if (a.ok) await h.send('remove', { slot: a.slot });
+    }
+    if (!found) return t.skip('none of the first 4 effects tried has a sidechain');
+    const [slot] = (await h.send('rack')).pre;
+    assert.strictEqual(slot.channels, 2, `${found.name}: ${JSON.stringify(slot)}`);
+    assert.ok((await h.feed(500)).length > 48000 * 16 * 0.3, 'PCM flows through it');
   }
-  if (!found) return t.skip('none of the first 4 effects tried has a sidechain');
-  const [slot] = (await h.send('rack')).pre;
-  assert.strictEqual(slot.channels, 2, `${found.name}: ${JSON.stringify(slot)}`);
-  assert.ok((await h.feed(500)).length > 48000 * 16 * 0.3, 'PCM flows through it');
-});
+);
 test('console: each strip has its own rack; a strip keeps it when its id survives', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fx2 && 'no VST3 effect installed') }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
-  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }, { id: 'b', inputs: [1] }] })).ok);
+  assert.ok(
+    (
+      await h.send('strips', {
+        list: [
+          { id: 'a', inputs: [0] },
+          { id: 'b', inputs: [1] }
+        ]
+      })
+    ).ok
+  );
   const a = await h.send('add', { strip: 'a', side: 'pre', index: 0, file: fx2.file, uid: fx2.uid });
   assert.ok(a.ok, a.error);
   assert.strictEqual((await h.send('add', { strip: 'nope', side: 'pre', index: 0, file: fx2.file, uid: fx2.uid })).ok, false, 'no such strip');
-  assert.deepStrictEqual((await h.send('rack')).pre.map((x) => x.slot), [a.slot], 'no strip: the first');
-  assert.deepStrictEqual((await h.send('rack', { strip: 'b' })).pre, [], 'b\'s rack is its own');
-  assert.strictEqual((await h.send('bypass', { strip: 'b', slot: a.slot, on: true })).ok, false, 'a\'s effect is not in b');
+  assert.deepStrictEqual(
+    (await h.send('rack')).pre.map((x) => x.slot),
+    [a.slot],
+    'no strip: the first'
+  );
+  assert.deepStrictEqual((await h.send('rack', { strip: 'b' })).pre, [], "b's rack is its own");
+  assert.strictEqual((await h.send('bypass', { strip: 'b', slot: a.slot, on: true })).ok, false, "a's effect is not in b");
   assert.strictEqual((await h.send('getState', { strip: 'b', slot: a.slot })).ok, false);
   assert.ok((await h.send('getState', { strip: 'a', slot: a.slot })).ok);
   for (let k = 0; k < 7; k++) await h.send('add', { strip: 'b', side: 'post', index: 0, file: fx2.file, uid: fx2.uid });
   assert.deepStrictEqual([(await h.send('rack', { strip: 'b' })).post.length, (await h.send('rack', { strip: 'a' })).pre.length], [6, 1], '6 per side, per strip');
   assert.ok((await h.feed(500)).length > 48000 * 16 * 0.3, 'PCM keeps flowing through both racks');
   const st = await h.fresh('stats');
-  assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins]), [['a', 1], ['b', 6]], JSON.stringify(st.strips));
+  assert.deepStrictEqual(
+    st.strips.map((x) => [x.id, x.plugins]),
+    [
+      ['a', 1],
+      ['b', 6]
+    ],
+    JSON.stringify(st.strips)
+  );
   // reordered, b gone, c new: a keeps its rack, b's plug-ins are released
-  assert.ok((await h.send('strips', { list: [{ id: 'c', inputs: [1] }, { id: 'a', inputs: [0] }] })).ok);
-  assert.deepStrictEqual((await h.send('rack', { strip: 'a' })).pre.map((x) => x.slot), [a.slot], 'a kept its rack');
+  assert.ok(
+    (
+      await h.send('strips', {
+        list: [
+          { id: 'c', inputs: [1] },
+          { id: 'a', inputs: [0] }
+        ]
+      })
+    ).ok
+  );
+  assert.deepStrictEqual(
+    (await h.send('rack', { strip: 'a' })).pre.map((x) => x.slot),
+    [a.slot],
+    'a kept its rack'
+  );
   assert.strictEqual((await h.send('rack', { strip: 'b' })).ok, false, 'b is gone');
   assert.deepStrictEqual((await h.send('rack')).pre, [], 'the first strip is c now, with an empty rack');
   assert.ok((await h.feed(300)).length > 0, 'still flowing');
@@ -1018,21 +1409,29 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   t.after(() => h.p.kill());
   await h.event('ready');
   let levels = 0;
-  h.p.stdio[3].on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  h.p.stdio[3].on('data', (d) => {
+    levels += String(d).split('"event": "levels"').length - 1;
+  });
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   await sleep(300);
-  assert.strictEqual(levels, 0, 'the one-strip protocol has no levels events (today\'s page re-renders on any unknown event)');
+  assert.strictEqual(levels, 0, "the one-strip protocol has no levels events (today's page re-renders on any unknown event)");
   // three strips of the 0.05 tone at +18 dB: 1.19 summed, past full scale
   assert.ok((await h.send('strips', { list: ['a', 'b', 'c'].map((id) => ({ id, inputs: [0] })) })).ok);
   for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, gain: 18, send: true })).ok);
-  await until(async () => { const lv = await h.fresh('levels'); assert.ok(near(lv.bus.call.peak, 20 * Math.log10(3 * 0.05 * 10 ** (18 / 20)), 0.3) && lv.bus.monitor.peak === -100, `call bus over 0 dBFS, monitor off: ${JSON.stringify(lv.bus)}`); });
+  await until(async () => {
+    const lv = await h.fresh('levels');
+    assert.ok(near(lv.bus.call.peak, 20 * Math.log10(3 * 0.05 * 10 ** (18 / 20)), 0.3) && lv.bus.monitor.peak === -100, `call bus over 0 dBFS, monitor off: ${JSON.stringify(lv.bus)}`);
+  });
   const hot = Math.max(...side(await h.feed(300), 0)) / 32768;
   assert.ok(near(hot, 3 * 0.05 * 10 ** (18 / 20), 0.01), `the PCM itself is unclipped (for the page's soft clip): ${hot}`);
   // the same strips monitored: over full scale on the bus, but the interface's outputs stay clamped at ±1
   for (const id of ['a', 'b', 'c']) assert.ok((await h.send('mix', { strip: id, monitor: true })).ok);
   assert.ok((await h.send('monitor', { on: true })).ok);
   const { outPeaks } = await h.fresh('stats');
-  assert.ok(outPeaks.slice(0, 2).every((x) => x > 0.99 && x <= 1), `outputs 1 + 2 clamped at full scale: ${outPeaks}`);
+  assert.ok(
+    outPeaks.slice(0, 2).every((x) => x > 0.99 && x <= 1),
+    `outputs 1 + 2 clamped at full scale: ${outPeaks}`
+  );
   await until(async () => assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS'));
 });
 
@@ -1041,7 +1440,9 @@ test('console: meters {on: false} stops the levels events (on by default), on br
   t.after(() => h.p.kill());
   await h.event('ready');
   let levels = 0;
-  h.p.stdio[3].on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  h.p.stdio[3].on('data', (d) => {
+    levels += String(d).split('"event": "levels"').length - 1;
+  });
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok);
   assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
@@ -1077,7 +1478,8 @@ test('console: 16 strips record 5 s with nothing dropped', NATIVE, async (t) => 
   assert.ok(lens.every((n) => n === lens[0]) && lens[0] > 4 * 48000, `16 files, ${lens[0]} frames each`);
 });
 
-const lagFx = async (h) => { // a scanned effect that reports plug-in latency, added to strip a's rack
+const lagFx = async (h) => {
+  // a scanned effect that reports plug-in latency, added to strip a's rack
   for (const f of fxs) {
     const a = await h.send('add', { strip: 'a', side: 'pre', index: 0, file: f.file, uid: f.uid });
     if (a.ok && a.latencySamples > 0) return a;
@@ -1085,28 +1487,57 @@ const lagFx = async (h) => { // a scanned effect that reports plug-in latency, a
   }
   return null;
 };
-test('console: a strip\'s plug-in latency delays the track (sent or not) and places only its own take', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fxs.length && 'no VST3 effect installed') }, async (t) => {
-  const h = start();
-  t.after(() => h.p.kill());
-  await h.event('ready');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-lag-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
-  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2] }] })).ok);
-  const fx = await lagFx(h);
-  if (!fx) return t.skip('no installed effect reports latency');
-  const L = fx.latencySamples;
-  t.diagnostic(`${fx.name}: ${L} samples`);
-  assert.strictEqual((await h.fresh('stats')).trackDelaySamples, 128 + L, 'the track waits for the slowest rack');
-  assert.ok((await h.send('mix', { strip: 'a', send: false })).ok);
-  assert.strictEqual((await h.fresh('stats')).trackDelaySamples, 128 + L, 'Send off doesn\'t move the track');
-  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'a', file: path.join(dir, 'a.wav') }, { strip: 'b', file: path.join(dir, 'b.wav') }] })).ok);
-  assert.ok((await h.send('jam.seek', { pos: 48000 })).ok && (await h.send('jam.record', { on: true })).ok);
-  await h.rec(700);
-  assert.ok((await h.send('jam.stop')).ok);
-  const done = await h.event('take.done');
-  assert.deepStrictEqual(done.takes.map((k) => [k.strip, k.latencySamples, one(k).start]), [['a', 128 + L, 48000 - 128 - L], ['b', 128, 48000 - 128]], 'each take placed by its own rack');
-});
+test(
+  "console: a strip's plug-in latency delays the track (sent or not) and places only its own take",
+  { skip: (!existsSync(EXE) && 'pf-host not built') || (!fxs.length && 'no VST3 effect installed') },
+  async (t) => {
+    const h = start();
+    t.after(() => h.p.kill());
+    await h.event('ready');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-lag-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    assert.ok(
+      (
+        await h.send('strips', {
+          list: [
+            { id: 'a', inputs: [2] },
+            { id: 'b', inputs: [2] }
+          ]
+        })
+      ).ok
+    );
+    const fx = await lagFx(h);
+    if (!fx) return t.skip('no installed effect reports latency');
+    const L = fx.latencySamples;
+    t.diagnostic(`${fx.name}: ${L} samples`);
+    assert.strictEqual((await h.fresh('stats')).trackDelaySamples, 128 + L, 'the track waits for the slowest rack');
+    assert.ok((await h.send('mix', { strip: 'a', send: false })).ok);
+    assert.strictEqual((await h.fresh('stats')).trackDelaySamples, 128 + L, "Send off doesn't move the track");
+    assert.ok(
+      (
+        await h.send('jam.arm', {
+          takes: [
+            { strip: 'a', file: path.join(dir, 'a.wav') },
+            { strip: 'b', file: path.join(dir, 'b.wav') }
+          ]
+        })
+      ).ok
+    );
+    assert.ok((await h.send('jam.seek', { pos: 48000 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await h.rec(700);
+    assert.ok((await h.send('jam.stop')).ok);
+    const done = await h.event('take.done');
+    assert.deepStrictEqual(
+      done.takes.map((k) => [k.strip, k.latencySamples, one(k).start]),
+      [
+        ['a', 128 + L, 48000 - 128 - L],
+        ['b', 128, 48000 - 128]
+      ],
+      'each take placed by its own rack'
+    );
+  }
+);
 
 test('console: a quit right after punch-out still finishes the FLAC (or leaves the whole WAV)', NATIVE, async (t) => {
   const h = start();
@@ -1132,7 +1563,10 @@ test('console: a quit right after punch-out still finishes the FLAC (or leaves t
 test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 latency, JSON state, and each does its job', NATIVE, async (t) => {
   const h = start();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-fx-'));
-  t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => {
+    h.p.kill();
+    rmSync(dir, { recursive: true, force: true });
+  });
   await h.event('ready');
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   assert.ok((await h.send('strips', { list: [{ id: 'fx', inputs: [0] }] })).ok);
@@ -1148,7 +1582,12 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
   const rms = (x, a, b) => Math.sqrt(x.slice(a, b).reduce((s, v) => s + v * v, 0) / (b - a));
   const tone = async () => amp(side(await h.feed(1000), 0), 110);
   // the dry tone, once the PCM is past what was on its way before the last change (until)
-  const dryTone = () => until(async () => { const dry = await tone(); assert.ok(near(dry, 0.05, 0.002), `${dry}`); return dry; });
+  const dryTone = () =>
+    until(async () => {
+      const dry = await tone();
+      assert.ok(near(dry, 0.05, 0.002), `${dry}`);
+      return dry;
+    });
 
   assert.strictEqual((await h.send('add', { strip: 'fx', side: 'pre', uid: 'builtin:nope' })).ok, false, 'an unknown built-in is refused');
   const names = { reverb: 'Reverb', delay: 'Delay', eq: 'EQ', compressor: 'Compressor' };
@@ -1160,7 +1599,8 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
     assert.ok(!('nope' in s) && Object.values(s).every(Number.isFinite), JSON.stringify(s));
     assert.ok((await h.send('setState', { strip: 'fx', slot: a.slot, state: Buffer.from('not json {').toString('base64') })).ok);
     assert.deepStrictEqual(await state(a.slot), s, `${name}: a state that isn't JSON changes nothing`);
-    if (process.env.PF_EDITOR_TEST) { // its window: JUCE's generic sliders (pops up on screen, as the other editor tests)
+    if (process.env.PF_EDITOR_TEST) {
+      // its window: JUCE's generic sliders (pops up on screen, as the other editor tests)
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: true })).ok, `${name}'s window`);
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: false })).ok);
     }
@@ -1170,14 +1610,20 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
   await t.test('EQ: the mid band at 110 Hz +6 dB lifts the 110 Hz tone by 6 dB (±0.5)', async () => {
     const dry = await dryTone();
     const a = await add('eq', { mid: 6, freq: 110 });
-    await until(async () => { const lift = db(await tone(), dry); assert.ok(Math.abs(lift - 6) <= 0.5, `${lift.toFixed(2)} dB`); });
+    await until(async () => {
+      const lift = db(await tone(), dry);
+      assert.ok(Math.abs(lift - 6) <= 0.5, `${lift.toFixed(2)} dB`);
+    });
     await h.send('remove', { strip: 'fx', slot: a.slot });
   });
 
   await t.test('Compressor: a tone 12 dB over the threshold at 4:1 comes out 9 dB down (±1)', async () => {
     const dry = await dryTone();
     const a = await add('compressor', { threshold: db(0.05, 1) - 12, ratio: 4, attack: 1, release: 1000, makeup: 0 });
-    await until(async () => { const gr = db(await tone(), dry); assert.ok(Math.abs(gr + 9) <= 1, `${gr.toFixed(2)} dB`); });
+    await until(async () => {
+      const gr = db(await tone(), dry);
+      assert.ok(Math.abs(gr + 9) <= 1, `${gr.toFixed(2)} dB`);
+    });
     await h.send('remove', { strip: 'fx', slot: a.slot });
   });
 
@@ -1187,10 +1633,14 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
     clickWav(path.join(dir, 'd.wav'), 48000, 1, 24000); // a click every 0.5 s
     assert.ok((await h.send('track', { load: path.join(dir, 'd.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
     await until(async () => {
-      const x = side(await h.feed(1500), 0), at = clicks(x);
+      const x = side(await h.feed(1500), 0),
+        at = clicks(x);
       const gaps = at.slice(1).map((v, i) => v - at[i]);
       assert.ok(gaps.filter((g) => g === 4800).length >= 2 && gaps.every((g) => g === 4800 || g === 19200), `clicks then echoes: ${gaps}`);
-      assert.ok(at.every((i) => Math.abs(x[i] - 29000 / 2) < 300), `dry and echo each at half: ${at.map((i) => Math.round(x[i]))}`);
+      assert.ok(
+        at.every((i) => Math.abs(x[i] - 29000 / 2) < 300),
+        `dry and echo each at half: ${at.map((i) => Math.round(x[i]))}`
+      );
     });
     await h.send('track', { unload: true });
     await h.send('remove', { strip: 'fx', slot: a.slot });
@@ -1201,10 +1651,12 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
     clickWav(path.join(dir, 'r.wav'), 48000, 4, 96000); // a click every 2 s
     assert.ok((await h.send('track', { load: path.join(dir, 'r.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
     await until(async () => {
-      const x = side(await h.feed(4500), 0), heads = clicks(x, 3000).filter((p) => p + 91200 <= x.length);
+      const x = side(await h.feed(4500), 0),
+        heads = clicks(x, 3000).filter((p) => p + 91200 <= x.length);
       assert.ok(heads.length >= 1, `a whole click and tail: ${clicks(x, 3000)}`);
       for (const p of heads) {
-        const early = rms(x, p + 2400, p + 12000), late = rms(x, p + 86400, p + 91200); // 50-250 ms, 1.8-1.9 s
+        const early = rms(x, p + 2400, p + 12000),
+          late = rms(x, p + 86400, p + 91200); // 50-250 ms, 1.8-1.9 s
         assert.ok(early > 20 && db(late, early) < -60, `tail ${early.toFixed(1)}, ${db(late, early).toFixed(1)} dB at 1.8 s`);
       }
     });
@@ -1227,10 +1679,23 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   await h.event('ready');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-render-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const pre = 24000, k = 12000, length = 48000, base = { length, pre, tail: 480000 };
-  const sounds = [['keys', 60], ['bass', 36], ['pad', 60], ['drums', 36], ['drums', 38], ['drums', 42], ['drums', 49], ['drums', 51]];
+  const pre = 24000,
+    k = 12000,
+    length = 48000,
+    base = { length, pre, tail: 480000 };
+  const sounds = [
+    ['keys', 60],
+    ['bass', 36],
+    ['pad', 60],
+    ['drums', 36],
+    ['drums', 38],
+    ['drums', 42],
+    ['drums', 49],
+    ['drums', 51]
+  ];
   for (const [kind, key] of sounds) {
-    const name = `${kind}-${key}`, file = path.join(dir, `${name}.wav`);
+    const name = `${kind}-${key}`,
+      file = path.join(dir, `${name}.wav`);
     const t0 = Date.now();
     const d = await rendered(h, { ...base, render: name, file, sound: { kind }, notes: [k, 24000, key, 100] });
     const ms = Date.now() - t0;
@@ -1240,7 +1705,7 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
     const first = L.findIndex((x, i) => x !== 0 || R[i] !== 0);
     assert.ok(first >= pre + k && first <= pre + k + 2, `${name}: first sound at ${first}, sent at ${pre + k}`); // nothing early
     assert.ok(d.peak > 0.05 && d.peak < 1, `${name}: peak ${d.peak}`);
-    assert.ok(ms < (d.end / 48) / 10, `${name}: rendered ${d.end / 48000} s in ${ms} ms (over 10x real time)`);
+    assert.ok(ms < d.end / 48 / 10, `${name}: rendered ${d.end / 48000} s in ${ms} ms (over 10x real time)`);
   }
   // a closed hat is over within the region: no tail; a pad still sounding at the region's end: its tail cut at `tail`
   const hat = await rendered(h, { ...base, render: 'hat', file: path.join(dir, 'hat.wav'), sound: { kind: 'drums' }, notes: [k, 10, 42, 100] });
@@ -1250,12 +1715,16 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   assert.deepStrictEqual([pad.tail, pad.end], [4800, pre + length + 4800], 'the tail stops at its cap');
   // a note past the region's end isn't played; one held past it is cut there (the release is the tail)
   const past = await rendered(h, { ...base, render: 'past', file: path.join(dir, 'past.wav'), sound: { kind: 'keys' }, notes: [length, 100, 60, 100] });
-  assert.deepStrictEqual([past.peak, past.tail], [0, 0], 'a note at the region\'s end plays nothing');
+  assert.deepStrictEqual([past.peak, past.tail], [0, 0], "a note at the region's end plays nothing");
   // the same notes make the same bytes
   const again = await rendered(h, { ...base, render: 'again', file: path.join(dir, 'again.wav'), sound: { kind: 'keys' }, notes: [k, 24000, 60, 100] });
   assert.ok(readFileSync(again.file).equals(readFileSync(path.join(dir, 'keys-60.wav'))), 'a render is deterministic');
   // full velocity stacked: a soft clip keeps it under full scale
-  for (const [kind, notes] of [['keys', [0, 24000, 60, 127, 0, 24000, 64, 127, 0, 24000, 67, 127]], ['pad', [0, 24000, 48, 127, 0, 24000, 60, 127, 0, 24000, 67, 127]], ['drums', [0, 100, 36, 127, 0, 100, 49, 127, 0, 100, 38, 127]]]) {
+  for (const [kind, notes] of [
+    ['keys', [0, 24000, 60, 127, 0, 24000, 64, 127, 0, 24000, 67, 127]],
+    ['pad', [0, 24000, 48, 127, 0, 24000, 60, 127, 0, 24000, 67, 127]],
+    ['drums', [0, 100, 36, 127, 0, 100, 49, 127, 0, 100, 38, 127]]
+  ]) {
     const loud = await rendered(h, { ...base, render: `loud-${kind}`, file: path.join(dir, `loud-${kind}.wav`), sound: { kind }, notes });
     assert.ok(loud.peak > 0.3 && loud.peak < 1, `${kind} at 127, stacked: peak ${loud.peak}`);
   }
@@ -1275,16 +1744,43 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   assert.deepStrictEqual((({ render, error }) => ({ render, error }))(await h.event('render.error')), { render: 'slow', error: 'stopped' });
   assert.ok(!existsSync(slow), 'a stopped render leaves no file');
   const bad = [
-    {}, { file: 'rel.wav' }, { file: path.join(dir, 'x.mp3') }, { file: path.join(dir, 'keys-60.wav') }, // no id, not absolute, not FLAC/WAV, exists
-    { length: 0 }, { length: 1.5 }, { pre: 48000 * 3 }, { tail: -1 }, { rt: 'yes' },
-    { notes: [0, 1, 60] }, { notes: [0, 0, 60, 100] }, { notes: [0, 1, 128, 100] }, { notes: [0, 1, 60, 0] }, { notes: [-1, 1, 60, 1] }, { notes: 'x' },
-    { notes: Array(4097 * 4).fill(1) }, { sound: { kind: 'tuba' } }, { sound: { plugin: { file: path.join(dir, 'none.vst3') } } },
+    {},
+    { file: 'rel.wav' },
+    { file: path.join(dir, 'x.mp3') },
+    { file: path.join(dir, 'keys-60.wav') }, // no id, not absolute, not FLAC/WAV, exists
+    { length: 0 },
+    { length: 1.5 },
+    { pre: 48000 * 3 },
+    { tail: -1 },
+    { rt: 'yes' },
+    { notes: [0, 1, 60] },
+    { notes: [0, 0, 60, 100] },
+    { notes: [0, 1, 128, 100] },
+    { notes: [0, 1, 60, 0] },
+    { notes: [-1, 1, 60, 1] },
+    { notes: 'x' },
+    { notes: Array(4097 * 4).fill(1) },
+    { sound: { kind: 'tuba' } },
+    { sound: { plugin: { file: path.join(dir, 'none.vst3') } } }
   ];
   for (const b of bad) {
-    const r = await h.send('render', { render: 'bad', file: path.join(dir, 'bad.wav'), ...base, sound: { kind: 'keys' }, notes: [], ...(b.file === undefined && !Object.keys(b).length && { render: '' }), ...b });
+    const r = await h.send('render', {
+      render: 'bad',
+      file: path.join(dir, 'bad.wav'),
+      ...base,
+      sound: { kind: 'keys' },
+      notes: [],
+      ...(b.file === undefined && !Object.keys(b).length && { render: '' }),
+      ...b
+    });
     assert.strictEqual(r.ok, false, `refused: ${JSON.stringify(b).slice(0, 80)}`);
   }
-  if (fxs[0]) assert.match((await h.send('render', { ...base, render: 'fx', file: path.join(dir, 'bad.wav'), sound: { plugin: { file: fxs[0].file } }, notes: [] })).error, /no instrument/, 'an effect is no instrument');
+  if (fxs[0])
+    assert.match(
+      (await h.send('render', { ...base, render: 'fx', file: path.join(dir, 'bad.wav'), sound: { plugin: { file: fxs[0].file } }, notes: [] })).error,
+      /no instrument/,
+      'an effect is no instrument'
+    );
   assert.ok(!existsSync(path.join(dir, 'bad.wav')));
   // refused while a take records (it would compete for the CPU), fine again after
   const take = path.join(dir, 'take.wav');
@@ -1305,7 +1801,10 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
 test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', NATIVE, async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
+  require.cache[require.resolve('electron')] = {
+    loaded: true,
+    exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} }
+  };
   const { native, nativeRun, nativeStop } = require('../desktop/native-host');
   t.after(nativeStop);
   const events = [];
@@ -1320,10 +1819,16 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
   const proc = native.proc;
   proc.kill('SIGKILL');
   await new Promise((r) => (native.proc === proc ? proc.once('exit', () => setImmediate(r)) : r()));
-  assert.deepStrictEqual(events.filter((e) => e.event === 'render.error'), [{ event: 'render.error', render: 'slow', error: 'the guitar engine stopped' }]);
+  assert.deepStrictEqual(
+    events.filter((e) => e.event === 'render.error'),
+    [{ event: 'render.error', render: 'slow', error: 'the guitar engine stopped' }]
+  );
   for (const f of [file, `${file}.wav`, file.replace(/\.flac$/, '.part.flac')]) assert.ok(!existsSync(f), `${path.basename(f)} is gone`);
   assert.strictEqual(native.suspect, 'inst', 'the instrument has its first strike');
-  assert.ok(events.some((e) => e.event === 'error' && /Big Sampler may have stopped/.test(e.message)), JSON.stringify(events));
+  assert.ok(
+    events.some((e) => e.event === 'error' && /Big Sampler may have stopped/.test(e.message)),
+    JSON.stringify(events)
+  );
   // a plug-in instrument renders in a pf-host of its own (it loads on that one's message thread): the engine's isn't it
   native.plugins = { plugins: [{ inst: true, cid: 'c0', name: 'Fake', vendor: 'v', file: path.join(dir, 'none.vst3'), uid: 'u0' }], bad: [] };
   await nativeRun('stats');
@@ -1336,7 +1841,8 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
   assert.strictEqual(native.rendering, null, 'done: the next may start');
   assert.ok(native.proc === engine && (await nativeRun('stats')), 'the engine still runs and answers');
   // stopped at once: rejected as stopped, no files, no strike; killed (a crash): render.error and the instrument struck
-  const fake = { ...args, sound: { kind: 'plugin', cid: 'c0', name: 'Fake' } }, struck = native.suspect;
+  const fake = { ...args, sound: { kind: 'plugin', cid: 'c0', name: 'Fake' } },
+    struck = native.suspect;
   const stopped = nativeRun('jam.render', { ...fake, render: 'stop1' });
   stopped.catch(() => {});
   for (const t0 = Date.now(); !native.rendering?.apart && Date.now() - t0 < 10000;) await sleep(5); // polled finely: stopped before it fails
@@ -1354,7 +1860,10 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
   child.kill();
   await assert.rejects(crashed, /Fake stopped/);
   assert.strictEqual(native.suspect, 'u0', 'the instrument struck');
-  assert.ok(events.some((e) => e.event === 'render.error' && e.render === 'crash1'), JSON.stringify(events));
+  assert.ok(
+    events.some((e) => e.event === 'render.error' && e.render === 'crash1'),
+    JSON.stringify(events)
+  );
 });
 
 // an installed VST3 instrument; on a Mac without one, Apple's own DLS synth (an AU: the same hosting path)
@@ -1365,14 +1874,23 @@ test('render: an installed plug-in instrument, its latency compensated', { skip:
   await h.event('ready');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-render-vst-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const pre = 24000, k = 24000, length = 96000;
+  const pre = 24000,
+    k = 24000,
+    length = 96000;
   const d = await rendered(h, { render: 'vst', file: path.join(dir, 'v.wav'), length, pre, sound: { plugin: { file: inst.file, uid: inst.uid } }, notes: [k, 24000, 60, 110] });
   const [L, R] = readWav(d.file);
   assert.ok(L.length === d.end && d.end >= pre + length && d.latencySamples >= 0, JSON.stringify(d));
   // a plug-in may make noise of its own; its note starts within 10 ms of where it was sent, never before, past its latency
-  const first = onsets(L.map((x, i) => Math.max(Math.abs(x), Math.abs(R[i]))), 0.01).find((i) => i >= pre);
+  const first = onsets(
+    L.map((x, i) => Math.max(Math.abs(x), Math.abs(R[i]))),
+    0.01
+  ).find((i) => i >= pre);
   assert.ok(d.peak === 0 || (first >= pre + k - 48 && first <= pre + k + 480), `${inst.name}: sound at ${first}, sent at ${pre + k}`);
-  assert.strictEqual((await h.send('render', { render: 'fx', file: path.join(dir, 'fx.wav'), length, sound: { plugin: { file: inst.file, uid: 'VST3-nope' } }, notes: [] })).ok, false, 'another uid is refused');
+  assert.strictEqual(
+    (await h.send('render', { render: 'fx', file: path.join(dir, 'fx.wav'), length, sound: { plugin: { file: inst.file, uid: 'VST3-nope' } }, notes: [] })).ok,
+    false,
+    'another uid is refused'
+  );
 });
 
 test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and the track only on 1 + 2', NATIVE, async (t) => {
@@ -1384,14 +1902,28 @@ test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and 
   clickWav(path.join(dir, 'a.wav'), 48000, 3, 4800);
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   for (const bus of [2, -1, '1', 0.5, true]) assert.strictEqual((await h.send('strips', { list: [{ id: 'a', inputs: [0], bus }] })).ok, false, `bus ${bus} refused`);
-  const s = await h.send('strips', { list: [{ id: 'guitar', inputs: [0] }, { id: 'vocal', inputs: [1], bus: 1 }] });
-  assert.deepStrictEqual(s.strips, [{ id: 'guitar', inputs: [0], bus: 0 }, { id: 'vocal', inputs: [1], bus: 1 }]);
+  const s = await h.send('strips', {
+    list: [
+      { id: 'guitar', inputs: [0] },
+      { id: 'vocal', inputs: [1], bus: 1 }
+    ]
+  });
+  assert.deepStrictEqual(s.strips, [
+    { id: 'guitar', inputs: [0], bus: 0 },
+    { id: 'vocal', inputs: [1], bus: 1 }
+  ]);
   for (const strip of ['guitar', 'vocal']) assert.ok((await h.send('mix', { strip, send: true })).ok); // new strips start unsent
   await until(async () => {
     const b = await h.feed(600);
     const [L0, R0, L1, R1] = [0, 1, 2, 3].map((c) => side(b, c));
-    assert.ok([L0, R0].every((x) => near(amp(x, 110), 0.05) && amp(x, 220) < 2e-4), `bus 0: the guitar (110 Hz) alone: ${amp(L0, 110)} ${amp(L0, 220)}`);
-    assert.ok([L1, R1].every((x) => near(amp(x, 220), 0.05) && amp(x, 110) < 2e-4), `bus 1: the vocal (220 Hz) alone: ${amp(L1, 220)} ${amp(L1, 110)}`);
+    assert.ok(
+      [L0, R0].every((x) => near(amp(x, 110), 0.05) && amp(x, 220) < 2e-4),
+      `bus 0: the guitar (110 Hz) alone: ${amp(L0, 110)} ${amp(L0, 220)}`
+    );
+    assert.ok(
+      [L1, R1].every((x) => near(amp(x, 220), 0.05) && amp(x, 110) < 2e-4),
+      `bus 1: the vocal (220 Hz) alone: ${amp(L1, 220)} ${amp(L1, 110)}`
+    );
   });
   const lv = await h.fresh('levels');
   assert.ok(near(lv.bus.call.peak, -26, 0.3) && near(lv.bus.voice.peak, -26, 0.3), JSON.stringify(lv.bus));
@@ -1406,92 +1938,139 @@ test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and 
   assert.ok((await h.send('jam.stop')).ok);
 });
 
-test('aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', NATIVE, async (t) => {
-  const h = start();
-  t.after(() => h.p.kill());
-  busySince();
-  await h.event('ready');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-aux-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const f = (n) => path.join(dir, n);
-  clickWav(f('a.wav'), 48000, 3, 4800);
-  const onA = (p) => (p - 2400) % 4800 === 0;
-  const open = await h.send('open', { type: 'null', buffer: 64 });
-  assert.ok(open.ok && open.mainInputs === 4 && open.aux === null && open.auxLatencySamples === 0 && open.inputNames.length === 4, JSON.stringify(open));
-  assert.strictEqual((await h.send('aux', { type: 'nope', device: 'x' })).ok, false, 'no such type');
-  const aux = await h.send('aux', { type: 'null', device: 'Test mic' });
-  assert.ok(aux.ok, aux.error);
-  assert.deepStrictEqual([aux.mainInputs, aux.aux, aux.inputNames.slice(4)], [4, 'Test mic', ['Test mic: 330 Hz', 'Test mic: 440 Hz + Out 1']]);
-  assert.deepStrictEqual(aux.inputNames.slice(0, 4), open.inputNames);
-  assert.ok(aux.auxLatencySamples > 64, JSON.stringify(aux));
-  t.diagnostic(`auxLatencySamples ${aux.auxLatencySamples}`);
+test(
+  'aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close',
+  NATIVE,
+  async (t) => {
+    const h = start();
+    t.after(() => h.p.kill());
+    busySince();
+    await h.event('ready');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-aux-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    clickWav(f('a.wav'), 48000, 3, 4800);
+    const onA = (p) => (p - 2400) % 4800 === 0;
+    const open = await h.send('open', { type: 'null', buffer: 64 });
+    assert.ok(open.ok && open.mainInputs === 4 && open.aux === null && open.auxLatencySamples === 0 && open.inputNames.length === 4, JSON.stringify(open));
+    assert.strictEqual((await h.send('aux', { type: 'nope', device: 'x' })).ok, false, 'no such type');
+    const aux = await h.send('aux', { type: 'null', device: 'Test mic' });
+    assert.ok(aux.ok, aux.error);
+    assert.deepStrictEqual([aux.mainInputs, aux.aux, aux.inputNames.slice(4)], [4, 'Test mic', ['Test mic: 330 Hz', 'Test mic: 440 Hz + Out 1']]);
+    assert.deepStrictEqual(aux.inputNames.slice(0, 4), open.inputNames);
+    assert.ok(aux.auxLatencySamples > 64, JSON.stringify(aux));
+    t.diagnostic(`auxLatencySamples ${aux.auxLatencySamples}`);
 
-  // a strip on aux channel 1 (input 64: the aux device's are 64 on): the 330 Hz tone at the engine's clock, continuously
-  assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [0] }, { id: 'vocal', inputs: [64], bus: 1 }] })).ok);
-  for (const strip of ['guitar', 'vocal']) assert.ok((await h.send('mix', { strip, send: true })).ok); // new strips start unsent
-  // settling: on a jittery host (macOS CI's VM) the FIFO margin doubles at each underrun in its first 10 s, then freezes:
-  // wait until 3 s pass with none (at most 20 s), so the drift steer has settled at the final fill too
-  for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
-    const u = (await h.fresh('stats')).aux.underruns;
-    if (u !== last) { last = u; since = Date.now(); }
+    // a strip on aux channel 1 (input 64: the aux device's are 64 on): the 330 Hz tone at the engine's clock, continuously
+    assert.ok(
+      (
+        await h.send('strips', {
+          list: [
+            { id: 'guitar', inputs: [0] },
+            { id: 'vocal', inputs: [64], bus: 1 }
+          ]
+        })
+      ).ok
+    );
+    for (const strip of ['guitar', 'vocal']) assert.ok((await h.send('mix', { strip, send: true })).ok); // new strips start unsent
+    // settling: on a jittery host (macOS CI's VM) the FIFO margin doubles at each underrun in its first 10 s, then freezes:
+    // wait until 3 s pass with none (at most 20 s), so the drift steer has settled at the final fill too
+    for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
+      const u = (await h.fresh('stats')).aux.underruns;
+      if (u !== last) {
+        last = u;
+        since = Date.now();
+      }
+    }
+    const before = (await h.fresh('stats')).aux,
+      fed = h.feed(10500),
+      polls = [];
+    for (const t0 = Date.now(); Date.now() - t0 < 9500; await sleep(500)) polls.push((await h.fresh('stats')).aux);
+    const b = await fed;
+    const after = (await h.fresh('stats')).aux;
+    t.diagnostic(`aux before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
+    const v = side(b, 2),
+      g = side(b, 0);
+    assert.ok(v.length > 48000 * 9.5, `${v.length} frames`);
+    const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330));
+    t.diagnostic(`330 Hz per 0.1 s: min ${Math.min(...wins).toFixed(4)} max ${Math.max(...wins).toFixed(4)} over ${wins.length}`);
+    const bad = wins.filter((a) => !near(a, 0.05, 0.003)).length;
+    assert.ok(bad <= (loose(t) ? 2 : 0), `the vocal: 330 Hz in every 0.1 s, no gap: ${bad} bad windows`);
+    assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
+    assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
+    assert.ok(after.underruns - before.underruns <= (loose(t) ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
+    // no drift (owner): the steer's slow part (its PI integral) settles at the aux clock's 0.05%, and the ratio actually used
+    // over the window (aux frames read per engine frame) averages it. Not one ratio reading: its fast part swings with the fill.
+    const late = polls.slice(-6).map((x) => x.steer),
+      avg = (after.in - before.in) / (after.out - before.out);
+    t.diagnostic(`steer over the last 3 s: ${late.join(' ')}; average ratio ${avg}`);
+    assert.ok(
+      late.every((x) => Math.abs(x - 1.0005) <= 2e-4),
+      `the steer settles at the aux clock (0.05% fast): ${late.join(' ')}`
+    );
+    assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `the ratio over 10 s averages the aux clock's 0.05%: ${avg}`);
+    assert.ok(after.fill < 1024, `the fill stays within the null aux's cap (960): ${after.fill}`);
+    assert.ok(Math.abs(after.fill - before.fill) < 480, `no drift: the fill (the vocal's delay) holds within 10 ms over 10 s: ${before.fill} → ${after.fill}`);
+
+    // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 65: it
+    // hears out 1 too, on its own clock): the timeline's clicks land in the same place in both
+    assert.ok(
+      (
+        await h.send('strips', {
+          list: [
+            { id: 'guitar', inputs: [2] },
+            { id: 'vocal', inputs: [65], bus: 1 }
+          ]
+        })
+      ).ok
+    );
+    assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
+    assert.ok((await h.send('monitor', { on: true })).ok, 'the track on out 1, no strip monitored');
+    await sleep(500);
+    assert.ok(
+      (
+        await h.send('jam.arm', {
+          takes: [
+            { strip: 'guitar', file: f('g.wav') },
+            { strip: 'vocal', file: f('v.wav') }
+          ]
+        })
+      ).ok
+    );
+    assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await h.rec(1500);
+    assert.ok((await h.send('jam.stop')).ok);
+    const done = await h.event('take.done');
+    assert.strictEqual(done.dropped, 0);
+    const [gt, vt] = done.takes;
+    t.diagnostic(`guitar ${gt.latencySamples} ${JSON.stringify(gt.passes)}, vocal ${vt.latencySamples} ${JSON.stringify(vt.passes)}`);
+    const gh = takeClicks(gt);
+    assert.ok(gh.length >= 8 && gh.every(onA), `the guitar's clicks exactly on the timeline's: ${gh}`);
+    const vh = (() => {
+      const c = one(vt);
+      return clicks(readWav(vt.file)[0], 0.15).map((k) => c.start + k - c.in);
+    })();
+    const err = vh.map((p) => p - (2400 + 4800 * Math.round((p - 2400) / 4800)));
+    t.diagnostic(`vocal placement error (samples): ${err}`);
+    // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
+    // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency
+    const tol = loose(t) ? 288 : 96;
+    assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
+
+    // aux off and close while the vocal uses it: it goes silent, nothing breaks
+    const off = await h.send('aux', { off: true });
+    assert.ok(off.ok && off.aux === null && off.inputNames.length === 4, JSON.stringify(off));
+    await until(async () => {
+      const s = await h.feed(500);
+      assert.ok(side(s, 2).every((x) => x === 0) && side(s, 0).length > 48000 * 0.3, 'the vocal silent, the feed flowing');
+    });
+    assert.ok((await h.send('aux', { type: 'null' })).ok);
+    assert.ok((await h.send('close')).ok);
+    assert.strictEqual((await h.send('stats')).aux, null, 'close closes the aux device too');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok && (await h.send('aux', { type: 'null' })).ok);
+    assert.ok((await h.feed(300)).length > 0, 'reopened');
   }
-  const before = (await h.fresh('stats')).aux, fed = h.feed(10500), polls = [];
-  for (const t0 = Date.now(); Date.now() - t0 < 9500; await sleep(500)) polls.push((await h.fresh('stats')).aux);
-  const b = await fed;
-  const after = (await h.fresh('stats')).aux;
-  t.diagnostic(`aux before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
-  const v = side(b, 2), g = side(b, 0);
-  assert.ok(v.length > 48000 * 9.5, `${v.length} frames`);
-  const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330));
-  t.diagnostic(`330 Hz per 0.1 s: min ${Math.min(...wins).toFixed(4)} max ${Math.max(...wins).toFixed(4)} over ${wins.length}`);
-  const bad = wins.filter((a) => !near(a, 0.05, 0.003)).length;
-  assert.ok(bad <= (loose(t) ? 2 : 0), `the vocal: 330 Hz in every 0.1 s, no gap: ${bad} bad windows`);
-  assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
-  assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
-  assert.ok(after.underruns - before.underruns <= (loose(t) ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
-  // no drift (owner): the steer's slow part (its PI integral) settles at the aux clock's 0.05%, and the ratio actually used
-  // over the window (aux frames read per engine frame) averages it. Not one ratio reading: its fast part swings with the fill.
-  const late = polls.slice(-6).map((x) => x.steer), avg = (after.in - before.in) / (after.out - before.out);
-  t.diagnostic(`steer over the last 3 s: ${late.join(' ')}; average ratio ${avg}`);
-  assert.ok(late.every((x) => Math.abs(x - 1.0005) <= 2e-4), `the steer settles at the aux clock (0.05% fast): ${late.join(' ')}`);
-  assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `the ratio over 10 s averages the aux clock's 0.05%: ${avg}`);
-  assert.ok(after.fill < 1024, `the fill stays within the null aux's cap (960): ${after.fill}`);
-  assert.ok(Math.abs(after.fill - before.fill) < 480, `no drift: the fill (the vocal's delay) holds within 10 ms over 10 s: ${before.fill} → ${after.fill}`);
-
-  // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 65: it
-  // hears out 1 too, on its own clock): the timeline's clicks land in the same place in both
-  assert.ok((await h.send('strips', { list: [{ id: 'guitar', inputs: [2] }, { id: 'vocal', inputs: [65], bus: 1 }] })).ok);
-  assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
-  assert.ok((await h.send('monitor', { on: true })).ok, 'the track on out 1, no strip monitored');
-  await sleep(500);
-  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'guitar', file: f('g.wav') }, { strip: 'vocal', file: f('v.wav') }] })).ok);
-  assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
-  await h.rec(1500);
-  assert.ok((await h.send('jam.stop')).ok);
-  const done = await h.event('take.done');
-  assert.strictEqual(done.dropped, 0);
-  const [gt, vt] = done.takes;
-  t.diagnostic(`guitar ${gt.latencySamples} ${JSON.stringify(gt.passes)}, vocal ${vt.latencySamples} ${JSON.stringify(vt.passes)}`);
-  const gh = takeClicks(gt);
-  assert.ok(gh.length >= 8 && gh.every(onA), `the guitar's clicks exactly on the timeline's: ${gh}`);
-  const vh = (() => { const c = one(vt); return clicks(readWav(vt.file)[0], 0.15).map((k) => c.start + k - c.in); })();
-  const err = vh.map((p) => p - (2400 + 4800 * Math.round((p - 2400) / 4800)));
-  t.diagnostic(`vocal placement error (samples): ${err}`);
-  // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
-  // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency
-  const tol = loose(t) ? 288 : 96;
-  assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
-
-  // aux off and close while the vocal uses it: it goes silent, nothing breaks
-  const off = await h.send('aux', { off: true });
-  assert.ok(off.ok && off.aux === null && off.inputNames.length === 4, JSON.stringify(off));
-  await until(async () => { const s = await h.feed(500); assert.ok(side(s, 2).every((x) => x === 0) && side(s, 0).length > 48000 * 0.3, 'the vocal silent, the feed flowing'); });
-  assert.ok((await h.send('aux', { type: 'null' })).ok);
-  assert.ok((await h.send('close')).ok);
-  assert.strictEqual((await h.send('stats')).aux, null, 'close closes the aux device too');
-  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok && (await h.send('aux', { type: 'null' })).ok);
-  assert.ok((await h.feed(300)).length > 0, 'reopened');
-});
+);
 
 test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, its tone at its pitch, drift-corrected', NATIVE, async () => {
   const h = start();
@@ -1505,64 +2084,96 @@ test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, 
     assert.ok((await h.send('strips', { list: [{ id: 'vocal', inputs: [64], bus: 1 }] })).ok);
     assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
     await sleep(4000); // settling
-    const b = await h.feed(3000), st = (await h.fresh('stats')).aux, v = side(b, 2);
+    const b = await h.feed(3000),
+      st = (await h.fresh('stats')).aux,
+      v = side(b, 2);
     assert.strictEqual(st.rate, 44100);
     assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz, not 330 × 48/44.1');
     const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330)).sort((x, y) => x - y);
     assert.ok(near(wins[wins.length >> 1], 0.05, 0.003), `its level (the median 0.1 s): ${wins[wins.length >> 1]}`);
     let steer = st.steer; // the steer's slow part converging: polled up to 10 s
-    for (let k = 0; k < 50 && Math.abs(steer - 1.0005) > 2e-4; k++) { await sleep(200); steer = (await h.fresh('stats')).aux.steer; }
+    for (let k = 0; k < 50 && Math.abs(steer - 1.0005) > 2e-4; k++) {
+      await sleep(200);
+      steer = (await h.fresh('stats')).aux.steer;
+    }
     assert.ok(Math.abs(steer - 1.0005) <= 2e-4, `the steer at the clock's 0.05%: ${steer}`);
-  } finally { h.p.kill(); }
+  } finally {
+    h.p.kill();
+  }
 });
 
-test('aux device: after a step in its fill (a lost buffer, a stalled engine) the steer\'s slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays', NATIVE, async (t) => {
-  const h = start('--test');
-  try {
-    await h.event('ready');
-    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
-    assert.strictEqual((await h.send('auxNudge', { frames: -300 })).ok, false, 'no aux open: refused');
-    assert.ok((await h.send('aux', { type: 'null', device: 'Test mic' })).ok);
-    assert.strictEqual((await h.send('auxNudge', { frames: 1.5 })).ok, false, 'whole frames only');
-    assert.ok((await h.send('strips', { list: [{ id: 'vocal', inputs: [64], bus: 1 }] })).ok);
-    assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
-    const aux = async () => (await h.send('stats')).aux;
-    // settled first: 3 s with no underrun (the margin frozen), then the steer at the clock's 0.05% (at most 30 s in all)
-    for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
-      const u = (await aux()).underruns;
-      if (u !== last) { last = u; since = Date.now(); }
-    }
-    // (a loaded host, macOS CI: its null clocks skip, small real steps that hold the slow part often, so it learns slower)
-    for (let t0 = Date.now(); Math.abs((await aux()).steer - 1.0005) > 1e-4 && Date.now() - t0 < 30000;) await sleep(250);
-    for (const frames of [-300, 300]) { // -300: a lost buffer (the fill drops); 300: the engine stalls 6 ms (the fill rises)
-      const base = [];
-      for (let k = 0; k < 8; k++, await sleep(250)) base.push((await aux()).fill);
-      const target = base.reduce((a, x) => a + x, 0) / base.length, noise = Math.max(...base.map((x) => Math.abs(x - target)));
-      const { underruns: u0, steer: s0 } = await aux();
-      assert.ok((await h.send('auxNudge', { frames })).ok);
-      const seen = [];
-      let mid;
-      for (const t0 = Date.now(); Date.now() - t0 < 25000; await sleep(250)) {
-        const a = await aux();
-        seen.push({ t: Date.now() - t0, fill: a.fill - target, steer: a.steer });
-        if (!mid && Date.now() - t0 >= 15000) mid = a;
+test(
+  "aux device: after a step in its fill (a lost buffer, a stalled engine) the steer's slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays",
+  NATIVE,
+  async (t) => {
+    const h = start('--test');
+    try {
+      await h.event('ready');
+      assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+      assert.strictEqual((await h.send('auxNudge', { frames: -300 })).ok, false, 'no aux open: refused');
+      assert.ok((await h.send('aux', { type: 'null', device: 'Test mic' })).ok);
+      assert.strictEqual((await h.send('auxNudge', { frames: 1.5 })).ok, false, 'whole frames only');
+      assert.ok((await h.send('strips', { list: [{ id: 'vocal', inputs: [64], bus: 1 }] })).ok);
+      assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
+      const aux = async () => (await h.send('stats')).aux;
+      // settled first: 3 s with no underrun (the margin frozen), then the steer at the clock's 0.05% (at most 30 s in all)
+      for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
+        const u = (await aux()).underruns;
+        if (u !== last) {
+          last = u;
+          since = Date.now();
+        }
       }
-      const end = await aux(), avg = (end.in - mid.in) / (end.out - mid.out);
-      const left = seen.findIndex((x) => Math.abs(x.fill) > 150), back = seen.slice(left).find((x) => Math.abs(x.fill) <= 48), after = seen.slice(seen.indexOf(back));
-      // an overshoot is a slow swing past the target: 1 s means, not a single reading (a loaded machine's jitter)
-      const over = back ? Math.max(0, ...after.slice(3).map((x, i) => -Math.sign(frames) * (after[i].fill + after[i + 1].fill + after[i + 2].fill + x.fill) / 4)) : NaN;
-      const dev = Math.max(...seen.map((x) => Math.abs(x.steer - s0))); // windup: what the step moved the slow part
-      t.diagnostic(`step ${frames}: fill ${Math.round(target)} back within 48 after ${back?.t} ms, overshoot ${over} (noise before ${noise.toFixed(0)}); steer ${s0.toFixed(5)} → ${seen.map((x) => x.steer.toFixed(5)).filter((x, i) => i % 8 === 0).join(' ')} (max off ${dev.toExponential(2)}); fill ${seen.filter((x, i) => i % 4 === 0).map((x) => Math.round(x.fill)).join(" ")}; average ratio over the last 10 s ${avg}`);
-      assert.strictEqual(end.underruns, u0, 'the step made no underrun');
-      assert.ok(left >= 0, `step ${frames}: the fill moved: ${JSON.stringify(seen.slice(0, 4))}`);
-      assert.ok(back && back.t < 15000, `step ${frames}: the fill comes back within 48 frames of its target in 15 s: ${back?.t}`);
-      assert.ok(over <= 96 + noise, `step ${frames}: the fill doesn't overshoot past its target by more than 96 frames (2 ms) beyond its noise before (${noise}): ${over}`);
-      assert.ok(dev <= 2e-4, `step ${frames}: the steer's slow part doesn't wind up (the old one swung 5e-4 to 14e-4): moved ${dev}`);
-      assert.ok(seen.filter((x) => x.t >= 15000).every((x) => Math.abs(x.steer - 1.0005) <= 2e-4), `step ${frames}: the steer settled at the clock's 0.05% within 15 s`);
-      assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `step ${frames}: the ratio over the last 10 s averages the clock's 0.05%: ${avg}`);
+      // (a loaded host, macOS CI: its null clocks skip, small real steps that hold the slow part often, so it learns slower)
+      for (let t0 = Date.now(); Math.abs((await aux()).steer - 1.0005) > 1e-4 && Date.now() - t0 < 30000;) await sleep(250);
+      for (const frames of [-300, 300]) {
+        // -300: a lost buffer (the fill drops); 300: the engine stalls 6 ms (the fill rises)
+        const base = [];
+        for (let k = 0; k < 8; k++, await sleep(250)) base.push((await aux()).fill);
+        const target = base.reduce((a, x) => a + x, 0) / base.length,
+          noise = Math.max(...base.map((x) => Math.abs(x - target)));
+        const { underruns: u0, steer: s0 } = await aux();
+        assert.ok((await h.send('auxNudge', { frames })).ok);
+        const seen = [];
+        let mid;
+        for (const t0 = Date.now(); Date.now() - t0 < 25000; await sleep(250)) {
+          const a = await aux();
+          seen.push({ t: Date.now() - t0, fill: a.fill - target, steer: a.steer });
+          if (!mid && Date.now() - t0 >= 15000) mid = a;
+        }
+        const end = await aux(),
+          avg = (end.in - mid.in) / (end.out - mid.out);
+        const left = seen.findIndex((x) => Math.abs(x.fill) > 150),
+          back = seen.slice(left).find((x) => Math.abs(x.fill) <= 48),
+          after = seen.slice(seen.indexOf(back));
+        // an overshoot is a slow swing past the target: 1 s means, not a single reading (a loaded machine's jitter)
+        const over = back ? Math.max(0, ...after.slice(3).map((x, i) => (-Math.sign(frames) * (after[i].fill + after[i + 1].fill + after[i + 2].fill + x.fill)) / 4)) : NaN;
+        const dev = Math.max(...seen.map((x) => Math.abs(x.steer - s0))); // windup: what the step moved the slow part
+        t.diagnostic(
+          `step ${frames}: fill ${Math.round(target)} back within 48 after ${back?.t} ms, overshoot ${over} (noise before ${noise.toFixed(0)}); steer ${s0.toFixed(5)} → ${seen
+            .map((x) => x.steer.toFixed(5))
+            .filter((x, i) => i % 8 === 0)
+            .join(' ')} (max off ${dev.toExponential(2)}); fill ${seen
+            .filter((x, i) => i % 4 === 0)
+            .map((x) => Math.round(x.fill))
+            .join(' ')}; average ratio over the last 10 s ${avg}`
+        );
+        assert.strictEqual(end.underruns, u0, 'the step made no underrun');
+        assert.ok(left >= 0, `step ${frames}: the fill moved: ${JSON.stringify(seen.slice(0, 4))}`);
+        assert.ok(back && back.t < 15000, `step ${frames}: the fill comes back within 48 frames of its target in 15 s: ${back?.t}`);
+        assert.ok(over <= 96 + noise, `step ${frames}: the fill doesn't overshoot past its target by more than 96 frames (2 ms) beyond its noise before (${noise}): ${over}`);
+        assert.ok(dev <= 2e-4, `step ${frames}: the steer's slow part doesn't wind up (the old one swung 5e-4 to 14e-4): moved ${dev}`);
+        assert.ok(
+          seen.filter((x) => x.t >= 15000).every((x) => Math.abs(x.steer - 1.0005) <= 2e-4),
+          `step ${frames}: the steer settled at the clock's 0.05% within 15 s`
+        );
+        assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `step ${frames}: the ratio over the last 10 s averages the clock's 0.05%: ${avg}`);
+      }
+    } finally {
+      h.p.kill();
     }
-  } finally { h.p.kill(); }
-});
+  }
+);
 
 test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone never folds back (below -40 dBFS) while 1 kHz passes', NATIVE, async (t) => {
   const h = start();
@@ -1579,10 +2190,13 @@ test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone ne
       const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), tone)).sort((x, y) => x - y);
       return { rms: Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length) / 32768, at: wins[wins.length >> 1] };
     };
-    const hi = await level(30000), lo = await level(1000);
+    const hi = await level(30000),
+      lo = await level(1000);
     const db = (x) => 20 * Math.log10(x);
     t.diagnostic(`30 kHz in at -26 dBFS: ${db(hi.rms).toFixed(1)} dBFS out; 1 kHz: ${lo.at.toFixed(4)}`);
     assert.ok(db(hi.rms) < -40, `no alias: ${db(hi.rms).toFixed(1)} dBFS`);
     assert.ok(near(lo.at, 0.05, 0.003), `1 kHz passes: ${lo.at}`);
-  } finally { h.p.kill(); }
+  } finally {
+    h.p.kill();
+  }
 });

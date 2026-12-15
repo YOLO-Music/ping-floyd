@@ -7,7 +7,14 @@ const WebSocket = require(path.join(__dirname, '..', 'node_modules', 'ws'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // f() (sync or async) until it returns something truthy or ms pass; its last value (a throw counts as null)
-const until = async (f, ms = 5000, step = 100) => { for (const t = Date.now(); ; await sleep(step)) { const v = await Promise.resolve().then(f).catch(() => null); if (v || Date.now() - t > ms) return v; } };
+const until = async (f, ms = 5000, step = 100) => {
+  for (const t = Date.now(); ; await sleep(step)) {
+    const v = await Promise.resolve()
+      .then(f)
+      .catch(() => null);
+    if (v || Date.now() - t > ms) return v;
+  }
+};
 let failed = 0;
 // check.quiet: a shard replaying the steps before its group runs their checks without counting them (another shard owns them)
 const check = (name, ok, detail = '') => {
@@ -27,13 +34,30 @@ const PAGE_HELPERS = `globalThis.wait = (ms) => new Promise((r) => setTimeout(r,
 // helpers: PAGE_HELPERS defined first where missing (not Page.addScriptToEvaluateOnNewDocument: it needs Page.enable, which holds alert() open).
 async function connect(url, helpers = false) {
   const ws = new WebSocket(url);
-  await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+  await new Promise((r, j) => {
+    ws.once('open', r);
+    ws.once('error', j);
+  });
   let n = 0;
   const pending = new Map();
-  ws.on('message', (raw) => { const m = JSON.parse(raw); pending.get(m.id)?.(m); pending.delete(m.id); });
-  const send = (method, params = {}) => new Promise((r) => { const id = ++n; pending.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    pending.get(m.id)?.(m);
+    pending.delete(m.id);
+  });
+  const send = (method, params = {}) =>
+    new Promise((r) => {
+      const id = ++n;
+      pending.set(id, r);
+      ws.send(JSON.stringify({ id, method, params }));
+    });
   const evaluate = async (expr) => {
-    const m = await send('Runtime.evaluate', { expression: `${helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n` : ''}(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+    const m = await send('Runtime.evaluate', {
+      expression: `${helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n` : ''}(async () => { ${expr} })()`,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true
+    });
     if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description);
     return m.result?.result?.value;
   };
@@ -65,12 +89,13 @@ const PORTS = {
   macUpdate: { ports: [9361] },
   monitor: { ports: [9461] },
   hostTest: { ports: [17777] }, // host.test.js
-  hostSaveTest: { ports: [17778] }, // host-save.test.js (#240)
+  hostSaveTest: { ports: [17778] } // host-save.test.js (#240)
 };
-const MAX_SHARDS = 6, SLOT = 320, SLOTS = 16; // free-offset candidates: 0, SLOT, … (SLOTS of them)
+const MAX_SHARDS = 6,
+  SLOT = 320,
+  SLOTS = 16; // free-offset candidates: 0, SLOT, … (SLOTS of them)
 // every port a run at offset o uses, each script with MAX_SHARDS shards
-const portsAt = (o, shards = MAX_SHARDS) => Object.values(PORTS).flatMap(({ ports, step = 0 }) =>
-  Array.from({ length: step ? shards : 1 }, (_, i) => ports.map((p) => p + o + i * step)).flat());
+const portsAt = (o, shards = MAX_SHARDS) => Object.values(PORTS).flatMap(({ ports, step = 0 }) => Array.from({ length: step ? shards : 1 }, (_, i) => ports.map((p) => p + o + i * step)).flat());
 
 // PF_PORT_OFFSET, or when it's unset, the first free SLOT offset: no other live run holds it (a lock file in os.tmpdir()
 // with its pid; a dead pid's is taken over) and nothing listens on its ports. Set in the environment for shards and app copies.
@@ -78,20 +103,39 @@ let offset = null;
 function portOffset() {
   if (offset !== null) return offset;
   if (process.env.PF_PORT_OFFSET) return (offset = Number(process.env.PF_PORT_OFFSET) || 0);
-  const alive = (pid) => { try { return pid > 0 && process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; } };
-  const holder = (lock) => { try { return Number(fs.readFileSync(lock, 'utf8')); } catch { return 0; } };
+  const alive = (pid) => {
+    try {
+      return pid > 0 && process.kill(pid, 0);
+    } catch (e) {
+      return e.code === 'EPERM';
+    }
+  };
+  const holder = (lock) => {
+    try {
+      return Number(fs.readFileSync(lock, 'utf8'));
+    } catch {
+      return 0;
+    }
+  };
   // not npm test's own ports: e2e-lib.test.js probes beside host.test.js, and its brief listen took 17777 from it (#429)
   const unit = [...PORTS.hostTest.ports, ...PORTS.hostSaveTest.ports];
   const probe = `const net = require('net'); Promise.all(${JSON.stringify(portsAt(0).filter((p) => !unit.includes(p)))}.map((p) => new Promise((ok, no) => {
     const s = net.createServer().once('error', no).listen(p + Number(process.argv[1]), '127.0.0.1', () => s.close(ok)); }))).then(() => process.exit(0), () => process.exit(1));`;
   for (let k = 0; k < SLOTS; k++) {
-    const o = k * SLOT, lock = path.join(os.tmpdir(), `pf-port-offset-${o}.lock`);
-    try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); } catch {
+    const o = k * SLOT,
+      lock = path.join(os.tmpdir(), `pf-port-offset-${o}.lock`);
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    } catch {
       if (alive(holder(lock))) continue;
       fs.writeFileSync(lock, String(process.pid)); // shortcut: two runs taking over one dead lock at once can both win; rare, the port probe catches most
     }
     if (spawnSync(process.execPath, ['-e', probe, String(o)]).status === 0) {
-      process.on('exit', () => { try { if (holder(lock) === process.pid) fs.unlinkSync(lock); } catch {} });
+      process.on('exit', () => {
+        try {
+          if (holder(lock) === process.pid) fs.unlinkSync(lock);
+        } catch {}
+      });
       process.env.PF_PORT_OFFSET = String(o);
       return (offset = o);
     }
@@ -108,30 +152,50 @@ const ports = (name) => PORTS[name].ports.map((p) => p + portOffset());
 function runShards(file, step, def, once = null) {
   const n = Math.min(Math.max(Math.round(Number(process.env.E2E_SHARDS)) || def, 1), MAX_SHARDS);
   if (n === 1) return false;
-  const off = portOffset(), t0 = Date.now(), kids = [], seen = new Map();
-  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { kids.forEach((p) => p.kill(sig)); process.exit(1); });
-  Promise.all(Array.from({ length: n }, (_, i) => new Promise((done) => {
-    const p = spawn(process.execPath, [file], { env: { ...process.env, E2E_SHARD: `${i + 1}/${n}`, PF_PORT_OFFSET: String(off + i * step) }, stdio: ['ignore', 'pipe', 'inherit'] });
-    kids.push(p);
-    const r = { fails: 0, checks: 0 };
-    let buf = '';
-    p.stdout.on('data', (d) => {
-      buf += d;
-      for (let j; (j = buf.indexOf('\n')) >= 0; buf = buf.slice(j + 1)) {
-        const line = buf.slice(0, j).replace(/\r$/, '');
-        if (!line || /^(all checks passed|\d+ check\(s\) failed)$/.test(line)) continue; // the shard's own summary
-        if (once && (line.startsWith(`PASS  ${once}`) || line.startsWith(`FAIL  ${once}`))) { seen.set(i, line); continue; }
-        if (/^(PASS|FAIL)/.test(line)) r.checks++;
-        if (line.startsWith('FAIL')) r.fails++;
-        console.log(line);
-      }
+  const off = portOffset(),
+    t0 = Date.now(),
+    kids = [],
+    seen = new Map();
+  for (const sig of ['SIGINT', 'SIGTERM'])
+    process.on(sig, () => {
+      kids.forEach((p) => p.kill(sig));
+      process.exit(1);
     });
-    p.on('exit', (code) => {
-      if ((code !== 0 || !r.checks) && !r.fails && ![...seen.values()].some((l) => l.startsWith('FAIL'))) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code}, ${r.checks} checks)`); r.fails++; } // a crash, or a shard that ran nothing
-      done({ ...r, s: Math.round((Date.now() - t0) / 1000) });
-    });
-  }))).then((rs) => {
-    const bad = [...seen.values()].filter((l) => l.startsWith('FAIL')), fails = rs.reduce((s, r) => s + r.fails, 0) + bad.length;
+  Promise.all(
+    Array.from(
+      { length: n },
+      (_, i) =>
+        new Promise((done) => {
+          const p = spawn(process.execPath, [file], { env: { ...process.env, E2E_SHARD: `${i + 1}/${n}`, PF_PORT_OFFSET: String(off + i * step) }, stdio: ['ignore', 'pipe', 'inherit'] });
+          kids.push(p);
+          const r = { fails: 0, checks: 0 };
+          let buf = '';
+          p.stdout.on('data', (d) => {
+            buf += d;
+            for (let j; (j = buf.indexOf('\n')) >= 0; buf = buf.slice(j + 1)) {
+              const line = buf.slice(0, j).replace(/\r$/, '');
+              if (!line || /^(all checks passed|\d+ check\(s\) failed)$/.test(line)) continue; // the shard's own summary
+              if (once && (line.startsWith(`PASS  ${once}`) || line.startsWith(`FAIL  ${once}`))) {
+                seen.set(i, line);
+                continue;
+              }
+              if (/^(PASS|FAIL)/.test(line)) r.checks++;
+              if (line.startsWith('FAIL')) r.fails++;
+              console.log(line);
+            }
+          });
+          p.on('exit', (code) => {
+            if ((code !== 0 || !r.checks) && !r.fails && ![...seen.values()].some((l) => l.startsWith('FAIL'))) {
+              console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code}, ${r.checks} checks)`);
+              r.fails++;
+            } // a crash, or a shard that ran nothing
+            done({ ...r, s: Math.round((Date.now() - t0) / 1000) });
+          });
+        })
+    )
+  ).then((rs) => {
+    const bad = [...seen.values()].filter((l) => l.startsWith('FAIL')),
+      fails = rs.reduce((s, r) => s + r.fails, 0) + bad.length;
     if (once) console.log(bad[0] ?? `PASS  ${once}`);
     console.log(`\n${rs.map((r, i) => `shard ${i + 1}/${n}: ${r.checks} checks, ${r.s} s`).join('; ')}`);
     console.log(fails ? `\n${fails} check(s) failed` : '\nall checks passed');
