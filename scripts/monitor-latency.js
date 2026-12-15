@@ -46,8 +46,19 @@ const PROBE = `const ms = (s) => Math.round(s * 1000), lines = [];
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-monlat-'));
   // --mute-audio: never heard (project rule); Chromium still opens the real output, so its reports are the real ones
-  const proc = spawn(electron, [path.join(__dirname, '..'), `--remote-debugging-port=${PORT}`, `--user-data-dir=${dir}`,
-    '--use-fake-ui-for-media-stream', '--mute-audio', '--disable-backgrounding-occluded-windows', ...process.argv.slice(2)], { stdio: 'ignore' });
+  const proc = spawn(
+    electron,
+    [
+      path.join(__dirname, '..'),
+      `--remote-debugging-port=${PORT}`,
+      `--user-data-dir=${dir}`,
+      '--use-fake-ui-for-media-stream',
+      '--mute-audio',
+      '--disable-backgrounding-occluded-windows',
+      ...process.argv.slice(2)
+    ],
+    { stdio: 'ignore' }
+  );
   try {
     const X = await page(PORT);
     console.log(`${process.platform} ${await X('return navigator.userAgent.match(/Chrome\\/[\\d.]+/)[0]')} ${process.argv.slice(2).join(' ')}`);
@@ -56,6 +67,9 @@ const PROBE = `const ms = (s) => Math.round(s * 1000), lines = [];
     console.log('FAIL', e.message);
     process.exitCode = 1;
   }
-  await new Promise((r) => { proc.once('exit', r); proc.kill(); });
+  await new Promise((r) => {
+    proc.once('exit', r);
+    proc.kill();
+  });
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 })();

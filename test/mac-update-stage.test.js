@@ -17,7 +17,8 @@ const plist = (v) => `<?xml version="1.0" encoding="UTF-8"?>
 
 test('stage: an app in the dmg that says 1.9.9 for a 2.0.0 feed is refused, nothing staged', { skip: process.platform !== 'darwin' && 'PlistBuddy is macOS only' }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-stage-'));
-  const bin = path.join(dir, 'bin'), inDmg = path.join(dir, 'dmg-content');
+  const bin = path.join(dir, 'bin'),
+    inDmg = path.join(dir, 'dmg-content');
   fs.mkdirSync(bin);
   // the "dmg": hdiutil attach copies dmg-content to the mount point; detach is a no-op
   fs.mkdirSync(path.join(inDmg, 'Ping Floyd.app', 'Contents', 'Resources'), { recursive: true });
@@ -33,9 +34,14 @@ test('stage: an app in the dmg that says 1.9.9 for a 2.0.0 feed is refused, noth
   const body = crypto.randomBytes(1000);
   const server = http.createServer((req, res) => res.end(body));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  t.after(() => { process.env.PATH = PATH; server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => {
+    process.env.PATH = PATH;
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 
-  const app = path.join(dir, 'Apps', 'Ping Floyd.app'), work = path.join(dir, 'work');
+  const app = path.join(dir, 'Apps', 'Ping Floyd.app'),
+    work = path.join(dir, 'work');
   fs.mkdirSync(app, { recursive: true });
   const feed = { version: '2.0.0', size: body.length, sha512: crypto.createHash('sha512').update(body).digest('base64') };
   const url = `http://127.0.0.1:${server.address().port}/PingFloyd-2.0.0-mac-arm64.dmg`;
