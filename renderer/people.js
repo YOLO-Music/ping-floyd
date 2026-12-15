@@ -321,7 +321,8 @@ function renderDms() {
   if (open && dmVisible(state.dm)) open.unread = false;
   $('dm-head').hidden = $('dms').hidden = !dms.size;
   $('dms').replaceChildren(...[...dms].map(([id, c]) => {
-    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm', textContent: `@${c.name}` });
+    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
+      paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)), el('span', { className: 'dm-name', textContent: c.name }));
     b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
     b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => openDm(id);
@@ -341,7 +342,8 @@ function renderDms() {
 }
 function renderDm() {
   const c = dms.get(state.dm);
-  $('messages').replaceChildren(el('li', { className: 'notice', textContent: "Direct messages aren't saved: they're gone when either of you leaves or reloads." }));
+  $('messages').replaceChildren(channelStart(paintAvatar(el('span', { className: 'avatar start-disc' }), c.name, state.pics.get(state.dm)), c.name,
+    `This is the beginning of your direct message history with ${c.name}.`, "Direct messages aren't saved: they're gone when either of you leaves or reloads."));
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
   below = 0;
