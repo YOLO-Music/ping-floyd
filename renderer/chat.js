@@ -6,7 +6,7 @@ function renderChannels() {
     const li = document.createElement('li');
     const b = document.createElement('button');
     b.className = 'channel';
-    b.textContent = `# ${c}`;
+    b.append(iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
     unreadBadge(b, c);
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => { state.channel = c; setView('chat'); renderMessages(); showTab('chat'); };
@@ -14,24 +14,35 @@ function renderChannels() {
     return li;
   }));
   $('channel-title').textContent = `# ${state.channel}`;
+  $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
   paintNotify();
   renderDms();
 }
 
+const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
 function renderMessages() {
+  previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
   if (state.dm) return renderDm();
   below = 0;
-  drawHistory($('messages'), state.channel);
+  // its top only when the whole history is here: a join brings the newest SEND
+  // shortcut: the welcome's size cap can send fewer, so a busy channel with big messages may show it over a cut history; exact if the server said "that's all"
+  const c = state.channel, start = (state.history[c]?.length ?? 0) < SEND && channelStart(el('span', { className: 'start-disc' }, iconOf('hash')), `Welcome to #${c}!`, `This is the start of the #${c} channel.`);
+  drawHistory($('messages'), c, start);
   stuck = atBottom();
   paintJump();
   chatShown();
 }
-// a channel's loaded messages into a list (the channel's, or a song chat's), its New line in view (else the bottom)
-function drawHistory(box, c) {
+// The top of a channel or DM, like Discord's: a big disc (a # or their picture), a welcome, what this is; the first row of
+// the list (above the history, and live messages go under it), never a message (no data-id: no tools, no grouping)
+function channelStart(disc, title, line, sub) {
+  return el('li', { className: 'channel-start' }, disc, el('h2', { textContent: title }), el('p', { textContent: line }), ...(sub ? [el('p', { className: 'channel-start-sub', textContent: sub })] : []));
+}
+// a channel's loaded messages into a list (the channel's, or a song chat's) under its top row if any, its New line in view (else the bottom)
+function drawHistory(box, c, top) {
   const since = seen[c]; // before it's marked seen
   let fresh = since !== undefined;
-  box.replaceChildren();
+  box.replaceChildren(...(top ? [top] : []));
   (state.history[c] ?? []).forEach((m, i, h) => {
     const isNew = fresh && m.ts > since && m.from !== state.me;
     if (isNew) fresh = false;
@@ -125,6 +136,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
     }
     li.append(wrap);
   }
+  if (box.id === 'messages') linkPreview(li, m.text, () => { if (follow()) box.scrollTop = box.scrollHeight; });
   messageTools(li, m);
   box.append(li);
   if (nearBottom || (scroll && m.from === state.me)) box.scrollTop = box.scrollHeight;
@@ -167,6 +179,65 @@ function imageHost(u) {
 function imagesIn(text) {
   const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
   return [...new Set(links)].filter((l) => l.length <= 1000).map(imageOf).filter(Boolean).slice(0, MAX_PICS);
+}
+
+// ---------- link previews ----------
+// The first YouTube, Spotify, SoundCloud or Bandcamp link in a message gets a card under it, like Discord's embed. The
+// room server fetches it (worker.js previewTarget: the exact URL shapes), so friends' addresses never reach those
+// sites; the thumbnail loads from the provider's image host like any chat picture. No player or iframe (the CSP and
+// the no-navigation rule): the card is a link, so the desktop app opens it in the browser (main.js shell.openExternal).
+// Asked once a message scrolls into view, once per link per session.
+const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
+const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1db954'], soundcloud: ['SoundCloud', '#ff5500'], bandcamp: ['Bandcamp', '#1da0c3'] };
+// shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
+const previews = new Map(); // link -> the server's answer, or the cards waiting for it
+const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
+const previewSeen = new IntersectionObserver((seen) => seen.forEach(({ isIntersecting, target }) => {
+  if (isIntersecting) { previewSeen.unobserve(target); previewAsks.get(target)?.(); }
+}));
+const hostOf = (link) => { try { return new URL(link).hostname; } catch { return ''; } };
+function linkPreview(li, text, grew) {
+  const link = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, ''))
+    .find((l) => l.length <= 500 && PREVIEW_HOST.test(hostOf(l)));
+  if (!link) return;
+  const card = el('a', { className: 'embed', href: link, target: '_blank', rel: 'noopener noreferrer', hidden: true });
+  li.append(card);
+  const show = (got) => fillPreview(card, got.preview, grew);
+  const got = previews.get(link);
+  if (got && !Array.isArray(got)) return show(got);
+  previewAsks.set(li, () => {
+    const now = previews.get(link);
+    if (Array.isArray(now)) now.push(show);
+    else if (now) show(now);
+    else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
+  });
+  previewSeen.observe(li);
+}
+// app.js: the server's answer, {preview} or {error}: the card stays hidden, and a later drawing of the message asks again
+// (a rate limit passes; the server caches a link with no preview)
+function gotPreview(msg) {
+  const waiting = previews.get(msg.url);
+  if (!Array.isArray(waiting)) return;
+  if (msg.error) return previews.delete(msg.url);
+  previews.set(msg.url, msg);
+  waiting.forEach((show) => show(msg));
+}
+function fillPreview(card, p, grew) {
+  const [site, color] = PREVIEW_LOOK[p?.provider] ?? [];
+  if (!site || typeof p.title !== 'string') return;
+  card.style.setProperty('--bar', color);
+  card.append(el('span', { className: 'embed-site', textContent: site }));
+  if (typeof p.author === 'string') card.append(el('span', { className: 'embed-author', textContent: p.author }));
+  card.append(el('span', { className: 'embed-title', textContent: p.title }));
+  if (typeof p.thumb === 'string' && p.thumb.startsWith('https://')) {
+    const img = el('img', { src: p.thumb, alt: '', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+    if (p.w > 0 && p.h > 0) { img.width = p.w; img.height = p.h; } // reserves its space
+    img.onload = grew;
+    img.onerror = () => img.remove();
+    card.append(img);
+  }
+  card.hidden = false;
+  grew();
 }
 
 // Tap a picture: full size (fit to the window), with its link to copy. Tap anywhere or Esc to close.
@@ -980,6 +1051,8 @@ function paintSwitches() {
   $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
   const blocked = 'Notification' in window && Notification.permission === 'denied';
   $('us-toast-hint').hidden = !blocked;
+  $('us-toast').disabled = blocked; // not ON while nothing can show
+  if (blocked) setPressed($('us-toast'), false);
   $('us-toast-hint').textContent = blocked ? (desktop ? "Notifications are blocked: allow Ping Floyd in your system's notification settings." : "Notifications are blocked: click the lock by the address, allow Notifications, then reload.") : '';
 }
 for (const [id, key] of Object.entries(SWITCHES)) {
