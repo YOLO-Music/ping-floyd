@@ -226,6 +226,12 @@
             <h4 class="us-sub">Sounds</h4>
             <div class="us-row"><span>Message<small>A soft ping for a new message</small></span>
               <button id="us-snd-msg" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Message sound" aria-pressed="true"></button></div>
+            <div class="us-row"><label for="us-snd-kind">Message sound choice<small id="us-snd-note">Your own file stays on this device only (up to 200 KB, 3 seconds)</small></label>
+              <div class="us-pick"><select id="us-snd-kind"><option value="uhoh">Uh-oh</option><option value="classic">Classic</option><option value="custom">Custom file…</option></select>
+              <button id="us-snd-pick" type="button" class="btn-secondary" hidden>Choose file…</button>
+              <button id="us-snd-play" type="button" class="btn-secondary" aria-label="Play the message sound">▶</button>
+              <input id="us-snd-file" type="file" accept="audio/*" hidden></div></div>
+            <p id="us-snd-err" class="error" role="alert"></p>
             <div class="us-row"><span>Someone joins or leaves voice<small>A knock and a door</small></span>
               <button id="us-snd-join" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Join and leave sounds" aria-pressed="true"></button></div>
             <div class="us-row"><span>Soundboard sounds from friends<small>Off: you don't hear the sounds friends play (yours still play)</small></span>
@@ -924,6 +930,7 @@
   <script src="riff.js"></script>
   <script src="people.js"></script>
   <script src="voice.js"></script>
+  <script src="msg-sound.js"></script>
   <script src="soundboard.js"></script>
   <script src="jam-pass.js"></script>
   <script src="smf.js"></script>

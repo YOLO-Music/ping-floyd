@@ -962,6 +962,8 @@ const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-fla
 function paintSwitches() {
   for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
+  $('us-snd-kind').value = msgSoundKind(localStorage.msgSoundKind, soundHas);
+  $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
   const blocked = 'Notification' in window && Notification.permission === 'denied';
   $('us-toast-hint').hidden = !blocked;
   $('us-toast-hint').textContent = blocked ? (desktop ? "Notifications are blocked: allow Ping Floyd in your system's notification settings." : "Notifications are blocked: click the lock by the address, allow Notifications, then reload.") : '';
@@ -973,6 +975,33 @@ for (const [id, key] of Object.entries(SWITCHES)) {
     paintUnread(); // the badge switch
   };
 }
+// The message sound's choice. Custom: a file of ≤ 200 KB and ≤ 3 s, kept in IndexedDB on this device (soundboard.js)
+const setKind = (k) => { if (k === 'uhoh') delete localStorage.msgSoundKind; else localStorage.msgSoundKind = k; paintSwitches(); };
+$('us-snd-kind').onchange = () => {
+  $('us-snd-err').textContent = '';
+  const k = $('us-snd-kind').value;
+  if (k === 'custom' && !soundHas) { $('us-snd-file').click(); paintSwitches(); } else setKind(k); // chosen only once a file passes
+};
+$('us-snd-pick').onclick = () => $('us-snd-file').click();
+$('us-snd-play').onclick = () => playCue('message');
+$('us-snd-file').onchange = async () => {
+  const f = $('us-snd-file').files[0];
+  $('us-snd-file').value = '';
+  $('us-snd-err').textContent = '';
+  if (!f) return;
+  const err = (t) => { $('us-snd-err').textContent = t; paintSwitches(); };
+  if (f.size > MSG_FILE_MAX) return err(msgSoundError(f.size, 1));
+  const bytes = await f.arrayBuffer();
+  const ctx = cueCtx ??= new AudioContext();
+  let buf;
+  try { buf = await ctx.decodeAudioData(bytes.slice(0)); } catch { return err("That isn't a sound this app can play."); }
+  const bad = msgSoundError(f.size, buf.duration);
+  if (bad) return err(bad);
+  try { await soundPut({ name: f.name.slice(0, 80), bytes }); } catch { return err("This browser won't keep the file."); }
+  customBuf = buf; soundHas = true;
+  setKind('custom');
+  $('us-snd-note').textContent = `Using ${f.name.slice(0, 80)}. It stays on this device only.`;
+};
 $('us-song').onchange = () => {
   if ($('us-song').value === 'all') delete localStorage.songLevel; else localStorage.songLevel = $('us-song').value;
   paintUnread();

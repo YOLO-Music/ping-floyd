@@ -258,6 +258,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-row small { display: block; color: var(--text-2); font-size: var(--fs-sm); }
 .us-row :is(button, select) { flex: none; }
 .us-row select { width: auto; padding: 6px 8px; }
+.us-pick { display: flex; align-items: center; gap: 8px; flex: none; }
 .us-row .version { margin-left: 4px; }
 /* Do Not Disturb as a switch (chat.js paints the button's moon and label; aria-pressed is the state): red while on */
 .us-dnd, .us-dnd:hover:not(:disabled) { position: relative; width: 40px; height: 24px; border-radius: var(--r-pill); background: var(--secondary); }

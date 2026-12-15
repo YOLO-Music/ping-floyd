@@ -80,6 +80,7 @@ const CHECK = {
   soundBoard: only(/^off$/),
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
+  msgSoundKind: only(/^(uhoh|classic|custom)$/),
   jamAlerts: only(/^off$/),
   dnd: only(/^1$/),
   people: (v) => json(v, 24576, (o) => (isObj(o) && Object.keys(o).length <= 200 && Object.entries(o).every(([k, p]) => k.length <= 64 && isObj(p)

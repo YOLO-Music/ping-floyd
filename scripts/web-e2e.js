@@ -1714,6 +1714,50 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
         && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0', JSON.stringify(nmute));
     await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
+    // the message sound's choices: Uh-oh by default, Classic, a Custom file (on this device only, in IndexedDB)
+    const msnd = await B.run(`$('me-settings').click();
+      const r = { opts: [...$('us-snd-kind').options].map((x) => x.value + ':' + x.textContent).join(), def: $('us-snd-kind').value, stored: localStorage.msgSoundKind ?? null };
+      $('user-settings').close();
+      window.__st = { osc: 0, buf: 0 }; const so = OscillatorNode.prototype.start, sb = AudioBufferSourceNode.prototype.start; // what a cue starts
+      OscillatorNode.prototype.start = function (...a) { __st.osc++; return so.apply(this, a); };
+      AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };
+      window.__focus3 = document.hasFocus; document.hasFocus = () => false; pingAt = 0; delete localStorage[roomMuteKey() + ':general']; return r`);
+    await sleep(2500); // past the chat's burst limit
+    await A.run(`$('chat-input').value = '@everyone uh-oh please'; $('chat-form').requestSubmit();`);
+    for (let i = 0; i < 40 && !(await B.run(`return __st.osc`)); i++) await sleep(100);
+    Object.assign(msnd, await B.run(`const r = { msg: { ...__st } }; __st.osc = 0; __st.buf = 0;
+      $('us-snd-kind').value = 'classic'; $('us-snd-kind').dispatchEvent(new Event('change')); $('us-snd-play').click(); r.classic = { kind: localStorage.msgSoundKind, ...__st }; __st.osc = 0;
+      $('us-snd-kind').value = 'uhoh'; $('us-snd-kind').dispatchEvent(new Event('change')); $('us-snd-play').click(); r.uhoh = { kind: localStorage.msgSoundKind ?? null, ...__st };
+      document.hasFocus = __focus3; return r`));
+    check('message sound: the choices are Uh-oh, Classic, Custom file…; Uh-oh is the default; a message from the other tab plays it (2 syllables of 2 oscillators); Classic is 2 blips; the ▶ plays the choice',
+      msnd.opts === 'uhoh:Uh-oh,classic:Classic,custom:Custom file…' && msnd.def === 'uhoh' && msnd.stored === null && msnd.msg.osc === 4 && msnd.msg.buf === 0
+        && msnd.classic.kind === 'classic' && msnd.classic.osc === 2 && msnd.uhoh.kind === null && msnd.uhoh.osc === 4, JSON.stringify(msnd));
+    // Uh-oh rendered offline: under -12 dBFS, about 350 ms; saved for listening when UHOH_WAV names a file
+    const uh = await B.run(`const ctx = new OfflineAudioContext(1, 48000 * 0.6, 48000); uhoh(ctx, 0.05, ctx.destination);
+      const d = (await ctx.startRendering()).getChannelData(0); let peak = 0, last = 0;
+      for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; if (a > 0.002) last = i; }
+      const n = d.length, w = new DataView(new ArrayBuffer(44 + n * 2)); const s = (o, t) => [...t].forEach((c, i) => w.setUint8(o + i, c.charCodeAt(0)));
+      s(0, 'RIFF'); w.setUint32(4, 36 + n * 2, true); s(8, 'WAVEfmt '); w.setUint32(16, 16, true); w.setUint16(20, 1, true); w.setUint16(22, 1, true); w.setUint32(24, 48000, true); w.setUint32(28, 96000, true); w.setUint16(32, 2, true); w.setUint16(34, 16, true); s(36, 'data'); w.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.round(d[i] * 32767), true);
+      let bin = ''; const u = new Uint8Array(w.buffer); for (let i = 0; i < u.length; i++) bin += String.fromCharCode(u[i]);
+      return { peak, ms: last / 48 - 50, b64: btoa(bin) }`);
+    if (process.env.UHOH_WAV) fs.writeFileSync(process.env.UHOH_WAV, Buffer.from(uh.b64, 'base64'));
+    check('Uh-oh rendered offline: peak under -12 dBFS, about 350 ms', uh.peak > 0.05 && uh.peak < 0.251 && uh.ms > 280 && uh.ms < 420, `peak ${uh.peak} ms ${uh.ms}`);
+    // Custom: a file over 200 KB and one over 3 s are refused; a tiny WAV is kept in IndexedDB (not localStorage) and played
+    const cust = await B.run(`const wavOf = (sec, rate = 8000) => { const n = Math.round(sec * rate), b = new DataView(new ArrayBuffer(44 + n * 2)); const w = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+        w(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, 'data'); b.setUint32(40, n * 2, true);
+        for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.sin(i / 8) * 8000, true); return b.buffer; };
+      const give = async (buf, name) => { const dt = new DataTransfer(); dt.items.add(new File([buf], name, { type: 'audio/wav' })); $('us-snd-file').files = dt.files; $('us-snd-file').dispatchEvent(new Event('change')); await new Promise((r) => setTimeout(r, 800)); };
+      const r = {}; document.hasFocus = () => false;
+      await give(new ArrayBuffer(250 * 1024), 'big.wav'); r.big = { err: $('us-snd-err').textContent, kind: localStorage.msgSoundKind ?? null, has: !!(await soundGet()) };
+      await give(wavOf(4), 'long.wav'); r.long = { err: $('us-snd-err').textContent, kind: localStorage.msgSoundKind ?? null, has: !!(await soundGet()) };
+      await give(wavOf(0.3), 'tiny.wav'); const rec = await soundGet();
+      r.ok = { err: $('us-snd-err').textContent, kind: localStorage.msgSoundKind, name: rec?.name, bytes: rec?.bytes.byteLength, select: $('us-snd-kind').value, local: JSON.stringify(localStorage).includes('RIFF') };
+      __st.buf = 0; __st.osc = 0; $('us-snd-play').click(); await new Promise((r) => setTimeout(r, 300)); r.played = { ...__st }; document.hasFocus = __focus3; localStorage[roomMuteKey() + ':general'] = '0'; return r`);
+    check('custom sound: over 200 KB and over 3 s are refused with a message and keep the choice; a tiny WAV is stored in IndexedDB (never localStorage) and plays',
+      /200 KB/.test(cust.big.err) && cust.big.kind === null && !cust.big.has && /3 seconds/.test(cust.long.err) && cust.long.kind === null && !cust.long.has
+        && cust.ok.err === '' && cust.ok.kind === 'custom' && cust.ok.name === 'tiny.wav' && cust.ok.bytes === 44 + 4800 && cust.ok.select === 'custom' && !cust.ok.local
+        && cust.played.buf === 1 && cust.played.osc === 0, JSON.stringify(cust));
     // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
     // closes it and focus goes back to the button; the × closes it too
     const keyB = async (key, code, vk) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) }); };
@@ -1889,6 +1933,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await waitFor(B, `return !$('app').hidden`);
     const again = await relaunch(B);
     check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
+    // the custom message sound survives the reload (IndexedDB) and plays; a synced custom with no file is Uh-oh
+    const custAgain = await B.run(`await new Promise((r) => setTimeout(r, 500)); const r = { kind: localStorage.msgSoundKind, has: soundHas, select: (paintSwitches(), $('us-snd-kind').value) };
+      window.__st = { osc: 0, buf: 0 }; const sb = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };
+      playCue('message'); await new Promise((r) => setTimeout(r, 800)); r.buf = __st.buf;
+      indexedDB.deleteDatabase('pf-sound'); soundHas = false; customBuf = null; r.fallback = msgSoundKind(localStorage.msgSoundKind, soundHas); delete localStorage.msgSoundKind; return r`);
+    check('custom message sound: still chosen and played after a reload; without the file it falls back to Uh-oh', custAgain.kind === 'custom' && custAgain.has && custAgain.select === 'custom' && custAgain.buf === 1 && custAgain.fallback === 'uhoh', JSON.stringify(custAgain));
     const forgot = await B.run(`const b = document.querySelector('#rail-rooms [aria-label="webtest2"]');
       b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const q = $('confirm-dialog').open && $('confirm-text').textContent; $('confirm-yes').click();
       return { q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
