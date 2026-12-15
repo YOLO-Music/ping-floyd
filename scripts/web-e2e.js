@@ -1269,6 +1269,7 @@ if (mine('jam2')) { quiet = false;
       const r = { start: dropPlace(e).start / bar(), under: !!row && row.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1, ghost: Number(g?.style.getPropertyValue('--x')) * 48000 / bar() };
       dropGhost(); return r`);
     check('jam: a file dragged over an empty song at bar 3 shows its ghost row under the drop zone and lands at bar 3', emptyDrop.start === 2 && emptyDrop.ghost === 2 && emptyDrop.under, JSON.stringify(emptyDrop));
+    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
     // #302 at a computer's size: zoom − + sit in the ruler's corner (never over regions); the status line is a toast over the
     // tracks (the timeline doesn't move); a region that lands animates once (not those the song opened with, not again when its
     // row is made again); a take folder fades in when opened, not when its row is made again
@@ -1289,7 +1290,6 @@ if (mine('jam2')) { quiet = false;
     // the playhead (#301) over a long made-up song (12 tracks × 120 regions): ~2 s of frames as jam-play.js's frame() paints
     // them (paintHead, followHead); CDP's style recalc and layout counts and times over them. It once set --ph on #jam-tracks
     // every frame, which every lane inherited: a restyle of the whole timeline per frame. Now one element moves by a transform.
-    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
     await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
       const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
         clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
