@@ -193,7 +193,7 @@ struct Strip
     std::atomic<float> peak { 0 }, sumSq { 0 }, inPeak { 0 }; // post-fader meter and the input's peak before the trim, since the last read
     std::atomic<int> count { 0 };
 
-    int latency() const { int n = 0; for (auto* p : chain) n += p->plugin->getLatencySamples(); return n; } // message thread, which alone writes the chain
+    int latency() const { int n = 0; for (auto* p : chain) n += p->plugin->getLatencySamples(); return n; } // message thread (which alone writes the chain), or the callback under the engine lock
 };
 // A strip input from 128 up is jam track (input - 128)'s dry pair: its dry: true clips, for a mix track's rack (#513)
 static constexpr int JAM_BASE = 128;
