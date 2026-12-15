@@ -66,7 +66,6 @@
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-grip-vertical" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
-    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="i-circle-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m12 15 4 4"/><path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z"/><path d="m5 8 4 4"/></symbol>
@@ -248,6 +247,8 @@
             <p id="us-snd-err" class="error" role="alert"></p>
             <div class="us-row"><span>Someone joins or leaves voice<small>A knock and a door</small></span>
               <button id="us-snd-join" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Join and leave sounds" aria-pressed="true"></button></div>
+            <div class="us-row"><span>Mute, deafen and leave<small>A soft blip when you mute, deafen or leave voice (not for push-to-talk)</small></span>
+              <button id="us-snd-mute" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Mute, deafen and leave sounds" aria-pressed="true"></button></div>
             <div class="us-row"><span>Soundboard sounds from friends<small>Off: you don't hear the sounds friends play (yours still play)</small></span>
               <button id="us-snd-board" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Soundboard sounds from friends" aria-pressed="true"></button></div>
             <div class="us-row desktop-only"><span>Jam activity<small>A pop-up when someone adds a take or a track to a song</small></span>
@@ -295,8 +296,7 @@
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
         <header id="channel-title" class="channel-title"></header>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
-        <button id="notify-btn" type="button" class="head-btn" aria-pressed="false"></button>
-        <button id="notify-more" type="button" class="head-btn" aria-haspopup="menu" title="Mute for a while, and this room's default" aria-label="Mute and notification menu"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
       </div>
       <ol id="messages" class="messages" aria-live="polite"></ol>
@@ -308,9 +308,11 @@
           <span id="riff-state"></span>
           <meter id="riff-level" min="0" max="1" value="0" aria-label="Riff level"></meter>
           <span id="riff-preview"></span>
-          <button id="riff-stop" type="button">Stop</button>
-          <button id="riff-send" type="button">Send</button>
-          <button id="riff-discard" type="button" class="secondary">Discard</button>
+          <span class="riff-acts">
+            <button id="riff-stop" type="button">Stop</button>
+            <button id="riff-discard" type="button" class="secondary">Discard</button>
+            <button id="riff-send" type="button">Send</button>
+          </span>
         </div>
         <div id="reply-bar" class="reply-bar" hidden>Replying to <strong id="reply-name"></strong>
           <button id="reply-cancel" type="button" class="dialog-x" title="Cancel reply" aria-label="Cancel reply"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -939,8 +941,7 @@
       <div class="jam-chat-head">
         <button id="jam-chat-back" type="button" class="btn-ghost btn-icon jam-chat-back" title="Back to the song" aria-label="Back to the song"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
         <strong class="jam-chat-title">Chat</strong>
-        <button id="jam-chat-bell" type="button" class="head-btn" aria-pressed="false"></button>
-        <button id="jam-chat-more" type="button" class="head-btn" aria-haspopup="menu" title="Mute for a while" aria-label="Mute this song's chat"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <button id="jam-chat-bell" type="button" class="head-btn" aria-haspopup="menu"></button>
       </div>
       <p id="jam-chat-note" class="jam-chat-note" hidden>This room's server doesn't have song chat yet.</p>
       <ol id="jam-chat-list" class="messages" aria-live="polite"></ol>
