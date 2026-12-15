@@ -476,6 +476,35 @@ test('the hosted lockout covers an IPv6 /64, not every IPv4 or Tailscale address
   await host.close();
 });
 
+test("one address holds at most 16 sockets that haven't joined (#574); a join still works once one goes", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const mine = [];
+  try {
+    peer = '203.0.113.9';
+    const waiting = Array.from({ length: 16 }, () => client());
+    mine.push(...waiting);
+    await Promise.all(waiting.map((c) => new Promise((r) => c.ws.once('open', r))));
+    const extra = client();
+    mine.push(extra);
+    assert.ok(await new Promise((r) => (extra.ws.once('close', () => r(true)), setTimeout(r, 2000, false))), 'the 17th is cut off at once');
+    assert.ok(waiting.every((c) => c.ws.readyState === 1));
+    peer = '203.0.113.10';
+    const other = client(); // another address is not affected
+    mine.push(other);
+    await new Promise((r) => other.ws.once('open', r));
+    peer = null;
+    waiting[0].ws.close();
+    await new Promise((r) => waiting[0].ws.once('close', r));
+    await new Promise((r) => setTimeout(r, 50)); // the host sees it go
+    assert.equal((await answer(await from('203.0.113.9', 'friend', 'pw'))).t, 'welcome');
+  } finally {
+    peer = null;
+    mine.forEach((c) => c.ws.terminate()); // the host's close waits for sockets that never joined
+  }
+  await host.close();
+});
+
 test("a hosted ban covers the banned member's IPv6 /64", async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;

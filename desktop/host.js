@@ -73,6 +73,7 @@ const {
 } = require('../shared/rules');
 const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
+const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -572,6 +573,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
   wss.on('connection', (ws, req) => {
     const ip = lockoutKey(req.socket.remoteAddress); // as the room server: a global IPv6 address by its /64
+    // a stranger can't hold thousands of sockets (file descriptors in main) open without a password; this one isn't counted yet
+    if (!LOOPBACK.includes(ip) && [...wss.clients].filter((c) => c.ip === ip && !c.joined).length >= WAITING_MAX) return ws.terminate();
+    ws.ip = ip;
     let id = null;
     ws.opened = ws.seen = Date.now();
     ws.on('error', () => ws.terminate()); // e.g. a message over maxPayload; unhandled, it would crash the host
