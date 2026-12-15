@@ -503,9 +503,15 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both on this machine: bob is a friend now
   await noticeLike(b, /bob is no longer an admin/);
   for (let i = 0; i < 31; i++) b.send({ t: 'voice', channel: i % 2 ? 'lounge' : false });
-  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip and open
-  b.send({ t: 'jam', do: 'open', song: 'x' });
-  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.');
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip
+  // song opens: the chat history they read has its own ration (LIMITS.open, per member); the song itself always comes
+  a.send({ t: 'jam', do: 'new', name: 'Rationed' });
+  const song = (await b.next('jamSong')).song.id;
+  for (let i = 0; i < 11; i++) b.send({ t: 'jam', do: 'open', song });
+  for (let i = 0; i < 11; i++) assert.equal((await b.next('jamSong')).song.id, song);
+  const chats = b.inbox.filter((m) => m.t === 'jamChat');
+  assert.deepEqual([chats.length, chats.filter((m) => Array.isArray(m.msgs)).length], [11, 10]);
+  assert.deepEqual(chats.at(-1), { t: 'jamChat', channel: `jam:${song}`, rationed: true }, 'the 11th open: the song, its chat without history');
   for (let i = 0; i < 11; i++) b.send({ t: 'search', q: 'hello' });
   let s;
   do s = await b.next('search'); while (!s.error);
@@ -515,6 +521,9 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   await a.next('typing');
   assert.equal(a.inbox.filter((m) => m.t === 'signal').length, 1000); // the 1001st dropped without a word
   for (let i = 0; i < 31; i++) a.send({ t: 'voice', channel: i % 2 ? 'lounge' : false }); // the host's own app: none
+  a.inbox.splice(0); // the host's own app opens it without a ration
+  for (let i = 0; i < 11; i++) a.send({ t: 'jam', do: 'open', song });
+  for (let i = 0; i < 11; i++) assert.ok(Array.isArray((await a.next('jamChat')).msgs));
   for (let i = 0; i < 11; i++) a.send({ t: 'search', q: 'hello' });
   for (let i = 0; i < 11; i++) assert.ok(!(await a.next('search')).error);
   assert.ok(!a.inbox.some((m) => m.t === 'notice' && /Slow down/.test(m.text)));
@@ -735,7 +744,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 
 test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host\'s, the Song\'s Plays for sets the track\'s Send', () => {
   const calls = [], levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs, trimOf } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf })`,
+  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf, panOf, balance })`,
     { window: { pingFloyd: { native: { call: async (cmd, args) => { calls.push([cmd, args]); } } } }, nativeState: { levels } });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
@@ -759,7 +768,7 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.deepEqual([web.gain.to.length, web.pre.to.length], [0, 0]);
   assert.ok(near(web.level().peak, -12.04) && near(web.level().rms, -12.04));
   calls.length = 0; rtc.setGain(1, 1);
-  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: 0 }]]); // the app's Mute is pf-host's send
+  assert.deepEqual(calls, [['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: 0, pan: 0 }]]); // the app's Mute is pf-host's send
   assert.deepEqual([gn.gain.value, nat.send.gain.value], [1, 1]); // no second fader or gate here: pf-host mixes what is sent
   // the track bus's Send: the Song's Plays for Into the call only (rtc.playsFor), never the guitars' sends
   calls.length = 0; rtc.setInputMuted(1, false);
@@ -780,13 +789,29 @@ test('mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
   assert.ok(near(web.trim.gain.value, 1.995) && web.trim.gain.glided, 'live, glides');
   assert.ok(near(web.inLevel().raw, -6.02) && near(web.inLevel().peak, -0.02), JSON.stringify(web.inLevel()));
   calls.length = 0; rtc.setTrim(1, -3.2);
-  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3 }]);
+  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3, pan: 0 }]);
   levels.g = { peak: -3, rms: -9, in: -1 };
   assert.deepEqual(nat.inLevel(), { raw: -1, peak: -4 });
   rtc.setTrim(0, 0);
   assert.strictEqual(voice.trim, undefined, 'unset at 0: saved as nothing');
+  // the pan: hundredths within ±1 (junk: centre), a balance (pf-host's law: unity on both sides at centre), live and
+  // gliding on a web strip's side gains, in pf-host's mix; Listen hears it (after the fader and pan); unset at centre
+  assert.deepEqual([panOf(0.333), panOf(-3), panOf(2), panOf('0.5'), panOf('x'), panOf(null), panOf(undefined), panOf(Infinity)], [0.33, -1, 1, 0.5, 0, 0, 0, 0]);
+  assert.deepEqual([balance(0), balance(-1), balance(1), balance(-0.5), balance(0.25)], [[1, 1], [1, 0], [0, 1], [1, 0.5], [0.75, 1]]);
+  web.pan = { l: node(), r: node(), merge: node(), nodes: [] };
+  rtc.setPan(0, -1);
+  assert.deepEqual([web.pan.l.gain.value, web.pan.r.gain.value, web.pan.r.gain.glided, voice.pan], [1, 0, true, -1]);
+  calls.length = 0; rtc.setPan(1, 0.25);
+  assert.deepEqual(calls[0], ['mix', { key: 'g', gain: 0, send: false, monitor: true, solo: true, trim: -3, pan: 0.25 }]);
+  guitar.solo = false; web.set();
+  assert.deepEqual([web.pan.merge.to, web.gain.to], [[rtc.monitor], []], 'Listen after the pan');
+  rtc.setPan(0, 0);
+  assert.deepEqual([web.pan.l.gain.value, web.pan.r.gain.value, voice.pan], [1, 1, undefined], 'centre: unity, saved as nothing');
   rtc.inputs = [{ id: '', gain: 1 }];
   assert.strictEqual(rtc.direct(), true);
+  rtc.inputs[0].pan = 0.5;
+  assert.strictEqual(rtc.direct(), false, 'a pan needs Web Audio');
+  delete rtc.inputs[0].pan;
   rtc.inputs[0].trim = 2;
   assert.strictEqual(rtc.direct(), false, 'a trim needs Web Audio');
   assert.deepEqual(rtc.strip({ input: {} }).inLevel(), null, 'no raw tap: no input level');
@@ -2024,6 +2049,37 @@ test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edit
   assert.match(ch({ do: 'lock', tracks: [drums.id] }).error, /instrument track/);
 });
 
+test('jam MIDI bounces: which regions a change makes due (jam.js bounceSoon), and their notes for pf-host in samples', () => {
+  const { jamChange, jamAdd } = require('./rules');
+  const { bounceDue, renderNotes } = require('./renderer/jam-pass');
+  const bob = { id: 2, name: 'bob' };
+  let song = jamChange([], { do: 'new', name: 'B', bpm: 120 }, bob).song;
+  const step = (msg) => { const was = song, r = jamChange([song], { song: song.id, ...msg }, bob); assert.ok(!r.error, r.error); song = r.song; return bounceDue(was, song); };
+  assert.deepEqual(step({ do: 'addtrack', name: 'Gtr' }), [], 'an audio track has none');
+  const made = step({ do: 'midi', name: 'Keys', sound: { kind: 'keys' }, start: 0, length: 96000, notes: [0, 480, 60, 100] });
+  const t = song.tracks[1], id = t.clips[0].id;
+  assert.deepEqual(made, [id], 'a new region (never bounced)');
+  assert.deepEqual(step({ do: 'clip', track: t.id, clip: id, start: 48000 }), [], 'a move keeps its bounce (none yet: nothing new to bounce)');
+  assert.deepEqual(step({ do: 'clip', track: t.id, clip: id, notes: [0, 480, 62, 100] }), [id], 'a notes edit');
+  // its bounce lands: nothing due, nor after a move or a gain change
+  const up = jamChange([song], { song: song.id, do: 'upload', track: t.id, bounce: id, ext: 'flac', size: 9, pre: 24000, tail: 0, end: 120000, v: song.tracks[1].clips[0].v }, bob).upload;
+  let was = song;
+  song = jamAdd([song], up, 'b-1', bob).song;
+  assert.deepEqual([bounceDue(was, song), song.tracks[1].clips[0].stale], [[], undefined], 'bounced: fresh');
+  assert.deepEqual(step({ do: 'clip', track: t.id, clip: id, start: 0, gain: 0.5 }), []);
+  assert.deepEqual(step({ do: 'edit', bpm: 100 }), [id], 'a tempo change');
+  assert.deepEqual(step({ do: 'track', track: t.id, sound: { kind: 'pad' } }), [id], 'a new sound');
+  // a bounce that lands after another edit stays stale, but isn't due again: whoever made that edit bounces it
+  was = song;
+  const late = jamChange([song], { song: song.id, do: 'upload', track: t.id, bounce: id, ext: 'flac', size: 9, pre: 24000, tail: 0, end: 120000, v: 1 }, bob).upload;
+  song = jamAdd([song], late, 'b-2', bob).song;
+  assert.deepEqual([bounceDue(was, song), song.tracks[1].clips[0].stale], [[], true]);
+  assert.deepEqual(bounceDue(null, song), [], 'just opened: none (nobody\'s change)');
+  assert.deepEqual(bounceDue({ ...song, id: 'other' }, song), [], 'another song');
+  // notes in samples from the region's start at the song's tempo, a hidden note left out, one past the end cut there
+  assert.deepEqual(renderNotes({ length: 48000, notes: [-480, 960, 60, 100, 0, 480, 62, 90, 900, 480, 64, 80] }, 120), [0, 24000, 62, 90, 45000, 3000, 64, 80]);
+});
+
 test('jam MIDI: a split while a bounce is on its way, then joined across bounces; a join after a tempo change', () => {
   const { jamChange, jamAdd } = require('./rules');
   const bob = { id: 2, name: 'bob' };
@@ -2819,4 +2875,17 @@ test('joins from a LAN address: 10 a minute, the 11th refused, a member\'s resum
   await own.next('welcome');
   [back, own].forEach((c) => c.ws.close());
   await host.close();
+});
+
+test('message sound choices: the file checks (200 KB, 3 s) and the fallback for a synced custom with no file', () => {
+  const { msgSoundError, msgSoundKind, MSG_FILE_MAX, MSG_SEC_MAX } = require('./renderer/msg-sound');
+  assert.equal(msgSoundError(MSG_FILE_MAX, MSG_SEC_MAX), ''); // the limits themselves pass
+  assert.match(msgSoundError(MSG_FILE_MAX + 1, 1), /200 KB/);
+  assert.match(msgSoundError(1000, MSG_SEC_MAX + 0.1), /3 seconds/);
+  for (const s of [0, NaN, -1, Infinity]) assert.notEqual(msgSoundError(1000, s), '', String(s)); // empty or junk lengths
+  assert.equal(msgSoundKind(undefined, false), 'uhoh'); // the default
+  assert.equal(msgSoundKind('classic', false), 'classic');
+  assert.equal(msgSoundKind('custom', true), 'custom');
+  assert.equal(msgSoundKind('custom', false), 'uhoh'); // synced from another device: no file here
+  assert.equal(msgSoundKind('nonsense', true), 'uhoh');
 });

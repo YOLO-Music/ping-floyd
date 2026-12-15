@@ -129,6 +129,22 @@ function notesHeard(c, bpm) {
   for (let i = 0; i < n.length; i += 4) if (n[i] >= 0 && n[i] < L) o.push(n[i], Math.min(n[i + 1], L - n[i]), n[i + 2], n[i + 3]);
   return o;
 }
+// What pf-host's render plays for a MIDI region: notesHeard in samples from its start, [on, length, key, velocity, …]
+function renderNotes(c, bpm) {
+  const n = notesHeard(c, bpm), o = [];
+  for (let i = 0; i < n.length; i += 4) {
+    const on = tickSamples(bpm, n[i]);
+    o.push(on, tickSamples(bpm, n[i] + n[i + 1]) - on, n[i + 2], n[i + 3]); // a tick is ≥ 20 samples (300 BPM)
+  }
+  return o;
+}
+// The MIDI regions a change made due for a bounce (jam.js bounceSoon): new or changed since `was` (its v), and out of
+// date (stale) or never bounced. A change that only bounced one, moved it, or changed its gain makes none due.
+function bounceDue(was, song) {
+  if (!was || was.id !== song?.id) return [];
+  const v = new Map(was.tracks.flatMap((t) => t.clips.map((c) => [c.id, c.v])));
+  return song.tracks.flatMap((t) => t.clips.filter((c) => c.notes && (c.stale || !c.blob) && v.get(c.id) !== c.v).map((c) => c.id));
+}
 
 // ---------- editing (jam-timeline.js)
 // A clip's window with one edge dragged to timeline sample `to`: {start, in, length}. The left edge moves start and in
@@ -225,4 +241,4 @@ function routeStrip(routes, key, track) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { tickSamples, notesHeard, routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined') module.exports = { tickSamples, notesHeard, renderNotes, bounceDue,routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

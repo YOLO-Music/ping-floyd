@@ -26,7 +26,7 @@ function renderSong() {
   paintLoop();
   paintMarkers();
   const rows = s.tracks.map((t, i) => {
-    const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
+    const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id)), t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))]]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || had.row.contains(focused) && focused.matches('input, .knob'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro, rec);
@@ -264,6 +264,13 @@ function trackRow(t, i, ro, rec) {
     if (t.sound || !name.includes(t.by)) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
   }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
+  const bouncing = t.sound && jam.bounceState.get(`${jam.song.id} ${t.id}`); // jam.js bounces: 'busy', or why the last one failed
+  if (bouncing === 'busy') title.append(el('span', { className: 'jam-bounce', textContent: 'Bouncing…', title: 'Rendering its MIDI to audio and uploading it' }));
+  else if (bouncing && t.clips.some(needsBounce)) { // Retry: the reason in its name and tooltip (bounced since by someone else: gone)
+    const retry = el('button', { type: 'button', className: 'jam-bounce failed', textContent: 'Retry bounce', title: `Bounce failed: ${bouncing}`, onclick: () => bounceTrack(t) });
+    retry.setAttribute('aria-label', `Bounce failed: ${bouncing.replace(/\.$/, '')}. Bounce ${name} again`);
+    title.append(retry);
+  }
   if (desktop && t.clips.every(mine)) {
     const del = el('button', { type: 'button', className: 'jam-del', title: 'Delete this track', disabled: held }, iconOf('x'));
     del.setAttribute('aria-label', `Delete ${name}`);
@@ -320,8 +327,9 @@ function clipBox(t, c, color, ro, lane) {
   box.dataset.f = `clip-${c.id}`;
   const gain = (c.gain ?? 1) === 1 ? '' : dbText(toDb(c.gain)), which = c.lanes && (c.comp ? 'Comp' : `Take ${c.lane + 1}`);
   // a MIDI region: its notes drawn (paintNotes); its bounce plays, or none yet, or an old one ("Out of date")
-  const midi = c.notes && (c.blob ? (c.stale ? 'Out of date' : '') : 'Not bounced yet');
-  box.setAttribute('aria-label', `${c.notes ? `MIDI region by ${c.by}, ${notesHeard(c, jam.song.bpm).length / 4} notes` : `Take by ${c.by}`}, ${(c.length / RATE).toFixed(1)} s${which ? `, ${which.toLowerCase()} of ${c.lanes.length}` : ''}${gain && `, gain ${gain}`}${midi ? `, ${midi.toLowerCase()}` : ''}`);
+  const waits = c.stale && jam.staleBy.get(c.id); // whose change left it stale: their app bounces it
+  const midi = c.notes && (waits ? `Waiting for ${waits}'s app to bounce` : c.blob ? (c.stale ? 'Out of date' : '') : 'Not bounced yet');
+  box.setAttribute('aria-label', `${c.notes ? `MIDI region by ${c.by}, ${notesHeard(c, jam.song.bpm).length / 4} notes` : `Take by ${c.by}`}, ${(c.length / RATE).toFixed(1)} s${which ? `, ${which.toLowerCase()} of ${c.lanes.length}` : ''}${gain && `, gain ${gain}`}${midi ? `, ${waits ? midi : midi.toLowerCase()}` : ''}`); // not the name
   box.setAttribute('aria-valuemin', 1);
   box.setAttribute('aria-valuemax', Math.ceil((RATE * 3600) / bar()));
   if (ro) box.setAttribute('aria-readonly', 'true');
@@ -353,6 +361,7 @@ function clipBox(t, c, color, ro, lane) {
       ...(at > c.start && at < c.start + c.length ? [['Split at the playhead (S)', () => splitAt(t, c, at)]] : []),
       ...(b ? [['Join with the next part', () => joinWith(t, c, b)]] : []),
       ...[['Trim start to the playhead', trim('start')], ['Trim end to the playhead', trim('end')]].filter(([, act]) => act),
+      ...(canBounce() && t.clips.some(needsBounce) ? [['Bounce now', () => bounceTrack(t)]] : []), // the track's MIDI to audio here (jam.js)
       ['Gain…', () => openEdit(box, t, c, 'gain')], ['Fades…', () => openEdit(box, t, c, 'fadeIn')],
       ...(mine(c) ? [['Delete take', del]] : [])];
   };

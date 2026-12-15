@@ -17,6 +17,7 @@ import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
+import { page } from './drive.js';
 
 // Passwords: Argon2id at OWASP's minimum (19 MiB, 2 passes, 1 lane, a 16-byte salt, a 32-byte hash) by @phi-ag/argon2
 // (MIT; the reference phc-winner-argon2 C, CC0/Apache-2.0, built to WASM). Its .wasm is bundled as a module (workerd
@@ -40,6 +41,10 @@ const HASHES_PER_MINUTE = 600;
 const SIGNINS_PER_HOUR = 10; // successful sign-ins, sign-ups and recoveries per address (each writes a session row)
 const SIGNUPS_PER_HOUR = 5; // sign-up attempts per address (a taken username says so: this slows the probing)
 const SIGNUPS_PER_DAY = 50; // new accounts in all: a flood makes sign-up busy for the day, not full for ever
+// settings writes a day (in memory: an evicted object forgets): one account, and all of them together, so one signed-in
+// client can't spend the free plan's daily writes (SYNC_WRITES_ACCOUNT / SYNC_WRITES_ALL vars: tests)
+const SYNC_WRITES_ACCOUNT = 500, SYNC_WRITES_ALL = 20000;
+const SYNC_BUSY = 'Sync is busy today. Try again later.';
 const WRONG = 'Wrong username or password.'; // the same for an unknown username: no telling which accounts exist
 const LOCKED = 'Too many wrong tries. Wait a minute, then try again.';
 const SIGNED_OUT = 'Signed out. Sign in again.';
@@ -94,6 +99,7 @@ const CHECK = {
   soundBoard: only(/^off$/),
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
+  msgSoundKind: only(/^(uhoh|classic|custom)$/),
   jamAlerts: only(/^off$/),
   dnd: only(/^1$/),
   people: (v) => json(v, 24576, (o) => (isObj(o) && Object.keys(o).length <= 200 && Object.entries(o).every(([k, p]) => k.length <= 64 && isObj(p)
@@ -114,15 +120,52 @@ for (const [k, max] of [['rooms', 8000], ['ownerKey', 200], ['adminKey:', 200]])
 for (const k of [...SYNC_KEYS, ...SYNC_PREFIXES]) if (!CHECK[k]) throw new Error(`accounts.js: no check for the synced key ${k}`);
 const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(p))];
 
+// ---------- Sign in with Discord (scope identify: Discord's user id, nothing else; no email). The app asks to start
+// (discord/start: a flow row with its state and PKCE verifier, 10 minutes), the browser goes through Discord's consent to
+// GET /oauth/discord (discordCallback: the state checked, the code swapped with the verifier, the user's id read, Discord's
+// token dropped; the account found, made or linked), and the app picks the result up once with the flow's id (128 bits,
+// the only secret it holds: discord/finish, polled from desktop; the web page comes back to /?discord=<flow>). The session
+// token is made only then (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
+// DISCORD_API and DISCORD_REDIRECT at a fake (scripts/fake-discord.js).
+const discordOn = (env) => !!(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET);
+const DISCORD_REDIRECT = (env) => env.DISCORD_REDIRECT ?? 'https://ping.shittydev.com/oauth/discord'; // as registered with Discord
+const FLOW = /^[\w-]{22}$/; // b64u of 16 random bytes
+const FLOW_MS = 10 * 60000, TICKET_MS = 2 * 60000; // a flow waits for Discord 10 minutes, its result for the app 2
+const NO_DISCORD = "Sign in with Discord isn't set up on this server yet.";
+const AGAIN = 'Discord sign-in failed. Try again from Ping Floyd.';
+const discordName = (name) => { // Discord's username (untrusted) as ours: the allowed characters, 3 to 32 of them
+  const s = String(name ?? '').toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 27);
+  return s.length >= 3 ? s : `discord${s}`;
+};
+const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+
 const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery'];
+const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink'];
+const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
+
+// GET /oauth/discord: Discord sends the browser here. A small page with no secrets, or on the web back to the app.
+export async function discordCallback(req, env) {
+  if (!discordOn(env)) return page(503, NO_DISCORD);
+  const q = new URL(req.url).searchParams;
+  try {
+    const r = await accounts(env).discordDone(q.get('state') ?? '', q.get('code'), q.get('error'), lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
+    // the web page started it: back to it with only the flow's id (never anywhere else: no open redirect)
+    if (r.web && FLOW.test(r.flow)) return new Response(null, { status: 302, headers: { Location: `/?discord=${r.flow}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+    return page(r.status ?? 200, r.text);
+  } catch (e) {
+    console.error('discord', e?.message);
+    return page(500, AGAIN);
+  }
+}
 
 // The Worker's part: the path, the size, JSON, then one call to the Accounts object. Never logs a body.
 export async function accountHttp(req, env) {
   const out = (status, body) => Response.json(body, { status, headers: CORS });
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' } });
-  const what = new URL(req.url).pathname.match(/^\/account\/([a-z]{1,20})$/)?.[1];
+  const path = new URL(req.url).pathname;
+  if (path === '/account/discord' && req.method === 'GET') return out(200, { on: discordOn(env) }); // the app shows its buttons only then
+  const what = path.match(/^\/account\/([a-z]{1,20}(?:\/[a-z]{1,10})?)$/)?.[1];
   if (!(ACTIONS.includes(what) || (what === 'peek' && env.ACCOUNTS_TEST)) || req.method !== 'POST') return out(404, { error: 'Not found.' });
   const body = await readJson(req);
   if (!isObj(body)) return out(400, { error: 'Bad request.' });
@@ -156,6 +199,11 @@ export class Accounts extends DurableObject {
       CREATE TABLE IF NOT EXISTS fails (key TEXT PRIMARY KEY, n INTEGER, until INTEGER)`);
     // ksalt: the salt the app derives its sync key from (sync.js syncKey; not secret), added after the first accounts
     if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'ksalt'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN ksalt TEXT');
+    // discord: the linked Discord user's id (null: none; a Discord-only account has pass null), added after ksalt.
+    // flows: Sign in with Discord in progress, one row each, deleted when the app picks it up or once it ran out.
+    if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'discord'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN discord TEXT');
+    ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
+      CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT)`);
   }
   sql(q, ...args) { return this.ctx.storage.sql.exec(q, ...args).toArray(); }
 
@@ -163,13 +211,16 @@ export class Accounts extends DurableObject {
     // tests only (accounts.test.js sets ACCOUNTS_TEST): an account's row as stored, after planting an older hash in it
     if (what === 'peek' && this.env.ACCOUNTS_TEST) {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
-      return this.sql('SELECT pass, ksalt, settings FROM accounts WHERE user = ?', body.user)[0] ?? {};
+      if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
+      return { ...this.sql('SELECT pass, ksalt, settings, discord FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
     }
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
-    // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day
-    const slow = limited(this.calls ??= new Map(), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
+    // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day. The
+    // app polls discord/finish every 1.5 s, so that has its own ration (a 128-bit id can't be guessed; each try reads a row)
+    const slow = what === 'discord/finish' ? limited(this.polls ??= new Map(), ip, { n: 90, ms: 60000, error: 'Slow down: too many Discord checks.' })
+      : limited(this.calls ??= new Map(), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
     if (slow) return { status: 429, error: slow };
-    if (['signup', 'login', 'recover'].includes(what)) return this[what](body, ip);
+    if (OPEN.includes(what)) return this[what](body, ip);
     const me = await this.session(body.token);
     if (!me) return { status: 401, error: SIGNED_OUT };
     return this[what](body, ip, me);
@@ -225,7 +276,7 @@ export class Accounts extends DurableObject {
   async session(token) {
     if (typeof token !== 'string' || !/^[\w-]{40,64}$/.test(token)) return null;
     const hash = await sha(token);
-    const d = this.sql('SELECT d.id AS device, d.account, d.expires, a.user FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?', hash)[0];
+    const d = this.sql('SELECT d.id AS device, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?', hash)[0];
     if (!d) return null;
     if (d.expires < Date.now()) { this.sql('DELETE FROM devices WHERE hash = ?', hash); return null; }
     return { ...d, hash };
@@ -284,14 +335,19 @@ export class Accounts extends DurableObject {
     return { ok: true };
   }
   devices(body, ip, me) {
-    return { devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })) };
+    // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)
+    return { devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })),
+      pass: !!me.pass, discord: !!me.discord };
   }
   // A new password; set: the account's secrets the app encrypted again under the new password's key (the server can't).
   // They replace the stored ones in the same write as the password, whatever their t (never refused as older, rationed
   // or too big: one left sealed under the old key would be lost); any other encrypted secret goes, as in a reset.
+  // A Discord-only account (no password yet) sets its first one with its session alone.
   async password(body, ip, me) {
     if (!str(body.next, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
-    const { acct, error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
+    if (!me.pass && this.busy()) return { status: 429, error: BUSY };
+    const { acct, error } = me.pass ? await this.credentials({ user: me.user, password: body.password }, ip, 'password')
+      : { acct: this.sql('SELECT ksalt FROM accounts WHERE id = ?', me.account)[0] };
     if (error) return error;
     const pass = await hashPassword(body.next), now = Date.now(), set = isObj(body.set) ? body.set : {};
     const doc = JSON.parse(this.sql('SELECT settings FROM accounts WHERE id = ?', me.account)[0].settings); // read after the awaits
@@ -303,6 +359,100 @@ export class Accounts extends DurableObject {
     this.sql('UPDATE accounts SET pass = ?, settings = ? WHERE id = ?', pass, JSON.stringify(doc), me.account);
     this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
     return { ok: true, ksalt: acct.ksalt };
+  }
+  // A device signed in with Discord types the account's password to open the synced secrets: checked like a sign-in
+  async unlock(body, ip, me) {
+    const { error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
+    return error ?? { ok: true };
+  }
+
+  // ---------- Sign in with Discord (see discordCallback). Start: { url, flow }; link: true (with the session) links
+  // Discord to this account instead of signing in. web: the web page (the callback sends it back to /?discord=<flow>).
+  async ['discord/start'](body, ip) {
+    if (!discordOn(this.env)) return { status: 503, error: NO_DISCORD };
+    const me = body.link === true ? await this.session(body.token) : null;
+    if (body.link === true && !me) return { status: 401, error: SIGNED_OUT };
+    const slow = limited(this.starts ??= new Map(), ip, { n: 10, ms: 600000, error: 'Too many Discord sign-ins from here. Wait a few minutes.' }); // each is a row
+    if (slow) return { status: 429, error: slow };
+    const now = Date.now(), flow = b64u(random(16)), state = b64u(random(32)), verifier = b64u(random(32));
+    this.sql('DELETE FROM flows WHERE until < ?', now); // the ones that ran out (a small table: every start sweeps it)
+    this.sql('INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?, ?, NULL)', flow, state, verifier, me?.account ?? null,
+      str(body.device, 1, 40)?.replace(/[\p{Cc}]/gu, ' ') ?? 'A device', body.web === true ? 1 : 0, now + FLOW_MS);
+    const url = new URL(this.env.DISCORD_AUTH ?? 'https://discord.com/oauth2/authorize');
+    for (const [k, v] of Object.entries({ client_id: this.env.DISCORD_CLIENT_ID, response_type: 'code', redirect_uri: DISCORD_REDIRECT(this.env), scope: 'identify',
+      state, code_challenge: await sha(verifier), code_challenge_method: 'S256', prompt: me ? 'consent' : 'none' })) url.searchParams.set(k, v); // sha: b64u SHA-256, PKCE's S256
+    return { url: url.href, flow };
+  }
+  // The callback's part (an RPC from discordCallback): { status, text } for the page, web and flow to send the web page back
+  async discordDone(state, code, error, ip) {
+    if (limited(this.calls ??= new Map(), ip, { n: 60, ms: 60000, error: 'slow' })) return { status: 429, text: 'Slow down. Try again in a minute.' };
+    const f = /^[\w-]{43}$/.test(state) ? this.sql('SELECT * FROM flows WHERE state = ?', state)[0] : null; // exact: the unique index
+    if (!f || f.done || f.until < Date.now() || (this.busyFlows ??= new Set()).has(f.id)) return { status: 400, text: 'This sign-in link was used, ran out or is unknown. Start again from Ping Floyd.' };
+    this.busyFlows.add(f.id); // one callback per flow, also while this one waits for Discord
+    try {
+      const r = await this.discordResolve(f, code, error, ip);
+      this.sql('UPDATE flows SET done = ?, until = ? WHERE id = ?', JSON.stringify(r), Date.now() + TICKET_MS, f.id);
+      const text = r.error ?? (r.linked ? 'Discord is linked to your Ping Floyd account. You can close this tab and go back to Ping Floyd.' : 'Signed in. You can close this tab and go back to Ping Floyd.');
+      return { status: r.error ? 400 : 200, text, web: !!f.web, flow: f.id };
+    } finally { this.busyFlows.delete(f.id); }
+  }
+  // Discord's answer → { account } (sign-in), { linked, name } (link; the name is shown once, never kept) or { error }.
+  // Discord's tokens are used for the one read and dropped: never stored.
+  async discordResolve(f, code, error, ip) {
+    if (error || typeof code !== 'string' || !code || code.length > 200) return { error: error === 'access_denied' ? 'Discord was not linked: access was declined.' : AGAIN };
+    const api = this.env.DISCORD_API ?? 'https://discord.com/api';
+    const res = await fetch(`${api}/oauth2/token`, { method: 'POST', signal: AbortSignal.timeout(15000), body: new URLSearchParams({ client_id: this.env.DISCORD_CLIENT_ID,
+      client_secret: this.env.DISCORD_CLIENT_SECRET, grant_type: 'authorization_code', code, redirect_uri: DISCORD_REDIRECT(this.env), code_verifier: f.verifier }) }).catch(() => null);
+    const tok = (await res?.json().catch(() => null)) ?? {};
+    if (!res?.ok || typeof tok.access_token !== 'string') return { error: AGAIN };
+    const who = await fetch(`${api}/users/@me`, { signal: AbortSignal.timeout(15000), headers: { Authorization: `Bearer ${tok.access_token}` } })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const id = typeof who?.id === 'string' && /^\d{1,25}$/.test(who.id) ? who.id : null; // a snowflake
+    if (!id) return { error: AGAIN };
+    const owner = this.sql('SELECT id FROM accounts WHERE discord = ?', id)[0];
+    if (f.link) {
+      if (owner && owner.id !== f.link) return { error: 'That Discord account is already linked to another Ping Floyd account.' };
+      if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', f.link).length) return { error: SIGNED_OUT };
+      this.sql('UPDATE accounts SET discord = ? WHERE id = ?', id, f.link);
+      return { linked: true, name: String(who.username ?? '').slice(0, 32) };
+    }
+    if (owner) return { account: owner.id };
+    // a new account, under the sign-up rations (this address being the browser's): Discord's username, a suffix if taken
+    if (this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', SIGNUPS_PER_DAY)) return { error: 'Too many new accounts right now. Try again later.' };
+    if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return { error: 'No new accounts for now.' };
+    const base = discordName(who.username);
+    const user = [base, ...Array.from({ length: 5 }, () => `${base}-${suffix()}`)].find((u) => !this.sql('SELECT 1 FROM accounts WHERE user = ?', u).length);
+    if (!user) return { error: AGAIN };
+    const account = crypto.randomUUID();
+    this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)', account, user, '{}', Date.now(), b64u(random(16)), id);
+    this.spend(`new:${ip}`, 3600000);
+    this.spend('new:all', 864e5);
+    return { account, made: true };
+  }
+  // The app picks the result up, once: { waiting } until Discord has answered; then a session as a password sign-in gives
+  // ({ token, user, ksalt, pass: false when Discord-only, made: a new account }), or { linked, name }, or the error. The row goes either way.
+  async ['discord/finish'](body, ip) {
+    if (typeof body.flow !== 'string' || !FLOW.test(body.flow)) return { status: 400, error: 'Bad request.' };
+    const f = this.sql('SELECT link, device, until, done FROM flows WHERE id = ?', body.flow)[0];
+    if (f && f.until >= Date.now() && !f.done) return { waiting: true };
+    if (!f || f.until < Date.now()) {
+      if (f) this.sql('DELETE FROM flows WHERE id = ?', body.flow);
+      return { status: 410, error: 'This Discord sign-in ran out. Try again.' };
+    }
+    const r = JSON.parse(f.done);
+    if (r.account && this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' }; // kept: it can be picked up later
+    this.sql('DELETE FROM flows WHERE id = ?', body.flow); // single use
+    if (r.error) return { status: 400, error: r.error };
+    if (r.linked) return { linked: true, name: r.name };
+    const acct = this.sql('SELECT id, user, ksalt, pass FROM accounts WHERE id = ?', r.account)[0];
+    if (!acct) return { status: 410, error: AGAIN };
+    return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass, made: !!r.made };
+  }
+  // Unlink: only with a password, so nobody locks themselves out
+  ['discord/unlink'](body, ip, me) {
+    if (!me.pass) return { status: 400, error: 'Set a password first, so you can still sign in without Discord.' };
+    this.sql('UPDATE accounts SET discord = NULL WHERE id = ?', me.account);
+    return { ok: true };
   }
   // A new recovery code (the old one stops working): only with the password, since the code itself is never kept
   async recovery(body, ip, me) {
@@ -322,6 +472,10 @@ export class Accounts extends DurableObject {
     if (!isObj(body.set) || Object.keys(body.set).length > 300) return { status: 400, error: 'Bad settings.' };
     const slow = limited(this.writes ??= new Map(), me.device, { n: 30, ms: 60000, error: 'Slow down: too many settings changes.' });
     if (slow) return { status: 429, error: slow };
+    const daily = (map, key, n) => limited(map, key, { n, ms: 864e5, error: SYNC_BUSY });
+    const busy = daily(this.daily ??= new Map(), me.account, Number(this.env.SYNC_WRITES_ACCOUNT) || SYNC_WRITES_ACCOUNT)
+      ?? daily(this.dailyAll ??= new Map(), 'all', Number(this.env.SYNC_WRITES_ALL) || SYNC_WRITES_ALL);
+    if (busy) return { status: 429, error: busy }; // the app keeps them waiting and tries again later, as after a failed send
     const now = Date.now(), skipped = [];
     // the doc's size kept as it grows: a key that would pass 64 KB, or a prefix's 50th, is skipped alone
     const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);

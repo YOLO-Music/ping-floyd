@@ -50,7 +50,8 @@ function smfTrack(b, at, end, out, scale) {
     }
     throw new Error('That MIDI file is damaged.');
   };
-  const open = new Map(), held = new Map(), notes = new Map(), down = new Set(); // (ch, key) -> starts; ch -> notes held by the pedal
+  // (ch, key) -> starts; ch -> key -> notes the pedal holds (a queue per key: O(1) per note-on); ch -> its note-ons
+  const open = new Map(), held = new Map(), notes = new Map(), down = new Set(), count = new Map();
   let t = 0, status = 0, name = '';
   const add = (ch, key, start, vel, stop) => {
     if (!notes.has(ch)) notes.set(ch, []);
@@ -60,10 +61,14 @@ function smfTrack(b, at, end, out, scale) {
     const q = open.get(ch * 128 + key);
     const n = q?.shift();
     if (!n) return; // an off with no on: ignored
-    if (down.has(ch)) { if (!held.has(ch)) held.set(ch, []); held.get(ch).push([key, n]); } // the pedal holds it
-    else add(ch, key, n.t, n.vel, t);
+    if (down.has(ch)) { // the pedal holds it
+      if (!held.has(ch)) held.set(ch, new Map());
+      const h = held.get(ch);
+      if (!h.has(key)) h.set(key, []);
+      h.get(key).push(n);
+    } else add(ch, key, n.t, n.vel, t);
   };
-  const pedalUp = (ch) => { down.delete(ch); for (const [key, n] of held.get(ch) ?? []) add(ch, key, n.t, n.vel, t); held.delete(ch); };
+  const pedalUp = (ch) => { down.delete(ch); for (const [key, q] of held.get(ch) ?? []) for (const n of q) add(ch, key, n.t, n.vel, t); held.delete(ch); };
   while (at < end) {
     t += vlq();
     if (at >= end) throw cut();
@@ -96,8 +101,12 @@ function smfTrack(b, at, end, out, scale) {
     at += n;
     if ((d1 | (n === 2 ? d2 : 0)) & 0x80) throw new Error('That MIDI file is damaged.');
     if (kind === 0x9 && d2 > 0) {
-      const id = ch * 128 + d1, h = held.get(ch), i = h ? h.findIndex(([key]) => key === d1) : -1;
-      if (i >= 0) { const [[, was]] = h.splice(i, 1); add(ch, d1, was.t, was.vel, t); } // struck again under the pedal: the old one ends
+      const id = ch * 128 + d1, c = (count.get(ch) ?? 0) + 1;
+      // each note-on is one note: refused as it parses, before a hostile file's notes pile up
+      if (c > SMF_NOTES) throw new Error(`${name || 'A track'} has ${c} notes: a region holds ${SMF_NOTES}.`);
+      count.set(ch, c);
+      const was = held.get(ch)?.get(d1)?.shift();
+      if (was) add(ch, d1, was.t, was.vel, t); // struck again under the pedal: the old one ends
       if (!open.has(id)) open.set(id, []);
       open.get(id).push({ t, vel: d2 });
     } else if (kind === 0x8 || kind === 0x9) off(ch, d1);
@@ -108,7 +117,6 @@ function smfTrack(b, at, end, out, scale) {
   for (const ch of down) pedalUp(ch); // held to the end of the track
   for (const [id, q] of open) for (const n of q) add(id >> 7, id & 127, n.t, n.vel, t); // never let go: to the end
   for (const [ch, list] of notes) {
-    if (list.length > SMF_NOTES) throw new Error(`${name || 'A track'} has ${list.length} notes: a region holds ${SMF_NOTES}.`);
     const flat = list.map(([a, z, key, vel]) => [scale(a), Math.max(1, scale(z) - scale(a)), key, vel]).sort((x, y) => x[0] - y[0] || x[2] - y[2]).flat();
     out.parts.push({ name, channel: ch, notes: flat });
   }

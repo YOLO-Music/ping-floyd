@@ -15,7 +15,7 @@
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
-export const DRIVE = { LINK_MS: 10 * 60000 };
+const DRIVE = { LINK_MS: 10 * 60000 };
 export const UNLINKED = 'Google Drive was unlinked (its access was removed or ran out). A room admin must link it again.';
 const BUSY = 'Google Drive is not answering. Try again in a minute.';
 const api = (env) => env.GOOGLE_API ?? 'https://www.googleapis.com';
@@ -86,7 +86,7 @@ export async function oauthCallback(req, env) {
   return page(status, text);
 }
 const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+export const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Ping Floyd</title><body style="font:17px system-ui,sans-serif;background:#313338;color:#dbdee1;display:grid;place-items:center;min-height:90vh;margin:0">
 <p style="max-width:28em;padding:1em;text-align:center">${esc(text)}</p>`,
 { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' } });

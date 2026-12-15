@@ -1,7 +1,7 @@
 // ---------- scenes and strip presets (owner: "recall the whole suite of everything, and a sub layer … of each fader")
-// A scene is the whole mix: every input in order (its source by id and name, Low latency, channel, trim, fader, To call,
+// A scene is the whole mix: every input in order (its source by id and name, Low latency, channel, trim, fader, pan, To call,
 // Mute, noise, gate, Auto level, name, color), each Low latency strip's rack, and Protect. A strip preset is one strip's
-// processing (its rack, trim, noise, gate, Auto level; its fader, name and color if asked), loaded onto any strip of its
+// processing (its rack, trim, noise, gate, Auto level; its fader, pan, name and color if asked), loaded onto any strip of its
 // kind. renderer/presets.js says what they keep and checks what is read back. Both live in localStorage.scenes and
 // localStorage.stripPresets (guests too; signed in they follow the account: sync.js). The racks' plug-in states stay on
 // this computer: main's userData/presets/<id>.json (native-host.js presetRun), never synced. A classic script after
@@ -48,12 +48,14 @@ const loadScene = (id) => sceneOnce(async () => {
   const item = savedScenes().find((s) => s.id === id);
   if (!item) return;
   if (sceneTaking()) return sceneSay('Stop the take first.');
+  const { inputs, racks, skipped } = recallScene(item, { mics: state.devices.filter((d) => d.kind === 'audioinput'), lowOk: rtc.nativeOk, appsOk: desktop, newKey: () => crypto.randomUUID() });
+  // nothing left here (the web with only Low latency and app strips): loading would empty the mixer
+  if (!inputs.length) return sceneSay(`"${item.name}" has no input this ${desktop ? 'computer' : 'device'} can use${skipped.length ? ` (${skipped.join(', ')})` : ''}: your mix stays as it is.`);
   const now = mixSig(rtc.inputs, rtc.protect);
   const kept = now === scene.last || savedScenes().some((s) => mixSig(s.inputs, s.protect ?? rtc.protect) === now);
   const question = !kept ? `Your mix now isn't saved as a scene. Load "${item.name}" anyway?`
     : rtc.inputs.some((x) => x.type) && `Load "${item.name}"? If you changed your effects since you saved or loaded a scene, those settings aren't saved.`;
   if (question && !await askYes(question, 'Load')) return;
-  const { inputs, racks, skipped } = recallScene(item, { mics: state.devices.filter((d) => d.kind === 'audioinput'), lowOk: rtc.nativeOk, appsOk: desktop, newKey: () => crypto.randomUUID() });
   const loaded = await loadRacks(item.id, racks);
   const lost = inputs.filter((x) => x.type && !loaded.includes(x.key)).length;
   const old = rtc.inputs.map((x) => x.key).filter((k) => k && !inputs.some((x) => x.key === k));
@@ -83,7 +85,7 @@ function presetSettings(input, i, n, set) {
   set.pop.append(el('div', { className: 'pop-body strip-presets' }, el('label', {}, 'Strip preset', load),
     ...(other ? [el('p', { className: 'hint', textContent: `${other} saved preset${other > 1 ? 's are' : ' is'} for ${input.type ? 'inputs with Low latency off' : 'Low latency inputs'} only.` })] : []),
     el('details', {}, el('summary', { textContent: 'Save strip as preset…' }), el('div', { className: 'scene-save' }, name, save),
-      el('label', { className: 'gate-toggle' }, looks, ' Include fader, name and color'))));
+      el('label', { className: 'gate-toggle' }, looks, ' Include fader, pan, name and color'))));
 }
 async function savePreset(input, name, looks) {
   const list = savedPresets();

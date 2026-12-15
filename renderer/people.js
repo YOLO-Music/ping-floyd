@@ -52,12 +52,7 @@ async function avatarFrom(file) { // a 128 px square JPEG from the middle of the
   const bmp = await createImageBitmap(file);
   try {
     const s = Math.min(bmp.width, bmp.height);
-    const c = el('canvas', { width: 128, height: 128 });
-    const g = c.getContext('2d');
-    g.fillStyle = '#2b2d31'; // JPEG has no transparency
-    g.fillRect(0, 0, 128, 128);
-    g.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 128, 128);
-    return c.toDataURL('image/jpeg', 0.85); // ~10 KB; the rooms take up to 40,000 characters
+    return jpegOf(bmp, 128, 128, 0.85, [(bmp.width - s) / 2, (bmp.height - s) / 2, s, s]); // ~10 KB; the rooms take up to 40,000 characters
   } finally { bmp.close(); }
 }
 function paintOwnAvatar() {

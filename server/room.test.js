@@ -1553,6 +1553,14 @@ test('song chat: jam:<song> takes messages only while that song is in the room (
   const hist = await d.next('jamChat');
   assert.deepEqual([hist.channel, hist.msgs.map((m) => m.text.slice(0, 8))], [c, ['x'.repeat(8), 'nice one', '🎸 Riff ']]);
   assert.equal((await d.next('jamSong')).song.id, s);
+  // the chat history an open reads is rationed (10 a minute per member); the song itself always comes (the app has
+  // already cleared the one it showed)
+  for (let i = 0; i < 10; i++) d.send({ t: 'jam', do: 'open', song: s });
+  for (let i = 0; i < 10; i++) assert.equal((await d.next('jamSong')).song.id, s);
+  const chats = d.inbox.filter((m) => m.t === 'jamChat'); // the first was taken above
+  assert.deepEqual([chats.length, chats.filter((m) => Array.isArray(m.msgs)).length], [10, 9]);
+  assert.deepEqual(chats.at(-1), { t: 'jamChat', channel: c, rationed: true }, 'the 11th open of the minute: the song, its chat without history');
+  assert.ok(!d.inbox.some((m) => m.t === 'notice'));
 
   // the chat ration per address, as in a channel
   for (let i = 0; i < 11; i++) d.send({ t: 'chat', channel: c, text: `m${i}` });

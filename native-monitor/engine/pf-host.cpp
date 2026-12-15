@@ -20,7 +20,7 @@
 //   input and output the output device, opened at exactly 48 kHz); route {inputs: [i] | [i, i+1], outputs: [o, o+1]};
 //   close; load {path?: only with --test (pf-host.test.js)} (the amp); amp {on}; add {side: "pre" | "post", index, file, uid}; remove {slot}; move {slot, side,
 //   index}; bypass {slot, on}; rack; editor {slot?, show}; getState {slot?}; setState {slot?, state}; monitor {on, guitar?};
-//   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats; quit. Slot 0 (or none) is the amp.
+//   track {load?: path, play?, seek?: s, loop?, volume?: 0-1, unload?}; stats. Slot 0 (or none) is the amp.
 //   add's uid "builtin:reverb" | "builtin:delay" | "builtin:eq" | "builtin:compressor" is a built-in effect (pf-fx.h, no file).
 // The console: strips {list: [{id, inputs: [i] | [i, j], bus?: 0 | 1}]} (1-16; a surviving id keeps its rack and mix, a new
 //   one starts with send off: private until its mix sends it); mix {strip?,
@@ -37,19 +37,19 @@
 //   resampled into the 48 kHz engine, its channels numbered from 64 (AUX_BASE: an input >= 64 is aux channel input - 64;
 //   mainInputs says how many the interface has), drift-corrected into the main clock. open, aux and deviceInfo answer inputNames (main, then
 //   "<aux>: <channel>"), mainInputs, aux (its name or null) and auxLatencySamples (its input latency + the resampler's
-//   FIFO); stats has aux {underruns, overruns, fill, ratio, rate}. With no callbacks for a second, or its rate moved by
+//   FIFO); stats has aux {underruns, overruns, fill, ratio, steer (its slow part), in, out (frames read, frames made), rate}. With no callbacks for a second, or its rate moved by
 //   another app, it is closed: event {aux, lost: <name>, rate?: the new rate} (main reopens it once). A take of an aux strip is placed by that path (+ main output
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
 //   1 plays (a mic in the room), on its own clock 0.05% fast.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
 //   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
-//   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac, dry?: file}] (or file, dry? for the
+//   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
 //   none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
 //   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo); events
-//   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}], dry?: {file,
-//   latencySamples, passes}, takes: [{strip, file, latencySamples, passes, dry?}]} (the first take's fields at the top): each
-//   take as clips (one, or one per loop pass), placed by the round trip (and its strip's plug-ins', for a processed take). The metronome's click is on the monitor outputs only.
+//   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}],
+//   takes: [{strip, file, latencySamples, passes}]} (the first take's fields at the top): each
+//   take as clips (one, or one per loop pass), placed by the round trip and its strip's plug-ins. The metronome's click is on the monitor outputs only.
 // Render (a MIDI region's bounce; no device needed, one at a time, refused while a take records): render {render: id,
 //   file: a new .flac | .wav, notes: [on, length, key, velocity, …] (samples from the region's start), length, pre?: 0-2 s
 //   (0.5 s), tail?: 0-10 s (10 s), sound: {kind: keys | bass | pad | drums} (PfSynth, pf-synth.h) | {plugin: {file, uid?},
@@ -167,16 +167,15 @@ struct Strip
     // the audio thread's view: the chain is swapped under the engine's lock, the rest are atomics
     std::vector<Slot*> chain;
     std::atomic<int> in0 { 0 }, in1 { -1 }, bus { 0 }; // bus: which call bus it's sent on (0 instrument, 1 voice)
-    AudioBuffer<float> work { 2, 64 }, dry { 2, 64 }; // after the rack (pre-fader: what a take records); the raw input
+    AudioBuffer<float> work { 2, 64 }; // after the rack (pre-fader: what a take records)
     std::atomic<float> gain { 1 }, pan { 0 }, trim { 1 }; // trim: the input gain, before the rack
     float trimDb = 0, t = 1; // the trim as set (replies); its gain in the last block (ramped)
     std::atomic<bool> mute { false }, solo { false }, send { true }, monitor { false };
     float l = 1, r = 1, s = 1, m = 0; // the fader's sides, send and monitor in the last block: each ramps to its new value over a block
-    std::atomic<float> peak { 0 }, sumSq { 0 }, cpuMax { 0 }, inPeak { 0 }; // post-fader meter, the rack's time and the input's peak before the trim, since the last read
+    std::atomic<float> peak { 0 }, sumSq { 0 }, inPeak { 0 }; // post-fader meter and the input's peak before the trim, since the last read
     std::atomic<int> count { 0 };
 
     int latency() const { int n = 0; for (auto* p : chain) n += p->plugin->getLatencySamples(); return n; } // message thread, which alone writes the chain
-    int inputChannels() const { return in1 >= 0 ? 2 : 1; }
 };
 
 // A second input device (the built-in mic, say) beside the interface, on its own clock: its callback fills a lock-free
@@ -186,7 +185,7 @@ struct Aux final : AudioIODeviceCallback
 {
     static constexpr int RING = 1 << 15;
     static constexpr double MAX_DEV = 0.001;
-    std::unique_ptr<AudioIODevice> device; // none: the null test device, fed by `clock`
+    std::unique_ptr<AudioIODevice> device; // none: the null test device, written by the engine's callback (pumpNullAux)
     String name;
     StringArray names; // its channels
     int channels = 2, block = 64, inLatency = 64; // block, inLatency, the FIFO: in its own samples
@@ -206,13 +205,17 @@ struct Aux final : AudioIODeviceCallback
     AudioBuffer<float> ring;
     std::atomic<int> underruns { 0 }, overruns { 0 };
     std::atomic<int64> blocks { 0 }; // its callbacks: App's timer sees them stop (unplugged)
-    std::atomic<float> fillNow { 0 }, ratioNow { 1 };
-    std::thread clock;
-    std::atomic<bool> running { true };
+    std::atomic<float> fillNow { 0 }, ratioNow { 1 }, steerNow { 1 }; // steerNow: the PI's slow part alone (the clocks' learned ratio)
+    std::atomic<int64> framesIn { 0 }, framesOut { 0 }; // aux frames read, engine frames made of them: the long-term ratio
+    std::atomic<int> nudge { 0 }; // pf-host.test.js only (auxNudge): a fill step, > 0 the engine pauses reading that many frames, < 0 drops them
+    // the null test device: no thread of its own. The engine's callback writes its blocks on the engine's own frame count,
+    // so a stalled or bursting test machine (macOS CI) can't step its clock against the engine's (a fill step: a jump)
+    AudioBuffer<float> simIns;
+    int64 simEngine = 0, simDone = 0; // the engine's frames since it opened, its own frames written
 
-    ~Aux() override { if (device) device->stop(); running = false; if (clock.joinable()) clock.join(); }
-    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin (to marginMax: 20 ms; the null
-    // aux 8192, as CI VMs wake its clock late). Owner: no drifts. Each margin change moves the vocal against the guitar, so
+    ~Aux() override { if (device) device->stop(); }
+    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin (to marginMax: 20 ms).
+    // Owner: no drifts. Each margin change moves the vocal against the guitar, so
     // it settles once: it doubles at each underrun in the first 10 s after open, then is frozen (calls and takes alike)
     // but for a device really struggling (3 underruns within 10 s: doubles again). It never shrinks; a reopen resets it.
     // The ratio steer (not the margin) keeps the two clocks from drifting apart.
@@ -258,14 +261,25 @@ struct Aux final : AudioIODeviceCallback
             out.clear (0, n);
             if (ready < tgt) return;
             fifo.finishedRead (ready - tgt); // start exactly at the target: a ratio held at its limit couldn't bring an excess down
-            primed = true; avg = tgt; pos = 0; // integ kept: the clocks' learned offset outlives an underrun (re-learning it would drift)
+            primed = true; avg = slow = tgt; pos = 0; // integ kept: the clocks' learned offset outlives an underrun (re-learning it would drift)
             return;
         }
-        if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
+        if (const int k = nudge.exchange (0); k > 0) pause = k;
+        else if (k < 0) { fifo.finishedRead (jmin (-k, ready)); ready = fifo.getNumReady(); }
+        if (pause > 0) { pause -= n; out.clear (0, n); return; }
+        if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = slow = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
         avg += (ready - avg) * jmin (1.0, n / 4800.0); // ~100 ms: the blocks' jitter averaged out
-        const double e = avg - tgt;
-        if (std::abs (e) <= 2 * block + n * base) // PI: settles at the target, not beside it; anti-windup: a starved or flooded
-            integ = jlimit (-MAX_DEV, MAX_DEV, integ + 1e-10 * e * n); // stretch (a stall) never winds the learned offset off
+        slow += (ready - slow) * jmin (1.0, n / 48000.0); // ~1 s: when the fill is really back (the hold's release)
+        const double e = avg - tgt, es = slow - tgt;
+        // PI: settles at the target, not beside it. Anti-windup (owner: no drifts): off target (a stall, a burst, a lost
+        // buffer) only the fast part steers the fill home, at most 0.1% a side; the slow part (the clocks' learned offset)
+        // waits from 64 frames off (about where the fast part saturates: (0.1% ± the offset) / 2e-5 is 25-75) until the fill
+        // crosses back over the target (or sits within 16 frames for 2 s; both on a 1 s average, so a block's sawtooth
+        // can't release it early), else it winds up
+        // on the slow way back and overshoots (macOS CI: pinned at its limit, the fill gliding). At most 0.02% a second.
+        if (std::abs (e) > 64) { held = e > 0 ? 1 : -1; nearFor = 0; slow = avg; }
+        else if (held != 0 && (held * es <= 0 || (nearFor += n) > 2 * 48000)) held = 0; // crossed back, or 2 s within 64 frames: the fast part has settled it
+        if (held == 0) integ = jlimit (-MAX_DEV, MAX_DEV, integ + jlimit (-2e-4 * n / 48000.0, 2e-4 * n / 48000.0, 1e-10 * e * n));
         ratio = base * (1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e)); // its rate's, steered: the steer locks the long-term rate
         const int need = (int) (pos + (n - 1) * ratio) + 3;
         if (ready < need)
@@ -297,14 +311,16 @@ struct Aux final : AudioIODeviceCallback
         const int used = (int) end;
         pos = end - used;
         fifo.finishedRead (used);
-        fillNow = (float) avg; ratioNow = (float) (ratio / base);
+        fillNow = (float) avg; ratioNow = (float) (ratio / base); steerNow = (float) (1.0 + integ);
+        framesIn += used; framesOut += n;
     }
 
 private:
     bool primed = false;
-    double pos = 0, avg = 0, integ = 0, ratio = 1; // the engine's audio thread only
+    double pos = 0, avg = 0, slow = 0, integ = 0, ratio = 1; // the engine's audio thread only
     static constexpr int64 SETTLE = 10 * 48000; // the first 10 s after open; also the window for "struggling"
-    int64 age = 0, burstAt = 0; // samples the engine has asked for since open; the current window's start
+    int64 age = 0, burstAt = 0, nearFor = 0; // samples the engine has asked for since open; the current window's start; the fill near its target while held
+    int held = 0, pause = 0; // the steer's slow part held (the side the fill left on: 1 above, -1 below); auxNudge's pause left
     int burst = 0; // underruns in it
 };
 
@@ -367,8 +383,8 @@ public:
     void seek (int64 pos) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); resetAt (pos); }
     void setLoop (int64 start, int64 end) { const ScopedLock s (streamLock); const ScopedLock a (audioLock); loopStart = start; loopEnd = end; resetAt (countLeft > 0 ? countTo : playhead.load()); }
     void play() { if (playing) return; cue(); playing = true; }
-    // A take per strip: its processed stereo (after the rack, before the fader) to file, and optionally its raw input to dry.
-    struct Arm { Strip* strip; File file, dry; };
+    // A take per strip: its processed stereo (after the rack, before the fader) to file.
+    struct Arm { Strip* strip; File file; };
     // adjust: signed samples added to the latency compensation (converters the driver doesn't count)
     String arm (const std::vector<Arm>& list, int adjust)
     {
@@ -376,14 +392,13 @@ public:
         disarm();
         Array<File> paths;
         for (auto& a : list)
-            for (auto& f : { a.file, a.dry })
-                if (f != File())
-                {
-                    if (paths.contains (recPath (f))) return "each take needs its own file";
-                    paths.add (recPath (f));
-                    for (auto& g : { f, recPath (f) })
-                        if (g.exists()) return g.getFullPathName() + " already exists"; // never overwrite (or later delete) someone's file
-                }
+        {
+            const auto& f = a.file;
+            if (paths.contains (recPath (f))) return "each take needs its own file";
+            paths.add (recPath (f));
+            for (auto& g : { f, recPath (f) })
+                if (g.exists()) return g.getFullPathName() + " already exists"; // never overwrite (or later delete) someone's file
+        }
         for (auto& a : list)
         {
             auto& t = takes.emplace_back();
@@ -391,12 +406,6 @@ public:
             t.w = writer (a.file, 2);
             if (t.w == nullptr) { takes.pop_back(); disarm(); return "can't write " + a.file.getFullPathName() + " (.wav: 32-bit float, .flac: 24-bit)"; }
             t.file = a.file;
-            if (a.dry != File())
-            {
-                t.dryW = writer (a.dry, a.strip->inputChannels());
-                if (t.dryW == nullptr) { disarm(); return "can't write " + a.dry.getFullPathName(); }
-                t.dryFile = a.dry;
-            }
         }
         armAdjust = adjust;
         return {};
@@ -406,8 +415,8 @@ public:
         if (recording) return;
         for (auto& t : takes)
         {
-            t.w = nullptr; t.dryW = nullptr;
-            for (auto& f : { t.file, t.dryFile }) if (f != File()) recPath (f).deleteFile(); // armed, never recorded: the empty files we made
+            t.w = nullptr;
+            recPath (t.file).deleteFile(); // armed, never recorded: the empty file we made
         }
         takes.clear();
     }
@@ -419,7 +428,7 @@ public:
         if (takes.empty()) return "arm a take first";
         if (recording) return {};
         if (! playing) cue();
-        for (auto& t : takes) { const int d = device (*t.strip); t.latency = d + t.strip->latency() + armAdjust; t.dryLatency = d + armAdjust; }
+        for (auto& t : takes) t.latency = device (*t.strip) + t.strip->latency() + armAdjust;
         const ScopedLock a (audioLock);
         // the first recorded sample is the one played at the record point: after the count-in, else the next block
         recStart = countLeft > 0 ? countTo : playhead.load(); recorded = 0; dropped = 0; underrunsAtStart = underruns;
@@ -432,7 +441,7 @@ public:
     {
         if (! recording) return;
         { const ScopedLock a (audioLock); recording = false; }
-        for (auto& t : takes) { t.w = nullptr; t.dryW = nullptr; } // flush what's left and close the files
+        for (auto& t : takes) t.w = nullptr; // flush what's left and close the files
         const auto clip = [this] (const File& f, int64 latency)
         {
             // file sample k was recorded with the playhead at q(k) (recStart + k, wrapping at the loop's end) and answers
@@ -460,7 +469,6 @@ public:
             auto c = clip (t.file, t.latency);
             c.getDynamicObject()->setProperty ("strip", t.strip->id);
             files.push_back ({ c, t.file });
-            if (t.dryFile != File()) { auto d = clip (t.dryFile, t.dryLatency); c.getDynamicObject()->setProperty ("dry", d); files.push_back ({ d, t.dryFile }); }
             list.add (c);
         }
         takes.clear();
@@ -475,7 +483,7 @@ public:
         finishing.emplace_back ([v, files]
         {
             for (auto& [c, f] : files) c.getDynamicObject()->setProperty ("file", finish (f).getFullPathName());
-            v.getDynamicObject()->setProperty ("file", v["takes"][0]["file"]); // the top copy shares the first take's dry
+            v.getDynamicObject()->setProperty ("file", v["takes"][0]["file"]); // the top copy's file, as finished
             emit (v);
         });
     }
@@ -574,7 +582,7 @@ public:
             if (age < CLICK) c[i] += lv * (((k % bar) + bar) % bar == 0 ? accent : tick)[age];
         }
     }
-    // The takes, while recording: each armed strip's processed stereo (pre-fader) and dry input, all from the same sample.
+    // The takes, while recording: each armed strip's processed stereo (pre-fader), all from the same sample.
     void capture (int n)
     {
         if (! recording) return;
@@ -583,9 +591,7 @@ public:
         for (auto& t : takes)
         {
             const float* p[] = { t.strip->work.getReadPointer (0, skip), t.strip->work.getReadPointer (1, skip) };
-            const float* d[] = { t.strip->dry.getReadPointer (0, skip), t.strip->dry.getReadPointer (1, skip) };
             if (! t.w->write (p, n - skip)) dropped += n - skip;
-            if (t.dryW != nullptr && ! t.dryW->write (d, n - skip)) dropped += n - skip;
         }
         recorded += n - skip;
     }
@@ -727,9 +733,9 @@ private:
     struct Take
     {
         Strip* strip = nullptr; // App refuses to remove an armed strip
-        std::unique_ptr<AudioFormatWriter::ThreadedWriter> w, dryW;
-        File file, dryFile;
-        int64 latency = 0, dryLatency = 0;
+        std::unique_ptr<AudioFormatWriter::ThreadedWriter> w;
+        File file;
+        int64 latency = 0;
     };
     std::vector<Take> takes; // changed on the message thread only while not recording; the audio thread reads it only while recording
     std::vector<std::thread> finishing; // punch-outs converting and reporting; shortcut: joined only at quit, a few KB per take
@@ -757,10 +763,7 @@ public:
     {
         for (auto* s : list)
             if (std::find (strips.begin(), strips.end(), s) == strips.end()) // new: not on air yet
-            {
                 s->work.setSize (2, jmax (block, 64));
-                s->dry.setSize (2, jmax (block, 64));
-            }
         const ScopedLock sl (lock);
         std::swap (strips, list);
     }
@@ -798,7 +801,6 @@ public:
         for (auto* s : strips)
         {
             s->work.setSize (jmax (2, s->work.getNumChannels()), b);
-            s->dry.setSize (2, b);
             for (auto* p : s->chain) prepareSlot (*p);
         }
         trackBuf.setSize (2, b);
@@ -809,7 +811,6 @@ public:
         clickBuf.setSize (1, b);
         transport.prepareToPlay (b, r);
         trackRing.clear();
-        last = 0;
         mon = 0; // a reopened device starts silent: no first block ramping down from the old monitor gain
     }
     void release()
@@ -830,18 +831,15 @@ public:
                                            const AudioIODeviceCallbackContext&) override
     {
         const ScopedNoDenormals noDenormals; // the driver's thread may not flush them: a decaying tail would spike the CPU
-        const auto t0 = Time::getHighResolutionTicks();
         const ScopedTryLock sl (lock);
         bool fits = sl.isLocked() && n <= trackBuf.getNumSamples() && n <= callBus.getNumSamples() && n <= voiceBus.getNumSamples()
                  && n <= monBus.getNumSamples() && n <= clickBuf.getNumSamples() && (aux == nullptr || n <= auxBuf.getNumSamples());
-        for (auto* s : strips) fits = fits && n <= s->work.getNumSamples() && n <= s->dry.getNumSamples();
+        for (auto* s : strips) fits = fits && n <= s->work.getNumSamples();
         if (! fits) // a chain swap, or a block bigger than prepared: never allocate here
         {
             for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr) FloatVectorOperations::clear (outs[c], n);
             return;
         }
-        if (last) { const auto gap = Time::highResolutionTicksToSeconds (t0 - last) * 1000.0; gapMax = jmax (gapMax, gap); }
-        last = t0;
 
         // a plug-in's (or a float track file's) NaN or Inf never reaches the headphones (a float driver takes it raw) or
         // the call: jlimit lets NaN through. ±64, not ±1: the call stays unclipped for the page's soft clip
@@ -853,6 +851,7 @@ public:
         callBus.clear (0, n);
         voiceBus.clear (0, n);
         monBus.clear (0, n);
+        if (aux != nullptr && aux->device == nullptr) pumpNullAux (*aux, n);
         if (aux != nullptr) aux->read (auxBuf, n, jam.isRecording()); // a take's placement holds: no margin change mid-take, ever
         constexpr int mi = AUX_BASE;
         const auto input = [&] (int i) -> const float* // a main input, or an aux channel after them
@@ -866,7 +865,6 @@ public:
         int pl = 0; // the most plug-in latency of any strip (sent or not: toggling Send never moves the track)
         for (auto* s : strips)
         {
-            const auto s0 = Time::getHighResolutionTicks();
             // The strip's input: one channel duplicated to stereo, or a stereo pair kept stereo, into its first plug-in.
             AudioBuffer<float> buf (s->work.getArrayOfWritePointers(), s->work.getNumChannels(), n);
             buf.clear();
@@ -874,13 +872,10 @@ public:
             const auto* r = s->in1 >= 0 && input (s->in1) != nullptr ? input (s->in1) : l;
             if (l != nullptr) buf.copyFrom (0, 0, l, n);
             if (r != nullptr) buf.copyFrom (1, 0, r, n);
-            const float raw = buf.getMagnitude (0, n);
-            inPeak = jmax (inPeak.load(), raw);
-            s->inPeak = jmax (s->inPeak.load(), raw); // the converter's level: the page warns at full scale
-            const float tt = s->trim; // the trim, ramped over the block; before the dry copy: a take records after it
+            s->inPeak = jmax (s->inPeak.load(), buf.getMagnitude (0, n)); // the converter's level: the page warns at full scale
+            const float tt = s->trim; // the trim, ramped over the block: a take records after it
             buf.applyGainRamp (0, n, s->t, tt);
             s->t = tt;
-            for (int c = 0; c < 2; ++c) s->dry.copyFrom (c, 0, buf, c, 0, n); // for a dry take
 
             int lat = 0;
             for (auto* slot : s->chain) // PRE -> amp -> POST
@@ -919,9 +914,8 @@ public:
             s->sumSq = s->sumSq + sq; // the meter reader may reset between these: one block lost from a meter, harmless
             s->count = s->count + 2 * n;
             pl = jmax (pl, lat);
-            s->cpuMax = jmax (s->cpuMax.load(), (float) (Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - s0) * 1000.0));
         }
-        jam.capture (n); // the takes: what each armed strip's rack made (and its dry input), all from the same sample
+        jam.capture (n); // the takes: what each armed strip's rack made, all from the same sample
 
         // The backing track, after the rack, at its own volume (transport.setGain); resampled to the device rate.
         AudioSourceChannelInfo info (&trackBuf, 0, n);
@@ -979,26 +973,18 @@ public:
         tw = (tw + n) & TRACK_MASK;
         ts = s1;
         callPeak = jmax (callPeak.load(), cp);
-        outPeak = jmax (outPeak.load(), buf.getMagnitude (0, 0, n));
         // the voice bus: its strips alone (the track rides the instrument bus), unclamped like the call
         voicePeak = jmax (voicePeak.load(), voiceBus.getMagnitude (0, 0, n), voiceBus.getMagnitude (1, 0, n));
         push (buf, voiceBus, n);
         ++callbacks;
-        const double ms = Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - t0) * 1000.0;
-        workMax = jmax (workMax, ms); workSum += ms;
     }
 
-    // Stats since the last call, then reset.
+    // Stats since the last call, then reset (callbacks and outPeaks: pf-host.test.js reads them).
     var take()
     {
-        const int cb = callbacks.exchange (0);
         Array<var> peaks;
         for (auto& p : outPeaks) peaks.add (p.exchange (0));
-        auto v = object ({ { "callbacks", cb }, { "gapMaxMs", gapMax }, { "processAvgMs", cb ? workSum / cb : 0.0 },
-                           { "processMaxMs", workMax }, { "inPeak", inPeak.exchange (0) }, { "outPeak", outPeak.exchange (0) },
-                           { "outPeaks", peaks }, { "feedDropped", dropped.exchange (0) } });
-        gapMax = workSum = workMax = 0;
-        return v;
+        return object ({ { "callbacks", callbacks.exchange (0) }, { "outPeaks", peaks } });
     }
 
     // The null device: an internal clock calling the callback with 4 inputs (2 test tones, then outputs 1-2 back after
@@ -1016,7 +1002,7 @@ public:
             double phase = 0;
             const auto start = Time::getMillisecondCounterHiRes();
             int64 done = 0;
-            airStart = start; airBlock = b; airDone = 0;
+            airBlock = b; airDone = 0;
             while (clockRunning)
             {
                 const auto due = (int64) ((Time::getMillisecondCounterHiRes() - start) * r / 1000.0);
@@ -1043,16 +1029,15 @@ public:
     }
     void stopClock() { clockRunning = false; if (clock.joinable()) clock.join(); airDone = -1; }
 
-    // The null device's output 1 as a mic in the room hears it at wall time ms (Time::getMillisecondCounterHiRes): what
-    // a callback played, one block (its output latency) later. For the null aux device's clock thread: waits (a few ms)
-    // for the main clock to get there.
-    float heard (double ms, const std::atomic<bool>& running)
+    // The null device's output 1 as a mic in the room hears it at its frame j: what a callback played, one block (its output
+    // latency) later. On the engine's thread (pumpNullAux): never waits; not played yet, or gone, is silence.
+    float heardAt (double j)
     {
-        const double j = (ms - airStart) * 48.0 - airBlock;
-        if (airDone < 0 || j < 0) return 0;
-        for (int w = 0; airDone <= (int64) j + 1; ++w) if (w > 50 || ! running || airDone < 0) return 0; else Thread::sleep (1);
+        j -= airBlock;
+        const auto done = airDone.load();
+        if (done < 0 || j < 0 || (int64) j + 1 >= done) return 0;
         const auto k = (int64) j;
-        if (k + AIR <= airDone) return 0;
+        if (k + AIR <= done) return 0;
         const float f = (float) (j - (double) k);
         return air[(size_t) (k & (AIR - 1))] * (1.0f - f) + air[(size_t) ((k + 1) & (AIR - 1))] * f;
     }
@@ -1070,7 +1055,7 @@ private:
     void push (const AudioBuffer<float>& a, const AudioBuffer<float>& b, int n)
     {
         int s1, n1, s2, n2;
-        if (fifo.getFreeSpace() < n) { dropped += n; return; } // Electron isn't reading: drop, never block
+        if (fifo.getFreeSpace() < n) return; // Electron isn't reading: drop, never block
         fifo.prepareToWrite (n, s1, n1, s2, n2);
         const auto put = [&] (int at, int from, int count)
         {
@@ -1110,14 +1095,32 @@ private:
     AbstractFifo fifo { RING };
     std::vector<float> ring = std::vector<float> (4 * RING);
     Aux* aux = nullptr; // swapped under the lock
+    // The null aux device: its own clock 0.05% fast (the drift correction at work, inside its 0.1% reach so an excess fill
+    // drains), counted on the engine's frames; input latency one block; its second input hears the null device's out 1
+    // (a mic in the room; silence beside a real interface). Its blocks are written here, just before the engine reads it.
+    void pumpNullAux (Aux& a, int n)
+    {
+        const int b = a.block;
+        const double r = a.rate * 1.0005, at = (double) (airDone.load() - a.simEngine); // the null device's frame at its open
+        a.simEngine += n;
+        for (; a.simDone + b <= (int64) ((double) a.simEngine * r / 48000.0); a.simDone += b)
+        {
+            for (int i = 0; i < b; ++i)
+            {
+                const double t = (double) (a.simDone + i) / r;
+                a.simIns.setSample (0, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * a.tone * t));
+                a.simIns.setSample (1, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * 440.0 * t) + heardAt (at + (t - b / r) * 48000.0));
+            }
+            a.write (a.simIns.getArrayOfReadPointers(), 2, b);
+        }
+    }
+
     AudioBuffer<float> auxBuf { 2, 64 };
     // what the null device's output 1 played, for the null aux device's mic (heard): by main sample index
     static constexpr int AIR = 1 << 15;
     std::vector<float> air = std::vector<float> (AIR);
     std::atomic<int64> airDone { -1 };
-    std::atomic<double> airStart { 0 };
     std::atomic<int> airBlock { 64 };
-    std::atomic<int> dropped { 0 };
 
     CriticalSection lock;
     std::vector<Strip*> strips; // swapped under the lock
@@ -1135,10 +1138,7 @@ private:
     MidiBuffer midi;
     double rate = 48000;
     int block = 0;
-    int64 last = 0;
     std::atomic<int> callbacks { 0 };
-    double gapMax = 0, workSum = 0, workMax = 0;
-    std::atomic<float> inPeak { 0 }, outPeak { 0 };
     std::array<std::atomic<float>, 16> outPeaks {};
 
 public:
@@ -1310,7 +1310,7 @@ public:
         if (! engine) return; // --scan
         stopTimer();
         render = nullptr; // stops it (its file deleted) before the plug-ins go
-        closeAux(); // its null clock reads the engine
+        closeAux(); // the null aux is pumped from the engine's own callback
         closeDevice();
         engine->jam.disarm(); // armed, never recorded: no header-only file for the next launch to offer as a take
         editors.clear();
@@ -1343,6 +1343,13 @@ public:
         if (cmd == "mix") { const auto err = mix (msg); return err.isEmpty() ? reply (mixInfo (*stripOf (msg))) : refuse (err); }
         if (cmd == "close") { closeAux(); closeDevice(); return reply (object ({})); }
         if (cmd == "aux") { const auto err = openAux (msg); return err.isEmpty() ? reply (deviceInfo()) : refuse (err); }
+        if (cmd == "auxNudge") // pf-host.test.js only: a step in the aux FIFO's fill (a stall, a lost buffer), for the steer's anti-windup
+        {
+            if (! getCommandLineParameterArray().contains ("--test")) return refuse ("auxNudge is for tests only");
+            if (! aux || ! msg["frames"].isInt()) return refuse ("auxNudge needs an open aux and whole frames");
+            aux->nudge = jlimit (-48000, 48000, (int) msg["frames"]);
+            return reply (object ({}));
+        }
         if (cmd == "monitor")
         {
             engine->setMonitor ((bool) msg["on"]);
@@ -1444,7 +1451,6 @@ public:
         if (cmd == "track") { const auto err = track (msg); return err.isEmpty() ? reply (trackInfo()) : refuse (err); }
         if (cmd.startsWith ("jam.")) { const auto err = jam (cmd.substring (4), msg); return err.isEmpty() ? reply (engine->jam.info()) : refuse (err); }
         if (cmd == "stats") return reply (stats());
-        if (cmd == "quit") { reply (object ({})); return quit(); }
         refuse ("unknown command: " + cmd);
     }
 
@@ -1755,7 +1761,7 @@ private:
         }
         if (cmd == "arm")
         {
-            // {takes: [{strip?, file, dry?}]}, or the one-take form {file, dry?} (the first strip); no take (file null): disarm
+            // {takes: [{strip?, file}]}, or the one-take form {file} (the first strip); no take (file null): disarm
             Array<var> list;
             if (msg.hasProperty ("takes")) { if (! msg["takes"].isArray()) return "takes must be a list"; list = *msg["takes"].getArray(); }
             else if (! msg["file"].isVoid()) list.add (msg);
@@ -1770,9 +1776,9 @@ private:
                 auto* st = stripOf (t);
                 if (st == nullptr) return "no such strip";
                 for (auto& a : arms) if (a.strip == st) return "one take per strip";
-                const auto file = t["file"].toString(), dry = t["dry"].toString();
-                if (! File::isAbsolutePath (file) || (dry.isNotEmpty() && ! File::isAbsolutePath (dry))) return "takes need absolute paths";
-                arms.push_back ({ st, File (file), dry.isEmpty() ? File() : File (dry) });
+                const auto file = t["file"].toString();
+                if (! File::isAbsolutePath (file)) return "takes need absolute paths";
+                arms.push_back ({ st, File (file) });
             }
             return j.arm (arms, adjust.isVoid() ? 0 : (int) adjust);
         }
@@ -1955,7 +1961,6 @@ private:
         if (type == "null")
         {
             a->block = a->inLatency = 256; // like a built-in mic's buffer
-            a->marginMax = 8192; // a test device on a thread clock: CI VMs wake it late, in bursts
             if (msg.hasProperty ("rate")) // a mic at another rate (tests: 44100)
             {
                 a->rate = (double) msg["rate"];
@@ -1964,6 +1969,7 @@ private:
             }
             if (msg.hasProperty ("tone")) a->tone = jlimit (20.0, a->rate / 2 - 100, (double) msg["tone"]); // tests: aliasing
             a->names = { "330 Hz", "440 Hz + Out 1" };
+            a->simIns.setSize (2, a->block);
         }
         else
         {
@@ -1996,32 +2002,6 @@ private:
         a->ring.clear();
         engine->setAux (a.get());
         if (a->device) a->device->start (a.get());
-        else
-            a->clock = std::thread ([a = a.get(), e = engine.get()]
-            {
-                // the null aux device: its own clock 0.05% fast (the drift correction at work, inside its 0.1% reach so an
-                // excess fill drains), input latency one block
-                const int b = a->block;
-                AudioBuffer<float> ins (2, b);
-                const double r = a->rate * 1.0005, start = Time::getMillisecondCounterHiRes();
-                int64 done = 0;
-                while (a->running)
-                {
-                    const auto due = (int64) ((Time::getMillisecondCounterHiRes() - start) * r / 1000.0);
-                    for (int k = 0; done + b <= due && k < 100; ++k, done += b)
-                    {
-                        for (int i = 0; i < b; ++i)
-                        {
-                            const double s = (double) (done + i) / r;
-                            ins.setSample (0, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * a->tone * s));
-                            ins.setSample (1, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * 440.0 * s) + e->heard (start + (s - b / r) * 1000.0, a->running));
-                        }
-                        a->write (ins.getArrayOfReadPointers(), 2, b);
-                    }
-                    if (done + b <= due) done = due;
-                    Thread::sleep (1);
-                }
-            });
         aux = std::move (a);
         auxBlocks = -1;
         return {};
@@ -2121,16 +2101,17 @@ private:
         o->setProperty ("open", nullOpen || d != nullptr);
         o->setProperty ("roundTripMs", latencyMs());
         o->setProperty ("pluginLatencySamples", strips[0]->latency());
-        Array<var> st; // per strip: its rack's plug-ins, their latency, and the most time it took in a callback since the last stats
+        Array<var> st; // per strip: its rack's plug-ins and their latency
         for (auto& s : strips)
-            st.add (object ({ { "id", s->id }, { "plugins", (int) s->chain.size() }, { "latencySamples", s->latency() }, { "processMaxMs", s->cpuMax.exchange (0) } }));
+            st.add (object ({ { "id", s->id }, { "plugins", (int) s->chain.size() }, { "latencySamples", s->latency() } }));
         o->setProperty ("strips", st);
         o->setProperty ("trackDelaySamples", engine->trackDelay());
         o->setProperty ("buffer", nullOpen ? nullBuffer : d ? d->getCurrentBufferSizeSamples() : 0);
         o->setProperty ("dropouts", nullOpen ? 0 : own != nullptr ? jmax (0, own->getXRunCount()) : devices.getXRunCount()); // since the device opened
         o->setProperty ("cpu", nullOpen ? 0.0 : devices.getCpuUsage());
         o->setProperty ("aux", aux ? object ({ { "underruns", aux->underruns.load() }, { "overruns", aux->overruns.load() },
-                                               { "fill", std::round (aux->fillNow.load()) }, { "ratio", aux->ratioNow.load() }, { "rate", aux->rate } }) : var());
+                                               { "fill", std::round (aux->fillNow.load()) }, { "ratio", aux->ratioNow.load() }, { "steer", aux->steerNow.load() },
+                                               { "in", aux->framesIn.load() }, { "out", aux->framesOut.load() }, { "rate", aux->rate } }) : var());
         return v;
     }
 
