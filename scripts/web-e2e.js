@@ -977,6 +977,23 @@ if (mine('call')) { quiet = false;
       return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`, 10000);
     check('connection bars: a friend\'s tile and row show 1–3 bars with delay, loss and jitter; none on your own',
       bars && /^[123]$/.test(bars.q) && /^Connection (good|so-so|bad): \d+ ms · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) && bars.row && bars.own, JSON.stringify(bars));
+    // raise your hand: bob by the button, ann by Ctrl/⌘ + Shift + H; each sees both hands numbered in raise order; ~2 s of bob
+    // talking lowers his (handTalk called as his speaking light would), ann's click lowers hers. Both muted meanwhile: the
+    // fake mics' sound would lower them on its own.
+    await A.run(`$('mute-btn').click()`); await B.run(`$('mute-btn').click()`);
+    const handOf = (who) => `[...document.querySelectorAll('#call-grid .ptile')].find((x) => x.querySelector('figcaption span')?.textContent === '${who}')?.querySelector('.hand-badge')`;
+    const hands = (t) => t.run(`const a = ${handOf('ann')}, b = ${handOf('bob')}; return [a, b].map((x) => (!x ? '?' : x.hidden ? '-' : x.textContent || 'up')).join()`);
+    await B.run(`$('hand-btn').click()`);
+    const h = { one: await waitFor(A, `return (${handOf('bob')})?.hidden === false`, 5000), pressed: await waitFor(B, `return $('hand-btn').ariaPressed === 'true'`, 3000) };
+    await A.run(`document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', key: 'H', shiftKey: true, ctrlKey: !MAC, metaKey: MAC, bubbles: true }))`);
+    h.two = await waitFor(B, `const a = ${handOf('ann')}, b = ${handOf('bob')}; return a?.textContent === '2' && b?.textContent === '1'`, 5000) && await hands(A);
+    await B.run(`for (let i = 0; i < 25; i++) { handTalk(); await new Promise((r) => setTimeout(r, 100)); }`);
+    h.talked = await waitFor(A, `const a = ${handOf('ann')}, b = ${handOf('bob')}; return b?.hidden && a && !a.hidden && a.textContent === ''`, 5000) && await hands(B);
+    await A.run(`$('hand-btn').click()`);
+    h.down = await waitFor(B, `return (${handOf('ann')})?.hidden`, 5000) && await hands(A);
+    await A.run(`$('mute-btn').click()`); await B.run(`$('mute-btn').click()`);
+    check('raise your hand: the button and Ctrl/⌘ + Shift + H; both see the hands in raise order; ~2 s of talking lowers yours, a click too',
+      h.one && h.pressed && h.two === '2,1' && h.talked === 'up,-' && h.down === '-,-', JSON.stringify(h));
     // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
     const micOf = (sel) => `const x = [...document.querySelectorAll('${sel}')].find((e) => /bob/.test(e.textContent))?.querySelector('.mic-badge'); return x && (x.hidden ? 'none' : x.ariaLabel)`;
     const micAnn = (want) => waitFor(A, `const t = (() => { ${micOf('#call-grid .ptile')} })(), r = (() => { ${micOf('#voice-members li')} })(); return t === '${want}' && r === '${want}' && t`, 5000);
@@ -2186,8 +2203,8 @@ if (mine('late')) { quiet = false;
     await shot(B, 'web-3d-voice-panel-computer.png');
     await B.run(`setView('call')`);
     check('computer in a call: the call view docks the controls at the bottom of the call (one row, the tiles above it); the chat view puts Mute and Deafen by your name, Mixer and Leave by the status',
-      dock.call.ids === `mute-btn,deafen-btn,${sh}camera-btn,sound-btn,mixer-btn,leave-btn` && dock.call.oneRow && dock.call.inside && dock.call.above && dock.call.panel === '' && dock.call.title === 'Lounge'
-        && dock.chat.me === 'me-pic,me-name,mute-btn,deafen-btn,me-settings' && dock.chat.head === 'mixer-btn,leave-btn' && dock.chat.row === `${sh}camera-btn,sound-btn` && !dock.chat.dock
+      dock.call.ids === `mute-btn,deafen-btn,${sh}camera-btn,hand-btn,sound-btn,mixer-btn,leave-btn` && dock.call.oneRow && dock.call.inside && dock.call.above && dock.call.panel === '' && dock.call.title === 'Lounge'
+        && dock.chat.me === 'me-pic,me-name,mute-btn,deafen-btn,me-settings' && dock.chat.head === 'mixer-btn,leave-btn' && dock.chat.row === `${sh}camera-btn,hand-btn,sound-btn` && !dock.chat.dock
         && dock.chat.status === 'In Lounge', JSON.stringify(dock));
     // the dock's own tooltips (its label, no native title, which came a second late); out of the dock the title is back; a muted button reads on the dock
     const tips = await B.run(`const m = $('mute-btn'); const r = { dock: !m.title && getComputedStyle(m, '::after').content === '"Mute"' };

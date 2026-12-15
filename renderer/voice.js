@@ -18,19 +18,20 @@ function voiceRow(m) {
   const live = el('button', { type: 'button', className: 'live-pill', textContent: 'LIVE', title: `Watch ${m.name}'s screen`, hidden: true });
   live.onclick = (e) => { e.stopPropagation(); if (phoneLayout.matches) showTab('voice'); else setView('call'); };
   const bars = qualityBars();
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), mic, clip, muted, latency, bars, live);
+  const hand = handBadge();
+  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), hand, mic, clip, muted, latency, bars, live);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
-  return { li, av, latency, muted, clip, mic, live, bars };
+  return { li, av, latency, muted, clip, mic, live, bars, hand };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
   const av = paintAvatar(el('div', { className: 'avatar' }), m.name, state.pics.get(m.id));
   const video = el('video', { autoplay: true, playsInline: true, muted: true }); // cameras have no sound
   const latency = el('span', { className: 'latency' });
-  const muted = mutedBadge(), mic = micBadge(), bars = qualityBars();
+  const muted = mutedBadge(), mic = micBadge(), bars = qualityBars(), hand = handBadge();
   const clip = clipBadge('● clip buffer on');
   const tile = el('figure', { className: 'ptile arrive' }, av, video, // .arrive: only a new tile fades in (a re-insert would replay an animation of .ptile's own)
-    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), mic, clip, muted, latency, bars));
+    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), hand, mic, clip, muted, latency, bars));
   tile.addEventListener('animationend', () => tile.classList.remove('arrive'), { once: true });
   let flip = null;
   if (me) {
@@ -45,7 +46,29 @@ function voiceTile(m) {
     tile.onclick = () => openEars(m.id, tile);
     tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEars(m.id, tile); } };
   }
-  return { tile, av, video, latency, muted, flip, clip, mic, bars };
+  return { tile, av, video, latency, muted, flip, clip, mic, bars, hand };
+}
+// ---------- raise your hand (like Slack huddles): the roster's hand (when it went up) shows a hand on their tile and voice row,
+// numbered in raise order when there are several. It goes down on a click, on leaving voice (the room drops it) or after ~2 s
+// of you talking (handTalk).
+const handBadge = () => el('span', { className: 'hand-badge', role: 'img', hidden: true });
+function paintHand(badge, n) { // n: their place in the raise order (0: hand down), shown from 2 raised hands
+  if (badge.dataset.n === n) return;
+  badge.dataset.n = n;
+  badge.hidden = n === '0';
+  if (n !== '0') { setIcon(badge, 'hand', `Hand raised${n ? ` (${n})` : ''}`); if (n) badge.append(n); }
+}
+const ownHand = () => state.members.find((m) => m.id === state.me)?.hand;
+$('hand-btn').onclick = () => { // only talking after the raise lowers it
+  talk = { from: performance.now(), last: performance.now() };
+  send({ t: 'hand', up: !ownHand() });
+};
+let talk = { from: 0, last: 0 };
+function handTalk() { // your speaking light came on (watchLevel): a stretch of ~2 s with gaps under 1 s lowers your hand
+  const now = performance.now();
+  if (now - talk.last > 1000) talk.from = now;
+  talk.last = now;
+  if (now - talk.from > 2000 && ownHand()) { talk.from = now; send({ t: 'hand', up: false }); }
 }
 // a friend's connection: 3 bars, green, amber or red (sdp.js qualityOf), the numbers in its tooltip
 const qualityBars = () => el('span', { className: 'bars', role: 'img', hidden: true }, el('i'), el('i'), el('i'));
@@ -88,6 +111,8 @@ function renderVoice() {
   const cams = cameraStreams();
   const live = new Set([...state.media.values()].filter((x) => x.tile).map((x) => x.peerId)); // screen shares (ours too)
   let connecting = !here.has(state.me); // until the roster has us, then until every call is up
+  const raised = inVoice.filter((m) => m.hand).sort((a, b) => a.hand - b.hand).map((m) => m.id); // the raise order
+  if ($('hand-btn').ariaPressed !== String(!!ownHand())) setToggle($('hand-btn'), !!ownHand(), ['hand', 'Lower hand'], ['hand', 'Raise hand']);
   const rows = [], tiles = [];
   for (const m of inVoice) {
     if (!voiceRows.has(m.id)) voiceRows.set(m.id, voiceRow(m));
@@ -107,6 +132,8 @@ function renderVoice() {
     row.muted.hidden = t.muted.hidden = !mutedForMe;
     row.clip.hidden = t.clip.hidden = !m.clip;
     row.live.hidden = !live.has(m.id);
+    const place = m.hand ? raised.indexOf(m.id) + 1 : 0;
+    for (const b of [row.hand, t.hand]) paintHand(b, raised.length > 1 && place ? String(place) : place ? '' : '0');
     const notYet = m.id !== state.me && rtc.peers.get(m.id)?.pc.connectionState !== 'connected'; // dimmed, "Connecting…"
     row.li.classList.toggle('connecting', notYet);
     t.tile.classList.toggle('connecting', notYet);
@@ -213,6 +240,7 @@ function speakingTick() {
     let peak = 0;
     for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
     const on = peak > 8 && stream.getAudioTracks()[0]?.enabled !== false; // about -24 dBFS; a muted mix's bus still has sound
+    if (on && id === state.me) handTalk();
     if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); changed = true; }
   }
   if (changed) renderVoice();

@@ -1526,7 +1526,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const name = '𝄞'.repeat(32), voice = `jam:${crypto.randomUUID()}`, ip = 'ffff:ffff:ffff:ffff::/64'; // lockoutKey's longest
   const att = { ip, room, at: Date.now(), id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
     profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 },
-    play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, mic: { muted: true, deafened: true }, byKeys: ['e'.repeat(64), 'd'.repeat(64)],
+    play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, mic: { muted: true, deafened: true }, hand: 1e14, byKeys: ['e'.repeat(64), 'd'.repeat(64)],
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' } };
   // workerd refuses past 2048: ~1420 bytes with the 88-character status (~350 bytes of astral characters); this margin keeps 512 spare
   assert.ok(v8.serialize(att).length < 1536, `${v8.serialize(att).length} bytes`);
@@ -1547,10 +1547,11 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'clip', on: true });
   w.send({ t: 'status', status: '𝄞'.repeat(200), presence: 'idle', activity: 'Bitwig Studio' });
   w.send({ t: 'mic', muted: true, deafened: true });
+  w.send({ t: 'hand', up: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
   w.send({ t: 'jam', do: 'lock', song: s, tracks: ids, takes: 16 });
-  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176 && m.members[0].deafened);
+  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176 && m.members[0].deafened && m.members[0].hand);
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
   const size = 2 ** 20 + 10; // two rows
@@ -1655,6 +1656,33 @@ test('mute and deafen: the roster shows them only while in voice; junk ignored; 
   assert.equal((await alice((m) => !m.voice)).muted, undefined); // leaving voice clears them
   a.send({ t: 'voice', joined: true, channel: 'lounge' });
   assert.equal((await alice((m) => m.voice === 'lounge')).muted, undefined); // and they stay off on the way back
+  a.ws.close(); b.ws.close();
+});
+
+test('raise your hand: the roster has when it went up, only in voice; junk ignored; lowering or leaving voice clears it', async () => {
+  const a = client('hands');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('hands');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  a.send({ t: 'hand', up: true }); // not in voice: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
+  a.send({ t: 'hand', up: 'yes' }); // junk: ignored
+  const t0 = Date.now();
+  a.send({ t: 'hand', up: true });
+  const up = (await alice((m) => m.hand)).hand;
+  assert.ok(Math.abs(up - t0) < 60000, `${up}`); // the room's clock (workerd's moves only with I/O)
+  a.send({ t: 'hand', up: false });
+  await alice((m) => !m.hand);
+  a.send({ t: 'hand', up: true });
+  await alice((m) => m.hand);
+  a.send({ t: 'voice', joined: false });
+  assert.equal((await alice((m) => !m.voice)).hand, undefined); // leaving voice lowers it
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
   a.ws.close(); b.ws.close();
 });
 
