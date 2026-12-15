@@ -10,7 +10,7 @@ const fakeDiscord = require('../scripts/fake-discord.js');
 let worker, dc;
 test.before(async () => {
   dc = await fakeDiscord();
-  worker = await unstable_dev('worker.js', {
+  worker = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -604,7 +604,7 @@ test('Discord: a sign-in or link someone sends you gives them nothing (login CSR
 });
 
 test('Discord: no secrets configured: off, and the callback is a clean "not set up" page', async () => {
-  const bare = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  const bare = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
   try {
     const base = `http://127.0.0.1:${bare.port}`;
     assert.deepStrictEqual(await (await fetch(`${base}/account/discord`)).json(), { on: false });
@@ -632,7 +632,7 @@ test('row writes are rationed: 10 sign-ins an hour per address; 5 new accounts a
   assert.deepStrictEqual([sixth.status, sixth.error], [429, 'Too many new accounts from here today. Try again tomorrow.']);
   assert.equal((await call('signup', { user: 'day5', password: 'day password' }, '10.0.9.6')).status, 200); // another address
   // in all (SIGNUPS_ALL makes it 3 here, of 200), across addresses
-  const small = await unstable_dev('worker.js', {
+  const small = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -655,7 +655,7 @@ test('row writes are rationed: 10 sign-ins an hour per address; 5 new accounts a
 });
 
 test('settings writes are rationed a day: per account, then all accounts together ("Sync is busy today"); reading goes on', async () => {
-  const small = await unstable_dev('worker.js', {
+  const small = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,

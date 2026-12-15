@@ -2,7 +2,7 @@
 
 A room admin can link their own Google Drive, so the room's jam recordings are stored there (15 GB free per Google account)
 instead of the room server's small storage. Only the admin signs in to Google. Members never hold a Google token: the room
-server starts each upload and streams each download (`server/drive.js`).
+server starts each upload and streams each download (`server/drive.ts`).
 
 You (the server owner) do this once. No billing account is needed, and Google doesn't need to review the app: the only scope is
 `drive.file`, which Google lists as non-sensitive. It lets Ping Floyd see only the files it made, nothing else in an admin's Drive.

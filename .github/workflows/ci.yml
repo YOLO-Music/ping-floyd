@@ -1,22 +1,20 @@
-# Checks every pull request before merge, and main after each merge (two green PRs can still clash). Linux only: no
+# Checks every pull request, and again in the merge queue on top of main (two green PRs can still clash). Not on push to
+# main: the queue already tested that exact commit. Linux only: no
 # pf-host (its tests skip when it isn't built; native-mac.yml covers the Mac engine); Electron's binary only for the MP3
 # decode check. No path filter on pull requests: `test` is meant to be a required check, and a filtered-out required
-# check stays "pending" forever (merge_group runs everything). Pushes to main skip docs-only changes.
+# check stays "pending" forever (merge_group runs everything).
 name: CI
 on:
   pull_request:
   merge_group: # the merge queue tests the PR on top of main; every required check runs here too
-  push:
-    branches: [main]
-    paths-ignore: ['**.md']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }} # each push to main and each queue entry its own run: a queued one never replaces another
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # main's runs all finish
+  group: ci-${{ github.event_name == 'merge_group' && github.sha || github.ref }} # each queue entry its own run: a queued one never replaces another
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # queue runs all finish
 
 jobs:
   test:
@@ -42,10 +40,16 @@ jobs:
       - name: changes/ fragments build, no Beth in docs
         run: node scripts/check-fragments.js
       - run: npm test
-      - run: npm run format:check # Prettier, JS only (.prettierrc.json, .prettierignore)
+      - run: npm run format:check # Prettier, JS and TS (.prettierrc.json, .prettierignore)
       - run: npm run typecheck # tsc, no emit: scripts/typecheck.js (CLAUDE.md: Type checking)
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
+      # here, not in npm test: npm test also runs in the release build, after the version bump is on main.
+      # Not blocking yet: main's text still names files and functions that are gone (13 at the split, PR #232);
+      # drop continue-on-error once a docs PR fixes them. CLAUDE.md's size is checked in npm test (split-docs.test.js).
+      - name: Docs point at files and names that exist
+        continue-on-error: true
+        run: node scripts/check-docs.js
 
   # the room server's tests on local workerd (own job: runs beside `test`, not after it)
   server:
@@ -65,6 +69,7 @@ jobs:
         run: |
           npm ci
           npm audit --omit=dev --audit-level=high
+          npm run typecheck
           npm test
 
   # the MP3 encoder decoded by Chromium (muted Electron under Xvfb); needs Electron's binary, so its own install

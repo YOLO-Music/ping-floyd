@@ -328,8 +328,10 @@ const startWrangler = () =>
       '--var',
       `DISCORD_API:http://127.0.0.1:${DISCORD}/api`,
       '--var',
-      `DISCORD_REDIRECT:${SITE}/oauth/discord`
-    ],
+      `DISCORD_REDIRECT:${SITE}/oauth/discord`,
+      '--var',
+      'JOIN_LIMIT:30'
+    ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }
   ); // own group, to stop it whole
 const stopWrangler = (w) => {
@@ -4914,7 +4916,7 @@ const siteUp = async () => {
         await shot(T, `web-14${waitS}-discord-wait-${size}.png`);
         await T.run(`$('acct-wait-cancel').click(); acct.mode = 'in'; paintAccount(); $('account-dialog').close()`);
       }
-      // optional accounts (account.js, server/accounts.js), the two tabs as two devices: A signs up from User settings (a
+      // optional accounts (account.js, server/accounts.ts), the two tabs as two devices: A signs up from User settings (a
       // recovery code shown once), changes its name color and saves a room; B, a guest with rooms of its own, signs in from
       // the join screen and gets them (its own rooms kept); signed out again, B stays as it was and joins as a guest
       const up = await A.run(`const guest = !localStorage.account; $('me-settings').click(); $('us-sync').click();
@@ -5242,7 +5244,11 @@ const siteUp = async () => {
         opened.open &&
           opened.title === "What's new" &&
           opened.versions === [now, prev].join() &&
-          /New/.test(opened.groups) &&
+          opened.groups ===
+            notes
+              .slice(0, 2)
+              .flatMap((n) => Object.keys(n.groups))
+              .join() &&
           opened.items > 0 &&
           opened.text &&
           opened.inside &&

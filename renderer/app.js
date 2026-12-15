@@ -491,7 +491,7 @@ function handle(msg) {
     case 'key':
       localStorage[keyFor(state.address)] = msg.key;
       return;
-    case 'drive': // the room's Google Drive for jam audio (server/drive.js): its status, or the sign-in page for an admin
+    case 'drive': // the room's Google Drive for jam audio (server/drive.ts): its status, or the sign-in page for an admin
       if (msg.url) {
         // only Google's sign-in, and only after our Link click: a server must not pop pages in our browser
         if (!state.driveAsked || !msg.url.startsWith('https://accounts.google.com/')) return;

@@ -273,6 +273,36 @@ export default {
 const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 export class Room extends DurableObject {
+  // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
+  declare boardTimes: Times;
+  declare changeTimes: Times;
+  declare chatTimes: Times;
+  declare dmTimes: Times;
+  declare joinTimes: Times;
+  declare openTimes: Times;
+  declare renameTimes: Times;
+  declare signalTimes: Times;
+  declare stateTimes: Times;
+  declare timeTimes: Times;
+  declare togetherTimes: Times;
+  declare jamUploads: Times;
+  declare jamEdits: Times;
+  declare roomSearches: Times;
+  declare searchTimes: Record<string, Times>;
+  declare searchCache: Record<string, Map<string, { at: number; found: any }>>;
+  declare picTimes: Map<string, number>;
+  declare profileTimes: Map<string, number>;
+  declare playTimes: Map<string, number>;
+  declare typedAt: Map<number, number>;
+  declare eventTimes: Times;
+  declare ringTimes: Times;
+  declare ringPairs: Times;
+  declare emojiTimes: Times;
+  declare searchRuns: Map<string, any>;
+  declare reported: number;
+  declare busy: { at: number; n: Promise<number> } | null;
+  declare jamUploading: number;
+  declare trashing: boolean;
   constructor(ctx, env) {
     super(ctx, env);
     this.schema();
@@ -378,7 +408,7 @@ export class Room extends DurableObject {
     const salt = await this.ctx.storage.get('peekSalt');
     return sha(salt ? `peek:${hash}:${salt}` : `peek:${hash}`);
   }
-  sql(query, ...args) {
+  sql(query: string, ...args): any[] {
     return this.ctx.storage.sql.exec(query, ...args).toArray();
   }
   send(ws, msg) {
@@ -387,7 +417,7 @@ export class Room extends DurableObject {
     } catch {}
   } // closing sockets throw; nothing to do
   // Members live in their sockets' attachments, so they survive the room going to sleep.
-  members(except) {
+  members(except?) {
     return this.ctx
       .getWebSockets()
       .filter((ws) => ws !== except)
@@ -395,7 +425,7 @@ export class Room extends DurableObject {
       .filter((m) => m.id)
       .sort((a, b) => a.id - b.id); // join order, like host.js
   }
-  pushRoster(except, gone) {
+  pushRoster(except?, gone?) {
     const members = this.members(except);
     const msg = {
       t: 'members',
@@ -796,9 +826,10 @@ export class Room extends DurableObject {
     if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
     if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
-    // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is
+    // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is.
+    // JOIN_LIMIT var: the web e2e, whose two tabs (two devices) share 127.0.0.1 and reload ~12 times in 20 s (#409)
     const resuming = await this.resumeOk(msg.resume);
-    const joins = !resuming && limited((this.joinTimes ??= new Map()), me.ip, LIMITS.join);
+    const joins = !resuming && limited((this.joinTimes ??= new Map()), me.ip, { ...LIMITS.join, n: Number(this.env.JOIN_LIMIT) || LIMITS.join.n });
     if (joins) return this.reject(ws, joins);
     const password = str(msg.password);
     const hash = await sha(`${this.ctx.id}:${password}`);
@@ -930,7 +961,7 @@ export class Room extends DurableObject {
   }
   async resumed(r) {
     if (!(r = await this.resumeOk(r))) return;
-    let was = {};
+    let was: any = {};
     for (const m of this.members().filter((x) => x.id === r.id)) {
       was = m;
       m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
@@ -954,7 +985,7 @@ export class Room extends DurableObject {
   }
   // The room's budget for audio (JAM_ROOM_MAX: tests make it small); the account's is the quota object's (jamReserve).
   // drive: the linked Drive's budget instead (JAM_DRIVE_MAX in tests), its takes and the files kept there.
-  jamBudget(drive) {
+  jamBudget(drive?) {
     return drive ? { driveMax: Number(this.env.JAM_DRIVE_MAX) || undefined, kept: this.kept() } : { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() };
   } // riffs in chat count too
   async driveOn() {
@@ -1067,7 +1098,7 @@ export class Room extends DurableObject {
     return [...new Uint8Array(await d.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
   // Store a change and tell everyone: the song (or that it's gone), then the list.
-  async jamDone({ song, removed, freed = [], trash = [] }, me, created) {
+  async jamDone({ song, removed, freed = [], trash = [] }, me, created?) {
     let n = 0;
     this.trashLater(trash); // Drive files go to its trash (30 days to restore) after this message (driveTrash)
     if (removed) {
@@ -1095,7 +1126,7 @@ export class Room extends DurableObject {
   // Drive's budget any more (jamBudget lists songs and chat rows): a take or kept file stops counting when it leaves them.
   trashLater(ids) {
     const kv = this.ctx.storage.kv;
-    if (ids.length) kv.put('driveTrash', [...(kv.get('driveTrash') ?? []), ...ids]);
+    if (ids.length) kv.put('driveTrash', [...(kv.get<string[]>('driveTrash') ?? []), ...ids]);
   }
   // Trash the first TRASH_EACH (a song can have 128 takes, a trim many kept files; the free plan allows 50 subrequests
   // per event), one call each (the room's own ids need no metadata read), one drain at a time; after each jam message,
@@ -1103,7 +1134,7 @@ export class Room extends DurableObject {
   // later drain (a room evicted mid-drain tries them all again: trashing twice is harmless).
   async driveTrash() {
     const kv = this.ctx.storage.kv,
-      ids = (kv.get('driveTrash') ?? []).slice(0, TRASH_EACH);
+      ids = (kv.get<string[]>('driveTrash') ?? []).slice(0, TRASH_EACH);
     if (this.trashing || !ids.length) return;
     this.trashing = true;
     const done = new Set();
@@ -1116,7 +1147,7 @@ export class Room extends DurableObject {
     } finally {
       this.trashing = false;
       const tried = new Set(ids),
-        left = [...(kv.get('driveTrash') ?? []).filter((id) => !tried.has(id)), ...ids.filter((id) => !done.has(id))];
+        left = [...(kv.get<string[]>('driveTrash') ?? []).filter((id) => !tried.has(id)), ...ids.filter((id) => !done.has(id))];
       if (left.length) kv.put('driveTrash', left);
       else kv.delete('driveTrash');
     }
@@ -1283,7 +1314,7 @@ export class Room extends DurableObject {
   // This room's stored audio (jamUsed: takes and riffs, each blob once) to the quota object, which keeps it in place of
   // the room's last figure (a total, not a change: nothing drifts); ticket: its reservation ends too. Every path that
   // stores or frees audio calls it; the join heals a lost one.
-  async jamReport(ticket, used = jamUsed(this.jamSongs(), undefined, this.riffs())) {
+  async jamReport(ticket?, used = jamUsed(this.jamSongs(), undefined, this.riffs())) {
     try {
       await quota(this.env).settle(this.ctx.id.toString(), used, ticket);
       this.reported = used;
@@ -1416,8 +1447,8 @@ export class Room extends DurableObject {
     this.pushRoster(ws);
   }
 
-  driveLinked(...args) {
-    return driveLinked(this, ...args);
+  driveLinked(name, nonce, code, error) {
+    return driveLinked(this, name, nonce, code, error);
   } // drive: the OAuth callback, by RPC from the Worker
   voiceCount() {
     return this.members().filter((m) => m.voice).length;

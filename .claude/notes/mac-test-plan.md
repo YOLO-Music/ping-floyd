@@ -2,7 +2,7 @@
 
 Most of Ping Floyd is built and tested on a Windows PC. The owner wants **Mac and Windows equally good**, and many
 things have never been tried on a real Mac. This file is what to run and what to look at there. Read
-`.claude/CLAUDE.md` first: it has the rules, and every feature's details.
+`.claude/CLAUDE.md` first: it has the rules, and a map to each area's notes.
 
 Written 2026-12-14 for the 0.2.41 batch and updated for 0.3.0. Test the 0.3.0 release (or `origin/integ67`, the release candidate).
 
@@ -212,5 +212,5 @@ Test the 0.3.0 release. Headphones, a friend in the call (a second copy, a secon
   what you expected, what happened**, screenshots in `.claude/notes/mac-shots/` (small PNGs), the macOS version, Mac
   model (Apple silicon or Intel), interface and plug-ins used. Open a PR with it (`gh pr create`).
 - Fixes found along the way: one PR per fix, each with a ponytail review, `npm test`, and `npm run e2e` before merge.
-- Record any measured numbers in `.claude/notes/history.md` (as the Windows ones are) and keep `.claude/CLAUDE.md`'s
+- Record any measured numbers in `.claude/notes/history.md` (as the Windows ones are) and keep `.claude/notes/status.md`'s
   "Not verified" notes true (remove what you verified, with the date and "Mac").
