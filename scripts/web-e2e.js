@@ -2092,7 +2092,7 @@ if (mine('late')) { quiet = false;
     w.on = await flow(); w.list = await watchers();
     await A.run(`[...document.querySelectorAll('#stage .share-sound button')].find((b) => b.textContent === 'Stop watching').click()`);
     await sleep(500);
-    w.stopped = await flow(); w.after = await watchers(); w.cardBack = await A.run(`return !!document.querySelector('#stage .tile.unwatched')`);
+    w.stopped = await flow(); w.after = await watchers(); w.cardBack = await A.run(`return !!document.querySelector('#stage .tile.unwatched') && document.querySelector('#stage video').paused`); // paused: an older sharer's sound stays off
     await A.run(watchBtn); await sleep(500);
     w.again = await flow();
     check('watch: a card until Watch; bob sends nothing to a friend not watching, sends once watched, stops on Stop watching and resumes; his tile lists who watches',

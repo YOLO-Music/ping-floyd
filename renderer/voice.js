@@ -559,7 +559,10 @@ function watchCard(tile, peerId) {
   const watch = (on) => {
     tile.classList.toggle('unwatched', !on);
     rtc.sendSignal(peerId, { watch: on });
-    if (on) tile.querySelector('video').play().catch(() => {});
+    const video = tile.querySelector('video');
+    if (on) video.play().catch(() => {});
+    else video.pause(); // an older sharer ignores {watch}: its sound mustn't play under the card
+    if (tile.ownerDocument.activeElement === (on ? go : stop)) (on ? stop : go).focus(); // the focused one is hidden now
   };
   const go = el('button', { type: 'button', textContent: 'Watch', onclick: () => watch(true) });
   go.setAttribute('aria-label', 'Watch stream');
