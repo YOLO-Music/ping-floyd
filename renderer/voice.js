@@ -264,6 +264,7 @@ $('leave-btn').onclick = () => {
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
+  voiceCards.forEach((k) => k.li.classList.remove('picked')); // the Voice tab's last preview
   trayState();
   state.voice = false;
   document.body.classList.remove('in-voice');
@@ -334,7 +335,7 @@ function renderVoiceChannels() {
     return li;
   });
   if (!sameChildren($('voice-cards'), cards)) $('voice-cards').replaceChildren(...cards);
-  $('voice-hint-title').textContent = state.members.some((m) => m.voice) ? 'Friends are talking' : "No one's talking yet";
+  $('voice-hint-title').textContent = state.members.some((m) => state.voiceChannels.includes(m.voice)) ? 'Friends are talking' : "No one's talking yet";
   const title = state.voice ? voiceTitle(state.voice) : '';
   if ($('call-title').textContent !== title) $('call-title').replaceChildren(...(title ? [iconOf('volume-2'), title] : []));
   const where = state.voice ? `${voiceTitle(state.voice)} / ${$('room-name').textContent}` : '';

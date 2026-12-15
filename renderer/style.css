@@ -598,7 +598,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .drawer .settings-btn { min-width: 40px; min-height: 40px; }
   .drawer .voice-members li { min-height: 40px; }
   /* Voice tab, not in a call: a card per voice channel, who's in it and Join (a drawer tap only previews one: .picked) */
-  body[data-tab="voice"]:not(.in-voice) .voice-hint { order: 2; flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: center; justify-items: center; gap: 4px; padding: 24px 16px; color: var(--muted); text-align: center; }
+  body[data-tab="voice"]:not(.in-voice) .voice-hint { order: 2; flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: safe center; justify-items: center; gap: 4px; padding: 24px 16px; color: var(--muted); text-align: center; }
   .voice-hint p { margin: 0; }
   .voice-disc { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 8px; border-radius: 50%; background: var(--surface); }
   .voice-disc .icon { width: 32px; height: 32px; }
