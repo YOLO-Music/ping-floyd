@@ -231,16 +231,12 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('route', { inputs: [2, 3], outputs: [0, 1] })).ok);
     assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
 
-    const t1 = await take({ file: f('take1.flac'), dry: f('dry1.wav') }, 24000, 1500);
+    const t1 = await take({ file: f('take1.wav') }, 24000, 1500); // FLAC: the multi-strip test
     assert.deepStrictEqual([one(t1).start, one(t1).in, t1.latencySamples], [24000 - 128, 0, 128], 'placed one round trip before where it was recorded');
     assert.ok(one(t1).length > 48000, JSON.stringify(t1));
-    assert.deepStrictEqual(t1.dry.passes, t1.passes);
-    assert.ok(t1.file === f('take1.flac') && existsSync(t1.file) && !existsSync(f('take1.flac.wav')), 'recorded as WAV, converted to FLAC, the WAV gone');
-    const dry = readWav(t1.dry.file);
-    assert.strictEqual(dry.length, 2, 'a stereo input pair: a stereo dry take');
-    const hits = takeClicks(t1.dry);
+    const hits = takeClicks(t1);
     assert.ok(hits.length >= 8 && hits.every(onA), `every click of the take on the timeline's: ${hits}`);
-    assert.deepStrictEqual(takeClicks(t1.dry, 1), hits, 'both sides');
+    assert.deepStrictEqual(takeClicks(t1, 1), hits, 'both sides');
 
     // another buffer size: another round trip (2 x 256), still in place
     assert.ok((await h.send('open', { type: 'null', buffer: 256 })).ok);
@@ -307,7 +303,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     // comes back after the wrap and must still belong to its own pass
     const loop = { start: 26400 - 64, end: 40800 + 32 }, len = loop.end - loop.start, inLoop = [26400, 31200, 36000, 40800];
     assert.ok((await h.send('jam.loop', loop)).ok);
-    assert.ok((await h.send('jam.arm', { file: f('loop.wav'), dry: f('loopdry.wav') })).ok);
+    assert.ok((await h.send('jam.arm', { file: f('loop.wav') })).ok);
     assert.ok((await h.send('jam.seek', { pos: loop.start })).ok);
     const rec = await h.send('jam.record', { on: true });
     assert.ok(rec.ok && rec.recording && rec.loop, JSON.stringify(rec));
@@ -317,20 +313,17 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     const done = await h.event('take.done');
     t.diagnostic(`loop take: ${JSON.stringify(done.passes)}`);
     assert.strictEqual(done.dropped, 0);
-    for (const take of [done, done.dry]) {
-      const { passes } = take, x = readWav(take.file)[0];
-      assert.ok(passes.length >= 4, `${passes.length} passes`);
-      assert.deepStrictEqual(passes[0], { in: 128, start: loop.start, length: len }, 'from the loop start: a full first pass, the round trip skipped');
-      passes.forEach((p, i) => {
-        if (i) assert.strictEqual(p.in, passes[i - 1].in + passes[i - 1].length, 'passes follow each other in the file');
-        assert.strictEqual(p.start, loop.start);
-        assert.ok(i < passes.length - 1 ? p.length === len : p.length >= 12000 && p.length <= len, `pass ${i}: ${p.length}`);
-        const hits = clicks(x.subarray(p.in, p.in + p.length), 0.35).map((k) => p.start + k);
-        if (p.length === len) assert.deepStrictEqual(hits, inLoop, `pass ${i}: every click in place`);
-        else assert.deepStrictEqual(hits, inLoop.slice(0, hits.length), `last pass ${i}: its clicks in place`);
-      });
-    }
-    assert.deepStrictEqual(done.dry.passes, done.passes, 'no plug-ins: the dry take has the same passes');
+    const { passes } = done, x = readWav(done.file)[0];
+    assert.ok(passes.length >= 4, `${passes.length} passes`);
+    assert.deepStrictEqual(passes[0], { in: 128, start: loop.start, length: len }, 'from the loop start: a full first pass, the round trip skipped');
+    passes.forEach((p, i) => {
+      if (i) assert.strictEqual(p.in, passes[i - 1].in + passes[i - 1].length, 'passes follow each other in the file');
+      assert.strictEqual(p.start, loop.start);
+      assert.ok(i < passes.length - 1 ? p.length === len : p.length >= 12000 && p.length <= len, `pass ${i}: ${p.length}`);
+      const hits = clicks(x.subarray(p.in, p.in + p.length), 0.35).map((k) => p.start + k);
+      if (p.length === len) assert.deepStrictEqual(hits, inLoop, `pass ${i}: every click in place`);
+      else assert.deepStrictEqual(hits, inLoop.slice(0, hits.length), `last pass ${i}: its clicks in place`);
+    });
     assert.ok((await h.send('jam.loop', {})).ok && (await h.send('jam.load', { tracks: [] })).ok);
   });
 
@@ -493,7 +486,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
   });
 
-  await t.test('jam room: arm never touches an existing file; adjust shifts placement exactly; a mono route gives a mono dry take; bad commands refused', async () => {
+  await t.test('jam room: arm never touches an existing file; adjust shifts placement exactly; a mono route still records stereo; bad commands refused', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-arm-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const f = (n) => path.join(dir, n);
@@ -501,10 +494,9 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     const onA = (p) => (p - 2400) % 4800 === 0;
     writeFileSync(f('mine.wav'), 'mine');
     writeFileSync(f('x.flac.wav'), 'mine');
-    for (const arm of [{ file: f('mine.wav') }, { file: f('t.wav'), dry: f('mine.wav') }, { file: f('same.wav'), dry: f('same.wav') }, { file: f('x.flac') }])
+    for (const arm of [{ file: f('mine.wav') }, { file: f('x.flac') }])
       assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
     assert.ok(readFileSync(f('mine.wav'), 'utf8') === 'mine' && readFileSync(f('x.flac.wav'), 'utf8') === 'mine', 'existing files untouched');
-    assert.ok(!existsSync(f('t.wav')) && !existsSync(f('same.wav')), 'what a refused arm made is gone');
     for (const adjust of [48001, -48001, 1.5, '5', true])
       assert.strictEqual((await h.send('jam.arm', { file: f('adj.wav'), adjust })).ok, false, `adjust ${adjust} refused`);
 
@@ -526,11 +518,10 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
       assert.ok(hits.length >= 4 && hits.every((p) => onA(p + adjust)), `adjust ${adjust}: every click moved by exactly that: ${hits}`);
     }
 
-    // one input routed: a mono dry take
+    // one input routed: the take is still stereo, the click on both sides
     assert.ok((await h.send('route', { inputs: [2], outputs: [0, 1] })).ok);
-    const m = await take({ file: f('m.wav'), dry: f('mdry.wav') });
-    assert.strictEqual(readWav(m.dry.file).length, 1, 'a 1-channel dry file');
-    assert.ok(takeClicks(m.dry).length >= 4 && takeClicks(m.dry).every(onA), `${takeClicks(m.dry)}`);
+    const m = await take({ file: f('m.wav') });
+    assert.ok(takeClicks(m).length >= 4 && takeClicks(m).every(onA) && takeClicks(m, 1).join() === takeClicks(m).join(), `${takeClicks(m)}`);
     assert.strictEqual(readWav(m.file).length, 2, 'the processed take stays stereo');
 
     for (const [cmd, args] of [
@@ -541,7 +532,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
       ['jam.seek', { pos: '5' }], ['jam.seek', { pos: null }], ['jam.seek', {}], ['jam.seek', { pos: -1 }], ['jam.seek', { pos: {} }],
       ['jam.loop', { start: 'a', end: 96000 }], ['jam.loop', { start: 0, end: '96000' }],
       ['jam.mix', { track: '0', gain: 1 }], ['jam.mix', {}], ['jam.mix', { track: 99 }],
-      ['jam.arm', { file: 5 }], ['jam.arm', { file: 'rel.wav' }], ['jam.arm', { file: f('a.mp3') }], ['jam.arm', { file: f('ok.wav'), dry: 7 }],
+      ['jam.arm', { file: 5 }], ['jam.arm', { file: 'rel.wav' }], ['jam.arm', { file: f('a.mp3') }],
     ]) assert.strictEqual((await h.send(cmd, args)).ok, false, `refused: ${cmd} ${JSON.stringify(args)}`);
     assert.ok((await h.send('jam.state')).tracks === 1, 'the timeline unchanged');
     assert.ok((await h.send('stats')).ok, 'still answering');
@@ -848,7 +839,7 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
     { takes: [{ strip: 'a', file: f('x.wav') }, { strip: 'b', file: f('x.wav') }] }, { takes: [{ strip: 'a', file: f('x.flac') }, { strip: 'b', file: f('x.flac.wav') }] }, { takes: [null] }])
     assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
   assert.ok(!existsSync(f('x.wav')) && !existsSync(f('x.flac.wav')), 'refused arms leave no files');
-  const armed = await h.send('jam.arm', { takes: [{ strip: 'a', file: f('ta.wav') }, { strip: 'b', file: f('tb.wav'), dry: f('tbdry.wav') }, { strip: 'c', file: f('tc.flac') }] });
+  const armed = await h.send('jam.arm', { takes: [{ strip: 'a', file: f('ta.wav') }, { strip: 'b', file: f('tb.wav') }, { strip: 'c', file: f('tc.flac') }] });
   assert.ok(armed.ok && armed.armed, armed.error);
   assert.strictEqual((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2, 3] }] })).ok, false, 'an armed strip stays');
   assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
@@ -861,13 +852,12 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.deepStrictEqual([done.file, done.latencySamples, done.passes], [done.takes[0].file, done.takes[0].latencySamples, done.takes[0].passes], 'the first take\'s fields at the top');
   for (const k of done.takes) assert.deepStrictEqual([one(k).start, one(k).in, k.latencySamples, one(k).length], [24000 - 128, 0, 128, one(done).length], `${k.strip}: placed one round trip early, same length`);
   assert.ok(done.takes[2].file === f('tc.flac') && existsSync(f('tc.flac')) && !existsSync(f('tc.flac.wav')), 'a FLAC take converted at punch-out');
-  const [A, B, D] = [readWav(f('ta.wav')), readWav(f('tb.wav')), readWav(done.takes[1].dry.file)];
-  assert.deepStrictEqual([A.length, B.length, D.length], [2, 2, 2], 'stereo takes; b\'s stereo input: a stereo dry take');
+  const [A, B] = [readWav(f('ta.wav')), readWav(f('tb.wav'))];
+  assert.deepStrictEqual([A.length, B.length], [2, 2], 'stereo takes');
   assert.ok(A[0].length === B[0].length && A[0].every((v, i) => v === B[0][i]), 'a and b recorded the same input from the same sample: identical, 0 samples apart');
   const hits = takeClicks(done.takes[0]);
   assert.ok(hits.length >= 8 && hits.every(onA), `every click on the timeline's: ${hits}`);
   assert.deepStrictEqual(takeClicks(done.takes[1]), hits);
-  assert.deepStrictEqual(takeClicks(done.takes[1].dry), hits);
   assert.deepStrictEqual(clicks(B[1], 0.35), clicks(A[0], 0.35), 'b\'s right side (input 4) in step with its left (input 3)');
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
 });
@@ -926,7 +916,7 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
 });
 
-test('console: 16 strips with dry files record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: 16 strips record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -935,7 +925,7 @@ test('console: 16 strips with dry files record 5 s with nothing dropped', { skip
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   const ids = Array.from({ length: 16 }, (_, k) => `s${k}`);
   assert.ok((await h.send('strips', { list: ids.map((id, k) => ({ id, inputs: k % 2 ? [k % 4] : [0, 1] })) })).ok);
-  assert.ok((await h.send('jam.arm', { takes: ids.map((strip) => ({ strip, file: path.join(dir, `${strip}.wav`), dry: path.join(dir, `${strip}-dry.wav`) })) })).ok);
+  assert.ok((await h.send('jam.arm', { takes: ids.map((strip) => ({ strip, file: path.join(dir, `${strip}.wav`) })) })).ok);
   assert.ok((await h.send('jam.record', { on: true })).ok);
   await sleep(5000);
   const t0 = Date.now();
@@ -944,8 +934,8 @@ test('console: 16 strips with dry files record 5 s with nothing dropped', { skip
   const done = await h.event('take.done');
   assert.strictEqual(done.dropped, 0, 'nothing dropped on the way to disk');
   assert.strictEqual(done.takes.length, 16);
-  const lens = done.takes.flatMap((k) => [readWav(k.file)[0].length, readWav(k.dry.file)[0].length]);
-  assert.ok(lens.every((n) => n === lens[0]) && lens[0] > 4 * 48000, `32 files, ${lens[0]} frames each`);
+  const lens = done.takes.map((k) => readWav(k.file)[0].length);
+  assert.ok(lens.every((n) => n === lens[0]) && lens[0] > 4 * 48000, `16 files, ${lens[0]} frames each`);
 });
 
 const lagFx = async (h) => { // a scanned effect that reports plug-in latency, added to strip a's rack
