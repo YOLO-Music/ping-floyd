@@ -265,7 +265,7 @@ function limited(times, key, { n, ms, error }) {
 // smaller channels go whole and the rest share what's left, each newest first, an older message's preview left out once
 // it doesn't fit, then the older messages.
 function fitHistory(history) {
-  const sizes = Object.entries(history).map(([c, msgs]) => [c, JSON.stringify(msgs).length]).sort((a, b) => a[1] - b[1]);
+  const sizes = Object.entries(history).map(([c, msgs]) => /** @type {[string, number]} */ ([c, JSON.stringify(msgs).length])).sort((a, b) => a[1] - b[1]);
   const out = {};
   let left = WELCOME_MAX;
   sizes.forEach(([c, size], i) => {
@@ -596,6 +596,8 @@ function jamUsed(songs, by, riffs = []) {
   return files.filter((f) => !f.drive && (by === undefined || f.by === by)).reduce((n, f) => n + (f.size ?? 0), 0);
 }
 // The room's and the member's budgets for size more bytes: an error, or null
+/** @typedef {{ roomMax?: number, memberMax?: number, drive?: boolean, riffs?: any[] }} JamCaps */
+/** @param {any} songs @param {number} size @param {any} me @param {JamCaps} [caps] */
 function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive, riffs } = {}) {
   if (drive) return null; // the admin's own Drive: Google says when it's full
   if (jamUsed(songs, undefined, riffs) + size > roomMax) return `The room is full (${MB(roomMax)} of recordings): delete a song or some takes first.`;
@@ -625,6 +627,7 @@ JAM.MARKERS = 32; // song.markers: [{ id, at (a whole beat), name (≤ 24) }], o
 // may go ahead: the server hands out a ticket for it), { lock: {song, tracks?, takes?, since} } or { unlock: true }, or
 // { error }. Locks are checked here, when a ticket is asked for, not when the bytes land (jamAdd): an upload ticketed
 // before someone took a lock (e.g. the last take, still uploading) may land during their take, and is accepted.
+/** @param {any} songs @param {any} msg @param {any} me @param {JamCaps & { now?: number, locks?: any[] }} [opts] */
 function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {}) {
   if (msg.do === 'unlock') return { unlock: true };
   if (msg.do === 'new') {
@@ -928,6 +931,7 @@ const newTrack = (song, name, me, sound) => ({ id: song.next, name: plain(name, 
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
 // a new one if it went meanwhile; into: as new lanes of that clip, or a clip of its own if it went or is full), or
 // { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
+/** @param {any} songs @param {any} up @param {any} blob @param {any} me @param {JamCaps & { now?: number }} [opts] */
 function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
@@ -1032,6 +1036,7 @@ const riffsIn = (msgs) => {
 };
 // { t: 'jam', do: 'riff', channel, size, length, peaks } by member me: { upload } (the server hands out a ticket) or
 // { error }. Always the room's own storage (never its Drive), never held up by the record lock. caps: jamRoom's.
+/** @param {any} songs @param {any} msg @param {any} me @param {any} channels @param {JamCaps} [caps] */
 function riffChange(songs, msg, me, channels, caps = {}) {
   if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
   const riff = riffOf(msg);

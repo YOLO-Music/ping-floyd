@@ -9,7 +9,7 @@ document.body.classList.toggle('web', !desktop);
 const iphone = !desktop && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 // Phones: the tab bar shows one section at a time (style.css, by body[data-tab]); hidden on wider screens.
 document.body.dataset.tab = 'chat';
-document.querySelectorAll('.tabs button').forEach((b) => {
+/** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.tabs button')).forEach((b) => {
   b.onclick = () => {
     document.body.dataset.tab = b.dataset.tab;
     document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-current', x === b));
@@ -47,7 +47,7 @@ document.addEventListener('keydown', () => document.documentElement.classList.re
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
   members: [], inVoice: false, muted: false, deafened: false,
-  voiceChannels: [], voice: false, // the room's voice channels; the one we're in (false: none)
+  voiceChannels: [], voice: /** @type {string | false} */ (false), // the room's voice channels; the one we're in (false: none)
   speaking: new Set(),
   pics: new Map(), // member id -> profile picture (data: URL)
   latency: new Map(), // peerId -> one-way ms
@@ -64,7 +64,7 @@ const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? 'someone'
 // ---------- zoom: the select, or Ctrl/Cmd + = - 0 like Discord ----------
 const ZOOMS = [0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const setZoom = (z) => { window.pingFloyd?.setZoom(z); localStorage.zoom = z; $('zoom').value = z; };
-$('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, z)));
+$('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, String(z))));
 $('zoom').onchange = (e) => setZoom(Number(e.target.value));
 setZoom(ZOOMS.includes(Number(localStorage.zoom)) ? Number(localStorage.zoom) : 1);
 function zoomKeys(e) { // also on the mixer's and the song's own windows (popOut)
@@ -130,14 +130,14 @@ function renderUpdate(u) {
 }
 window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
 // The web app shows the release it was deployed with (stamped by the deploy, like <meta name="build">)
-if (!desktop) renderUpdate({ current: document.querySelector('meta[name="version"]')?.content ?? 'dev' });
+if (!desktop) renderUpdate({ current: /** @type {HTMLMetaElement} */ (document.querySelector('meta[name="version"]'))?.content ?? 'dev' });
 
 // The web app stays on the deployed version: phones keep tabs for days and can restore one with old files. The deploy
 // stamps <meta name="build"> (and ?v= on the script and style links, so a page always gets its own files). When the tab
 // comes back (or every 5 min) it checks the live page; on a new build it reloads, rejoining the room, unless that would
 // interrupt a call or a half-typed password: then a "tap to reload" button.
 async function checkBuild() {
-  const mine = document.querySelector('meta[name="build"]')?.content;
+  const mine = /** @type {HTMLMetaElement} */ (document.querySelector('meta[name="build"]'))?.content;
   if (desktop || !mine || mine === 'dev' || !$('web-update').hidden) return;
   let live;
   try { live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1]; } catch { return; }
@@ -405,7 +405,7 @@ function handle(msg) {
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       syncClock(); // the room clock (together.js)
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
-      state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic])]);
+      state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
@@ -810,14 +810,14 @@ function popOut(node, kind, title, gone) {
   if (!w) return null;
   const d = w.document;
   d.title = `${title} · Ping Floyd`;
-  d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: document.querySelector('link[rel="stylesheet"]').href })); // a file, not <style>: the CSP
+  d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="stylesheet"]')).href })); // a file, not <style>: the CSP
   d.body.className = `${kind}-window`;
   d.documentElement.className = document.documentElement.className; // .mac (sdp.js): its scrollbars too
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
   w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
-  for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
+  for (const type of ['dragover', 'drop']) d.addEventListener(type, (/** @type {DragEvent} */ e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
   // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one
