@@ -340,7 +340,7 @@ async function discordStart(link) {
 }
 // Web, back from Discord: polls discord/finish every 1.5 s for 10 minutes at most, until Cancel or the dialog closes; true
 // when the page reloads. proof: what the callback gave only this tab (in the address)
-function discordWait(flow, first, proof) {
+function discordWait(flow, proof) {
   acct.flow = flow;
   paintAccount();
   if ($('account-dialog').open) $('acct-wait-cancel').focus(); // the form it came from is hidden now
@@ -364,7 +364,7 @@ function discordWait(flow, first, proof) {
         resolve(acct.flow === flow || !acct.flow ? stop(err.message) : false);
       }
     };
-    setTimeout(tick, first);
+    tick();
   });
 }
 // Desktop: the code the browser showed, typed here (3 tries; the server says wrong, or ends the flow with an error)
@@ -404,7 +404,7 @@ async function discordDone(out) {
 // Back on the web page from Discord: the dialog shows how it went (unless the page reloads with the new settings)
 async function discordReturn(flow, proof) {
   $('account-dialog').showModal();
-  if (await discordWait(flow, 0, proof)) return true;
+  if (await discordWait(flow, proof)) return true;
   if (localStorage.account) {
     startSync();
     listDevices();
