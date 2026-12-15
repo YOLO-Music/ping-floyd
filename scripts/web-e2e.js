@@ -520,14 +520,14 @@ if (mine('chat')) { quiet = false;
       const real = window.Notification, shown = [];
       window.Notification = class { static permission = 'granted'; constructor(t, o) { shown.push(t + ' | ' + o.body); } close() {} };
       localStorage.saved = JSON.stringify(list().map((s) => (s === mine() || s.id === Number(li.dataset.id) ? { ...s, remindAt: Date.now() - 1000 } : s))); remindDue(); remindDue();
-      window.Notification = real; r.shown = shown; r.done = mine().done === 1;
+      window.Notification = real; r.shown = shown; r.inApp = /Reminder: ann: hello from a phone/.test($('messages').lastElementChild.textContent); r.done = mine().done === 1;
       $('saved-list').querySelectorAll('.saved-row .btn-ghost')[1].click(); r.removed = list().length === 1 && list()[0].id === 4242; $('saved-dialog').close();
       // the cap: 50 rows, a 51st is refused
       localStorage.saved = JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ room: 'r', channel: 'general', id: i + 1000, ts: 1, name: 'x', snippet: 'y' })));
       ${tool('Save for later')} r.capped = list().length === 50 && /holds 50/.test($('messages').lastElementChild.textContent);
       delete localStorage.saved; return r`).catch(asFail);
     check('Save for later: a bookmark tool keeps a ref and a short snippet (no more) in localStorage.saved, the Saved panel lists it with a reminder (in 1 h), a due reminder is a notification once, remove, capped at 50',
-      kept.one === 1 && kept.row === 'general|true|hello from a phone|false' && kept.toggled && kept.panel && kept.in1h && kept.other && kept.when && kept.shown?.length === 1 && /Reminder/.test(kept.shown[0])
+      kept.one === 1 && kept.row === 'general|true|hello from a phone|false' && kept.toggled && kept.panel && kept.in1h && kept.other && kept.when && kept.inApp && kept.shown?.length === 1 && /Reminder/.test(kept.shown[0])
       && kept.done && kept.removed && kept.capped, JSON.stringify(kept));
     // Android: the keyboard shrinks the page (interactive-widget); Back hides it but keeps the focus
     await A.run(`$('chat-input').focus()`);

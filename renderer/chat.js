@@ -917,6 +917,7 @@ function remindDue() {
   const due = l.filter((s) => s.remindAt <= now && !s.done);
   if (!due.length) return;
   setLater(l.map((s) => (due.includes(s) ? { ...s, done: 1 } : s)));
+  for (const s of due) notice(`Reminder: ${s.name}: ${s.snippet}`); // in the app too: a notification may not show (no permission, Android)
   for (const s of due) toast(`Reminder: ${s.name}`, s.snippet, `saved-${s.channel}-${s.id}`, () => s.room === urlFor(state.address) && openChannel(s.channel, s.ts), false, true);
   if ($('saved-dialog').open) showLater();
 }
