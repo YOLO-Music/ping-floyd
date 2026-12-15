@@ -208,8 +208,14 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
   });
 
-  // the timer's stats events from here on (each reads and resets the callback count: a stats command in between would cut one short)
-  const statsFrom = () => { for (let i; (i = h.events.findIndex((x) => x.event === 'stats')) >= 0;) h.events.splice(i, 1); return () => h.events.filter((x) => x.event === 'stats'); };
+  // the timer's stats events from here on (each reads and resets the callback count: a stats command in between would cut one short),
+  // waited for until there is one: they come every 20 ticks of a 50 ms JUCE timer, which a loaded machine (macOS CI) runs late,
+  // so none may land inside a 1.5 s window; the first after it still counts the callbacks from before the window began
+  const statsFrom = () => {
+    const stats = () => h.events.filter((x) => x.event === 'stats');
+    for (let i; (i = h.events.findIndex((x) => x.event === 'stats')) >= 0;) h.events.splice(i, 1);
+    return async () => { for (const t = Date.now(); !stats().length && Date.now() - t < 10000;) await sleep(50); return stats(); };
+  };
   await t.test('backing track: a stalled disk (its reader asleep 500 ms) never stalls the callback: the block rate holds, the track plays on in time', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -223,7 +229,7 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]);
     assert.ok(frames > ms * 48 * 0.9, `PCM kept flowing: ${frames} frames in ${ms} ms`);
     assert.ok(gaps.length >= 12 && gaps.every((g) => g === 4800), `the track played on in time: ${gaps}`);
-    const st = during();
+    const st = await during();
     assert.ok(st.length && st.every((x) => x.callbacks > 600), `the block rate (750 a second at 64) held: ${st.map((x) => x.callbacks)}`);
     assert.strictEqual((await h.send('stats')).trackUnderruns, u0, 'the read-ahead covered the stall');
     assert.ok((await h.send('track', { unload: true })).ok);
@@ -250,7 +256,7 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const during = statsFrom();
     h.p.stdout.pause(); // the pipe fills, then pf-host's 1 s FIFO
     await sleep(1500);
-    const ev = during(), st = await h.send('stats');
+    const ev = await during(), st = await h.send('stats'); // still not reading: the event covers the paused time
     h.p.stdout.resume();
     assert.ok(st.pcmDropped > d0, `dropped: ${d0} -> ${st.pcmDropped}`);
     assert.ok(ev.length && ev.every((x) => x.callbacks > 500), `the callbacks kept counting: ${ev.map((x) => x.callbacks)}`);
