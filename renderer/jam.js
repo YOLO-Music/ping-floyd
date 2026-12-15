@@ -692,10 +692,13 @@ async function checkPending() {
 function paintPending() {
   const p = jam.pending.find((x) => !jam.uploading.has(x.take) && !jam.queued.has(x.take) && !jam.rec?.takes?.some((t) => t.take === x.take));
   const gone = songGone(takeMeta(p?.take));
+  // over the room's cap with no Drive (a pf-host take isn't stopped at it, as gotBytes stops a browser take): the room
+  // refuses it every time, so it is saved to a file instead
+  const big = !gone && p?.size > JAM_FILE_MAX && !state.drive?.linked;
   $('jam-pending').hidden = !p || !jam.song;
-  $('jam-pending-text').textContent = !p ? '' : `${gone ? 'A take of a song that isn\'t in this room any more' : 'Your last take'} wasn't uploaded${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
-  $('jam-pending-up').textContent = gone ? 'Save to a file' : 'Upload your last take';
-  $('jam-pending-up').onclick = () => p && (gone ? takeToFile(p) : saveTake(p, takeMeta(p.take) ?? { song: jam.openId }));
+  $('jam-pending-text').textContent = !p ? '' : `${gone ? 'A take of a song that isn\'t in this room any more' : 'Your last take'} wasn't uploaded${big ? `: it is over the room's ${JAM_FILE_MAX / 2 ** 20} MB a file (a linked Google Drive allows far more)` : ''}${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
+  $('jam-pending-up').textContent = gone || big ? 'Save to a file' : 'Upload your last take';
+  $('jam-pending-up').onclick = () => p && (gone || big ? takeToFile(p) : saveTake(p, takeMeta(p.take) ?? { song: jam.openId }));
   $('jam-pending-drop').onclick = () => p && ask('Discard your last take? It is deleted from this computer.', 'Discard', async () => {
     await jamFile('drop', { take: p.take }).catch(() => {});
     localStorage.removeItem(`jamTake:${p.take}`);
