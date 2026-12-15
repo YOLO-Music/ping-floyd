@@ -21,20 +21,24 @@ function renderChannels() {
 
 function renderMessages() {
   if (state.dm) return renderDm();
-  const since = seen[state.channel]; // before chatShown marks it all seen
-  let fresh = since !== undefined;
   below = 0;
-  $('messages').replaceChildren();
-  state.history[state.channel].forEach((m, i, h) => {
-    const isNew = fresh && m.ts > since && m.from !== state.me;
-    if (isNew) fresh = false;
-    $('messages').append(...breaksBefore(m, h[i - 1], isNew));
-    appendMessage(m);
-  });
-  $('messages').querySelector('.new-line')?.scrollIntoView({ block: 'center' }); // else it stays at the bottom
+  drawHistory($('messages'), state.channel);
   stuck = atBottom();
   paintJump();
   chatShown();
+}
+// a channel's loaded messages into a list (the channel's, or a song chat's), its New line in view (else the bottom)
+function drawHistory(box, c) {
+  const since = seen[c]; // before it's marked seen
+  let fresh = since !== undefined;
+  box.replaceChildren();
+  (state.history[c] ?? []).forEach((m, i, h) => {
+    const isNew = fresh && m.ts > since && m.from !== state.me;
+    if (isNew) fresh = false;
+    box.append(...breaksBefore(m, h[i - 1], isNew));
+    appendMessage(m, box);
+  });
+  box.querySelector('.new-line')?.scrollIntoView({ block: 'center' });
 }
 
 // Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
@@ -73,9 +77,9 @@ function timeOf(ts) {
     textContent: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
 }
 
-function appendMessage(m) {
-  const box = $('messages');
+function appendMessage(m, box = $('messages')) { // box: a song chat's list too
   const nearBottom = atBottom(box);
+  const follow = () => (box.id === 'messages' ? stuck : nearBottom) || m.from === state.me;
   const li = document.createElement('li');
   markMessage(li, m);
   const who = document.createElement('strong');
@@ -102,12 +106,12 @@ function appendMessage(m) {
     for (const pic of images) {
       const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
       if (pic.w && pic.h) { img.width = pic.w; img.height = pic.h; } // reserves its space, so the chat doesn't jump
-      img.onload = () => { if (stuck || m.from === state.me) box.scrollTop = box.scrollHeight; }; // size wasn't known; not if you scrolled away (or to the New line)
+      img.onload = () => { if (follow()) box.scrollTop = box.scrollHeight; }; // size wasn't known; not if you scrolled away (or to the New line)
       img.onerror = () => { // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
         img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
         [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
         if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
-        if (stuck) box.scrollTop = box.scrollHeight; // it grew
+        if (follow()) box.scrollTop = box.scrollHeight; // it grew
       };
       img.onclick = () => viewImage(pic);
       const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
@@ -387,6 +391,7 @@ function countUnread(c, m) {
   unread.set(c, u);
 }
 function chatShown() { // the open channel counts as seen while it's on screen
+  songChatShown(); // and an open song's chat
   paintTyping();
   if (!state.joined || !chatInView()) return;
   seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
@@ -398,12 +403,16 @@ function unreadBadge(b, c) { // called by renderChannels
   b.classList.toggle('unread', !!u);
   if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
 }
+let songsPainted = '';
 function paintUnread() {
-  const n = [...unread].reduce((sum, [c, u]) => sum + (state.channels.includes(c) ? u.n : 0), 0);
+  const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c, u]) => `${c}:${u.n}`).join();
+  if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } // a song chat's dot in the Jams list, the count on its Chat (jam.js): only on a change
+  const counted = ([c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
+  const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
   document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
   // desktop: the taskbar overlay / Dock badge and the tray icon (main.js); a number for mentions and DMs, else a dot
-  const b = badgeOf([...unread].filter(([c]) => state.channels.includes(c)), levelOf, [...dms.values()].reduce((s, c) => s + (c.unread || 0), 0));
+  const b = badgeOf([...unread].filter(counted), levelOf, [...dms.values()].reduce((s, c) => s + (c.unread || 0), 0));
   if (!window.pingFloyd || `${b.count}/${b.dot}` === badgeSent) return;
   badgeSent = `${b.count}/${b.dot}`;
   window.pingFloyd.badge({ ...b, image: b.count || b.dot ? badgeImage(b.count) : '' });
@@ -420,12 +429,13 @@ function badgeImage(count) { // Windows' taskbar overlay: a red circle with the 
   }
   return c.toDataURL('image/png');
 }
-function noteChat(m) { // every chat message that arrives
+function noteChat(m) { // every chat message that arrives (a song chat's too)
   typing.delete(m.from);
-  const here = m.channel === state.channel && chatInView();
-  if (m.channel === state.channel && chatInView()) chatShown();
+  const song = isSongChat(m.channel);
+  const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
+  if (here) (song ? songChatShown : chatShown)();
   else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
-  raise(m, { level: levelOf(m.channel), here, title: `${m.name} in #${m.channel}`, tag: `chat-${m.channel}`, open: () => openChannel(m.channel, m.ts) });
+  raise(m, { level: levelOf(m.channel), here, title: `${m.name} in ${chatName(m.channel)}`, tag: `chat-${m.channel}`, open: () => openChannel(m.channel, m.ts) });
 }
 document.addEventListener('visibilitychange', chatShown);
 addEventListener('focus', chatShown); // read only once you look: chatInView needs the window focused
@@ -438,7 +448,8 @@ const away = () => document.hidden || !document.hasFocus();
 const levelsKey = () => `notify:${urlFor(state.address)}`;
 let levels = {}; // channel -> level, this room's (loadLevels on welcome)
 function loadLevels() { try { levels = JSON.parse(localStorage[levelsKey()] ?? '{}'); } catch { levels = {}; } }
-const levelOf = (c) => levels[c] ?? (localStorage.notify === 'all' ? 'all' : 'mentions'); // the old single bell is the default
+// the old single bell is the default; a song's chat starts at Only @mentions
+const levelOf = (c) => levels[c] ?? (localStorage.notify === 'all' && !isSongChat(c) ? 'all' : 'mentions');
 let pingAt = 0;
 function raise(m, { dm = false, level, here, title, tag, open }) {
   if (m.from === state.me) return;
@@ -465,21 +476,23 @@ function askToNotify() {
   addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
 }
 const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @mentions'], none: ['bell-off', 'Nothing'] };
-function paintNotify() {
-  const [icon, what] = BELLS[levelOf(state.channel)];
-  setIcon($('notify-btn'), icon, `Notifications for #${state.channel}: ${what}`);
-  setPressed($('notify-btn'), levelOf(state.channel) === 'all');
+// a channel's bell (or a song chat's: its panel has its own)
+function paintNotify(btn = $('notify-btn'), c = state.channel) {
+  const [icon, what] = BELLS[levelOf(c)];
+  setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`);
+  setPressed(btn, levelOf(c) === 'all');
 }
 paintNotify();
-$('notify-btn').onclick = () => {
-  const next = LEVELS[(LEVELS.indexOf(levelOf(state.channel)) + 1) % LEVELS.length];
-  levels[state.channel] = next;
+function cycleBell(c, btn, say = notice) {
+  const next = LEVELS[(LEVELS.indexOf(levelOf(c)) + 1) % LEVELS.length];
+  levels[c] = next;
   localStorage[levelsKey()] = JSON.stringify(levels);
-  paintNotify();
+  paintNotify(btn, c);
   paintUnread();
-  notice(`#${state.channel}: ${{ all: 'notifications for every message while Ping Floyd is in the background.', mentions: 'notifications only when someone mentions you.', none: 'no notifications, sounds or badge.' }[next]}`);
+  say(`${chatName(c)}: ${{ all: 'notifications for every message while Ping Floyd is in the background.', mentions: 'notifications only when someone mentions you.', none: 'no notifications, sounds or badge.' }[next]}`);
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
-};
+}
+$('notify-btn').onclick = () => cycleBell(state.channel, $('notify-btn'));
 function paintDnd() {
   setToggle($('dnd-btn'), localStorage.dnd === '1', ['moon', 'Do Not Disturb is on: no sounds or notifications. Turn it off'], ['moon', 'Do Not Disturb']);
 }
@@ -490,17 +503,28 @@ $('dnd-btn').onclick = () => {
 };
 // Opens a channel (from a notification or a search result) and shows that message if it is loaded.
 function openChannel(c, ts) {
+  if (isSongChat(c) && songOf(c)) { // a song's chat: the song, its chat open (the message shows once its history is in)
+    if ($('search-dialog').open) $('search-dialog').close();
+    songChatAt = ts;
+    openSong(c.slice(4));
+    if (jam.openId === c.slice(4)) openSongChat(true); // (not while recording in another song)
+    return;
+  }
   if (!state.channels.includes(c)) return;
   if ($('search-dialog').open) $('search-dialog').close();
   state.channel = c;
   document.querySelector('.tabs [data-tab="chat"]').click(); // phones
   setView('chat');
   renderMessages();
-  const li = [...$('messages').children].find((x) => x.dataset.ts === String(ts));
-  if (!li) return;
+  flashAt($('messages'), ts);
+}
+function flashAt(box, ts) {
+  const li = [...box.children].find((x) => x.dataset.ts === String(ts));
+  if (!li) return false;
   li.scrollIntoView({ block: 'center' });
   li.classList.add('flash');
   setTimeout(() => li.classList.remove('flash'), 2000);
+  return true;
 }
 
 // Typing: a note to the room at most every 3 s while typing; others show it for 5 s or until that person's message.
@@ -520,7 +544,7 @@ function paintTyping() {
   if (names.length > 2 || !names.length) $('typing').textContent = text;
   else $('typing').replaceChildren(...names.flatMap((n, i) => [i ? ' and ' : '', el('strong', { textContent: n })]), verb); // the names stand out
 }
-const fitInput = () => { const t = $('chat-input'); t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
+const fitInput = (t = $('chat-input')) => { t.style.height = 'auto'; if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`; }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
 $('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
 $('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
@@ -538,13 +562,14 @@ $('chat-input').addEventListener('input', () => {
   typingSent = Date.now();
   if (!state.dm) send({ t: 'typing', channel: state.channel }); // DMs show no typing (the channel would see it)
 });
-// Enter sends; Shift+Enter, or Enter inside an unclosed ``` block, is a new line, like Discord
-$('chat-input').addEventListener('keydown', (e) => {
+// Enter sends; Shift+Enter, or Enter inside an unclosed ``` block, is a new line, like Discord (a song chat's box too)
+const enterSends = (input, form) => input.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return; // defaultPrevented: a suggestion was picked
-  if ((($('chat-input').value.slice(0, $('chat-input').selectionStart)).match(/```/g) ?? []).length % 2) return;
+  if (((input.value.slice(0, input.selectionStart)).match(/```/g) ?? []).length % 2) return;
   e.preventDefault();
-  $('chat-form').requestSubmit();
+  form.requestSubmit();
 });
+enterSends($('chat-input'), $('chat-form'));
 $('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); });
 
 // Search: all channels on the server (stored chat, not only what's loaded), newest first.
@@ -564,8 +589,8 @@ function gotSearch(msg) {
   if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: 'No messages found.' }));
   $('search-results').replaceChildren(...msg.results.map((r) => {
     const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    const go = el('button', { type: 'button', className: 'link search-go', textContent: `# ${r.channel} · ${r.name} · ${when}` });
-    go.setAttribute('aria-label', `Go to ${r.name}'s message in #${r.channel}, ${when}`);
+    const go = el('button', { type: 'button', className: 'link search-go', textContent: `${isSongChat(r.channel) ? `♫ ${songOf(r.channel)?.name ?? 'a song'}` : `# ${r.channel}`} · ${r.name} · ${when}` });
+    go.setAttribute('aria-label', `Go to ${r.name}'s message in ${chatName(r.channel)}, ${when}`);
     go.onclick = () => openChannel(r.channel, r.ts);
     const li = el('li', {}, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
     li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); };
@@ -604,7 +629,7 @@ function messageTools(li, m) {
     const now = h.find((x) => x.id === m.reply.id);
     const gone = !now && m.reply.id > (h.find((x) => x.id)?.id ?? Infinity);
     const text = now ? now.text.replace(FILE_TAG, '').trim().slice(0, 100) : gone ? 'Original message was deleted' : m.reply.text;
-    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => jumpTo(m.reply.id) },
+    const quote = el('button', { type: 'button', className: 'reply-quote', title: 'Show the message this replies to', onclick: () => jumpTo(m.reply.id, boxOf(m.channel)) },
       el('strong', { textContent: m.reply.name }), text);
     li.prepend(quote);
   }
@@ -647,16 +672,19 @@ function messageTools(li, m) {
 let pressTimer = 0;
 const pressed = (e) => !e.target.closest('button, a, canvas, textarea, .spoiler') && e.target.closest('li[data-id]');
 const openTools = (li) => li.classList.contains('tools-open') || li.querySelector(':scope > .tools-toggle')?.click();
-$('messages').addEventListener('pointerdown', (e) => {
-  clearTimeout(pressTimer);
-  const li = e.pointerType === 'touch' && pressed(e);
-  if (li) pressTimer = setTimeout(() => openTools(li), 350);
-});
-$('messages').addEventListener('contextmenu', (e) => {
-  const li = e.pointerType === 'touch' && pressed(e); // a right-click keeps the browser's menu
-  if (li) { e.preventDefault(); clearTimeout(pressTimer); openTools(li); }
-});
-for (const t of ['pointerup', 'pointercancel', 'pointerleave']) $('messages').addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
+function longPress(list) { // the channel's list, and a song chat's
+  list.addEventListener('pointerdown', (e) => {
+    clearTimeout(pressTimer);
+    const li = e.pointerType === 'touch' && pressed(e);
+    if (li) pressTimer = setTimeout(() => openTools(li), 350);
+  });
+  list.addEventListener('contextmenu', (e) => {
+    const li = e.pointerType === 'touch' && pressed(e); // a right-click keeps the browser's menu
+    if (li) { e.preventDefault(); clearTimeout(pressTimer); openTools(li); }
+  });
+  for (const t of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
+}
+longPress($('messages'));
 
 const askDelete = (then) => ask('Delete this message?', 'Delete', then);
 
@@ -670,14 +698,14 @@ function messageUpdate(m) {
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1); else h[i] = m;
   if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) { recount(m.channel); renderChannels(); paintUnread(); } // a mention deleted or edited out
-  if (m.channel !== state.channel) return;
+  if (m.channel !== state.channel && !songChatOpen(m.channel)) return;
   redraw(m);
   h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
 }
 
 // A message drawn again in its place (or removed), keeping the scroll. Not while it's being edited: that redraws when it ends.
 function redraw(m) {
-  const box = $('messages');
+  const box = boxOf(m.channel);
   const old = box.querySelector(`li[data-id="${m.id}"]`);
   if (!old || m.deleted) {
     // its day and New lines go with it when nothing of theirs is left after it (else two date lines, or a line last)
@@ -686,7 +714,7 @@ function redraw(m) {
   }
   if (old.querySelector('.edit-box')) return;
   const top = box.scrollTop;
-  appendMessage(m); // drawn like any message, then moved into the old one's place
+  appendMessage(m, box); // drawn like any message, then moved into the old one's place
   const li = box.lastElementChild;
   li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
   old.replaceWith(li);
@@ -694,8 +722,8 @@ function redraw(m) {
 }
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-function jumpTo(id) {
-  const li = $('messages').querySelector(`li[data-id="${Number(id)}"]`);
+function jumpTo(id, box = $('messages')) {
+  const li = box.querySelector(`li[data-id="${Number(id)}"]`);
   if (!li) return; // deleted, or older than the history loaded
   li.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
   li.classList.add('flash');
@@ -703,15 +731,17 @@ function jumpTo(id) {
 }
 
 function startReply(m) {
+  cancelReply(); // one reply at a time: the other box's bar goes
   replyTo = { id: m.id, name: m.name, text: m.text.replace(FILE_TAG, '').trim().slice(0, 100), channel: m.channel };
-  $('reply-name').textContent = m.name;
-  $('reply-bar').hidden = false;
-  $('chat-input').focus();
+  const [bar, name, input] = isSongChat(m.channel) ? ['jam-chat-reply', 'jam-chat-reply-name', 'jam-chat-input'] : ['reply-bar', 'reply-name', 'chat-input'];
+  $(name).textContent = m.name;
+  $(bar).hidden = false;
+  $(input).focus();
 }
-function cancelReply() { replyTo = null; $('reply-bar').hidden = true; }
-// the reply for the message being sent ({} if none), and the reply bar goes
-function takeReply() {
-  const r = replyTo?.channel === state.channel && replyTo;
+function cancelReply() { replyTo = null; $('reply-bar').hidden = $('jam-chat-reply').hidden = true; }
+// the reply for the message being sent to c ({} if none), and the reply bar goes
+function takeReply(c = state.channel) {
+  const r = replyTo?.channel === c && replyTo;
   cancelReply();
   return r ? { reply: { id: r.id, name: r.name, text: r.text } } : {};
 }
@@ -760,3 +790,110 @@ function showPins(msg) {
   }));
   if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
 }
+
+// ---------- song chat: each jam song has its own chat, `jam:<song id>` (rules.js chatChannels): ordinary messages, never
+// in state.channels. The room sends its history when the song is opened ({t:'jamChat'}, before the song), live messages
+// like any channel's. It shows in the song's side panel (#jam-chat, docked or in the song's own window: $ looks there), drawn
+// by appendMessage like the channel's; its unread count is on the song's Chat and a dot in the Jams list (jam.js renderJams).
+function isSongChat(c) { return typeof c === 'string' && c.startsWith('jam:'); }
+function songOf(c) { return isSongChat(c) ? jam.list.find((s) => s.id === c.slice(4)) : undefined; }
+function chatName(c) { return isSongChat(c) ? `“${songOf(c)?.name ?? 'a song'}”` : `#${c}`; }
+function boxOf(c) { return isSongChat(c) ? $('jam-chat-list') : $('messages'); }
+const songChannel = () => jam.openId && `jam:${jam.openId}`;
+function songChatOpen(c) { return !!c && c === songChannel() && !$('jam-chat').hidden; }
+const songChatInView = (c) => songChatOpen(c) && $('jam-dialog').open && !document.hidden && jview().document.hasFocus();
+const songChats = new Set(); // song chats whose history came: a room server without song chat sends none
+let songChatOld = false; // the open song's server has no song chat (said once, in the panel)
+let songChatAt = 0; // a message to show once its history is in (a notification or search result)
+function songChatShown() { // the open song's chat counts as seen while it's on screen
+  const c = songChannel();
+  if (!c || !songChatInView(c)) return;
+  seen[c] = Math.max(seen[c] ?? 0, newest(c));
+  localStorage[seenKey()] = JSON.stringify(seen);
+  if (unread.delete(c)) paintUnread();
+}
+function openSongChat(on = $('jam-chat').hidden) { // the song's Chat (and the panel's back button on phones)
+  $('jam-chat').hidden = !on;
+  if (!on && isSongChat(replyTo?.channel)) cancelReply();
+  paintSongChat();
+  if (!on) return $('jam-chat-btn').focus();
+  $('jam-dialog').style.setProperty('--chat-top', `${$('jam-dialog').querySelector('.jam-head').offsetHeight}px`); // under the header
+  renderSongChat();
+  if (!phoneLayout.matches) $('jam-chat-input').focus(); // phones: no keyboard over it at once
+}
+function renderSongChat() {
+  const c = songChannel(), box = $('jam-chat-list');
+  if (!c || $('jam-chat').hidden) return;
+  $('jam-chat-note').hidden = !songChatOld;
+  $('jam-chat-input').disabled = songChatOld;
+  paintNotify($('jam-chat-bell'), c);
+  drawHistory(box, c);
+  if (!box.querySelector('.new-line')) box.scrollTop = box.scrollHeight;
+  if (songChatAt && flashAt(box, songChatAt)) songChatAt = 0;
+  songChatShown();
+}
+function paintSongChat() { // the Chat button's count and the message box's words (jam.js renderJams)
+  const c = songChannel();
+  if (!c) return;
+  const n = unread.get(c)?.n ?? 0;
+  $('jam-chat-count').textContent = n > 99 ? '99+' : String(n);
+  $('jam-chat-count').hidden = !n;
+  $('jam-chat-btn').title = n ? `${n} new message${n > 1 ? 's' : ''} in this song's chat` : "This song's own chat";
+  $('jam-chat-btn').setAttribute('aria-pressed', !$('jam-chat').hidden);
+  $('jam-chat-input').placeholder = `Message ${songOf(c)?.name ?? 'this song'}`;
+}
+function gotSongHistory({ channel: c, msgs }) { // {t:'jamChat'}: opening the song
+  if (!isSongChat(c) || !Array.isArray(msgs)) return;
+  songChats.add(c);
+  state.history[c] = msgs;
+  recount(c);
+  paintUnread();
+  if (songChatOpen(c)) renderSongChat();
+}
+function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
+  if (!songChatOpen(m.channel)) return;
+  const box = $('jam-chat-list');
+  box.append(...breaksBefore(m, state.history[m.channel].at(-2), false));
+  box.querySelector('.arrive')?.classList.remove('arrive');
+  appendMessage(m, box).classList.add('arrive');
+}
+function songOpened(id) { // jam.js: a song opened (its own reply); none of its history before it: an older room server
+  songChatOld = !songChats.has(`jam:${id}`);
+  renderSongChat();
+}
+function resetSongChat() { // jam.js: another song opened
+  $('jam-chat').hidden = true;
+  $('jam-chat-list').replaceChildren();
+  songChatOld = false;
+  if (isSongChat(replyTo?.channel)) cancelReply();
+}
+function forgetSongChat(id) { // jam.js: the song was deleted, and its chat with it
+  const c = `jam:${id}`;
+  delete state.history[c];
+  songChats.delete(c);
+  if (unread.delete(c)) paintUnread();
+  if (c in seen) { delete seen[c]; localStorage[seenKey()] = JSON.stringify(seen); }
+  if (c in levels) { delete levels[c]; localStorage[levelsKey()] = JSON.stringify(levels); }
+}
+// Escape in the panel: the reply goes, else the panel (not the song: jam.js's cancel asks this first)
+function songChatEscape() {
+  if ($('jam-chat').hidden || !$('jam-chat').contains(jview().document.activeElement)) return false;
+  if (isSongChat(replyTo?.channel)) cancelReply(); else openSongChat(false);
+  return true;
+}
+$('jam-chat-btn').onclick = () => openSongChat();
+$('jam-chat-back').onclick = () => openSongChat(false);
+$('jam-chat-bell').onclick = () => cycleBell(songChannel(), $('jam-chat-bell'), jamStatus);
+$('jam-chat-reply-x').onclick = cancelReply;
+$('jam-chat-form').onsubmit = (e) => {
+  e.preventDefault();
+  const input = $('jam-chat-input'), text = input.value, c = songChannel();
+  if (!text.trim() || !c || songChatOld) return;
+  if (!online()) return jamStatus("Reconnecting to the room… Your message stays in the box: send it once it's back.");
+  send({ t: 'chat', channel: c, text, ...takeReply(c) });
+  input.value = '';
+  fitInput(input);
+};
+enterSends($('jam-chat-input'), $('jam-chat-form'));
+$('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')));
+longPress($('jam-chat-list'));

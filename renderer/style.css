@@ -287,7 +287,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 /* the message box: one rounded field with its buttons inside (ghost icons), the reply bar joined on top */
 .chat-form { padding: 0 16px 20px; display: flex; flex-direction: column; position: relative; }
 .composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-3); }
-.composer:has(> #chat-input:focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
+.composer:has(> :is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
 .reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
 .composer-btn { flex: none; min-width: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-2); font-weight: 700; }
 .composer-btn:hover { color: var(--text); background: var(--line-2); filter: none; }
@@ -1021,9 +1021,9 @@ button.me-name:hover { background: var(--bg-3); }
 .chat-head .channel-title { flex: 1; min-width: 0; border-bottom: 0; }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-2); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
-#chat-input { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px 12px; border: 0; border-radius: var(--r-3); background: none; color: inherit; font: inherit; }
-#chat-input:focus-visible { outline: none; } /* the composer shows it */
-#chat-input::placeholder { color: #a3a9b2; opacity: 1; } /* 4.8:1 on --input (--muted was 4.05) */
+:is(#chat-input, #jam-chat-input) { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px 12px; border: 0; border-radius: var(--r-3); background: none; color: inherit; font: inherit; }
+:is(#chat-input, #jam-chat-input):focus-visible { outline: none; } /* the composer shows it */
+:is(#chat-input, #jam-chat-input)::placeholder { color: #a3a9b2; opacity: 1; } /* 4.8:1 on --input (--muted was 4.05) */
 .typing { position: absolute; left: 16px; bottom: 100%; margin: 0 0 1px; padding: 0 4px; font-size: 12px; color: var(--muted); background: var(--bg); pointer-events: none; }
 .typing strong { color: var(--text); font-weight: 600; }
 /* three dots that breathe while someone types (the only endless animation: it exists only while .typing has text) */
@@ -1069,7 +1069,7 @@ button.me-name:hover { background: var(--bg-3); }
   body[data-view="call"] .chat-head { display: none; }
 }
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  #chat-input { font-size: 16px; }
+  :is(#chat-input, #jam-chat-input) { font-size: 16px; }
   .typing { left: 12px; }
   .riff-wave { flex-basis: 140px; } /* the time stays on the play button's row */
 }
@@ -1141,6 +1141,21 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-voice-item .icon { width: 16px; height: 16px; }
 .jam-voice-item + .voice-members li { padding-left: 42px; }
 .jam-head .jam-voice { margin-right: 4px; }
+/* the song's chat (chat.js song chat): Chat in the header with its unread count, a red dot on the song in the list; the panel
+   sits beside the tracks under the header (--chat-top, set when it opens), the channel's own message list and box in it;
+   phones: it takes the song's view, with a back button */
+.jam-head .jam-chat-btn { margin-right: 4px; }
+.jam-chat-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 800; line-height: 18px; text-align: center; }
+.jam-chat-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+.jam-chat:not([hidden]) { position: absolute; z-index: 8; top: var(--chat-top, 49px); right: 0; bottom: 0; width: min(360px, 100%); display: flex; flex-direction: column;
+  background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--e-2); }
+.jam-chat-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--line); }
+.jam-chat-title { flex: 1; }
+.jam-chat-back { display: none; }
+.jam-chat-back .icon { transform: rotate(180deg); }
+.jam-chat-note { margin: 0; padding: 8px 16px; font-size: var(--fs-md); color: var(--led-amber); }
+.jam-chat .messages { min-height: 0; }
+.jam-chat .chat-form { padding: 0 12px 12px; }
 .jam-song-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jam-song.unread { color: var(--text); font-weight: 700; }
 .jam-song.unread .jam-song-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
@@ -1455,6 +1470,10 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
   .jam-head { padding: 6px 6px 6px 10px; }
   .jam-name { font-size: 16px; }
   .jam-note { display: none; }
+  .jam-chat:not([hidden]) { top: 0; width: 100%; border-left: 0; box-shadow: none; }
+  .jam-chat-head { padding-left: 4px; }
+  .jam-chat-back { display: grid; }
+  .jam-chat .chat-form { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
   .jam-transport { flex-wrap: wrap; gap: 6px 8px; padding: 6px 10px; }
   .jam-tp { flex: 1 1 auto; }
   .jam-lcd { order: 3; flex: 1 1 100%; justify-content: center; }

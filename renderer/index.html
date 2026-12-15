@@ -801,6 +801,8 @@
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
       <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
       <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
+      <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->
+      <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg>Chat<span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
@@ -866,6 +868,21 @@
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track: audio, or an instrument (or drop files here)" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
     </div>
     <div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+    <!-- the song's chat (chat.js song chat): beside the tracks under the header; on phones it takes the song's view -->
+    <aside id="jam-chat" class="jam-chat" aria-label="Song chat" hidden>
+      <div class="jam-chat-head">
+        <button id="jam-chat-back" type="button" class="btn-ghost btn-icon jam-chat-back" title="Back to the song" aria-label="Back to the song"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        <strong class="jam-chat-title">Chat</strong>
+        <button id="jam-chat-bell" type="button" class="head-btn" aria-pressed="false"></button>
+      </div>
+      <p id="jam-chat-note" class="jam-chat-note" hidden>This room's server doesn't have song chat yet.</p>
+      <ol id="jam-chat-list" class="messages" aria-live="polite"></ol>
+      <form id="jam-chat-form" class="chat-form">
+        <div id="jam-chat-reply" class="reply-bar" hidden>Replying to <strong id="jam-chat-reply-name"></strong>
+          <button id="jam-chat-reply-x" type="button" class="dialog-x" title="Cancel reply" aria-label="Cancel reply"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div class="composer"><textarea id="jam-chat-input" rows="1" enterkeyhint="send" autocomplete="off" maxlength="4000" aria-label="Message"></textarea></div>
+      </form>
+    </aside>
   </dialog>
 
 
