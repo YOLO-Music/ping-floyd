@@ -362,7 +362,7 @@ function renderMixer() {
         title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear this input in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
       ll.setAttribute('aria-pressed', low);
       ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input))) // it widens: keep it in view
-        .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
+        .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
       strip.append(el('div', { className: 'low-row' }, ll, why));

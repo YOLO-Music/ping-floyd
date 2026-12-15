@@ -168,7 +168,7 @@ async function tab(port) {
 }
 const shot = async (t, name) => {
   if (!SHOTS || quiet) return; // a muted replay saves nothing
-  await sleep(250); // past the appear animations (200 ms at most)
+  await sleep(250); // past the appear animations (240 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
 
@@ -414,12 +414,17 @@ if (mine('chat')) { quiet = false;
       jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
     // reduced motion: no animations (the message tools fade in otherwise: no rise, a sweep down the chat twitched)
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
-    const motion = { normal: await B.run(tools) };
+    // a dialog rises in over 240 ms and stays laid out while it fades out (140 ms), then is gone
+    const dialogMotion = `const d = $('confirm-dialog'); d.showModal(); const r = { in: getComputedStyle(d).transitionDuration }; d.close();
+      r.leaving = d.checkVisibility() && getComputedStyle(d).pointerEvents === 'none'; await new Promise((ok) => setTimeout(ok, 300)); r.gone = !d.checkVisibility(); return r`;
+    const motion = { normal: await B.run(tools), dialogIn: await B.run(dialogMotion) };
     await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     motion.reduced = await B.run(tools);
-    motion.dialog = await B.run(`$('confirm-dialog').showModal(); const n = getComputedStyle($('confirm-dialog')).animationName; $('confirm-dialog').close(); return n`);
+    motion.dialog = await B.run(dialogMotion);
     await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-fade' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
+    check('motion: a dialog comes in and goes out; reduced motion turns the animations and transitions off (message tools, dialogs)',
+      motion.normal === 'pf-fade' && motion.dialogIn.in === '0.24s' && motion.dialogIn.leaving && motion.dialogIn.gone
+      && motion.reduced === 'none' && motion.dialog.in === '0s' && !motion.dialog.leaving, JSON.stringify(motion));
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
@@ -2456,7 +2461,7 @@ if (mine('late')) { quiet = false;
     check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
-    await waitFor(B, `return document.readyState === 'complete' && !!$('connect-error').textContent`); // the reload, polled
+    await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
     check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
     // phones: the same rail, in the drawer
