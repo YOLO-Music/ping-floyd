@@ -22,8 +22,15 @@
   --led-green-text: #6be39a; --led-amber-text: #ffc966; --led-listen-text: #5cc8ff; --led-low-text: #c9a8ff; --led-red-text: #ff8a8c; --led-yellow-text: #ffd866; --accent-text: #a5adff;
   --accent-hover: #4752c4; --red-pressed: #c42b2f; --mention: #f0b232;
   /* a light wash on hover (--wash-0 the faintest, a timeline's beat lines), and a dark chip over video or a region */
-  --wash-0: rgba(255, 255, 255, .025); --wash-1: rgba(255, 255, 255, .04); --wash-2: rgba(255, 255, 255, .07); --chip: rgba(0, 0, 0, .7);
+  --wash-0: rgba(255, 255, 255, .025); --wash-1: rgba(255, 255, 255, .05); --wash-2: rgba(255, 255, 255, .09); --chip: rgba(0, 0, 0, .7);
   --e-1: 0 1px 3px rgba(0, 0, 0, .3); --e-2: 0 4px 16px rgba(0, 0, 0, .4); --e-3: 0 12px 32px rgba(0, 0, 0, .5);
+  /* separation: a hairline ring plus a shadow, never tone alone (box-shadow: no layout change). --hair under a header over a
+     scroll, --hi a raised top edge, --elev-1 cards, --elev-2 popovers and menus (on --float), --elev-3 dialogs */
+  --hair: 0 1px 0 var(--line-2), 0 2px 6px rgba(0, 0, 0, .18); --hi: inset 0 1px 0 rgba(255, 255, 255, .04);
+  --elev-1: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, .25);
+  --elev-2: 0 0 0 1px var(--line-2), 0 4px 12px rgba(0, 0, 0, .35), 0 1px 3px rgba(0, 0, 0, .25);
+  --elev-3: 0 0 0 1px var(--line-2), 0 16px 40px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .3);
+  --float: #2b2d31; --disabled: .45;
   /* motion: opacity and transform only; in slower than out (--t-out, --ease-out); the only endless loops are the spinner,
      typing dots, record blink and a playing sound's ring; none with reduced motion (below) */
   --t-1: 120ms; --t-2: 180ms; --t-3: 240ms; --t-out: 140ms; --ease: cubic-bezier(.2, 0, 0, 1); --ease-emph: cubic-bezier(.05, .7, .1, 1); --ease-out: cubic-bezier(.3, 0, .8, .15); --rise: 8px;
@@ -53,7 +60,7 @@ button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; border-radius: var(--btn-r); padding: var(--btn-pad); background: var(--accent); color: #fff;
   transition: background-color var(--t-1) var(--ease), color var(--t-1) var(--ease), filter var(--t-1) var(--ease), scale var(--t-1) var(--ease); }
 button:hover { filter: brightness(1.1); }
-button:disabled { opacity: .5; cursor: default; }
+button:disabled { opacity: var(--disabled); cursor: default; }
 /* button variants: a plain button is primary (accent); .secondary and .danger are the older names of .btn-secondary and .btn-danger */
 button.secondary, .btn-secondary { background: var(--secondary); }
 button.danger, .btn-danger { background: var(--red); }
@@ -64,7 +71,8 @@ button.danger, .btn-danger { background: var(--red); }
 /* a dialog's close (an i-x icon), at the right end of its header row */
 .dialog-x { margin-left: auto; border-radius: var(--r-md); }
 :is(.dialog-x, .mixer-close):focus-visible { outline-offset: -2px; } /* inside: at a dialog's top edge an outer ring was cut */
-.by-pointer :is(.dialog-x, .mixer-close):focus-visible { outline: none; } /* opened by a click: no ring (app.js); a key brings it back */
+.by-pointer :is(.dialog-x, .mixer-close):focus-visible { outline: none; }
+.by-pointer dialog[open] :is(select, input)[autofocus]:focus-visible { outline: none; } /* the share and camera dialogs' first field opened by a click: no ring (app.js); a key brings it back */
 button.link { background: none; padding: 0 4px; color: var(--link); }
 .icons { display: none; }
 .icon { width: 20px; height: 20px; display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -78,7 +86,7 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 .slider::-moz-range-track { height: 4px; border-radius: var(--r-pill); background: var(--well); }
 .slider::-moz-range-progress { height: 4px; border-radius: var(--r-pill); background: var(--accent); }
 .slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; box-shadow: var(--e-1); }
-.slider:disabled { cursor: default; opacity: .5; }
+.slider:disabled { cursor: default; opacity: var(--disabled); }
 /* scrollbars: slim and dark, no arrow buttons; not on a Mac (.mac, sdp.js), whose own auto-hide (styling them turns that off).
    Chromium skips these ::-webkit rules on a box that sets a scrollbar-* property: don't set one. The standard properties are for Firefox */
 :root:not(.mac) ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -196,7 +204,7 @@ dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; po
 @keyframes pf-spin { to { transform: rotate(1turn); } }
 button.busy { pointer-events: none; }
 button.busy::before { content: ''; width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: pf-spin .8s linear infinite; }
-button.busy:disabled { opacity: .75; }
+button.busy:disabled { opacity: var(--disabled); }
 /* the desktop's wait for the browser: a calm card, its spinner, Cancel */
 .acct-wait { justify-items: center; text-align: center; padding: 24px 16px; border-radius: var(--r-md); background: var(--surface); }
 .acct-wait .spinner { width: 28px; height: 28px; border-width: 3px; color: #5865f2; margin-bottom: 4px; }
@@ -253,6 +261,8 @@ button.busy:disabled { opacity: .75; }
 #channels .channel { display: flex; align-items: center; gap: 6px; }
 #channels .channel .icon { flex: none; width: 18px; height: 18px; margin: 0; color: var(--muted); }
 #channels .channel .badge { margin-left: auto; }
+.voice-channel.mine { color: var(--text); } /* the one you're in (voice.js), also from the chat view */
+.voice-channel.mine .icon { color: var(--green); }
 /* a section heading's + (new channel, new song) and the header's gear and Leave: muted, the text color on hover (Discord's) */
 h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; margin-right: -4px; border-radius: var(--r-xs); }
 .head-add .icon { width: 16px; height: 16px; }
@@ -260,15 +270,26 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .head-flask { display: inline-flex; margin-left: 4px; color: var(--led-amber); }
 .head-flask .icon { width: 14px; height: 14px; }
 .voice-members li { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 26px; color: var(--muted); font-size: 14px; }
-.voice-members .avatar.mini { width: 24px; font-size: 12px; transition: box-shadow var(--t-1); }
+.voice-members .avatar.mini { width: 24px; font-size: 12px; }
 .voice-members li.speaking { color: var(--text); }
 .voice-members li.speaking .avatar { box-shadow: 0 0 0 2px var(--green); } /* a ring, like the call tiles: no layout shift */
 /* your own mix: click a name for their volume (#person-dialog) */
 .voice-members li.tappable { cursor: pointer; border-radius: var(--r-1); }
 .voice-members li.tappable:hover { background: var(--bg-3); }
 .voice-members .latency, .ptile .latency { margin-left: 6px; font-size: 11px; color: var(--muted); }
-.muted-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
-.muted-badge .icon { width: 14px; height: 14px; }
+/* a friend's connection (voice.js paintBars): three rising bars, lit green (good), the first two amber, or the first red */
+.bars { flex: none; display: inline-flex; align-items: flex-end; gap: 1px; height: 10px; margin-left: 4px; }
+.bars i { width: 3px; height: 40%; border-radius: 1px; background: var(--line-2); }
+.bars i:nth-child(2) { height: 70%; }
+.bars i:nth-child(3) { height: 100%; }
+.bars[data-q="3"] i { background: var(--led-green); }
+.bars[data-q="2"] i:nth-child(-n+2) { background: var(--led-amber); }
+.bars[data-q="1"] i:first-child { background: var(--led-red); }
+.muted-badge, .mic-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
+:is(.muted-badge, .mic-badge) .icon { width: 14px; height: 14px; }
+.mic-badge { color: var(--danger-text); } /* their own Mute or Deafen (voice.js paintMic); muted-badge is "muted for you" */
+.hand-badge { display: inline-flex; align-items: center; gap: 1px; margin-left: 4px; color: var(--led-amber); font-size: var(--fs-xs); font-weight: 700; } /* a raised hand (voice.js paintHand), its place when several */
+.hand-badge .icon { width: 14px; height: 14px; }
 .clip-badge { margin-left: 4px; font-size: 12px; color: var(--danger-text); white-space: nowrap; } /* the roster's clip: they keep the call to clip */
 
 /* The call, like Discord: screen shares big (#stage), and one tile per person in voice (camera, or a colored initial;
@@ -283,10 +304,14 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .call.sharing .ptile { width: auto; height: var(--strip); }
 .call.sharing .ptile figcaption { font-size: var(--fs-xs); left: 4px; bottom: 4px; max-width: calc(100% - 8px); padding: 1px 5px; }
 .call.sharing .ptile .latency { display: none; } /* room for the name in a small tile */
-.ptile { position: relative; margin: 0; width: 100%; aspect-ratio: var(--ar); border-radius: var(--r-3); background: color-mix(in srgb, var(--tc, transparent) 12%, var(--bg-2)); overflow: hidden; display: grid; place-items: center; outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .1s; }
-.ptile.speaking { outline: 3px solid var(--green); }
+.ptile { position: relative; margin: 0; width: 100%; aspect-ratio: var(--ar); border-radius: var(--r-3); background: color-mix(in srgb, var(--tc, transparent) 12%, var(--bg-2)); overflow: hidden; display: grid; place-items: center; isolation: isolate; } /* its ring stays under the dock's tooltips */
+/* the speaking ring and the hover wash: opacity only (the compositor), never filter, outline or box-shadow on a live tile */
+.ptile::before, .ptile::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; pointer-events: none; opacity: 0; }
+.ptile::after { box-shadow: inset 0 0 0 3px var(--green); transition: opacity 200ms var(--ease); will-change: opacity; }
+.ptile.speaking::after { opacity: 1; transition-duration: 80ms; }
 .ptile.tappable { cursor: pointer; }
-.ptile.tappable:hover { filter: brightness(1.08); }
+.ptile::before { background: rgb(255 255 255 / .04); transition: opacity var(--t-1) var(--ease); }
+.ptile.tappable:hover::before { opacity: 1; }
 .ptile .avatar { width: 30%; max-width: 72px; min-width: 40px; }
 .avatar { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--color, var(--accent)); color: #fff; font-weight: 700; font-size: var(--fs-2xl); }
 .avatar { overflow: hidden; padding: 0; }
@@ -297,6 +322,13 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 #members .avatar { width: 32px; font-size: var(--fs-ui); }
 #members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a member's name with their status line under it (people.js statusLine), and a ring for idle or Do Not Disturb */
+.member-who { display: grid; min-width: 0; }
+.member-status, .person-status { font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-status:empty, .person-status:empty { display: none; }
+.person-status { display: block; white-space: normal; overflow-wrap: anywhere; }
+.avatar[data-presence="idle"] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px #f0b232; }
+.avatar[data-presence="dnd"] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--red); }
 .pic-row { display: flex; align-items: center; gap: 10px; }
 .pic-btn { width: 44px; font-size: var(--fs-lg); }
 .me-pic { width: 26px; }
@@ -306,9 +338,25 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .ptile.mirror video { transform: scaleX(-1); }
 .ptile figcaption { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 52px); display: flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-2); background: rgba(0,0,0,.65); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; }
 .ptile figcaption > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.ptile .latency:empty { display: none; } /* yours has none: no empty space in the chip */
+.ptile figcaption .latency { margin-left: 2px; }
 .ptile .flip { position: absolute; right: 6px; bottom: 6px; padding: 6px 8px; background: rgba(0,0,0,.7); }
-.ptile figcaption .muted-badge { margin-left: 0; }
+@media (pointer: coarse) { .ptile .flip { min-width: 44px; min-height: 44px; display: grid; place-items: center; } } /* a finger's target */
+.ptile figcaption :is(.muted-badge, .mic-badge) { margin-left: 0; }
 .you-tag { color: var(--text-2); font-weight: 400; }
+/* call states (voice.js renderVoice): a call not up yet is dimmed and says so; a new tile fades in, a leaving one out (opacity and
+   transform only, once; the grid itself snaps: no relayout animation with live video) */
+.ptile.connecting, .voice-members li.connecting { opacity: .55; }
+.ptile.connecting figcaption::after { content: "Connecting…"; font-weight: 400; color: var(--text-2); }
+@keyframes pf-pop { from { opacity: 0; transform: scale(.96); } }
+.ptile.arrive { animation: pf-pop var(--t-3) var(--ease); }
+.ptile.leaving { opacity: 0; transform: scale(.96); transition: opacity var(--t-2) var(--ease), transform var(--t-2) var(--ease); }
+/* before the roster has us, and alone in the call */
+.call:has(> .call-grid[hidden]):not(.sharing)::before { content: "Joining…"; margin: auto; color: var(--muted); }
+.call:has(> .call-grid:not([hidden]) > .ptile:only-child):not(.sharing)::after { content: "Waiting for friends to join…"; align-self: center; color: var(--muted); font-size: var(--fs-md); }
+.call-dock { order: 1; } /* under the ::after */
+/* someone sharing their screen: LIVE on their voice row, which opens the call */
+.voice-members .live-pill { margin-left: auto; padding: 0 6px; border-radius: var(--r-1); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 18px; } /* no fade: a join re-inserts every row */
 
 /* one person's card (tap their tile or name): a band in their color (static), the picture over its edge, name and delay;
    what you hear of them; one row of actions, the admin's in a ⋯ menu */
@@ -362,31 +410,42 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .voice-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .voice-head > .icon { flex: none; width: 18px; height: 18px; margin: 0 4px 0 2px; color: var(--green); }
 .voice-status { flex: 1; min-width: 0; display: grid; color: var(--green); font-weight: 600; font-size: var(--fs-md); }
+.voice-status[data-state="connecting"] { color: var(--led-amber); } /* Connecting… until every call in the channel is up */
 .voice-where { color: var(--text-2); font-weight: 400; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* which channel, which room */
 .voice-bar .buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(28px, 1fr)); gap: 6px; }
 /* the call controls (wherever placeVoice put them): ghost icons; on: a red tint (muted, deafened), live: the accent (sharing,
    camera), Leave: solid red. Beside the status and your name they are --btn-icon squares; in the call's dock, 44 px circles */
-.call-btn { padding: 7px 4px; background: none; color: var(--text); border-radius: var(--r-2); }
+.call-btn { padding: 7px 4px; background: none; color: var(--text); border-radius: var(--r-2); transition: background-color var(--t-2) var(--ease), transform var(--t-1) var(--ease); }
+.call-btn:active { transform: scale(.94); } /* press feedback (reduced motion: it snaps) */
 .call-btn:hover { background: var(--hover); filter: none; }
 :is(.voice-head, .me-row) .call-btn { width: var(--btn-icon); height: var(--btn-icon); padding: 0; flex: none; }
 /* in the call's column under the grid (or the share strip), never over it: narrow, it wraps and the grid refits above it */
-.call-dock { align-self: center; flex: none; max-width: 100%; display: block; text-align: center; text-wrap: balance; font-size: 0; padding: 3px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-rise var(--t-3) var(--ease); }
+.call-dock { align-self: center; flex: none; max-width: 100%; display: block; text-align: center; text-wrap: balance; font-size: 0; padding: 3px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-dock var(--t-3) var(--ease); }
+@keyframes pf-dock { from { opacity: 0; transform: translateY(8px); } }
 .call-dock .call-btn { width: 44px; height: 44px; margin: 3px; padding: 0; vertical-align: top; border-radius: 50%; background: var(--raised); } /* margins: the 6 px gap */
 .call-dock .call-btn:not([aria-pressed="true"]):hover { background: var(--raised-hover); }
 .call-dock #leave-btn { margin-left: 11px; } /* apart from the toggles, like Discord */
+/* the dock's tooltips: its label, after 300 ms (placeVoice drops the native title there; the dock's font-size is 0) */
+.call-dock .call-btn { position: relative; }
+.call-dock .call-btn::after { content: attr(aria-label); position: absolute; bottom: calc(100% + 8px); left: 50%; translate: -50% 4px; padding: 4px 8px; border-radius: var(--r-2); background: var(--panel); box-shadow: var(--e-2); color: var(--text); font-size: var(--fs-sm); font-weight: 400; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--t-2) var(--ease), translate var(--t-2) var(--ease); }
+.call-dock .call-btn:is(:hover, :focus-visible)::after { opacity: 1; translate: -50% 0; transition-delay: 300ms; }
 .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
-:is(#share-btn, #camera-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live, not a warning */
+/* on a raised button (the dock, the phone bar, the panel's row), muted must not read as disabled */
+:is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 28%, var(--raised)); color: #fff; }
+:is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--red) 38%, var(--raised)); }
+:is(#share-btn, #camera-btn, #clipbuf-btn, #hand-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live (the clip buffer on, your hand up), not a warning */
 #leave-btn { background: var(--red); color: #fff; }
 #leave-btn:hover { filter: brightness(1.1); }
 #voice-head #leave-btn { background: none; color: var(--danger-text); }
 #voice-head #leave-btn:hover { background: color-mix(in srgb, var(--red) 15%, transparent); filter: none; }
-#speaker-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
+#speaker-btn[aria-pressed="true"] { background: var(--raised); color: var(--text); } /* the loudspeaker is the default, not an alert: its icon says which */
 /* User settings (the gear by your name): one card per section, a row per setting with its control on the right */
 .us-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
 .us-row + .us-row { border-top: 1px solid var(--line); }
 .us-row > :is(span, label) { flex: 1; min-width: 0; }
 .us-row small { display: block; color: var(--text-2); font-size: var(--fs-sm); }
 .us-row :is(button, select) { flex: none; }
+.us-row #us-status { flex: 1; min-width: 0; max-width: 50%; padding: 6px 8px; }
 .us-row select { width: auto; max-width: 50%; padding: 6px 8px; } /* Audio quality's options are long: it took the row and squeezed its label to a word a line */
 .us-pick { display: flex; align-items: center; gap: 8px; flex: none; }
 .us-pick .btn-icon { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; } /* the select's height */
@@ -413,7 +472,11 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .tile.unwatched > :not(.watch-card), .tile:not(.unwatched) > .watch-card { display: none; }
 .watch-card { height: 100%; min-height: 120px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; text-align: center; background: var(--panel); border-radius: var(--r-sm); }
 .watch-card p { margin: 0; }
-.channel-title { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--bg-3); }
+/* pop out (voice.js popShare), top right; in its own window the tile fills it */
+.tile .share-pop { position: absolute; right: 8px; top: 8px; display: flex; padding: 6px; border-radius: 4px; background: rgba(0,0,0,.7); }
+.share-window .tile { height: 100vh; }
+.share-window .tile video { border-radius: 0; }
+.channel-title { padding: 12px 16px; font-weight: 600; }
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
 .messages li { padding: 2px 16px; }
@@ -529,6 +592,19 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .gif-pick { padding: 0; background: var(--raised); border-radius: var(--r-md); overflow: hidden; aspect-ratio: 1; } /* a tile still loading: a quiet raised square */
 .gif-more { grid-column: 1 / -1; padding: 10px; }
 .gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#emoji-dialog { width: min(420px, 94vw); }
+#emoji-search { width: 100%; padding: 10px 12px 10px 36px; background: var(--panel); }
+.emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); max-height: 50vh; min-height: 120px; overflow-y: auto; margin-top: 8px; }
+.emoji-group { grid-column: 1 / -1; margin: 8px 0 4px; font-size: var(--fs-sm); color: var(--muted); }
+.emoji-pick { height: 40px; padding: 0; background: none; font-size: 24px; line-height: 1; border-radius: var(--r-sm); }
+.emoji-pick:hover, .emoji-pick:focus-visible { background: var(--hover); filter: none; }
+#emoji-room, #emoji-all { display: contents; }
+#set-emoji-form { flex-wrap: wrap; }
+/* a room emoji (#288): its picture where its :name: is, the size of the text around it */
+img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align: -0.3em; }
+.emoji-pick img.emoji { width: 28px; height: 28px; vertical-align: middle; }
+.reaction img.emoji { width: 16px; height: 16px; }
+.set-name img.emoji { width: 24px; height: 24px; margin-right: 8px; }
 .powered { margin-right: auto; align-self: center; font-size: var(--fs-sm); color: var(--muted); }
 
 /* messages: reactions, replies, edits, pins. Hover a message for its tools; touch screens tap its ⋯ instead. */
@@ -561,6 +637,16 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .reaction { height: 24px; padding: 0 8px; display: inline-flex; align-items: center; font-size: var(--fs-md); font-variant-numeric: tabular-nums; background: var(--raised); color: var(--text); border: 1px solid transparent; border-radius: var(--r-md); }
 .reaction:hover { border-color: var(--line-2); filter: none; }
+/* a poll: the question, then a bar per option filled by its share of the votes */
+.poll { max-width: 420px; margin-top: 4px; padding: 10px 12px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
+.poll-q { margin: 0 0 8px; font-weight: 600; }
+.poll-opt { position: relative; display: flex; justify-content: space-between; gap: 8px; width: 100%; margin-top: 4px; padding: 6px 10px; text-align: left; background: var(--well); color: var(--text); border: 1px solid transparent; border-radius: var(--r-2); overflow: hidden; }
+.poll-opt:hover { border-color: var(--line-2); filter: none; }
+.poll-opt[aria-pressed="true"] { border-color: var(--accent); }
+.poll-opt:disabled { opacity: 1; cursor: default; }
+.poll-bar { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) 25%, transparent); pointer-events: none; }
+.poll-opt > span:not(.poll-bar) { position: relative; }
+.poll-foot { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .reaction[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 15%, transparent); border-color: var(--accent); } /* yours */
 .edited, .pinned-mark { margin-left: 6px; font-size: var(--fs-xs); color: var(--muted); }
 .pinned-mark { display: inline-flex; vertical-align: -2px; }
@@ -572,6 +658,12 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .reply-bar .icon { width: 16px; height: 16px; }
 .pins-dialog { width: min(480px, 94vw); }
 .pins-list { display: grid; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.fwd { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--muted); }
+.fwd .icon { width: 14px; height: 14px; }
+.saved-row { display: grid; gap: 4px; }
+.saved-ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.saved-when { flex: 1; font-size: var(--fs-sm); color: var(--muted); }
+.pin-item:disabled { opacity: .55; cursor: default; }
 .pin-item { display: block; width: 100%; text-align: left; background: var(--surface); color: var(--text); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); }
 .pin-item:hover { background: var(--raised); filter: none; }
 .pin-item time { margin-left: 8px; font-size: var(--fs-sm); color: var(--muted); }
@@ -644,6 +736,8 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .chat-head .channel-title { padding-left: 4px; }
   .chat-head::after { flex: 1; padding: 12px 4px; font-weight: 600; }
   body[data-tab="voice"] .chat-head::after { content: "Voice"; }
+  body[data-tab="voice"].in-voice .chat-head::after { content: var(--voice); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } /* the channel you're in (renderVoiceChannels), so the status row can go */
+  body[data-tab="voice"] #voice-head { display: none; } /* kept on Chat and People: "you're still in a call" */
   body[data-tab="people"] .chat-head::after { content: "People"; }
   /* the drawer (app.js body.drawer-open: ☰ or a swipe from the left edge): the rooms rail and the channel list, as on a computer */
   .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform var(--t-out) var(--ease-out), visibility var(--t-out); }
@@ -656,13 +750,23 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .drawer .channel { padding: 10px 8px; }
   .drawer .settings-btn { min-width: 40px; min-height: 40px; }
   .drawer .voice-members li { min-height: 40px; }
-  /* Voice tab, not in a call: a hint and a button that opens the drawer (the voice channels are there) */
-  body[data-tab="voice"]:not(.in-voice) .voice-hint { order: 2; flex: 1; display: grid; place-content: center; justify-items: center; gap: 4px; padding: 24px; color: var(--muted); text-align: center; }
-  .voice-hint button { padding: 12px 20px; }
+  /* Voice tab, not in a call: a card per voice channel, who's in it and Join (a drawer tap only previews one: .picked) */
+  body[data-tab="voice"]:not(.in-voice) .voice-hint { order: 2; flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: safe center; justify-items: center; gap: 4px; padding: 24px 16px; color: var(--muted); text-align: center; }
+  .voice-hint p { margin: 0; }
+  .voice-disc { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 8px; border-radius: 50%; background: var(--surface); }
+  .voice-disc .icon { width: 32px; height: 32px; }
+  .voice-hint-title { color: var(--text); font-size: var(--fs-lg); font-weight: 700; }
+  .voice-cards { justify-self: stretch; display: grid; gap: 8px; margin-top: 16px; }
+  .voice-card { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 8px 0 14px; border-radius: var(--r-md); background: var(--bg-2); color: var(--text); text-align: left; }
+  .voice-card.picked { box-shadow: inset 0 0 0 2px var(--accent); }
+  .voice-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .voice-card-who { display: flex; }
+  .voice-card-who .avatar + .avatar { margin-left: -6px; box-shadow: 0 0 0 2px var(--bg-2); }
+  .voice-card .join { min-height: 40px; padding: 0 16px; background: var(--green); font-weight: 600; }
 
   .me-row { order: 1; padding: 12px 16px; background: var(--bg-2); }
   /* Voice tab: the call fills the space between the top bar and the controls; Chat tab: only a screen share, above the chat */
-  #call { order: 2; flex: 1; min-height: 0; height: auto; padding: 0 12px 8px; background: none; --strip: 80px; }
+  #call { order: 2; flex: 1; min-height: 0; height: auto; padding: 8px 12px; background: none; --strip: 80px; }
   body[data-tab="chat"] #call { flex: none; height: 34dvh; padding-top: 8px; }
   #call-grid { --ar: 1; } /* square tiles suit a tall screen */
   :is(#messages, .members) { order: 3; flex: 1; min-height: 0; overflow-y: auto; }
@@ -673,9 +777,11 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .gif-results { grid-template-columns: repeat(4, 1fr); }
   /* in a call, the controls stay at the bottom on every tab */
   #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: #232428; }
-  .voice-bar .buttons { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); } /* one row: Mute, Deafen, Camera, (Speaker,) Soundboard, Mixer, Leave */
-  .voice-bar button { padding: 11px 4px; }
+  /* one row: Mute, Deafen, Camera, (Speaker,) Soundboard, Mixer, Leave; raised circles like the computer's dock */
+  .voice-bar .buttons { display: flex; justify-content: space-between; gap: 4px; } /* an iPhone's 8 at 375 px: 40 px each */
+  .voice-bar .call-btn { flex: 0 1 48px; aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--raised); }
   .voice-bar .icon { width: 22px; height: 22px; }
+  #voice-bar #leave-btn { background: var(--red); }
   body:not([data-tab="voice"]) #mixer-btn { display: none; }
 
   .tabs { order: 6; display: flex; background: var(--bg-3); padding-bottom: env(safe-area-inset-bottom); }
@@ -683,7 +789,9 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .tabs .icon { width: 22px; height: 22px; }
   .tabs button span { font-size: var(--fs-xs); font-weight: 600; }
   .tabs button[aria-current="true"] { color: var(--text); box-shadow: inset 0 3px var(--accent); }
-  .in-voice .tabs [data-tab="voice"] :is(span, .icon) { color: var(--green); }
+  /* in a call on another tab: a green dot on Voice (a green label read as a second selected tab) */
+  .tabs [data-tab="voice"] { position: relative; }
+  .in-voice .tabs [data-tab="voice"]::after { content: ""; position: absolute; top: 6px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2px var(--bg-3); }
 }
 
 /* Computers, like Discord: in voice, your voice channel shows the call and a text channel shows its chat, one at a time, each filling
@@ -692,6 +800,13 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   body[data-view="call"] :is(#channel-title, #channel-topic, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
+  /* the call view has no member list, like Discord's: at 150% zoom or half a screen the call kept under half the width */
+  body[data-view="call"] .app { grid-template-columns: 72px 260px 1fr; }
+  body[data-view="call"] .members { display: none; }
+  /* the chat view's voice panel: Share, Camera… as a row of small filled tiles, like Discord's */
+  .me-panel .voice-bar .buttons:not(.call-dock) .call-btn { height: 32px; padding: 0; border-radius: var(--r-2); }
+  .me-panel .voice-bar .buttons:not(.call-dock) .call-btn:not([aria-pressed="true"]) { background: var(--raised); }
+  .me-panel .voice-bar .buttons:not(.call-dock) .call-btn:not([aria-pressed="true"]):hover { background: var(--raised-hover); }
   .server-name { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
 }
 
@@ -722,6 +837,8 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 #camera-dialog { width: min(560px, 94vw); }
 .camera-preview { width: 100%; max-height: 50vh; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: var(--r-md); transform: scaleX(-1); }
 .camera-preview.back { transform: none; }
+.camera-wrap { position: relative; }
+.camera-wrap:has(.starting)::after { content: "Starting camera…"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; max-height: 50vh; overflow: auto; min-height: 100px; }
 .source { background: var(--surface); padding: 8px; display: grid; gap: 6px; text-align: left; border: 2px solid transparent; border-radius: var(--r-md); }
 .source:hover { background: var(--raised-hover); filter: none; }
@@ -788,6 +905,9 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 /* it fits its window or the screen: the console takes the height left and each strip's processing zone gives way (it scrolls inside) */
 .mixer[open] { display: flex; flex-direction: column; }
 .mixer > .console { flex: 1 1 auto; min-height: 0; }
+/* motion: a view fades in as its tab shows (display none to shown replays it); a strip just added rises in (mixer.js .new, one render) */
+.mixer > :is(.console, .friends):not([hidden]) { animation: pf-fade var(--t-2) var(--ease); }
+.strip.new { animation: pf-rise var(--t-3) var(--ease); }
 .mixer :is(button, select, .lamp) { transition: var(--t-1) var(--ease); transition-property: background-color, border-color, color, opacity; }
 .mixer-head { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--line); }
 .mixer-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-base); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
@@ -810,7 +930,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
   position: relative; flex: 1 0 192px; max-width: 256px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 10px 10px; border-radius: var(--r-md);
   background: var(--surface); border: 1px solid var(--line); box-shadow: inset 0 3px var(--strip-color, transparent);
 }
-.strip:is(:hover, :focus-within) { border-color: var(--line-2); }
+.strip:is(:hover, :focus-within) { box-shadow: inset 0 3px var(--strip-color, transparent), 0 0 0 1px var(--line-2), 0 1px 2px rgba(0, 0, 0, .25); } /* a brighter ring (no border: nothing moves); Add input and a drop line win */
 .strip-head { display: flex; align-items: center; gap: 4px; min-height: 24px; }
 /* the color: a numbered dot with an invisible select over it (Input N color stays a select) */
 .strip-head .swatch { position: relative; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; }
@@ -826,6 +946,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-name:is(:hover, :focus) { background: var(--well); border-color: var(--line-2); }
 .strip-remove { flex: none; width: 24px; height: 24px; padding: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--fs-lg); line-height: 1; }
 .strip-remove:hover { color: var(--danger-text); background: var(--raised); filter: none; }
+@media (hover: hover) { .strip-remove { opacity: 0; } .strip:is(:hover, :focus-within) .strip-remove { opacity: 1; } .strip:is(:hover, :focus-within) .strip-remove:disabled { opacity: .5; } } /* shown on the strip you point at; its place kept */
 /* its place: the grip drags it (no scroll from it: touch-action), a line where it lands (mixer.js dragStrip) */
 .strip-grip, .jam-grip { flex: none; display: grid; place-items: center; width: 16px; height: 24px; margin: 0 -4px 0 -6px; padding: 0; border-radius: var(--r-xs); background: none; color: var(--muted); cursor: grab; touch-action: none; }
 .strip-grip:hover, .jam-grip:hover { color: var(--text); background: var(--raised); filter: none; }
@@ -927,7 +1048,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .lamp:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .low-row { display: flex; align-items: center; gap: 4px; }
 .lamp.low { --lc: var(--led-low); --lt: var(--led-low-text); flex: 1; }
-.lamp.low:disabled { cursor: not-allowed; }
+.lamp.low:disabled { cursor: default; }
 .lamp-help { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 1px solid var(--line-2); background: none; color: var(--text-2); font-size: var(--fs-sm); font-weight: 700; }
 .lamp-help:hover { color: var(--text); background: var(--wash-1); filter: none; }
 .ll-help { max-width: min(440px, calc(100vw - 32px)); box-sizing: border-box; }
@@ -954,7 +1075,7 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 .strip-presets .scene-save { margin: 8px 0; }
 
 .strip.add {
-  flex: 0 0 72px; align-items: center; justify-content: center; gap: 4px; padding: 0; background: none; border: 1px dashed var(--line-2); box-shadow: none;
+  flex: 0 0 72px; align-self: flex-start; height: 120px; align-items: center; justify-content: center; gap: 4px; padding: 0; background: none; border: 1px dashed var(--line-2); box-shadow: none;
   color: var(--muted); font-size: var(--fs-sm); font-weight: 600;
 }
 .strip.add span { font-size: var(--fs-2xl); font-weight: 400; line-height: 1; }
@@ -972,20 +1093,31 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 .master-notes > .hint { margin: 0 2px; font-size: var(--fs-xs); line-height: var(--lh); } /* what Send does, for touch screens (no tooltips) */
 @media (hover: hover) { .master-notes > .hint { display: none; } }
 .db.ghost { visibility: hidden; } /* holds the dB pill's place (the CSP drops inline styles) */
-/* the Friends view (voice.js renderEars): the output, Mute instr. and Deafen on one row, then a compact strip per friend in your
-   call, side by side, their color a bar on top like an input strip's: Voice and Instrument, each a slider over a hairline of
-   their live level and a mute lamp */
-.mixer > .friends { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px; }
-.ears { display: grid; gap: 16px; }
+/* the Friends view (voice.js renderEars): the output, Mute instr. and Deafen on one row, then a strip per friend in your call,
+   side by side like the inputs (.strip: their color a bar on top, their picture and name): Voice and Instrument, each a column
+   with its % over a meter and a vertical fader, and its Mute lamp level with the inputs' lamps */
+.mixer > .friends { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; }
+.ears { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
 .ears-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ears-out { flex: 1 1 240px; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 420px; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }
 .ears-bar .lamp { flex: 0 0 auto; padding: 0 12px; }
 .ears-out .tape { flex: 1; min-width: 0; height: 28px; }
-.ears-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); align-items: start; gap: 12px; }
+.ears-list { flex: 1 1 0; min-height: 0; display: flex; gap: 12px; overflow-x: auto; }
 .ears-list > .hint { margin: 2px; font-size: var(--fs-xs); line-height: var(--lh); }
-.ear-strip { display: grid; gap: 8px; min-width: 0; padding: 10px 8px 8px; border-radius: var(--r-md); background: var(--panel); box-shadow: inset 0 3px var(--strip-color, transparent), inset 0 0 0 1px var(--line); }
-.ear-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ear-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); font-weight: 600; }
+.ear-head { gap: 8px; padding-left: 2px; }
+.ear-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); font-weight: 600; }
+.ear-cols { flex: 1 1 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-height: 0; }
+.ear-strip .ear-ch { display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 0; }
+/* the fader takes the strip's height (not --fh: fitFaders measures only while Inputs shows), so its ticks (every 10%) and the
+   meter's colors are in percent */
+.ear-strip .ear-ch .strip-body { flex: 1 1 0; height: auto; min-height: 80px; margin-top: 0; }
+.ear-strip .meter i { background: linear-gradient(0deg, var(--led-green) 90%, var(--led-amber) 90%); }
+.ear-strip .fader { background: linear-gradient(var(--text-2), var(--text-2)) center calc(var(--th) / 2) / 18px 1px no-repeat,
+  repeating-linear-gradient(180deg, var(--line-2) 0 1px, transparent 1px 10%) center calc(var(--th) / 2) / 12px calc(100% - var(--th) + 1px) no-repeat; }
+.ear-strip .fader-slot { margin-right: 0; }
+.ear-strip .lamp.ear-mute { width: 100%; height: 28px; padding: 0 4px; }
+.ear-strip .lamp.ear-mute::before { display: block; } /* a lamp's light, as on the inputs */
+@media (pointer: coarse) { .ear-strip .lamp.ear-mute { height: 40px; } }
 .ear-ch { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 2px 6px; min-width: 0; }
 .ear-label { color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
 .ear-ch output { color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
@@ -1008,9 +1140,9 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 .ears-pop .ear-ch output { font-size: var(--fs-sm); }
 .ears-pop .lamp.ear-mute { width: 32px; height: 32px; }
 .ears-pop .ear-mute .icon { width: 16px; height: 16px; }
-.ears-pop .ear-meter { height: 4px; }
-.ears-pop .hint { margin: 12px 0 0; }
-.ears-pop .dialog-buttons { margin-top: 12px; }
+.ears-pop .ear-meter { height: 2px; margin-top: 2px; opacity: .8; } /* hugs its slider: one control, not two */
+.ears-pop .hint { margin: 0; }
+.ears-pop .dialog-buttons { margin-top: 12px; justify-content: space-between; align-items: center; }
 .ears-pop.anchored { position: fixed; inset: auto; margin: 0; } /* left and top: placeEars */
 .ears-pop.anchored::backdrop { background: transparent; } /* a popover, not a page over the call */
 
@@ -1071,7 +1203,7 @@ button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit
 a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .file-btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
 .file-btn.primary:hover { background: var(--accent-hover); }
-.file-btn:disabled { opacity: .6; cursor: default; }
+.file-btn:disabled { opacity: var(--disabled); cursor: default; }
 .file-btn.big { height: 36px; padding: 0 16px; font-size: var(--fs-ui); }
 .pop-body .strip-error { width: auto; margin: 0; font-size: var(--fs-sm); }
 .pop-body :is(.strip-error, .cpu-warn), .muted-line { padding-left: 8px; border-left: 2px solid var(--red); } /* errors: a red bar, not only red text */
@@ -1102,7 +1234,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .slot :is(.slot-led, .slot-menu, .slot-name):hover:not(:disabled) { background: var(--wash-2); filter: none; }
 .slot-add { width: 100%; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px dashed var(--line-2); background: var(--well); color: var(--muted); font-size: var(--fs-ui); }
 .slot-add:hover:not(:disabled) { color: var(--text); border-color: var(--muted); filter: none; }
-.slot-add:disabled { opacity: .4; cursor: default; }
+.slot-add:disabled { opacity: var(--disabled); cursor: default; }
 .amp-slot { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 2px 0 8px; border-radius: var(--r-sm); border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--well)); }
 .amp-slot .slot-name { text-align: center; font-size: var(--fs-md); font-weight: 700; }
 .amp-slot span.slot-name { color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; white-space: normal; line-height: var(--lh-tight); height: auto; }
@@ -1117,7 +1249,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .slot-pop:popover-open { display: grid; }
 .slot-pop button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); text-align: left; font-size: var(--fs-md); background: none; color: var(--text); }
 .slot-pop button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: #fff; filter: none; }
-.slot-pop button:disabled { opacity: .4; cursor: default; }
+.slot-pop button:disabled { opacity: var(--disabled); cursor: default; }
 /* the backing track: a mini player */
 .strip-track { display: grid; gap: 4px; padding: 6px; border-radius: var(--r-sm); background: var(--raised); }
 .strip-track:has(> .track-controls > .slot-add) { padding: 0; background: none; }
@@ -1162,6 +1294,9 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   :where(body:not(.mixer-window)) .mixer-head { gap: 8px; }
   :where(body:not(.mixer-window)) .mixer-tabs [role="tab"] { padding: 0 8px; }
   .ears-pop { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); } /* a sheet from the bottom */
+  @keyframes pf-sheet { from { transform: translateY(100%); } }
+  dialog.ears-pop[open] { animation: pf-sheet var(--t-3) var(--ease); } /* it slides up, with a grabber */
+  .ears-pop::before { content: ""; display: block; width: 36px; height: 4px; margin: -12px auto 12px; border-radius: var(--r-pill); background: var(--line-2); }
 }
 /* touch: 40 px targets */
 @media (pointer: coarse) {
@@ -1292,6 +1427,7 @@ button.me-name:hover { background: var(--bg-3); }
 .search-results { max-height: 60vh; overflow-y: auto; display: grid; gap: 6px; }
 .search-results li { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); cursor: pointer; min-width: 0; }
 .search-results li:hover { background: var(--raised); }
+.search-results li.unread-mention { border-color: var(--accent, #5865f2); background: var(--raised); }
 .search-results .search-go { padding: 0; font-size: var(--fs-sm); color: var(--muted); text-align: left; }
 .search-results p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
@@ -1528,7 +1664,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-pill:hover, .jam-tog:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: var(--wash-1); filter: none; }
 :is(.jam-pill, .jam-tog)[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); border-color: color-mix(in srgb, var(--lc) 60%, transparent); color: var(--lt); }
 .jam-pill:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
-.jam-pill:has(input:disabled) { opacity: .5; cursor: default; }
+.jam-pill:has(input:disabled) { opacity: var(--disabled); cursor: default; }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }
 /* zoom: over the tracks' bottom-right corner (GarageBand's), above the sideways scrollbar */
 .jam-zoom { display: flex; gap: 2px; margin-left: auto; padding: 2px; border-radius: var(--r-md); background: var(--well); border: 1px solid var(--line-2); } /* computers: in the ruler's corner, never over regions */
@@ -1662,7 +1798,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .knob .k-val { stroke: var(--c); stroke-width: 2.5; stroke-linecap: round; }
 .knob .k-ptr { stroke: var(--text); stroke-width: 2; stroke-linecap: round; transform-origin: 14px 14px; }
 .knob:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.knob[aria-disabled] { opacity: .6; cursor: default; }
+.knob[aria-disabled] { opacity: var(--disabled); cursor: default; }
 .knob-tip { display: none; position: absolute; z-index: 3; right: 100%; top: 50%; margin-right: 4px; transform: translateY(-50%); padding: 2px 6px; border-radius: var(--r-xs);
   background: var(--raised); box-shadow: 0 0 0 1px var(--line-2); font-size: var(--fs-xs); white-space: nowrap; pointer-events: none; }
 .knob:is(:focus-visible, .drag) .knob-tip { display: block; }
@@ -1675,7 +1811,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-tog.m { --lc: var(--led-amber); --lt: var(--led-amber-text); }
 .jam-tog.s { --lc: var(--led-green); --lt: var(--led-green-text); }
 .jam-tog.r { --lc: var(--led-red); --lt: var(--led-red-text); }
-.jam-tog:disabled { opacity: .6; }
+.jam-tog:disabled { opacity: var(--disabled); cursor: default; }
 body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app shows the song's mute, it doesn't set it */
 .jam-del { flex: none; display: none; place-items: center; width: 22px; height: 22px; padding: 0; background: none; color: var(--muted); border-radius: var(--r-xs); }
 .jam-del .icon { width: 14px; height: 14px; }
@@ -1755,11 +1891,11 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
 .jam-retry { position: absolute; top: 38px; left: 4px; z-index: 1; padding: 1px 8px; border-radius: var(--r-xs); background: var(--chip); color: #fff; font-size: var(--fs-sm); }
 .jam-menu { margin: 0; position: fixed; inset: auto; padding: 4px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); box-shadow: var(--e-3); }
 .jam-menu button { display: block; width: 100%; padding: 6px 12px; text-align: left; background: none; color: var(--text); font-size: var(--fs-md); border-radius: var(--r-xs); }
-.jam-menu button:is(:hover, :focus) { background: var(--focus); color: #00222e; filter: none; }
+.jam-menu button:is(:hover, :focus-visible) { background: var(--accent); color: #fff; filter: none; }
 .jam-menu.swatches:popover-open { display: grid; grid-template-columns: repeat(6, 24px); gap: 6px; padding: 8px; } /* the chip's colors */
 .jam-menu .jam-swatch { width: 24px; height: 24px; padding: 0; border-radius: var(--r-sm); }
 .jam-menu .jam-swatch:is(:hover, :focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
-.jam-menu .jam-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--bg-3), inset 0 0 0 4px #fff; }
+.jam-menu .jam-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--float), inset 0 0 0 4px #fff; }
 /* an empty song: the whole lane area is a drop zone, with what to do first under it */
 #jam-rows:has(> .jam-empty-card) { flex: 1 0 auto; display: flex; flex-direction: column; } /* a dragged file's ghost row goes under the card */
 #jam-rows:has(> .jam-empty-card) ~ .jam-fill { display: none; }
@@ -1829,6 +1965,7 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 /* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 640×560 outer) a whole strip with its fader at 80 px or more */
 .mixer-window .strips { padding-block: 8px; }
 .mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
+.mixer-window .mixer > .friends { padding-bottom: 8px; } /* the friends' Mute lamps on the inputs' bottom row */
 /* fitFaders measures each strip at its own height, with the dialog as tall as it may be */
 .mixer.measuring { height: 100vh; }
 .mixer.measuring .strips { align-items: flex-start; }
@@ -1851,3 +1988,28 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .rail-room.muted .avatar, .channel.muted { opacity: .45; }
 .jam-menu-h { padding: 6px 12px 2px; font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu button:not(.jam-swatch)[aria-checked="true"]::before { content: "\2713\00a0"; }
+.channel.draft::after { content: "✎"; float: right; margin-left: 6px; font-size: 12px; opacity: .7; }
+
+/* ---------- separation and elevation: a hairline ring plus a shadow, never tone alone. Rings are box-shadows, so nothing
+   moves (tests measure dialog widths) ---------- */
+/* modals: one edge */
+:is(.card.dlg, .card.ll-help, .card.fx-dialog, .switcher) { box-shadow: var(--elev-3); }
+body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
+.card.ears-pop { box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-3); }
+/* headers float over what scrolls under them (Discord's soft step) */
+:is(.chat-head, .server-name, .mixer-head, .jam-head) { border-bottom: 0; z-index: 2; box-shadow: var(--hair); }
+:is(.chat-head, .mixer-head, .jam-head) { position: relative; } /* .server-name is sticky on computers */
+/* one floating surface for popovers and menus */
+:is(.person-menu, .strip-pop, .slot-pop, .jam-menu, .jam-pop, .suggest) { background: var(--float); border: 0; box-shadow: var(--elev-2); border-radius: var(--r-md); }
+/* cards: a ring and a soft shadow, no border; a strip keeps its color bar on top */
+.set-section { box-shadow: var(--elev-1); }
+:is(.file-card, .riff, .pin-item, .search-results li) { border: 0; box-shadow: var(--elev-1); }
+.file-card > .riff { box-shadow: none; } /* an audio file's player is part of its card */
+.strip { border: 0; box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-1); } /* its own rule: in the :is above, li's weight beat this */
+.strip.drop-before { box-shadow: -8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
+.strip.drop-after { box-shadow: 8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
+/* rows: hover is a light wash, the selected one lighter still */
+:is(.voice-members li.tappable, .members li.tappable, .suggest-item, .set-list li, .sound-results li, button.me-name):hover { background: var(--wash-1); }
+:is(.suggest, .switcher) .suggest-item:is([aria-selected="true"], [aria-selected="true"]:hover) { background: var(--wash-2); } /* the / list and the quick switcher */
+.channel:hover { background: var(--raised); }
+.channel[aria-current="true"] { background: var(--hover); }
