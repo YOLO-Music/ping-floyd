@@ -33,7 +33,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`quiet`): another shard owns them.
-const GROUPS = { chat: 37, rooms: 4, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
+const GROUPS = { chat: 37, rooms: 6, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
   for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
@@ -99,6 +99,14 @@ const instants = require('http').createServer((req, res) => {
   res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('')
     : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
 }).listen(P(8797), '127.0.0.1');
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed; records what was asked.
+const previewCalls = [];
+const oembed = require('http').createServer((req, res) => {
+  previewCalls.push(req.url);
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ title: 'Bridge at 2:10 <b>', author_name: 'Some Band', provider_name: 'YouTube', type: 'video',
+    thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', thumbnail_width: 480, thumbnail_height: 360, html: '<iframe></iframe>' }));
+}).listen(P(8795), '127.0.0.1');
 // a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
 const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
 let quiet = false; // a shard replays the steps before a group it runs (the call, a joined room) without counting their checks: another shard owns them
@@ -113,7 +121,7 @@ const afterReload = async (t, step, expr, ms = 20000) => {
 };
 
 // the hosts the tabs answer themselves (CDP Fetch); statusChecks adds GitHub's and answers them with ghStub(url)
-const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }];
+const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }, { urlPattern: 'https://i.ytimg.com/*' }];
 let ghStub = null;
 
 async function tab(port) {
@@ -160,7 +168,7 @@ async function tab(port) {
 }
 const shot = async (t, name) => {
   if (!SHOTS || quiet) return; // a muted replay saves nothing
-  await sleep(250); // past the appear animations (200 ms at most)
+  await sleep(250); // past the appear animations (240 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
 
@@ -235,7 +243,7 @@ async function statusChecks(t) {
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
 const startWrangler = () => spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', PERSIST,
-  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`,
+  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`, '--var', `PREVIEW_API:http://127.0.0.1:${P(8795)}`,
   '--var', 'DISCORD_CLIENT_ID:dcid', '--var', 'DISCORD_CLIENT_SECRET:dsecret', '--var', `DISCORD_AUTH:http://127.0.0.1:${P(8796)}/oauth2/authorize`,
   '--var', `DISCORD_API:http://127.0.0.1:${P(8796)}/api`, '--var', `DISCORD_REDIRECT:${SITE}/oauth/discord`],
   { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
@@ -406,12 +414,17 @@ if (mine('chat')) { quiet = false;
       jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
     // reduced motion: no animations (the message tools fade in otherwise: no rise, a sweep down the chat twitched)
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
-    const motion = { normal: await B.run(tools) };
+    // a dialog rises in over 240 ms and stays laid out while it fades out (140 ms), then is gone
+    const dialogMotion = `const d = $('confirm-dialog'); d.showModal(); const r = { in: getComputedStyle(d).transitionDuration }; d.close();
+      r.leaving = d.checkVisibility() && getComputedStyle(d).pointerEvents === 'none'; await new Promise((ok) => setTimeout(ok, 300)); r.gone = !d.checkVisibility(); return r`;
+    const motion = { normal: await B.run(tools), dialogIn: await B.run(dialogMotion) };
     await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     motion.reduced = await B.run(tools);
-    motion.dialog = await B.run(`$('confirm-dialog').showModal(); const n = getComputedStyle($('confirm-dialog')).animationName; $('confirm-dialog').close(); return n`);
+    motion.dialog = await B.run(dialogMotion);
     await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-fade' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
+    check('motion: a dialog comes in and goes out; reduced motion turns the animations and transitions off (message tools, dialogs)',
+      motion.normal === 'pf-fade' && motion.dialogIn.in === '0.24s' && motion.dialogIn.leaving && motion.dialogIn.gone
+      && motion.reduced === 'none' && motion.dialog.in === '0s' && !motion.dialog.leaving, JSON.stringify(motion));
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
@@ -611,6 +624,26 @@ if (mine('chat')) { quiet = false;
     const ownVid = await B.run(`const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`);
     check('a video file plays in its card: yours at once, a friend\'s Play downloads it into a Blob and shows its first frame (Download stays); over 200 MB only Download',
       !vid.before && vid.label === 'Play strum.mp4' && vid.blob && vid.w === 64 && vid.ready >= 2 && vid.gone && vid.get && ownVid.blob && ownVid.w === 64 && vid.cap.join() === 'true,false,false', JSON.stringify({ vid, ownVid }));
+    // the room's Drive (no Google here: the room's answers stubbed): with one linked, your card offers Keep, which POSTs the
+    // file to the room; a kept file whose sender has left downloads from the room's Drive
+    const keepB = await B.run(`const m = state.history[state.channel].find((x) => x.text.startsWith('📎 demo take.wav')); const was = state.drive; const get = window.fetch; let asked;
+      const none = !fileCard(m, m.text.match(FILE_TAG)[1]).querySelector('.file-keep');
+      state.drive = { linked: true }; window.fetch = async (url, init) => { asked = { url, size: init.body.size, type: init.body.type }; return new Response('{}'); };
+      const card = fileCard(m, m.text.match(FILE_TAG)[1]); const b = card.querySelector('.file-keep'); b?.click(); await new Promise((r) => setTimeout(r, 100));
+      window.fetch = get; state.drive = was;
+      return { none, label: b?.getAttribute('aria-label'), url: asked?.url.replace(/^.*\\/room\\/[^/]+/, '').replace(/key=.*/, 'key='), size: asked?.size, type: asked?.type, id: m.id, status: card.querySelector('.file-status').textContent }`);
+    const fromDrive = await A.run(`const fb = fetchBlob; let asked; fetchBlob = async (c, asBlob) => { asked = asBlob && c.blob; return new Blob([new Uint8Array([1, 2, 3])]); };
+      const card = fileCard({ id: 999999, from: 424242, name: 'gone', text: '📎 old.pdf (3 B)\\n[file:0123456789abcdef]', drive: 'drive-file-1234' }, '0123456789abcdef');
+      window.saved = null; card.querySelector('.file-get').click(); await new Promise((r) => setTimeout(r, 100));
+      const r = { asked, kept: card.querySelector('.file-status').textContent, saved: window.saved?.name, size: window.blob?.size };
+      const there = state.members.find((x) => x.id !== state.me).id; asked = null; window.saved = null; /* its sender is here but their copy is gone (a reload): the Drive's */
+      const c2 = fileCard({ id: 999997, from: there, name: 'bob', text: '📎 old2.pdf (3 B)\\n[file:fedcba9876543210]', drive: 'drive-file-5678' }, 'fedcba9876543210');
+      c2.querySelector('.file-get').click(); for (let i = 0; i < 50 && !window.saved; i++) await new Promise((res) => setTimeout(res, 100)); fetchBlob = fb;
+      return { ...r, fallback: asked, saved2: window.saved?.name }`);
+    check('the room\'s Drive: Keep shows on your file only with a Drive linked and POSTs it (no Content-Type) to the room; a kept file downloads from the Drive once its sender has left, or when their copy is gone',
+      keepB.none && keepB.label === 'Keep demo take.wav in the room\'s Drive' && keepB.url === `/jam/file/${keepB.id}?key=` && keepB.size === FILE_BYTES && keepB.type === '' && /^Keeping/.test(keepB.status)
+      && fromDrive.asked === 'drive-file-1234' && fromDrive.kept === 'Downloaded' && fromDrive.saved === 'old.pdf' && fromDrive.size === 3
+      && fromDrive.fallback === 'drive-file-5678' && fromDrive.saved2 === 'old2.pdf', JSON.stringify({ keepB, fromDrive }));
     // pasting a picture into the message box sends it like the paperclip; pasting text stays text
     const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -663,7 +696,7 @@ if (mine('chat')) { quiet = false;
     // the recorder (desktop only: here with main's MP3 encoder stubbed) on the page's engine: 2 s of the fake mic (one
     // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
     const recd = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
-      window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; return new Uint8Array(5000).fill(0xff); } };
+      window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; const mp3 = new Uint8Array(5000).fill(0xff); mp3.set([0xff, 0xfb, 0x90, 0x64]); return mp3; } }; // a frame header: the room checks it (audioOk)
       const box = $('messages'); box.scrollTop = box.scrollHeight; await wait(100); startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
       await until(() => riff.take?.bytes); const t = riff.take;
       return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff'), pinned: box.scrollHeight - box.scrollTop - box.clientHeight < 2 }`);
@@ -720,6 +753,18 @@ if (mine('chat')) { quiet = false;
       const r = { open: $('viewer').open, src: $('viewer-img').src, link: $('viewer-link').textContent }; $('viewer').click(); r.closed = !$('viewer').open; return r`);
     check('tapping a picture opens it full size with its link, tapping again closes', viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed, JSON.stringify(viewer));
     await shot(A, 'web-2c-gif-in-chat-phone.png');
+    // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+    await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
+    const embed = await waitFor(A, `const li = [...document.querySelectorAll('#messages li')].at(-1); const c = li.querySelector('.embed:not([hidden])'); const img = c?.querySelector('img');
+      return c && img?.complete && img.naturalWidth > 0 && { text: li.querySelector('p')?.textContent, href: c.getAttribute('href'), target: c.target, rel: c.rel, site: c.querySelector('.embed-site')?.textContent,
+        author: c.querySelector('.embed-author')?.textContent, title: c.querySelector('.embed-title')?.textContent, img: img.src, referrer: img.referrerPolicy, bar: getComputedStyle(c).borderLeftColor,
+        iframe: !!li.querySelector('iframe, embed, object'), fits: c.getBoundingClientRect().right <= innerWidth }`);
+    check('a YouTube link: an embed card (site, author, title as text, thumbnail, YouTube red bar) that opens the link in a new window, no player',
+      embed?.text === 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130' && embed.href === 'https://youtu.be/dQw4w9WgXcQ?t=130' && embed.target === '_blank' && embed.rel === 'noopener noreferrer'
+      && embed.site === 'YouTube' && embed.author === 'Some Band' && embed.title === 'Bridge at 2:10 <b>' && embed.img === 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg'
+      && embed.referrer === 'no-referrer' && embed.bar === 'rgb(255, 0, 0)' && !embed.iframe && embed.fits
+      && previewCalls.length >= 1 && previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`), JSON.stringify({ embed, previewCalls }));
+    await shot(A, 'web-2d-link-preview-phone.png');
 
 } // chat
 if (mine('rooms')) { quiet = false;
@@ -754,12 +799,59 @@ if (mine('rooms')) { quiet = false;
     await sleep(1500);
     const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000);
     await away();
+    // other rooms' unread: while B is away, carl posts in webtest-inv2 (a socket from here)
+    const carl = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-inv2`), said = (t) => new Promise((r) => carl.on('message', (d) => JSON.parse(d).t === t && r()));
+    await new Promise((r) => carl.once('open', r));
+    carl.send(JSON.stringify({ t: 'join', name: 'carl', password: 'pw4' })); await said('welcome');
+    carl.send(JSON.stringify({ t: 'chat', channel: 'general', text: 'news' })); await said('chat');
+    carl.close();
     await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest&pw=pw` });
     const back = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest' && location.href`, 15000);
     const sent = pwSent(), kept = await pwKept(), roster = await waitFor(A, `const r = state.members.map((m) => m.name).join(); return r === 'ann,bob' && r`); // no bob left behind for later groups
     check('invites: joined from the card, by a link in a tab already in a room, and at once with a saved name; no password in any URL sent, the address bar or history',
       first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length && roster, JSON.stringify({ first, second, back, sent, kept, roster }));
+    // back in webtest, its welcome peeks at the other saved rooms (the key each welcome gave, never the password): a dot on
+    // webtest-inv2 only, gone once seen; a stranger's peek is a bare 403
+    const rail = `return Object.fromEntries([...document.querySelectorAll('#rail-rooms .rail-room')].map((b) => [b.getAttribute('aria-label'), b.classList.contains('unread') && b.getAttribute('aria-description')]))`;
+    const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2'] && r`, 10000);
+    const peeks = B.urls.filter((u) => u.includes('/peek'));
+    const seenNow = await B.run(`localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail(); ${rail}`);
+    const stranger = await fetch(`${SITE}/room/webtest-inv2/peek`), strangerSays = [stranger.status, await stranger.text()];
+    check('other rooms\' unread: a dot on a saved room with news (its peek keyed, no password in the URL), none on the others, gone once seen; a stranger gets a bare 403',
+      dots && dots['webtest-inv2'] === 'unread' && dots['webtest-inv'] === false && dots.webtest === false && peeks.some((u) => /\/room\/webtest-inv2\/peek\?key=[0-9a-f]{64}$/.test(u))
+        && !pwSent().length && seenNow['webtest-inv2'] === false && strangerSays.join() === '403,No.', JSON.stringify({ dots, peeks, seenNow, strangerSays }));
     await B.run(`localStorage.rooms = ${JSON.stringify(bRooms)}; renderRail(); renderRooms()`); // as the later groups expect
+
+    // Scheduled jams: B schedules one in the dialog (markup in the title stays text), A (admin) sees it and says Going, B's
+    // .ics has it in UTC with the title escaped; one 10 min + 2 s away reminds B (going) and not A; B deletes its own
+    const evB = await B.run(`${W} $('events-btn').click(); await wait(100); const empty = !$('events-empty').hidden;
+      $('event-title').value = 'Thursday, <b>jam</b>'; $('event-voice').value = 'lounge'; const picked = $('event-when').value; $('event-form').requestSubmit();
+      for (let i = 0; i < 50 && !$('events-list').children.length; i++) await wait(100);
+      return { empty, picked, open: $('events-dialog').open, text: $('events-list').textContent, bold: !!$('events-list').querySelector('b'), title: $('event-title').value }`);
+    await shot(B, 'web-15-scheduled-jams-computer.png');
+    await waitFor(A, 'return scheduled.length === 1');
+    const evA = await A.run(`${W} $('events-btn').click(); await wait(100); const li = $('events-list').firstElementChild, going = li.querySelector('[aria-pressed]');
+      const r = { text: li.textContent, was: going.getAttribute('aria-pressed'), del: !!li.querySelector('.danger') }; going.click(); return r`);
+    await shot(A, 'web-15b-scheduled-jams-phone.png');
+    const goingB = await waitFor(B, `return $('events-list').textContent.includes('Going: bob, ann') && $('events-list').querySelector('[aria-pressed]').getAttribute('aria-pressed')`);
+    await B.cdp('Browser.setDownloadBehavior', { behavior: 'deny' }); // the .ics is read from its Blob, never saved
+    const ics = await B.run(`const make = URL.createObjectURL; let blob; URL.createObjectURL = (b) => { blob = b; return make.call(URL, b); };
+      $('events-list').querySelector('.event-buttons .btn-ghost').click(); URL.createObjectURL = make;
+      return { text: await blob.text(), type: blob.type, start: new Date(scheduled[0].when).toISOString().replace(/[-:]|\\.\\d+/g, '') }`);
+    check('scheduled jams: scheduled from the dialog (at the next hour, in lounge), shown to the other as text with Going; B going by making it, A by a tap; the maker or an admin may delete',
+      evB.empty && /^\d{4}-\d\d-\d\dT\d\d:00$/.test(evB.picked) && evB.open && !evB.bold && evB.title === '' && evB.text.includes('Thursday, <b>jam</b>') && evB.text.includes('lounge')
+        && evA.text.includes('Going: bob') && evA.was === 'false' && evA.del && goingB === 'true', JSON.stringify({ evB, evA, goingB }));
+    check('scheduled jams: Add to calendar is an .ics with the start in UTC and the title escaped',
+      ics.type === 'text/calendar' && /^BEGIN:VCALENDAR\r\n/.test(ics.text) && ics.text.includes(`\r\nDTSTART:${ics.start}\r\n`) && ics.text.includes('\r\nSUMMARY:Thursday\\, <b>jam</b>\r\n')
+        && ics.text.includes('LOCATION:Ping Floyd: webtest\\, lounge') && ics.text.endsWith('END:VCALENDAR\r\n'), JSON.stringify(ics));
+    await B.run(`send({ t: 'event', do: 'add', title: 'Soon', when: Date.now() + 10 * 60e3 + 1500 })`);
+    const reminded = await waitFor(B, `return [...document.querySelectorAll('#messages .notice')].map((li) => li.textContent).find((t) => t.startsWith('Soon starts'))`, 8000);
+    const notA = await A.run(`return [...document.querySelectorAll('#messages .notice')].some((li) => li.textContent.startsWith('Soon starts'))`);
+    const left = await B.run(`${W} for (const li of [...$('events-list').children]) { li.querySelector('.danger').click(); await wait(100); $('confirm-yes').click(); await wait(400); }
+      $('events-dialog').close(); return scheduled.length`);
+    const leftA = await waitFor(A, `$('events-dialog').close(); return scheduled.length === 0 && 'none'`);
+    check('scheduled jams: a reminder 10 minutes before for those going (not the others); the maker deletes them for everyone',
+      reminded === 'Soon starts in 10 min.' && !notA && left === 0 && leftA === 'none', JSON.stringify({ reminded, notA, left, leftA }));
 } // rooms
     if (VOICE.some(has)) { quiet = !has('call');
     const join = await A.run(`${ON} document.querySelector('.tabs [data-tab="voice"]').click();
@@ -1614,10 +1706,10 @@ if (mine('guitar')) { quiet = false;
       rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.nat = { stop() {} }; rtc.trackSend = true; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p)); // rtc.nat: pf-host's PCM, faked, with the Song into the call (the track sends only while it carries something: rtc.guitarOn)
       return { id: rtc.guitar.id, senders: [...rtc.peers.values()].filter((p) => p.guitarSender?.track === rtc.guitar.getAudioTracks()[0]).length }`);
     // Audio quality: each choice's encoder ceiling on B's voice (speech: a lone mic) and guitar senders, picked in the
-    // mixer's select (User settings' follows, saved per device); music on the voice track (a DAW strip with a guitar's
+    // User settings' select (saved per device); music on the voice track (a DAW strip with a guitar's
     // stereo, or Stereo by hand) and Max everything; the packet-loss hint from made-up polls, gone on a new choice
     const quality = await B.run(`${W} const p = [...rtc.peers.values()][0], rate = (s) => s.getParameters().encodings[0]?.maxBitrate, r = { start: rtc.quality };
-      for (const q of ['high', 'saver', 'max']) { const s = $('audio-quality'); s.value = q; s.dispatchEvent(new Event('change')); await wait(300);
+      for (const q of ['high', 'saver', 'max']) { const s = $('us-quality'); s.value = q; s.dispatchEvent(new Event('change')); await wait(300);
         r[q] = [rate(p.micSender), rate(p.guitarSender), $('us-quality').value, localStorage.audioQuality].join(); }
       const music = async (q) => { rtc.setQuality(q); await wait(300); return rate(p.micSender); };
       Object.assign(rtc, { stereo: true, guitarStereo: true }); rtc.inputs[0].music = true; r.music = [await music('max'), await music('high')].join(); // a DAW strip: music on the voice track
@@ -1625,7 +1717,7 @@ if (mine('guitar')) { quiet = false;
       $('us-max-all').click(); r.maxAll = [await music('max'), $('us-max-all').getAttribute('aria-pressed'), localStorage.audioMaxAll].join(); $('us-max-all').click(); r.maxAllOff = await music('max');
       p.up = Array(5).fill({ lost: 0.2 }); showUpload(); r.hint = $('quality-hint').hidden ? '' : $('quality-hint').textContent;
       r.mirror = !$('us-quality-hint').hidden; rtc.setQuality('max'); showUpload(); r.cleared = $('quality-hint').hidden; return r`);
-    check('audio quality: Max by default; High, Data saver and Max set each sender\'s maxBitrate (voice, instrument), both pickers and the saved choice follow; speech 128 on Max, music on the voice track 510 (High 320), Max everything 510; the packet-loss hint suggests the next step',
+    check('audio quality: Max by default; High, Data saver and Max set each sender\'s maxBitrate (voice, instrument), the picker and the saved choice follow; speech 128 on Max, music on the voice track 510 (High 320), Max everything 510; the packet-loss hint suggests the next step',
       quality.start === 'max' && quality.high === '96000,320000,high,high' && quality.saver === '64000,128000,saver,saver' && quality.max === '128000,510000,max,max'
         && quality.music === '510000,320000' && quality.guitarOnly === 128000 && quality.byHand === 510000 && quality.maxAll === '510000,true,on' && quality.maxAllOff === 128000 && quality.hint === 'Audio to friends is losing packets: try High.' && quality.mirror && quality.cleared, JSON.stringify(quality));
     // Fixed bitrate (cbr=1 in mungeOpus): over 10 s each sender sends its chosen rate, the fake mic's beeps and a sine alike;
@@ -1851,19 +1943,21 @@ if (mine('mixer')) { quiet = false;
         && bus.broken.level === -100 && bus.broken.send && [bus.appOn, bus.appOff, bus.brokenOn].every((s) => s.energy > bus.base.energy * 0.8), JSON.stringify(bus));
     // the Trim slot (first in a mic's well): its popover's slider over the input meter; a trim takes the lone mic off the
     // direct path (its trim node at the gain, the input level the raw peak + the trim), 0 puts it back; a converter clip
-    // (stubbed: the fake mic never clips) turns the slot red and shows the strip's red line
+    // (stubbed: the fake mic never clips) turns the slot red, saying Clipping, and its popover says what to turn down
     const trim = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`);
       const set = async (db) => { const s = q('Input 1 trim'); s.value = db; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await wait(50); await rtc.rebuilding; await wait(200); };
-      const slot = $('strips').querySelector('.set-slot'), r = { label: slot.getAttribute('aria-label'), direct: rtc.micDirect }; slot.click(); await wait(150);
+      renderMixer(); const quiet = !/clipping/i.test($('mixer-status').textContent); // a plain render says no clip (the popover's hidden line isn't announced)
+      const slot = $('strips').querySelector('.set-slot'), r = { quiet, label: slot.getAttribute('aria-label'), direct: rtc.micDirect }; slot.click(); await wait(150);
       r.focus = document.activeElement?.getAttribute('aria-label'); r.meter = !!q('Input 1 trim')?.closest('.trim-level'); r.agc = q('Input 1 auto level')?.checked;
       await set(6);
       const p = rtc.part(rtc.inputs[0]); Object.assign(r, { saved: rtc.inputs[0].trim, mixed: !rtc.micDirect, gain: p.trim?.gain.value, says: $('strips').querySelector('.set-slot').textContent, level: p.inLevel() });
-      const real = p.inLevel; p.inLevel = () => ({ raw: 0, peak: 6 }); await wait(200);
-      r.clipLine = [...$('strips').querySelectorAll('.strip-alert')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)); r.red = $('strips').querySelector('.set-slot').classList.contains('err');
-      $('strips').querySelector('.strip-pop.open')?.hidePopover(); p.inLevel = real;
+      const heard = [], mo = new MutationObserver(() => heard.push($('mixer-status').textContent)); mo.observe($('mixer-status'), { childList: true, characterData: true, subtree: true });
+      clipSaid = 0; const real = p.inLevel; p.inLevel = () => ({ raw: 0, peak: 6 }); await wait(200); mo.disconnect(); // clipSaid: one clip said per 5 s, a meter's too
+      r.clipLine = [...$('strips').querySelectorAll('.strip-pop .strip-error')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)) && $('strips').querySelector('.set-slot').textContent === 'TrimClipping'; r.red = $('strips').querySelector('.set-slot').classList.contains('err');
+      r.said = heard.filter((t) => /clipping before the app/.test(t)).length; $('strips').querySelector('.strip-pop.open')?.hidePopover(); p.inLevel = real;
       await set(0); Object.assign(r, { back: rtc.micDirect, unset: rtc.inputs[0].trim }); return r`);
-    check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red with the strip\'s line; 0 dB is direct again',
-      trim.label === 'Input 1 trim: 0 dB' && trim.direct && trim.focus === 'Input 1 trim' && trim.meter && trim.agc && trim.saved === 6 && trim.mixed && Math.abs(trim.gain - 1.995) < 0.01 && trim.says === 'Trim+6 dB'
+    check('a strip\'s Trim: its slot opens the trim over the input meter (Auto level on in voice mode); +6 dB leaves the direct path at that gain, the input level follows; a converter clip turns it red saying Clipping, what to do in its popover and said once (a plain render says nothing of it); 0 dB is direct again',
+      trim.quiet && trim.said === 1 && trim.label === 'Input 1 trim: 0 dB' && trim.direct && trim.focus === 'Input 1 trim' && trim.meter && trim.agc && trim.saved === 6 && trim.mixed && Math.abs(trim.gain - 1.995) < 0.01 && trim.says === 'Trim+6 dB'
         && (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) && trim.clipLine && trim.red && trim.back && trim.unset === undefined, JSON.stringify(trim));
     // the pan dial (every strip, right above the dB pill): a lone mic (a mono tone, as voice mode captures it) turned hard
     // left by its keys leaves the direct path once let go, saved and read back as at launch (noiseSaved); a double-click
@@ -1992,20 +2086,23 @@ if (mine('mixer')) { quiet = false;
       pk().focus(); const r = { seen, text: pk().textContent, label: pk().getAttribute('aria-label'), master: $('master-pk').textContent };
       const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.pkHold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
       const real = m.level, T = 1e9, at = (db, t) => { m.level = () => ({ peak: db, rms: db }); drawMeter(m, T + t, 30); return m.peak.style.transform; }; // the 1 s peak line follows a peak, holds, then falls back
-      r.line = [at(-6, 0), at(-30, 500), at(-30, 1100)].join(); m.level = real; m.hold = 0; m.holdAt = 0;
+      r.line = [at(-6, 0), at(-30, 500), at(-30, 1100)].join(); m.level = real;
+      const y = (db) => (1 - Math.min(1, Math.max(0, (db + 60) / (60 + m.max)))) * 100, got = r.line.match(/[\\d.]+/g).map(Number); r.lineOk = [y(-6), y(-6), y(-30)].every((v, i) => Math.abs(v - got[i]) < 0.01); // on the fader's scale (m.max); the style rounds m.hold = 0; m.holdAt = 0;
       const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
       const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
       Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
       const rows = [...$('strips').querySelectorAll('.strip[aria-label^=Input]')].map((st) => [st.querySelector('.peak'), st.querySelector('.strip-body')].map((b) => Math.round(b.getBoundingClientRect().top)).join());
       r.aligned = rows.length === 2 && new Set(rows).size === 1;
+      const mi = $('strips').querySelector('.strip-body .meter i').getBoundingClientRect(), top = m.max; // the meter's 0 dBFS (drawMeter's level for a 0 dB peak) on the fader's 0 line
+      Object.assign(r, { top, meterOff: Math.abs(mi.bottom - mi.height * 60 / (60 + top) - (tick - 0.5)), lamps: [...$('strips').querySelector('.lamps').children].map((b) => b.textContent).join() });
       return r`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 520, deviceScaleFactor: 1, mobile: false }); await sleep(500);
     Object.assign(dbn, await B.run(`const v = [...$('strips').querySelector('.fader-slot').querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).map((s) => s.getBoundingClientRect()).sort((a, b) => a.top - b.top);
       return { shortShown: v.length, shortApart: v.every((b, i) => !i || b.top - v[i - 1].top >= 10), shortZero: !!$('strips').querySelector('.fader-slot .zero')?.checkVisibility() }`));
     await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-    check('mixer numbers: a peak readout shows the fake mic\'s level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick, numbers are decorative, the readout and meter line up across strips',
-      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.line === 'translateY(10%),translateY(10%),translateY(50%)' && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
+    check('mixer numbers: a peak readout shows the fake mic\'s level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick and the meter\'s 0 dBFS within 1 px, numbers are decorative, the readout and meter line up across strips, lamps Send Hear / Mute Solo',
+      dbn.top === 6 && dbn.meterOff <= 1 && dbn.lamps === 'Send,Hear,Mute,Solo' && dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.lineOk && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
     check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -2031,7 +2128,7 @@ if (mine('mixer')) { quiet = false;
       await B.run(`window.dockAt = [$('mixer').parentNode, $('mixer').nextSibling]; popOpen = null; $('mixer').querySelector('.strip-pop:popover-open')?.hidePopover(); $('mixer').close();
         document.body.append($('mixer')); for (const c of document.body.children) if (c !== $('mixer')) { c.dataset.was = c.style.display; c.style.display = 'none'; }
         document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
-      for (const [w, h, size] of [[640, 410, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
+      for (const [w, h, size] of [[640, 520, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
         await shot(B, `web-5g-mixer-window-${size}.png`);
         if (size === 'min') { // the pan dials don't break fitFaders or the lamps: every strip's dial, fader and lamps level, the faders at least 80 px
@@ -2041,9 +2138,37 @@ if (mine('mixer')) { quiet = false;
           check('the mixer window at its minimum: the pan dials, faders and lamps line up on every strip, faders at least 80 px', fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh >= 80, JSON.stringify(fit));
         }
       }
+      // the owner's case (a ~940 px window, two mic strips, both clipping, a friend in your call): the Inputs view whole, with no
+      // scroll bar anywhere and nothing cut off, the clip said on the Trim slot (not a paragraph); ← → (real keys) to Friends,
+      // which alone draws its meters, and back; the view kept
+      await B.run(`unfake(); window.unfake = () => {}; await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false }));
+        for (const x of rtc.inputs) { const p = rtc.part(x); if (p) Object.assign(p, { realIn: p.inLevel, inLevel: () => ({ raw: 0, peak: 0 }) }); }`);
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 940, height: 610, deviceScaleFactor: 1, mobile: false }); await sleep(600);
+      const VIEW = `const scrolls = [...$('mixer').querySelectorAll('*')].filter((e) => e.checkVisibility() && ((e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) || (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX))));
+        const box = (e) => e.getBoundingClientRect(), lane = box($('mixer').querySelector('.console')), all = [...$('strips').querySelectorAll(':scope > .strip'), $('mixer').querySelector('.master')];
+        return { scrolls: scrolls.map((e) => e.id || e.className).join(), cut: all.filter((x) => box(x).bottom > lane.bottom + 0.5 || box(x).right > innerWidth + 0.5 || box(x.lastElementChild).bottom > box(x).bottom + 0.5).map((x) => x.ariaLabel).join(),
+          lamps: new Set(all.filter((x) => !x.matches('.add')).map((x) => Math.round(box(x.querySelector('.lamps')).top))).size, fh: parseFloat($('mixer').style.getPropertyValue('--fh')),
+          selected: [...$('mixer').querySelectorAll('[role="tab"]')].map((t) => t.ariaSelected).join(), focus: document.activeElement?.id, kept: localStorage.mixerTab,
+          shown: ['mixer-inputs', 'mixer-friends'].map((id) => !$(id).hidden).join() };`;
+      const view = { inputs: await B.run(`${VIEW.replace('return {', `const slots = [...$('strips').querySelectorAll('.set-slot')].filter((x) => /^Trim/.test(x.textContent)).map((x) => x.textContent + (x.classList.contains('err') ? '!' : '')).join();
+        const lines = [...$('strips').querySelectorAll('.strip-alert')].filter((x) => x.checkVisibility()).length; return { slots, lines,`)}`) };
+      await shot(B, 'web-5i-mixer-window-two-mics.png');
+      const key = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code }); await sleep(300); };
+      const DRAWN = `const real = drawMeter, n = { strips: 0, ears: 0 }; drawMeter = (m, ...a) => { n[meters.includes(m) ? 'strips' : 'ears']++; return real(m, ...a); }; await new Promise((r) => setTimeout(r, 400)); drawMeter = real;`;
+      await B.run(`$('mixer-tab-inputs').focus()`); await key('ArrowRight', 39);
+      view.friends = await B.run(`${DRAWN} ${VIEW.replace('return {', 'return { n, friends: [...$(\'ears-list\').querySelectorAll(\'.ear-strip\')].map((x) => x.ariaLabel).join(),')}`);
+      await shot(B, 'web-5j-mixer-window-friends.png');
+      await key('ArrowLeft', 37);
+      view.back = await B.run(`${DRAWN} ${VIEW.replace('return {', 'return { n,')}`);
+      check('mixer views: Inputs and Friends tabs (← → with real keys, focus on the tab, the view kept); only the shown view draws its meters; at 940×610 two clipping mic strips and To call fit whole (no scroll bar, nothing cut off, lamps level), the Trim slot says Clipping with no paragraph; Friends lists the friend',
+        view.inputs.scrolls === '' && view.inputs.cut === '' && view.inputs.lamps === 1 && view.inputs.fh >= 120 && view.inputs.slots === 'TrimClipping!,TrimClipping!' && view.inputs.lines === 0
+          && view.inputs.selected === 'true,false' && view.inputs.shown === 'true,false'
+          && view.friends.selected === 'false,true' && view.friends.focus === 'mixer-tab-friends' && view.friends.kept === 'friends' && view.friends.shown === 'false,true' && view.friends.scrolls === '' && view.friends.n.strips === 0 && view.friends.n.ears > 0 && /ann/.test(view.friends.friends)
+          && view.back.selected === 'true,false' && view.back.focus === 'mixer-tab-inputs' && view.back.kept === 'inputs' && view.back.n.ears === 0 && view.back.n.strips > 0, JSON.stringify(view));
+      await B.run(`for (const x of rtc.inputs) { const p = rtc.part(x); if (p?.realIn) p.inLevel = p.realIn; } await changeInputs(() => rtc.inputs.splice(1))`);
       await B.run(`$('mixer').close(); document.body.classList.remove('mixer-window'); for (const c of document.body.children) if ('was' in c.dataset) { c.style.display = c.dataset.was; delete c.dataset.was; }
         dockAt[0].insertBefore($('mixer'), dockAt[1]);`);
-      await B.run(`unfake(); $('mixer').close()`);
+      await B.run(`$('mixer').close()`);
       // the dialogs at a computer's size: a person's card, the soundboard, your profile, keyboard shortcuts, the quick switcher
       for (const [open, name, close] of [
         [`openPerson(state.members.find((m) => m.name === 'ann').id)`, 'web-12a-person-card-computer.png', 'person-dialog'],
@@ -2389,7 +2514,7 @@ if (mine('late')) { quiet = false;
     check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
-    await waitFor(B, `return document.readyState === 'complete' && !!$('connect-error').textContent`); // the reload, polled
+    await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
     check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
     // phones: the same rail, in the drawer
@@ -2734,6 +2859,7 @@ if (mine('status')) { quiet = false;
     procs.forEach((p) => p.kill());
     klipy.close();
     instants.close();
+    oembed.close();
     dc?.server.close();
     stopWrangler(wrangler);
     await sleep(1500);

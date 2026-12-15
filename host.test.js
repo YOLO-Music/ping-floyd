@@ -7,6 +7,8 @@ const WebSocket = require('ws');
 const hostJs = require('./host');
 const { mungeOpus, QUALITY, micRate, struggling } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
+// a body that starts the way its extension says (rules.js audioOk), in place
+const audio = (b, ext = 'flac') => { b.set(Buffer.from({ flac: 'fLaC', mp3: '\xff\xfb\x90\x64', wav: 'RIFF\0\0\0\0WAVE' }[ext], 'latin1'), 0); return b; };
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
@@ -36,12 +38,96 @@ function client(opts) { // opts: ws's own, e.g. localAddress
     if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
     return new Promise((res) => waiters.push({ t, res }));
   };
-  const opened = new Promise((res) => ws.once('open', res));
+  const opened = new Promise((res, rej) => { ws.once('open', res); ws.once('error', (e) => rej(new Error(`connect: ${e.message}`))); }); // a failed connect fails the test, not hangs it
+  opened.catch(() => {}); // (thrown by join)
   const join = async (name, password, more) => { await opened; ws.send(JSON.stringify({ t: 'join', name, password, ...more })); };
   return { ws, next, join, inbox, send: (m) => ws.send(JSON.stringify(m)) };
 }
 // the next notice matching re (others are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
+
+test('scheduled jams (rules.js eventChange): add (going), validated; Going by name; delete by its maker or an admin; capped; a day past is dropped', () => {
+  const { eventChange, eventsNow, EVENTS } = require('./rules');
+  const now = 1.8e12, at = now + 3600e3, ann = { name: 'ann', byKey: 'k-ann' }, bob = { name: 'bob' }, opts = { voices: ['lounge'], now };
+  const add = (events, msg, me = ann, o = opts) => eventChange(events, { do: 'add', title: 'Jam', when: at, ...msg }, me, o);
+  const one = add([], { title: '  Thursday \n jam ', voice: 'lounge' }).events;
+  assert.deepEqual(one.map(({ id, ...e }) => e), [{ title: 'Thursday jam', when: at, voice: 'lounge', by: 'ann', byKey: 'k-ann', going: ['ann'] }]);
+  assert.match(one[0].id, /^[0-9a-f]{8}$/);
+  assert.equal(add([], { voice: 'nope' }).events[0].voice, undefined); // not one of the room's voice channels: none
+  for (const bad of [{ title: '' }, { title: '   ' }, { title: 5 }, { when: 'x' }, { when: now - 120e3 }, { when: now + EVENTS.AHEAD_MS + 1 }, { when: null }])
+    assert.ok(add([], bad).error, JSON.stringify(bad));
+  assert.equal(add([], { title: 'x'.repeat(200) }).events[0].title.length, EVENTS.TITLE);
+  assert.equal(add([], { title: 'Jam\u202e nim 01\u0007 ' }).events[0].title, 'Jam  nim 01'); // no bidi override or control character (plain)
+  const full = Array.from({ length: EVENTS.MAX }, (_, i) => ({ ...one[0], id: `e${i}` }));
+  assert.match(add(full, {}).error, /holds 20/);
+  const id = one[0].id;
+  const going = eventChange(one, { do: 'rsvp', id, going: true }, bob, opts).events;
+  assert.deepEqual(going[0].going, ['ann', 'bob']);
+  assert.deepEqual(eventChange(going, { do: 'rsvp', id, going: true }, bob, opts).events[0].going, ['ann', 'bob']); // once each
+  assert.deepEqual(eventChange(going, { do: 'rsvp', id, going: false }, ann, opts).events[0].going, ['bob']);
+  assert.ok(eventChange(going, { do: 'rsvp', id, going: 'yes' }, bob, opts).error);
+  assert.match(eventChange(one, { do: 'rsvp', id: 'gone', going: true }, bob, opts).error, /gone/);
+  assert.match(eventChange(one, { do: 'delete', id }, bob, opts).error, /Only whoever made it/);
+  assert.match(eventChange(one, { do: 'delete', id }, { name: 'ann' }, opts).error, /Only whoever made it/); // the name alone isn't her key
+  for (const me of [ann, { name: 'x', byKeys: ['k-ann'] }]) assert.deepEqual(eventChange(one, { do: 'delete', id }, me, opts).events, []);
+  assert.deepEqual(eventChange(one, { do: 'delete', id }, bob, { ...opts, admin: true }).events, []);
+  const keyless = add([], {}, bob).events;
+  assert.deepEqual(eventChange(keyless, { do: 'delete', id: keyless[0].id }, { name: 'bob' }, opts).events, []); // no key: by name
+  assert.match(eventChange(one, { do: 'edit', id }, ann, opts).error, /Unknown/);
+  // a day past its time it's dropped; the list stays sorted by time
+  assert.deepEqual(eventsNow([{ when: now - 864e5 - 1 }, { when: now - 3600e3 }, null, 'x'], now), [{ when: now - 3600e3 }]);
+  assert.deepEqual(add(one, { title: 'Sooner', when: now + 60e3 }).events.map((e) => e.title), ['Sooner', 'Thursday jam']);
+});
+
+test('host: scheduled jams go to everyone, come in a welcome, survive a restart; a friend can\'t delete another\'s, the host can', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client(), b = client();
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  assert.deepEqual((await a.next('events')).events, []); // its own message after the welcome
+  await b.join('bob', 'pw');
+  a.send({ t: 'admin', do: 'unadmin', id: (await b.next('welcome')).id }); // b: a friend, not admin (127.0.0.2 isn't on a Mac's loopback)
+  await b.next('events');
+  await noticeLike(b, /no longer an admin/);
+  b.send({ t: 'event', do: 'add', title: 'Jam', when: Date.now() + 3600e3, voice: 'lounge' });
+  const [ev] = (await a.next('events')).events;
+  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going], ['Jam', 'lounge', 'bob', ['bob']]);
+  await b.next('events'); // the sender's own list too
+  a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
+  assert.deepEqual((await b.next('events')).events, (await a.next('events')).events);
+  a.send({ t: 'event', do: 'add', title: 'Mine', when: Date.now() + 7200e3 });
+  const mine = (await b.next('events')).events.find((e) => e.title === 'Mine');
+  b.send({ t: 'event', do: 'delete', id: mine.id });
+  assert.match((await b.next('notice')).text, /Only whoever made it/);
+  b.send({ t: 'event', do: 'add', title: '' });
+  assert.equal((await b.next('notice')).text, 'Give the jam a title.');
+  a.send({ t: 'event', do: 'delete', id: mine.id }); // alice is the host: admin
+  assert.deepEqual((await b.next('events')).events.map((e) => [e.title, e.going]), [['Jam', ['bob', 'alice']]]);
+  a.ws.close(); b.ws.close();
+  await host.close();
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!events'].length, 1);
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual([(await c.next('events')).events.map((e) => e.title), wc.channels], [['Jam'], ['general', 'random']]); // not a channel
+  c.ws.close();
+  await host.close();
+});
+
+test('other rooms\' rail dot: a channel newer than seen there, not one set to Nothing; none for a room new to this device or junk', () => {
+  const { roomUnread } = require('./renderer/alerts');
+  const lv = (c) => (c === 'quiet' ? 'none' : 'mentions');
+  assert.equal(roomUnread({ general: 200 }, { general: 100 }, lv), true);
+  assert.equal(roomUnread({ general: 100, random: 50 }, { general: 100, random: 50 }, lv), false);
+  assert.equal(roomUnread({ general: 100, new: 5 }, { general: 100 }, lv), true); // a channel made since: all of it is new
+  assert.equal(roomUnread({ quiet: 900 }, { quiet: 1 }, lv), false); // Nothing
+  assert.equal(roomUnread({ general: 200 }, null, lv), false); // never opened here: nothing is new
+  for (const junk of [null, undefined, 'x', 5, { general: 'x' }, { general: null }]) assert.equal(roomUnread(junk, { general: 1 }, lv), false, JSON.stringify(junk));
+});
 
 test('invite links: the room and password from the fragment, only a room name, the password ≤ 200; a link round-trips', () => {
   const { inviteOf, inviteLink } = require('./renderer/invite');
@@ -230,7 +316,7 @@ test("a message whose fields throw on String() is dropped, before and after join
   const ok = client();
   await ok.join('alice', 'pw');
   assert.equal((await ok.next('welcome')).t, 'welcome');
-  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 } } });
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, text: { toString: 1 } } }); // the quote's text (its name goes through plain(): no throw)
   ok.send({ t: 'chat', channel: 'general', text: 'still here' });
   assert.equal((await ok.next('chat')).msg.text, 'still here');
   ok.ws.close(); bad.ws.close();
@@ -264,6 +350,61 @@ test('5 wrong passwords lock that address out for a minute, even with the right 
   const c = client();
   await c.join('guess', 'right');
   assert.match((await c.next('error')).msg, /Too many wrong passwords/);
+  await host.close();
+});
+
+// Joins from a made-up remote address: host.js reads req.socket.remoteAddress, which Node takes from _getpeername. A
+// server-side socket (it has .server) gets `peer` while it is set; the client's own sockets are left alone.
+const net = require('net');
+let peer = null;
+const realPeer = net.Socket.prototype._getpeername;
+net.Socket.prototype._getpeername = function () { const p = realPeer.call(this); return this.server && peer ? { ...p, address: peer } : p; };
+async function from(address, name, password) { // a client whose socket the host sees as `address`; resolves when it's in or refused
+  peer = address;
+  const c = client();
+  await c.join(name, password);
+  peer = null; // read at 'connection', which comes before the client's open
+  return c;
+}
+const answer = (c) => Promise.race([c.next('welcome'), c.next('error')]);
+
+test('lockout addresses (rules.js lockoutKey): a global IPv6 /64 is one; ::ffff: IPv4 and other IPv6 are per address', () => {
+  const { lockoutKey } = require('./rules');
+  assert.equal(lockoutKey('2001:db8:1:2::a'), lockoutKey('2001:db8:1:2:ffff::b'));
+  assert.notEqual(lockoutKey('2001:db8:1:2::a'), lockoutKey('2001:db8:1:3::a'));
+  assert.equal(lockoutKey('::ffff:1.2.3.4'), '1.2.3.4');
+  assert.notEqual(lockoutKey('::ffff:1.2.3.4'), lockoutKey('::ffff:1.2.3.5'));
+  assert.notEqual(lockoutKey('fd7a:115c:a1e0::1'), lockoutKey('fd7a:115c:a1e0::2'));
+  assert.equal(lockoutKey('::ffff:127.0.0.1'), '127.0.0.1'); // still the host's own app (LOOPBACK)
+  assert.equal(lockoutKey(undefined), 'undefined'); // a socket already gone: never a throw in the relay
+});
+
+test('the hosted lockout covers an IPv6 /64, not every IPv4 or Tailscale address', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'right', dataFile });
+  await host.ready;
+  const lockOut = async (address) => { for (let i = 0; i < 5; i++) assert.equal((await answer(await from(address, 'guess', `wrong${i}`))).msg, 'Wrong password'); };
+  await lockOut('2001:db8:1:2::a');
+  assert.match((await answer(await from('2001:db8:1:2::b', 'next door', 'right'))).msg, /Too many wrong passwords/, 'the same /64 is locked out');
+  await lockOut('::ffff:1.2.3.4');
+  assert.equal((await answer(await from('::ffff:1.2.3.5', 'friend', 'right'))).t, 'welcome', 'another IPv4 address is not');
+  await lockOut('fd7a:115c:a1e0::1');
+  assert.equal((await answer(await from('fd7a:115c:a1e0::2', 'tailnet friend', 'right'))).t, 'welcome', 'another Tailscale address is not');
+  assert.equal((await answer(await from('2001:db8:1:3::a', 'next /64', 'right'))).t, 'welcome', 'nor another /64');
+  await host.close();
+});
+
+test('a hosted ban covers the banned member\'s IPv6 /64', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const admin = client(); // the host's own app: loopback, admin
+  await admin.join('host', 'pw');
+  await admin.next('welcome');
+  const bad = await from('2001:db8:5:6::1', 'mallory', 'pw');
+  const { id } = await bad.next('welcome');
+  admin.send({ t: 'admin', do: 'ban', id });
+  assert.match((await bad.next('error')).msg, /removed you/);
+  assert.equal((await answer(await from('2001:db8:5:6::99', 'mallory2', 'pw'))).msg, 'You are banned from this room.');
+  assert.equal((await answer(await from('2001:db8:5:7::1', 'someone else', 'pw'))).t, 'welcome');
   await host.close();
 });
 
@@ -1865,7 +2006,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     a.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 9 });
     assert.match((await a.next('jamTicket')).error, /bob is recording/);
 
-    const bytes = Buffer.from(Array.from({ length: 3000 }, (_, i) => i & 255));
+    const bytes = audio(Buffer.from(Array.from({ length: 3000 }, (_, i) => i & 255)));
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: 51 * 2 ** 20, start: 0, length: 10, req: 1 });
     assert.deepEqual(await b.next('jamTicket'), { t: 'jamTicket', req: 1, error: 'A file can be up to 50 MB.' });
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: bytes.length, name: 'Bass', start: 96000, in: 128, length: 48000, req: 2 });
@@ -1901,6 +2042,15 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 4 });
     const t4 = (await b.next('jamTicket')).ticket;
     assert.equal((await fetch(`${base}/jam/${t4}`, { method: 'POST', body: Buffer.alloc(11) })).status, 413);
+    // a .flac that is something else (an executable): refused, never stored, so pf-host never decodes it
+    b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: 100, start: 0, length: 10, req: 5 });
+    const t5 = (await b.next('jamTicket')).ticket, mz = Buffer.alloc(100, 1);
+    mz.write('MZ');
+    const files = fs.readdirSync(path.join(dir, 'jam')).length;
+    const refused = await fetch(`${base}/jam/${t5}`, { method: 'POST', body: mz });
+    assert.deepEqual([refused.status, (await refused.json()).error], [415, "That file isn't flac audio."]);
+    for (let i = 0; i < 50 && fs.readdirSync(path.join(dir, 'jam')).length !== files; i++) await new Promise((r) => setTimeout(r, 20)); // unlinked after the reply
+    assert.equal(fs.readdirSync(path.join(dir, 'jam')).length, files);
     assert.equal((await fetch(`${base}/nope`)).status, 404); // other HTTP: no crash
 
     const track = song.tracks[0], clip = track.clips[0];
@@ -1940,7 +2090,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     const bounce = async (req, n) => {
       a.send({ t: 'jam', do: 'upload', song: s, track: keys.id, bounce: region.id, ext: 'flac', size: n, pre: 24000, end: 72000, v: region.v, req });
       const { ticket: tk } = await a.next('jamTicket');
-      return (await (await fetch(`${base}/jam/${tk}`, { method: 'POST', body: Buffer.alloc(n, req) })).json()).blob;
+      return (await (await fetch(`${base}/jam/${tk}`, { method: 'POST', body: audio(Buffer.alloc(n, req)) })).json()).blob;
     };
     const b1 = await bounce(5, 100);
     let r1;
@@ -2026,7 +2176,7 @@ test('riffs on the host: a ticket, the bytes over HTTP post the chat message, do
     await a.join('alice', 'pw');
     const wa = await a.next('welcome');
     const riff = async (channel = 'general', req = 1) => {
-      const bytes = Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 3) & 255));
+      const bytes = audio(Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 3) & 255)), 'mp3');
       a.send({ t: 'jam', do: 'riff', req, channel, size: bytes.length, length: 2.5, peaks: [0.25, 0.75] });
       const { ticket, error } = await a.next('jamTicket');
       assert.ok(ticket, error);
@@ -2771,7 +2921,7 @@ test('song chat: jam:<song> takes messages only while that song is in the room (
   a.send({ t: 'pins', channel: c });
   assert.deepEqual((await a.next('pins')).msgs, []);
   // a riff into it
-  const bytes = Buffer.alloc(500, 7);
+  const bytes = audio(Buffer.alloc(500, 7), 'mp3');
   a.send({ t: 'jam', do: 'riff', req: 1, channel: c, size: bytes.length, length: 1, peaks: [0.5] });
   const { ticket } = await a.next('jamTicket');
   const { blob } = await (await fetch(`http://127.0.0.1:${PORT}/jam/${ticket}`, { method: 'POST', body: bytes })).json();

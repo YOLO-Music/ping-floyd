@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Worker } = require('worker_threads');
 
-const RATE = 48000;
+const { JAM: { RATE } } = require('./rules'); // 48 kHz: the jam room's
 const FORMATS = { wav24: 'wav', wav16: 'wav', 'mp3-320': 'mp3', 'mp3-192': 'mp3' };
 const MAX = RATE * 60 * 30; // 30 min a file (stereo float32: ~690 MB in memory)
 
@@ -94,4 +94,8 @@ function fileError(err) {
   return new Error(code ? `${PLAIN[code] ?? 'a file error'} (${code})` : 'a file error');
 }
 
-module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, wavHeader, encode, safeName, writeNew, dragTarget, fileError };
+// pf-host's own messages (`no plug-in in <path>`, JUCE's load errors, `can't write <take>`): each path cut to its file name,
+// so the player still sees which effect or file failed. shortcut: a message with a later `/` after a path loses the text between.
+const fileNames = (text) => String(text).replace(/(?:[A-Za-z]:[\\/]|\\\\|(?<=^|[\s'"(])\/(?=[^\s/]))(?:[^\\/\n]*[\\/])*/g, '');
+
+module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, wavHeader, encode, safeName, writeNew, dragTarget, fileError, fileNames };

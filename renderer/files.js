@@ -104,15 +104,17 @@ function fileCard(m, id, pic = false) {
   const name = line && unBidi(line);
   if (!name) return null;
   const mine = m.from === state.me;
-  const status = el('span', { className: 'file-status', textContent: mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
-  const card = el(pic ? 'figcaption' : 'div', { className: pic ? 'pic-file' : 'file-card', title: mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
+  const status = el('span', { className: 'file-status', textContent: m.drive ? "Kept in the room's Drive" : mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
+  const card = el(pic ? 'figcaption' : 'div', { className: pic ? 'pic-file' : 'file-card', title: m.drive ? `Kept in the room's Google Drive: it downloads from there once ${mine ? 'you have' : `${m.name} has`} left.`
+    : mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
     ...(pic ? [] : [iconOf(AUDIO_FILE.test(name) ? 'file-audio' : VIDEO_FILE.test(name) ? 'video' : 'file')]),
     el('div', { className: 'file-meta' }, el('span', { className: 'file-name', title: name, textContent: name }), el('span', { className: 'file-size', textContent: size }), status));
   if (!mine) {
     const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-get' }), 'download', `Download ${name}`);
-    b.onclick = () => downloadFile(m.from, id, b, name, null, status);
+    b.onclick = () => downloadFile(m, id, b, name, null, status);
     card.append(b);
   }
+  if (mine && !m.drive && state.drive?.linked && sharedFiles.get(id)?.size <= KEEP_MAX) keepButton(card, m, id, name, status);
   if (VIDEO_FILE.test(name)) videoIn(card, m, id, name, size, status);
   return card;
 }
@@ -132,7 +134,7 @@ function videoIn(card, m, id, name, size, status) {
     onerror: () => { status.textContent = "This video doesn't play here: download it"; } }));
   if (m.from === state.me || !(sizeOf(size) <= PLAY_MAX)) return; // ours shared before a rejoin: that copy's memory is gone
   const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-play' }), 'play', `Play ${name}`);
-  b.onclick = () => downloadFile(m.from, id, b, name, (blob) => {
+  b.onclick = () => downloadFile(m, id, b, name, (blob) => {
     if (!blob) return;
     if (!videoUrls.has(id)) videoUrls.set(id, URL.createObjectURL(blob));
     if (!card.isConnected) return redraw(state.history[m.channel]?.find((x) => x.id === m.id) ?? m); // drawn again meanwhile (a reaction)
@@ -142,10 +144,51 @@ function videoIn(card, m, id, name, size, status) {
   card.append(b);
 }
 
-// done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes
-async function downloadFile(from, id, b, name, done, status = b) {
+// Keep in the room's Drive (a linked Google Drive, worker.js keepFile): your file goes to the room, which passes it on to
+// the Drive; the room's update then draws the card again, kept, and friends download it from there once you've left.
+// shortcut: no progress shown while it uploads (fetch has none for a request).
+const KEEP_MAX = 100e6; // rules.js FILE_KEEP_MAX
+function keepButton(card, m, id, name, status) {
+  const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-keep' }), 'upload', `Keep ${name} in the room's Drive`);
+  b.onclick = async () => {
+    b.disabled = true;
+    status.textContent = "Keeping it in the room's Drive…";
+    // a Blob without a type: no Content-Type, so no CORS preflight from the desktop app's file: page (riff.js too)
+    const res = await fetch(`${httpBase()}/jam/file/${m.id}?key=${encodeURIComponent(jam.key ?? '')}`, { method: 'POST', body: new Blob([sharedFiles.get(id)]) }).catch(() => null);
+    if (res?.ok) return;
+    b.disabled = false;
+    status.textContent = (await res?.json().catch(() => null))?.error ?? "Couldn't reach the room. Try again";
+  };
+  card.append(b);
+}
+
+// done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes.
+// From its sender while they're in the room, else (gone, their copy gone, no connection) from the room's Drive if it was
+// kept there (m.drive).
+async function downloadFile(m, id, b, name, done, status = b) {
+  const from = m.from;
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
-  if (!state.members.some((x) => x.id === from)) { say('They left: ask them to send it again'); return done?.(null); }
+  const deliver = (blob) => {
+    b.disabled = false;
+    if (done) { say(''); return done(blob); }
+    const url = URL.createObjectURL(blob);
+    el('a', { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    say('Downloaded');
+  };
+  const fromDrive = async () => {
+    b.disabled = true;
+    say("Downloading from the room's Drive…");
+    try { return deliver(await fetchBlob({ blob: m.drive }, true)); } catch (e) {
+      b.disabled = false;
+      say(`${e.message.replace(/\.$/, '')}. Try again`);
+      return done?.(null);
+    }
+  };
+  if (!state.members.some((x) => x.id === from)) {
+    if (!m.drive) { say('They left: ask them to send it again'); return done?.(null); }
+    return fromDrive();
+  }
   b.disabled = true;
   say('Connecting…');
   const xfer = crypto.randomUUID();
@@ -157,6 +200,7 @@ async function downloadFile(from, id, b, name, done, status = b) {
   const fail = (why) => {
     if (!downloads.delete(xfer)) return;
     pc.close();
+    if (m.drive) return fromDrive(); // e.g. they reloaded (their copy is gone) or can't be reached
     b.disabled = false;
     say(`${why}. Try again`);
     done?.(null);
@@ -164,12 +208,7 @@ async function downloadFile(from, id, b, name, done, status = b) {
   const finish = () => {
     downloads.delete(xfer);
     pc.close();
-    b.disabled = false;
-    if (done) { say(''); return done(new Blob(parts, { type: meta.type })); }
-    const url = URL.createObjectURL(new Blob(parts, { type: meta.type }));
-    el('a', { href: url, download: name }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    say('Downloaded');
+    deliver(new Blob(parts, { type: meta.type }));
   };
   downloads.set(xfer, { pc, fail });
   setTimeout(() => !meta && fail("Couldn't connect"), 20000); // the sender never answered (asleep, left, signal lost)

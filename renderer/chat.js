@@ -22,6 +22,7 @@ function renderChannels() {
 
 const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
 function renderMessages() {
+  previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
   if (state.dm) return renderDm();
   below = 0;
   // its top only when the whole history is here: a join brings the newest SEND
@@ -135,6 +136,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
     }
     li.append(wrap);
   }
+  if (box.id === 'messages') linkPreview(li, m.text, () => { if (follow()) box.scrollTop = box.scrollHeight; });
   messageTools(li, m);
   box.append(li);
   if (nearBottom || (scroll && m.from === state.me)) box.scrollTop = box.scrollHeight;
@@ -177,6 +179,65 @@ function imageHost(u) {
 function imagesIn(text) {
   const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
   return [...new Set(links)].filter((l) => l.length <= 1000).map(imageOf).filter(Boolean).slice(0, MAX_PICS);
+}
+
+// ---------- link previews ----------
+// The first YouTube, Spotify, SoundCloud or Bandcamp link in a message gets a card under it, like Discord's embed. The
+// room server fetches it (worker.js previewTarget: the exact URL shapes), so friends' addresses never reach those
+// sites; the thumbnail loads from the provider's image host like any chat picture. No player or iframe (the CSP and
+// the no-navigation rule): the card is a link, so the desktop app opens it in the browser (main.js shell.openExternal).
+// Asked once a message scrolls into view, once per link per session.
+const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
+const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1db954'], soundcloud: ['SoundCloud', '#ff5500'], bandcamp: ['Bandcamp', '#1da0c3'] };
+// shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
+const previews = new Map(); // link -> the server's answer, or the cards waiting for it
+const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
+const previewSeen = new IntersectionObserver((seen) => seen.forEach(({ isIntersecting, target }) => {
+  if (isIntersecting) { previewSeen.unobserve(target); previewAsks.get(target)?.(); }
+}));
+const hostOf = (link) => { try { return new URL(link).hostname; } catch { return ''; } };
+function linkPreview(li, text, grew) {
+  const link = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, ''))
+    .find((l) => l.length <= 500 && PREVIEW_HOST.test(hostOf(l)));
+  if (!link) return;
+  const card = el('a', { className: 'embed', href: link, target: '_blank', rel: 'noopener noreferrer', hidden: true });
+  li.append(card);
+  const show = (got) => fillPreview(card, got.preview, grew);
+  const got = previews.get(link);
+  if (got && !Array.isArray(got)) return show(got);
+  previewAsks.set(li, () => {
+    const now = previews.get(link);
+    if (Array.isArray(now)) now.push(show);
+    else if (now) show(now);
+    else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
+  });
+  previewSeen.observe(li);
+}
+// app.js: the server's answer, {preview} or {error}: the card stays hidden, and a later drawing of the message asks again
+// (a rate limit passes; the server caches a link with no preview)
+function gotPreview(msg) {
+  const waiting = previews.get(msg.url);
+  if (!Array.isArray(waiting)) return;
+  if (msg.error) return previews.delete(msg.url);
+  previews.set(msg.url, msg);
+  waiting.forEach((show) => show(msg));
+}
+function fillPreview(card, p, grew) {
+  const [site, color] = PREVIEW_LOOK[p?.provider] ?? [];
+  if (!site || typeof p.title !== 'string') return;
+  card.style.setProperty('--bar', color);
+  card.append(el('span', { className: 'embed-site', textContent: site }));
+  if (typeof p.author === 'string') card.append(el('span', { className: 'embed-author', textContent: p.author }));
+  card.append(el('span', { className: 'embed-title', textContent: p.title }));
+  if (typeof p.thumb === 'string' && p.thumb.startsWith('https://')) {
+    const img = el('img', { src: p.thumb, alt: '', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+    if (p.w > 0 && p.h > 0) { img.width = p.w; img.height = p.h; } // reserves its space
+    img.onload = grew;
+    img.onerror = () => img.remove();
+    card.append(img);
+  }
+  card.hidden = false;
+  grew();
 }
 
 // Tap a picture: full size (fit to the window), with its link to copy. Tap anywhere or Esc to close.
@@ -655,11 +716,15 @@ function gotSearch(msg) {
 // touch screens have a ⋯ button instead.
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
 let replyTo = null; // { id, name, text, channel }
+let popped = ''; // `${id} ${emoji}`: the reaction you just clicked, which pops as its message comes back (never someone else's)
 
 function messageTools(li, m) {
   if (!m.id) return;
   li.dataset.id = m.id;
   const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
+  const react = (emoji) => { popped = `${m.id} ${emoji}`; change('react', { emoji }); };
+  const pop = popped.startsWith(`${m.id} `) ? popped : ''; // this redraw is your click's echo
+  if (pop) popped = '';
   // an emoji's text, or a Lucide icon (its label is the tooltip and what screen readers say)
   const tool = (label, text, onclick, icon) => {
     const b = el('button', { type: 'button', textContent: text, title: label, onclick });
@@ -689,8 +754,9 @@ function messageTools(li, m) {
   const reacted = Object.entries(m.reactions ?? {});
   if (reacted.length) {
     li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
-      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => change('react', { emoji }));
-      chip.className = 'reaction';
+      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => react(emoji));
+      chip.className = pop === `${m.id} ${emoji}` ? 'reaction pop' : 'reaction';
+      chip.onanimationend = () => chip.classList.remove('pop'); // once: not again when the chat is shown again
       chip.title = names.join(', ');
       chip.setAttribute('aria-pressed', names.includes(me));
       return chip;
@@ -701,7 +767,7 @@ function messageTools(li, m) {
   const tools = el('div', { className: 'msg-tools' });
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
-    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
+    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
