@@ -710,7 +710,7 @@ export class Accounts extends DurableObject {
     const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
     let total = JSON.stringify(doc).length,
       changed = false;
-    const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p)).length;
+    const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p) && doc[k].v !== null).length; // removals don't count (#575): the doc's 64 KB caps them
     for (const [k, e] of Object.entries<any>(body.set)) {
       const v = !isSynced(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;
       const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever
