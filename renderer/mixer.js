@@ -255,6 +255,14 @@ function panDial(input, i, n) {
   return el('div', { className: 'pan-zone' }, dial, value);
 }
 
+// the dB numbers beside a fader (fitFaders hides the ones that would touch); decorative: aria-valuetext is the value
+const dbScale = (dbs) => el('div', { className: 'fader-scale', ariaHidden: 'true' }, ...[...new Set(dbs)].map((d) => {
+  const s = el('span', { textContent: d <= -60 ? '−∞' : `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}`, className: d ? '' : 'zero' });
+  s.dataset.db = d; s.style.setProperty('--db', d);
+  return s;
+}));
+$('master-meter').parentElement.append(dbScale([0, -6, -12, -24, -36, -60])); // To call's meter: 0 dBFS at its top
+
 // One live region for the mixer (the error lines are re-made on every render, so they can't be their own)
 const announce = (text) => { if ($('mixer-status').textContent !== text) $('mixer-status').textContent = text; };
 
@@ -279,11 +287,13 @@ function renderMixer() {
     const n = i + 1;
     const low = !!input.type, lowFull = !low && rtc.inputs.filter((x) => x.type).length >= GUITARS;
     const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
-    const mm = { el: meter, level: rtc.part(input)?.level }, pk = peakButton(mm, `Input ${n}`, input);
+    const faderTop = mixing ? (guitar ? 18 : 6) : 0; // the fader's top (dB): the meter's scale is the fader's, 0 dBFS on its 0 line
+    const mm = { el: meter, level: rtc.part(input)?.level, max: faderTop }, pk = peakButton(mm, `Input ${n}`, input);
     if (!mm.level) { pk.classList.add('idle'); pk.tabIndex = -1; } // no meter to read (an app, an error): its place held, not a dead tab stop
     if (mm.level) meters.push(mm); // post-fader: Send off still shows
 
     const body = el('div', { className: 'strip-body' }, meter);
+    body.style.setProperty('--max', faderTop); // the ticks, the dB numbers and the meter's colors (style.css)
     const error = rtc.part(input)?.error;
     let readout = null;
     if (mixing) {
@@ -291,20 +301,14 @@ function renderMixer() {
       readout = el('output', { className: 'db', value: dbText(db), ariaHidden: 'true' }); // the fader says it (aria-valuetext)
       // +18 dB with a guitar: a quiet capture (no loudness in the file) needs ~+13 to sit with voices; the bus soft-clips.
       // Every strip then, so 0 dB sits at one height across the console.
-      const fader = el('input', { type: 'range', className: 'fader', min: -60, max: guitar ? 18 : 6, step: 0.5, value: db, ariaLabel: `Input ${n} level`, ariaValueText: dbText(db) });
+      const fader = el('input', { type: 'range', className: 'fader', min: -60, max: faderTop, step: 0.5, value: db, ariaLabel: `Input ${n} level`, ariaValueText: dbText(db) });
       fader.oninput = () => {
         rtc.setGain(i, fromDb(+fader.value));
         readout.value = fader.ariaValueText = dbText(+fader.value);
         saveInputs();
       };
       fader.ondblclick = () => { fader.value = 0; fader.oninput(); }; // console habit: double-click resets to unity
-      // its dB numbers beside the ticks (fitFaders hides the ones that would touch); decorative: aria-valuetext is the value
-      const nums = [...new Set([guitar ? 18 : 6, 6, 0, -6, -12, -24, -36, -60])].map((d) => {
-        const s = el('span', { textContent: d <= -60 ? '−∞' : `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}`, className: d ? '' : 'zero' });
-        s.dataset.db = d; s.style.setProperty('--db', d);
-        return s;
-      });
-      body.append(el('div', { className: guitar ? 'fader-slot hi' : 'fader-slot' }, fader, el('div', { className: 'fader-scale', ariaHidden: 'true' }, ...nums)));
+      body.append(el('div', { className: 'fader-slot' }, fader, dbScale([faderTop, 6, 0, -6, -12, -24, -36, -60])));
     }
 
     // its name (a scribble strip: its own, else the source's) and color: a numbered dot with an invisible select over it
@@ -371,8 +375,8 @@ function renderMixer() {
       why.onclick = () => lowLatencyHelp(why);
       strip.append(el('div', { className: 'low-row' }, ll, why));
     } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
-    // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip) takes
-    // the height left, so the dB readout, fader and lamps line up across the console; then what needs doing, in red
+    // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip), then
+    // what needs doing, in red; the room left goes above the dB readout, so it, the fader and lamps line up across the console
     const zone = top || el('div', { className: 'strip-top' }, ...(set ? set.slots : input.app && rtc.nativeOk // the track you jam to belongs in the Song strip: Into the call keeps it in sync for friends
       ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.' })] : []));
     if (input.music && set) set.pop.append(el('p', { className: 'hint', textContent: dawNote(input) })); // a DAW strip: why Hear is on or off
@@ -386,16 +390,16 @@ function renderMixer() {
     // change only what you hear yourself; Mute changes what friends hear
     const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false,
       () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer));
-    send.replaceChildren(iconOf('send'));
+    send.replaceChildren(iconOf('send'), 'Send');
     send.setAttribute('aria-label', `Input ${n} to call`);
     strip.append(el('div', { className: 'lamps' },
       send,
       lamp('listen', 'Hear', input.type ? 'Hear this input (and the backing track) on your interface\'s outputs, at the driver\'s latency. Not sent to friends.'
         : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.', input.listen, () => rtc.setListen(i, !input.listen), n),
-      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
       mixing
         ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Hear.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
         : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
+      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
     ), ...(set ? [set.pop] : []));
     return strip;
   });
@@ -525,7 +529,7 @@ function drawMeter(m, now, dt) {
     m.el.classList.toggle('open', rms > +m.gate.value);
     return;
   }
-  const level = Math.min(1, Math.max(0, (peak + 60) / 60)); // -60..0 dBFS
+  const level = Math.min(1, Math.max(0, (peak + 60) / (60 + (m.max ?? 0)))); // -60 dBFS up to the fader's top (m.max: 0 dBFS on its 0 line)
   m.shown = Math.max(level, (m.shown ?? 0) - dt * 0.0015); // fast attack, slow fall (full scale in ~0.7 s), like a real meter
   m.cover ??= m.el.querySelector('b') ?? m.el.appendChild(document.createElement('b')); // the master meter's element outlives a render
   if (m.h) return paintMeter(m, 'drawn', m.shown, (v) => { m.cover.style.transform = `scaleX(${1 - v})`; }); // a sideways bar: level only
@@ -593,7 +597,7 @@ function popMixer() {
   return !!mixWin;
 }
 // The faders (--fh, the 6 dB ticks follow it) get what's left once the tallest strip (or To call) shows whole: nothing in a
-// strip scrolls. Up to 320 px in the web dialog, 440 px in the mixer's own window, which the user sizes; at least 48 (a
+// strip scrolls. Up to 320 px in the web dialog, 560 px in the mixer's own window, which the user sizes; at least 48 (a
 // window shorter than POPS' minimum).
 const NUM_PRIO = [0, -60, 18, 6, -12, -24, -36, -6]; // which dB numbers survive a short fader
 function fitFaders() {
@@ -604,11 +608,11 @@ function fitFaders() {
   const strips = [...lane.querySelectorAll(':scope > .strip:not(.add)'), $('mixer-inputs').querySelector('.master')]; // To call: the same top and bottom margins
   const need = Math.max(0, ...strips.map(h)); // each whole, its fader at 120
   m.classList.remove('measuring');
-  const fh = Math.max(48, Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 440 : 320));
+  const fh = Math.max(48, Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 560 : 320));
   m.style.setProperty('--fh', `${Math.floor(fh)}px`);
   const cap = parseFloat(getComputedStyle(m).getPropertyValue('--th')) || 14; // the cap's height (22 on touch)
-  for (const sc of m.querySelectorAll('.fader-scale')) { // the dB numbers: keep each only if 12 px clear of those kept (0 first); the cap travels fh - its height over 66 or 78 dB
-    const step = (Math.floor(fh) - cap) / (sc.parentNode.classList.contains('hi') ? 78 : 66), kept = [];
+  for (const sc of m.querySelectorAll('.fader-scale')) { // the dB numbers: keep each only if 12 px clear of those kept (0 first); the cap travels fh - its height over 60 dB + the top
+    const step = (Math.floor(fh) - cap) / (60 + +sc.closest('.strip-body').style.getPropertyValue('--max')), kept = [];
     for (const s of [...sc.children].sort((a, b) => NUM_PRIO.indexOf(+a.dataset.db) - NUM_PRIO.indexOf(+b.dataset.db))) {
       const ok = kept.every((k) => Math.abs(k - +s.dataset.db) * step >= 12);
       s.classList.toggle('off', !ok);
