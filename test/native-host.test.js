@@ -198,7 +198,7 @@ test('writeJson: an unchanged value is not written again', (t) => {
 test('presetRun load: a page-given `__proto__` key reads nothing inherited (no rack written, Object.prototype untouched)', async () => {
   const id = '11111111-2222-4333-8444-555555555555';
   fs.mkdirSync(path.join(userData, 'presets'), { recursive: true });
-  fs.writeFileSync(path.join(userData, 'presets', `${id}.json`), JSON.stringify({ racks: { real: { pre: [] } } }));
+  fs.writeFileSync(path.join(userData, 'presets', `${id}.json`), JSON.stringify({ racks: { real: { pre: [], dry: true } } }));
   fs.mkdirSync(path.join(userData, 'racks'), { recursive: true });
   fs.writeFileSync(path.join(userData, 'racks', 'old.json'), JSON.stringify({ inputs: [0, 1] }));
   const r = await presetRun({
@@ -216,7 +216,11 @@ test('presetRun load: a page-given `__proto__` key reads nothing inherited (no r
     ['fresh1', 'fresh2'].map((k) => fs.existsSync(path.join(userData, 'racks', `${k}.json`))),
     [false, false]
   );
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')), { pre: [], inputs: [0, 1] });
+  assert.deepStrictEqual(
+    JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')),
+    { pre: [], inputs: [0, 1], dry: false },
+    'the strip keeps its own channels and Record a dry copy'
+  );
 });
 
 test("rules.js jamInt/jamNum with ?? fallback give what jam-files.js's old 4-argument copies gave, for every kind of input", () => {

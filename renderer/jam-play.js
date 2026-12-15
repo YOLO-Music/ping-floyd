@@ -16,7 +16,7 @@ function nowPos() {
   if (engHas() && !jam.playing) return jam.eng.pos;
   return jam.playing ? (jam.playing.from + Math.max(0, jam.ctx.currentTime - jam.playing.t0)) * RATE : jam.pos;
 }
-const jamPlaying = () => !!jam.playing || engPlaying();
+const jamPlaying = () => !!jam.playing || !!jam.starting || engPlaying(); // starting: a Web Audio play waiting on its context: the next press stops it
 // Play from the last clip's end on starts at the top: frame() would stop it at once (a take past the end, then deleted)
 const playFrom = () => (!jam.loop.on && songEnd() > 0 && nowPos() >= songEnd() ? 0 : nowPos());
 function togglePlay() {
@@ -598,8 +598,10 @@ function applyMix() {
 }
 // Play from `from` (samples), at room time `at` if given (a past one: the clips start where they are by now)
 async function browserPlay(from = jam.pos, at = 0) {
-  const ctx = ctxOf();
+  const ctx = ctxOf(),
+    go = (jam.starting = {});
   await ctx.resume();
+  if (jam.starting !== go) return; // stopped (Stop, the song closed) or played again meanwhile
   browserStop();
   const p = (jam.playing = pass(from / RATE, at ? ctxAt(ctx, at) : ctx.currentTime + 0.08));
   applyMix();
@@ -634,6 +636,7 @@ function schedule(p, t, c, buf) {
   p.sources.push(src, g);
 }
 function browserStop() {
+  jam.starting = null;
   const p = jam.playing;
   if (!p) return;
   jam.pos = Math.max(0, nowPos());
