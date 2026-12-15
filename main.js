@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -30,6 +30,7 @@ let win = null, tray = null, quitting = false;
 const POPS = { // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
   'pf-mixer': { width: 900, height: 640, minWidth: 640, minHeight: 560, title: 'Mixer' }, // outer: a strip whole (nothing in it scrolls), its fader at 80 px or more, needs a page ~520 px tall under its views (macOS's title bar 32, Windows' ~40)
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
+  'pf-share': { width: 960, height: 600, minWidth: 320, minHeight: 200, title: 'Screen share' }, // a share's tile (voice.js popShare)
 };
 const pops = {}; // name: the open window (createWindow); hidden with win in the tray
 const popsHidden = new Set();
@@ -210,7 +211,7 @@ function createWindow() {
     if (/^https?:\/\//i.test(url) && !TEST_COPY) shell.openExternal(url).catch(() => {}); // e.g. no default browser
     return { action: 'deny' };
   };
-  // The only windows the page may open (desktop, POPS): empty about:blanks the page fills with its own #mixer or #jam-dialog
+  // The only windows the page may open (desktop, POPS): empty about:blanks the page fills with its own #mixer, #jam-dialog or a share's tile
   const shown = ({ x, y, width }) => screen.getAllDisplays().some(({ workArea: a }) => x + width / 2 >= a.x && x + width / 2 < a.x + a.width && y >= a.y && y < a.y + a.height - 32);
   const last = (name) => { // its saved size and place (prefs.mixer, prefs.jam); a place no screen shows now: centred (Windows would keep it off-screen)
     const { x, y, width, height } = prefs[name.slice(3)] ?? POPS[name];
@@ -285,6 +286,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('list-apps', () => listApps());
   ipcMain.handle('daws', () => runningDaws()); // no arguments; answers only names from native-pick.js's DAWS
+  ipcMain.handle('idle-time', () => powerMonitor.getSystemIdleTime()); // seconds without input anywhere: people.js's idle
 
   // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)
   ipcMain.handle('start-app-audio', async (e, key, name) => {

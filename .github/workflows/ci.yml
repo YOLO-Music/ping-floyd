@@ -57,6 +57,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             server/package-lock.json
+      - run: npm ci --ignore-scripts # the root's ws: server/parity.test.js loads ../host.js (no scripts: skips Electron's download)
       - working-directory: server
         run: |
           npm ci

@@ -19,7 +19,8 @@ const tsc = path.join(path.dirname(require.resolve('typescript/package.json')), 
 
 // The page's dual-format files are plain scripts in the browser, so their top-level names are every page script's; tsc
 // reads their `module.exports = {…}` line as a CommonJS module and hides them. The page's programs check a copy of
-// renderer/ with that line blanked (the same line numbers), so tsc sees what the browser runs.
+// renderer/ with that line blanked (the same line numbers), so tsc sees what the browser runs. Not highlight.js's: its
+// `Highlight` would clash with the DOM's own (the CSS Custom Highlight API), which the page's const shadows.
 function pageCopy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-typecheck-'));
   for (const sub of ['renderer', 'types']) fs.mkdirSync(path.join(dir, sub));
@@ -31,7 +32,7 @@ function pageCopy() {
   for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   return dir;
 }
-const blankExports = (src) => src.replace(/^if \(typeof module [!=]== '(undefined|object)'\) module\.exports = \{.*$/m, (l) => ' '.repeat(l.length));
+const blankExports = (src) => src.replace(/^if \(typeof module [!=]== '(undefined|object)'\) module\.exports = (?!Highlight;).*$/m, (l) => ' '.repeat(l.length));
 
 // tsc's --pretty false output: a diagnostic starts at column 0 (`file(line,col): error …`), its details are indented
 const counted = (out) => out.split('\n').reduce((list, line) => {
@@ -44,6 +45,7 @@ const counted = (out) => out.split('\n').reduce((list, line) => {
   const assert = require('assert');
   const src = "const a = 1;\nif (typeof module !== 'undefined') module.exports = { a };\n";
   assert.strictEqual(blankExports(src), `const a = 1;\n${' '.repeat(58)}\n`);
+    assert.strictEqual(blankExports("if (typeof module !== 'undefined') module.exports = EMOJI;"), ' '.repeat(58));
   assert.strictEqual(blankExports("if (typeof module !== 'undefined') module.exports = Highlight;"), "if (typeof module !== 'undefined') module.exports = Highlight;");
   assert.deepStrictEqual(counted('a.js(1,1): error X\n  detail\nrenderer/rtc.js(2,2): error Y\n  more\nb.js(3,3): error TS2362: left\n'), ['a.js(1,1): error X\n  detail']);
 }

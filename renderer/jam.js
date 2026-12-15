@@ -144,7 +144,8 @@ $('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVo
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); jam.staleBy.clear(); $('jam-rows').replaceChildren(); resetSongChat(); }
+  // a nudge, Gain… or a menu left open (the song in its own window) lands on the song it was made in, never the next
+  if (jam.openId !== id) { commitNudge(); editFlush?.(); editFlush = null; for (const p of [menu, editPop, markPop]) p.hidePopover?.(); stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); jam.staleBy.clear(); $('jam-rows').replaceChildren(); resetSongChat(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -215,6 +216,7 @@ function jamActivity(song, from) {
   if (what) toast(`${take?.by ?? nameOf(from)} added ${what} to ${song.name}`, '', `jam-${song.id}`, () => openSong(song.id));
 }
 function gotJamSong({ song, from, created }) {
+  if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
   // a duplicated song plays the same files: one another known song still plays stays cached
   const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => x.blob === c.blob));
@@ -306,7 +308,7 @@ function shareSpot(n, name = '') {
   send(song ? { t: 'chat', channel: song, text } : state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text });
   jamStatus(`Shared bar ${n} in ${song ? "this song's chat" : 'chat'}.`);
 }
-$('jam-share').onclick = () => { $('jam-settings-pop').hidePopover(); shareSpot(barOf(nowPos())); };
+$('jam-share').onclick = () => { $('jam-settings-pop').hidePopover?.(); shareSpot(barOf(nowPos())); };
 function jamLink(id, n) {
   const b = el('button', { type: 'button', className: 'link jam-link', textContent: `♫ Open at bar ${n}`, title: 'Opens the song at this bar' });
   b.onclick = () => openSongAt(id, n);
@@ -327,10 +329,12 @@ function goToBar() {
   $('jam-tracks').scrollLeft = Math.max(0, px(jam.pos) - 24);
 }
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
-// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256 (or an older key's this install
-// had before an account's replaced it: ownerKeysOld, account.js), or older items by my name, or I'm an admin; a take
-// folder: every take recorded over it too
-const mine = (x) => desktop && (amAdmin() || ((x.byKey ? jam.byKeys.includes(x.byKey) : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
+// a song, track or take I may delete (the servers' rule): in the song's mine (the room's list of what I made: its id, a
+// take folder's take by its file); from an older server, its byKey is my ownerKey's SHA-256 (or an older key's this
+// install had before an account's replaced it: ownerKeysOld, account.js), or older items by my name; or I'm an admin;
+// a take folder: every take recorded over it too
+const owns = (x) => (jam.song?.mine ? jam.song.mine.has(x.id ?? x.blob) : x.byKey ? jam.byKeys.includes(x.byKey) : x.by === myName());
+const mine = (x) => desktop && (amAdmin() || (owns(x) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
 jam.byKeys = [];
 const hex = async (k) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 Promise.all([ownerKey(), ...ownerKeysOld()].map(hex)).then((keys) => {
@@ -660,8 +664,9 @@ async function saveTake(p, m) {
     jamStatus('Uploading your take…');
     let blob = m?.blob; // in the room already (its keep failed): only the keep again, never a second copy
     if (!blob) {
-      const into = m?.track === undefined ? undefined : overTake(m.song ?? jam.openId, m.track, lanes ?? [place]);
-      blob = await upload(m?.song ?? jam.openId, { track: m?.track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
+      const song = m?.song ?? jam.openId, track = jam.song?.id === song && !jam.song.tracks.some((t) => t.id === m?.track) ? undefined : m?.track; // its track deleted meanwhile: a new one
+      const into = track === undefined ? undefined : overTake(song, track, lanes ?? [place]);
+      blob = await upload(song, { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
       localStorage[`jamTake:${p.take}`] = JSON.stringify({ ...m, blob });
     }
     await jamFile('keep', { take: p.take, blob, ext });
