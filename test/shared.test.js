@@ -129,9 +129,10 @@ test('both room servers handle the same socket messages, but for the declared di
   const host = kinds('desktop/host.js'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
-  // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded')
+  // worker only: drive (a room's Google Drive: status, link, unlink), a jam take uploaded to it (do: 'uploaded'), and a
+  // chat file stored in the room (do: 'file', #642: a self-hosted room sends no welcome.fileMax, so its apps never ask)
   assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive'] });
-  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['uploaded'] });
+  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['file', 'uploaded'] });
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {

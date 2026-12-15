@@ -854,6 +854,17 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     await sleep(DAY - (Date.now() % DAY) + 300); // the next day
     await say(a2, 'four');
     a2.ws.close();
+    // a chat file's ticket costs its rows too (#642): 1 + 2 for 2 MB, so after the join and 2 chats the 3rd is refused
+    const f = c('198.51.100.83');
+    await f.join('fay', 'pw'); // 1
+    await f.next('welcome');
+    f.send({ t: 'jam', do: 'file', req: 1, channel: 'general', size: 2 * 2 ** 20, text: '📎 a.pdf (2.1 MB)\n[file:0123456789abcdef]' }); // 2 + 2
+    assert.ok((await f.next('jamTicket')).ticket);
+    await say(f, 'five'); // 5
+    await say(f, 'six'); // 6
+    f.send({ t: 'chat', channel: 'general', text: 'seven' });
+    assert.match((await f.next('notice')).text, /^Slow down/);
+    f.ws.close();
   } finally {
     await w.stop();
   }
@@ -2151,6 +2162,112 @@ test(
     assert.equal((await http(`/jam/blob/${blob2}?key=${wa.jamKey}`)).status, 404, 'trimmed with its message');
     assert.equal((await http(`/jam/blob/${m3.riff.blob}?key=${wa.jamKey}`)).status, 200, 'a pinned riff keeps its audio');
     for (const c of [a, ...senders]) c.ws.close();
+  }
+);
+
+test(
+  'chat files (#642): stored in the room, downloaded with the sender gone; refused over 25 MB (peer to peer); a full room drops its oldest unpinned files; a delete frees them; the account-wide cap; 30 days (CHAT_FILE_MS) unless pinned',
+  { timeout: 60000 },
+  async () => {
+    const MB = 2 ** 20;
+    const w = await unstable_dev('worker.ts', {
+      config: 'wrangler.toml',
+      ip: '127.0.0.1',
+      persist: false,
+      logLevel: 'error',
+      vars: { JAM_ROOM_MAX: String(3 * MB), JAM_ACCOUNT_MAX: String(5 * MB), CHAT_FILE_MS: '4000' }, // the "30 days": 4 s here
+      experimental: { disableExperimentalWarning: true }
+    });
+    const until = async (c, t, ok) => {
+      let m;
+      do m = await c.next(t);
+      while (!ok(m));
+      return m;
+    };
+    const http = (room, p, init) => fetch(`http://127.0.0.1:${w.port}/room/${room}${p}`, init);
+    const member = async (room, name, ip) => {
+      const c = client(room, { port: w.port, ip });
+      await c.join(name, 'pw');
+      return [c, await c.next('welcome')];
+    };
+    const bytes = (size) => new Uint8Array(size).map((_, i) => (i * 13) & 255); // any bytes: no audio check
+    const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+    let r = 0;
+    const ask = (c, size, more = {}) => {
+      const req = ++r;
+      c.send({ t: 'jam', do: 'file', req, channel: 'general', size, text: `📎 f${req}.pdf (1 MB)\n[file:0123456789abcd${req}]`, ...more });
+      return until(c, 'jamTicket', (m) => m.req === req);
+    };
+    const share = async (c, room, size, more) => {
+      const { ticket, error } = await ask(c, size, more);
+      assert.ok(ticket, error);
+      const res = await http(room, `/jam/${ticket}`, { method: 'POST', body: bytes(size) });
+      assert.equal(res.status, 200);
+      const { blob } = await res.json();
+      return (await until(c, 'chat', (m) => m.msg.file?.blob === blob)).msg;
+    };
+    try {
+      const [a, wa] = await member('cf', 'alice', '198.51.100.150');
+      const [b, wb] = await member('cf', 'bob', '198.51.100.151');
+      assert.equal(wa.fileMax, 25 * MB, 'the welcome says files are stored here (host.js: none, parity.test.js)');
+      // refusals: the app then sends the file peer to peer
+      assert.equal((await ask(a, 25 * MB + 1)).error, 'Files up to 25 MB are kept in the room.');
+      assert.equal((await ask(a, 10, { text: 'hello' })).error, "That isn't a file.");
+      assert.equal((await http('cf', '/jam/some-ticket', { method: 'OPTIONS' })).status, 204, "the upload's progress needs a preflight");
+
+      // alice shares 1.5 MB (with its preview) and leaves; bob downloads it from the room, byte for byte
+      const f1 = await share(a, 'cf', 1.5 * MB, { image: GIF, w: 1, h: 1 });
+      assert.deepEqual([f1.name, f1.text, f1.image, f1.file.size, f1.byKey], ['alice', `📎 f3.pdf (1 MB)\n[file:0123456789abcd3]`, GIF, 1.5 * MB, undefined]);
+      a.ws.close();
+      await until(b, 'members', (m) => !m.members.some((x) => x.name === 'alice'));
+      const got = await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`);
+      assert.deepEqual(new Uint8Array(await got.arrayBuffer()), bytes(1.5 * MB));
+      // a member can't post a file itself
+      b.send({ t: 'chat', channel: 'general', text: 'fake', file: f1.file });
+      assert.equal((await until(b, 'chat', (m) => m.msg.text === 'fake')).msg.file, undefined);
+
+      // the room's 3 MB: bob's pinned 1 MB stays; his 1.5 MB more drops the oldest unpinned (alice's), whose message stays
+      const f2 = await share(b, 'cf', MB);
+      b.send({ t: 'pin', channel: 'general', id: f2.id, pinned: true });
+      await until(b, 'update', (m) => m.msg.id === f2.id && m.msg.pinned);
+      const f3 = await share(b, 'cf', 1.5 * MB);
+      const dropped = (await until(b, 'update', (m) => m.msg.id === f1.id)).msg;
+      assert.deepEqual([dropped.text, dropped.file, dropped.deleted], [f1.text, undefined, undefined]);
+      assert.equal((await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`)).status, 404);
+      // nothing goes when even every unpinned file wouldn't make room
+      assert.match((await ask(b, 3 * MB)).error, /^The room is full/);
+      assert.equal((await http('cf', `/jam/blob/${f3.file.blob}?key=${wb.jamKey}`)).status, 200);
+
+      // deleting the message frees its storage: 2 MB fits beside the pinned 1 MB again
+      b.send({ t: 'delete', channel: 'general', id: f3.id });
+      await until(b, 'update', (m) => m.msg.id === f3.id && m.msg.deleted);
+      assert.equal((await http('cf', `/jam/blob/${f3.file.blob}?key=${wb.jamKey}`)).status, 404);
+      assert.ok((await ask(b, 2 * MB)).ticket, 'the freed space is free again'); // held (unused) in the account's ledger
+
+      // the account-wide cap (5 MB here): this room's 1 MB and the open 2 MB ticket leave another room 2 MB
+      const [c] = await member('cf2', 'carol', '198.51.100.152');
+      assert.match((await ask(c, 2.5 * MB)).error, /server is full/);
+      assert.ok((await ask(c, 1.5 * MB)).ticket);
+
+      // 30 days (4 s here) after it was shared, a file's stored copy goes at the next join, unless pinned
+      const [d] = await member('cf-old', 'dan', '198.51.100.153');
+      const g1 = await share(d, 'cf-old', 1000);
+      const g2 = await share(d, 'cf-old', 1000);
+      d.send({ t: 'pin', channel: 'general', id: g2.id, pinned: true });
+      await until(d, 'update', (m) => m.msg.id === g2.id && m.msg.pinned);
+      await sleep(4200);
+      const [e, we] = await member('cf-old', 'eve', '198.51.100.154');
+      assert.equal((await until(d, 'update', (m) => m.msg.id === g1.id)).msg.file, undefined);
+      assert.deepEqual(
+        we.history.general.filter((m) => m.text.startsWith('📎')).map((m) => !!m.file),
+        [false, true]
+      );
+      assert.equal((await http('cf-old', `/jam/blob/${g1.file.blob}?key=${we.jamKey}`)).status, 404);
+      assert.equal((await http('cf-old', `/jam/blob/${g2.file.blob}?key=${we.jamKey}`)).status, 200);
+      for (const x of [b, c, d, e]) x.ws.close();
+    } finally {
+      await w.stop();
+    }
   }
 );
 

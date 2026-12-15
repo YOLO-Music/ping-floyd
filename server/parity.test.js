@@ -25,7 +25,10 @@ const DIFFERENT = {
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
-  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' }
+  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
+  // so its apps share every file peer to peer, as before
+  fileMax: { host: undefined, worker: 25 * 2 ** 20 }
   // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
   // Rate limits: host.js exempts its own loopback admin (on host.js every test socket is loopback), so a case that leans
   // on a limit sends as a non-admin (adminAndMember's bob). The room server's per-room search cap is its own.
@@ -120,8 +123,27 @@ async function adminAndMember(server) {
 const cases = {
   'join: the first join with a password; a wrong or blank password is refused and closed; the welcome': async (s, D) => {
     const a = await member(s, 'alice');
-    const keys = ['t', 'v', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', 'mine', 'topics', 'emoji', ...(D.adminKeys ? ['key'] : [])];
+    const keys = [
+      't',
+      'v',
+      'id',
+      'resume',
+      'channels',
+      'voiceChannels',
+      'history',
+      'pics',
+      'profiles',
+      'board',
+      'jams',
+      'jamKey',
+      'mine',
+      'topics',
+      'emoji',
+      ...(D.adminKeys ? ['key'] : []),
+      ...(D.fileMax ? ['fileMax'] : [])
+    ];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
+    assert.equal(a.welcome.fileMax, D.fileMax); // self-hosted rooms stay peer to peer for chat files
     assert.deepEqual(
       [a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
       [['general', 'random'], ['lounge'], { general: [], random: [] }, {}, {}, [], []]

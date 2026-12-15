@@ -128,8 +128,8 @@ function messageChange(m, msg, me, pins, custom) {
   }
   if (msg.t === 'delete') {
     if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
-    // a riff's audio goes with it, and a file kept in the room's Drive to its trash (the room server)
-    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [], ...(m.drive && { trash: m.drive }) };
+    // a riff's audio or a stored chat file goes with it, and a file kept in the room's Drive to its trash (the room server)
+    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : m.file ? [m.file.blob] : [], ...(m.drive && { trash: m.drive }) };
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
   if (!m.pinned && pins() >= MAX_PINS) return { error: `A channel can have ${MAX_PINS} pinned messages. Unpin one first.` };
@@ -1459,6 +1459,32 @@ function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = 
   };
 }
 Object.assign(module.exports, { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd });
+// ---------- chat files (#642 phase 1): a file or picture shared in chat on the room server is stored in the room like a
+// riff (the same ticket and POST, jam_chunks, the room's cap and the account's ledger), so anyone in the room downloads
+// it after its sender has gone. The message is files.js's 📎 one (its text and picture preview, checked as chatEntry
+// checks them) with file: { blob, size }. Up to CHAT_FILE.MAX; a bigger file, a full room or server, or a self-hosted room
+// (host.js sends no welcome.fileMax) goes peer to peer as before. A file never counts in a member's own recordings
+// (MEMBER_MAX: worker.js riffs() gives it no `by`). Kept KEEP_MS unless pinned, and a full room drops its oldest unpinned
+// ones first (worker.js dropFiles): never takes or riffs. A message's file can't be posted or forwarded by a member.
+const CHAT_FILE = { MAX: 25 * 2 ** 20, KEEP_MS: 30 * 864e5 };
+const FILE_TEXT = /^📎 .+ \([^)]*\)\n\[file:[\w-]{8,64}\]$/; // files.js sendFile's text
+// { t: 'jam', do: 'file', req, channel, size, text, image?, w?, h? } by member me: { upload } or { error }. caps: jamRoom's.
+/** @param {any} songs @param {any} msg @param {any} me @param {any} channels @param {JamCaps} [caps] */
+function fileChange(songs, msg, me, channels, caps = {}) {
+  if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
+  if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > CHAT_FILE.MAX) return { error: `Files up to ${MB(CHAT_FILE.MAX)} are kept in the room.` };
+  if (typeof msg.text !== 'string' || msg.text.length > TEXT_MAX || !FILE_TEXT.test(msg.text)) return { error: "That isn't a file." };
+  const full = jamRoom(songs, msg.size, me, { ...caps, drive: false, memberMax: Infinity });
+  return full ? { error: full } : { upload: { file: true, channel: msg.channel, size: msg.size, text: msg.text, ...preview(msg) } };
+}
+// A chat file's bytes arrived and were stored as blob: { entry } (its message) or { error } (as riffAdd)
+function fileAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = {}) {
+  if (!channels.includes(up.channel)) return { error: 'That channel is gone.' };
+  const full = jamRoom(songs, up.size, me, { ...caps, drive: false, memberMax: Infinity });
+  if (full) return { error: full };
+  return { entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: up.text, ts: now, ...preview(up), file: { blob, size: up.size } } };
+}
+Object.assign(module.exports, { CHAT_FILE, fileChange, fileAdd });
 // ---------- playing together in a voice channel (renderer/together.js): the room clock, a click for everyone, a jam song
 // played for everyone. { t: 'time', c } is answered { t: 'time', c, s: the server's Date.now() } (c is the app's own
 // clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and
