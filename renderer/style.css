@@ -567,6 +567,15 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .rail-add .icon { width: 24px; height: 24px; }
 .rail-add:hover { background: var(--green); color: #fff; border-radius: 16px; }
 .room-dialog { width: min(400px, 92vw); }
+/* scheduled jams (events.js): the list, then the form */
+.events-dialog { width: min(440px, 92vw); }
+.events-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+.events-list li { display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface); }
+.event-when, .event-going { font-size: 13px; color: var(--text-2); }
+.event-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.event-buttons [aria-pressed="true"] { background: var(--green); color: #fff; }
+.event-form { display: grid; gap: 10px; }
+.event-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--muted); }
 #room-form { display: grid; gap: 12px; }
 #room-form h2 { margin: 0 0 4px; }
 #room-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--muted); }
