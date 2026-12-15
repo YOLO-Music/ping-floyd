@@ -143,7 +143,7 @@ function forwardEntry(m, me, to, now = Date.now()) {
     const entry = dmEntry({ text: m.text }, me, to);
     return entry ? { entry: { ...entry, fwd } } : { error: "You can't forward to yourself." };
   }
-  return { entry: { channel: to, from: me.id, name: me.name, text: m.text, ts: now, fwd, ...(m.riff && { riff: m.riff }) } };
+  return { entry: { channel: to, from: me.id, name: me.name, text: m.text, ts: now, fwd, ...byKeyOf(me), ...(m.riff && { riff: m.riff }) } }; // byKey: like chatEntry, so you can delete your own forward after a restart
 }
 
 // Per-address limits (a stranger can open many sockets): n per ms. limited() counts one and returns the error, or null.

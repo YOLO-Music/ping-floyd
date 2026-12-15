@@ -1995,6 +1995,8 @@ test('forward rules: a copy from the stored source, never from the sender; a rif
   const riff = { blob: 'b1', ext: 'mp3', size: 1000, length: 2, peaks: [0.5] };
   const fr = forwardEntry({ ...src, riff }, bob, 'random', 500).entry;
   assert.deepEqual(fr.riff, riff, 'by reference: the same blob');
+  assert.equal(forwardEntry(src, { ...bob, byKey: 'k1' }, 'random').entry.byKey, 'k1', 'the sender\'s byKey, as chatEntry keeps it');
+  assert.equal(forwardEntry(src, { ...bob, byKey: 'k1' }, { id: 1, name: 'alice' }).entry.byKey, undefined, 'a DM is never stored');
   const dm = forwardEntry({ ...src, riff }, bob, { id: 1, name: 'alice' }).entry;
   assert.deepEqual([dm.from, dm.to, dm.text, dm.fwd.name, dm.riff], [2, 1, 'try this', 'alice', undefined], 'a DM is text only');
   assert.match(forwardEntry(src, bob, bob).error, /yourself/);
