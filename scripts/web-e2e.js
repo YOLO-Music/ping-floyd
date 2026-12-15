@@ -1575,7 +1575,7 @@ const siteUp = async () => {
       const first = await waitFor(B, `return !$('app').hidden && $('room-name').textContent`, 15000);
       await B.run(`location.hash = '#join=webtest-inv2&pw=pw4'`).catch(() => {}); // a link opened in this tab: a switch (a reload)
       await sleep(1500);
-      const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000);
+      const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000); // state.me: joined (the switch's shell names the room before its welcome)
       await away();
       // other rooms' unread: while B is away, carl posts in webtest-inv2 (a socket from here)
       const carl = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-inv2`),
@@ -1619,6 +1619,44 @@ const siteUp = async () => {
           seenNow['webtest-inv2'] === false &&
           strangerSays.join() === '403,No.',
         JSON.stringify({ dots, peeks, seenNow, strangerSays })
+      );
+      // switching rooms from the rail (#484): the app stays up, never the join card, with a "Connecting to …" pill until the
+      // welcome; then that room's chat (carl's news) and nothing of the room left (B's line in webtest); and back again (B's line, no news)
+      const only = `only-in-webtest-${Date.now()}`;
+      await B.run(`$('chat-input').value = '${only}'; $('chat-form').requestSubmit()`);
+      await waitFor(B, `return Object.values(state.history).flat().some((m) => m.text === '${only}')`, 5000);
+      await B.cdp('Page.enable'); // for the new-document script (off again after: it holds alert() open)
+      const watch = await B.cdp('Page.addScriptToEvaluateOnNewDocument', {
+        source: `{ window.switchSeen = { card: false, pill: '' }; const mo = new MutationObserver(() => { const c = document.getElementById('connect'), p = document.getElementById('reconnecting');
+        if (c?.getClientRects().length) switchSeen.card = true; if (p && !p.hidden) switchSeen.pill ||= p.textContent;
+        if (typeof state === 'object' && state.me) mo.disconnect(); }); mo.observe(document, { subtree: true, childList: true, attributes: true }); }`
+      });
+      const railTo = (room) =>
+        afterReload(
+          B,
+          `document.querySelector('#rail-rooms .rail-room[aria-label="${room}"]').click()`,
+          `return typeof state === 'object' && state.me && $('room-name').textContent === '${room}' && { ...window.switchSeen,
+          pillAfter: !$('reconnecting').hidden, card: window.switchSeen.card || !$('connect').hidden, news: Object.values(state.history).flat().some((m) => m.text === 'news'),
+          mine: Object.values(state.history).flat().some((m) => m.text === '${only}') || $('messages').textContent.includes('${only}') }`
+        );
+      const there = await railTo('webtest-inv2'),
+        home = await railTo('webtest');
+      await B.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: watch.result.identifier });
+      await B.cdp('Page.disable');
+      check(
+        'switching rooms from the rail: the app stays up with a "Connecting to …" pill, never the join card; the new room\'s chat shows and none of the old room\'s; and back',
+        there &&
+          !there.card &&
+          there.pill === 'Connecting to webtest-inv2…' &&
+          !there.pillAfter &&
+          there.news &&
+          !there.mine &&
+          home &&
+          !home.card &&
+          home.pill === 'Connecting to webtest…' &&
+          home.mine &&
+          !home.news,
+        JSON.stringify({ there, home })
       );
       await B.run(`localStorage.rooms = ${JSON.stringify(bRooms)}; renderRail(); renderRooms()`); // as the later groups expect
 
@@ -4714,10 +4752,12 @@ const siteUp = async () => {
       await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
       await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
-      const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
+      const failed = await B.run(
+        `return { app: !$('app').hidden, card: getComputedStyle($('connect')).display !== 'none' && !$('connect').hidden, pill: !$('reconnecting').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`
+      );
       check(
         'a switch with a wrong saved password lands on the join screen with the error and that room',
-        !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry,
+        !failed.app && failed.card && !failed.pill && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry,
         JSON.stringify(failed)
       );
       // phones: the same rail, in the drawer

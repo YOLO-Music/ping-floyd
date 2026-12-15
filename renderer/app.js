@@ -454,6 +454,7 @@ function connect(address) {
       // 1, 2, 4 … 60 s, as the retry below.
       if (state.resume) {
         const n = (state.reconnecting = (state.reconnecting ?? 0) + 1);
+        $('reconnecting').textContent = 'Reconnecting…'; // (a switch's shell said Connecting to …)
         $('reconnecting').hidden = false;
         state.retryTimer = setTimeout(() => connect(address), Math.min(60, 2 ** (n - 1)) * 1000);
         return;
@@ -466,6 +467,7 @@ function connect(address) {
     let retry = storedJson('retry', null, sessionStorage);
     if (retry?.switch) {
       stopRetry();
+      unswitch();
       retry = null;
     } // a failed switch to another room: the join screen, no retrying
     if (retry) {
@@ -483,7 +485,10 @@ function handle(msg) {
   switch (msg.t) {
     case 'error':
       stopRetry();
-      if (!state.joined) return showConnectError(msg.msg);
+      if (!state.joined) {
+        unswitch();
+        return showConnectError(msg.msg);
+      }
       // removed by an admin: start clean on the join screen, without rejoining
       sessionStorage.removed = msg.msg;
       state.ws = null; // so its close doesn't reconnect
@@ -881,11 +886,32 @@ function switchRoom(address, password) {
   if (state.inVoice || lose) ask(`${state.inVoice ? `You'll leave the call in ${roomId(state.address)}.` : `Switch to ${address}?`}${lose}`, state.inVoice ? 'Leave call' : 'Switch', go);
   else go();
 }
+// After a switch's reload (theme.js .switching, boot.js) the app shows at once with the new room's name, the rail and a
+// "Connecting to …" pill, not the join card: like Discord changing servers (#484). The welcome fills it in.
+function roomShell(address) {
+  state.address = address; // renderRail's current room (connect sets the same)
+  $('connect').hidden = true;
+  $('app').hidden = false;
+  $('room-name').textContent = roomId(address);
+  showMyName($('name').value.trim());
+  paintOwnAvatar();
+  renderRail();
+  $('reconnecting').textContent = `Connecting to ${roomId(address)}…`;
+  $('reconnecting').hidden = false;
+}
+// a switch refused or unreachable: back to the join card, for its error and fields
+function unswitch() {
+  document.documentElement.classList.remove('switching');
+  $('reconnecting').hidden = true;
+  $('app').hidden = true;
+  $('connect').hidden = false;
+}
 // what a reload loses that lives only in this page, said in the question
 const unsent = () => `${riff.rec || riff.take ? ' Your unsent riff will be lost.' : ''}${clip.grab ? ' Your clip will be lost.' : ''}`;
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
 function leaveRoom() {
   if (jam.rec) return closeSong();
+  stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   sessionStorage.left = 1;
   state.ws = null;
   location.reload();
