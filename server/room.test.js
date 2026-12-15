@@ -447,7 +447,7 @@ test('/update/<file> redirects to that file of the latest GitHub release; only p
   for (const file of ['latest.yml', 'PingFloyd-0.2.33-win-x64.exe.blockmap']) {
     const res = await at(`/update/${file}`);
     assert.equal(res.status, 302, file);
-    assert.equal(res.headers.get('Location'), `https://github.com/awgibson/ping-floyd/releases/latest/download/${file}`);
+    assert.equal(res.headers.get('Location'), `https://github.com/YOLO-Music/ping-floyd/releases/latest/download/${file}`);
   }
   assert.equal((await at('/update/a%2Fb')).status, 404); // not a file name
   assert.equal((await at('/update/')).status, 404);
