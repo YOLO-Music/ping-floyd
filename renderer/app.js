@@ -311,6 +311,7 @@ function handle(msg) {
         window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
       window.paintMove?.(); // an open song's Move to Google Drive button
+      window.paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
@@ -320,6 +321,7 @@ function handle(msg) {
     case 'peek': return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       for (const c of msg.channels) state.history[c] ??= [];
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       renderChannels();
@@ -345,6 +347,7 @@ function handle(msg) {
       state.me = msg.id;
       rtc.myId = msg.id;
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       state.history = msg.history;
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
@@ -355,6 +358,7 @@ function handle(msg) {
       showConnectError(''); // its "Connecting…" (the card is hidden; a reconnect left it there)
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
+      paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
       $('invite-btn').hidden = !isRoom(state.address); // an invite opens the room server's rooms: a web page can't reach a host
@@ -416,6 +420,7 @@ function handle(msg) {
       if (msg.pic) state.pics.set(msg.id, msg.pic); else state.pics.delete(msg.id);
       renderMembers();
       renderVoice();
+      renderDms(); // DM rows show their picture too
       return;
     case 'profile':
       return gotProfile(msg);

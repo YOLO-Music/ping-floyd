@@ -4,7 +4,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
@@ -118,6 +118,7 @@ export class Room extends DurableObject {
       CREATE INDEX IF NOT EXISTS chat_images ON chat (channel, n) WHERE json_extract(msg, '$.image') IS NOT NULL`); // only pictures: postChat's preview trim
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
+  async topics() { return (await this.ctx.storage.get('topics')) ?? {}; } // channel -> topic text
   // where a message to c may go: the channels, plus c when it is a live song's chat (rules.js chatChannels; a row read only then)
   async chats(c) { return chatChannels(await this.channels(), c, isJamVoice(c) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', c.slice(4)).length ? [c.slice(4)] : []); }
   // a channel's newest SEND messages (deletes left out), oldest first: a welcome's, and a song chat's when the song is opened
@@ -466,7 +467,7 @@ export class Room extends DurableObject {
       JSON.stringify([...jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob), ...this.riffs().map((r) => r.blob)])); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
-    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
+    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, topics: topicsOf(channels, await this.topics()), voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
     this.pushRoster();
     this.send(ws, { t: 'peek', peek: await sha(`peek:${stored}`) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
   }
@@ -733,9 +734,18 @@ export class Room extends DurableObject {
         const change = channelChange(await this.channels(), msg);
         if (change.error) return tell(change.error);
         await this.ctx.storage.put('channels', change.channels);
+        const topics = await this.topics();
+        if (msg.do === 'deletechannel' && topics[change.name]) { delete topics[change.name]; await this.ctx.storage.put('topics', topics); }
         if (msg.do === 'deletechannel') this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob", change.name));
-        all({ t: 'channels', channels: change.channels });
+        all({ t: 'channels', channels: change.channels, topics });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
+      }
+      case 'topic': {
+        const channels = await this.channels(), change = topicChange(channels, await this.topics(), msg);
+        if (change.error) return tell(change.error);
+        await this.ctx.storage.put('topics', change.topics);
+        all({ t: 'channels', channels, topics: change.topics });
+        return all({ t: 'notice', text: change.text ? `${me.name} set the topic of #${change.name}.` : `${me.name} cleared the topic of #${change.name}.` });
       }
       case 'password': {
         const password = String(msg.password ?? '');
