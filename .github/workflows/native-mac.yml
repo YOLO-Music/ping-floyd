@@ -32,6 +32,10 @@ jobs:
   mac:
     runs-on: macos-26 # release.yml's mac image, so both share the pf-host caches
     timeout-minutes: 75
+    env:
+      # electron-builder skips signing on a PR (GITHUB_BASE_REF set), leaving Electron's broken signature: sign ad-hoc
+      # as on main (no certificate or secret here, so nothing to leak)
+      CSC_FOR_PULL_REQUEST: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
