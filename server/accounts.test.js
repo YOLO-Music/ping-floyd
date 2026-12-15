@@ -864,6 +864,9 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     assert.deepStrictEqual([outsider.status, outsider.token], [403, undefined]);
     assert.match(outsider.error, /private/);
     assert.equal((await call('peek', { user: 'outsider' }, '10.6.0.2')).discord, undefined);
+    // an older Discord name ("dev.one#4321": not unique) never counts as the built-in one
+    dc.user = { id: '6000000000000009', username: 'dev.one', discriminator: '4321' };
+    assert.equal((await (await viaDiscord('10.6.0.9')).finish()).status, 403);
     // a built-in name (another case): an account, and its identities say ok
     const dev = await signIn('6000000000000002', 'DEV.one', '10.6.0.3');
     assert.deepStrictEqual([dev.status, dev.made], [200, true]);

@@ -463,14 +463,16 @@ const siteUp = async () => {
       const no = { t: 'error', code: 'privateServer', msg: 'This server is private. Host your own room with Host in the desktop app.' };
       handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
       handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
-      delete localStorage.account; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent;
+      handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
+      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent;
       connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
       showConnectError(''); return r`);
     check(
-      'a private server: signed in, one retry with a fresh identity (5 s) before the message; signed out, the message at once; the web says Host needs the desktop app',
+      'a private server: signed in, one retry with a fresh identity (5 s) before the message, none after Cancel; signed out, the message at once; the web says Host needs the desktop app',
       JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
         priv.after === 2 &&
-        priv.out === 2 &&
+        JSON.stringify(priv.cancelled) === '["5000 true"]' &&
+        priv.out === 3 &&
         priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
         priv.outShown === priv.shown,
       JSON.stringify(priv)

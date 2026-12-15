@@ -1066,16 +1066,16 @@ export class Room extends DurableObject {
   // again for a token it can't check, at most once a minute and 1 s at most, so junk can't make every join wait on Accounts.
   async signedIn(token, aud) {
     if (typeof token !== 'string' || !aud) return null;
-    const kept: any = (await this.ctx.storage.get('idkey')) ?? this.heardKey;
-    const got = await identityOf(token, aud, kept);
-    if (got || Date.now() - (this.keyAsked ?? 0) < 60000) return got;
-    this.keyAsked = Date.now();
-    const key: any = await Promise.race([accounts(this.env).identityKey(), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
-    if (!key?.kid || key.kid === kept?.kid) return null;
-    this.heardKey = { kid: key.kid, key: key.key }; // in memory until a token it lets in stores it
-    const fresh = await identityOf(token, aud, key);
-    if (fresh && (fresh.ok || !isPrivate(this.env))) await this.ctx.storage.put('idkey', { kid: key.kid, key: key.key });
-    return fresh;
+    const stored: any = await this.ctx.storage.get('idkey');
+    let k = stored ?? this.heardKey,
+      got = await identityOf(token, aud, k);
+    if (!got && Date.now() - (this.keyAsked ?? 0) >= 60000) {
+      this.keyAsked = Date.now();
+      const key: any = await Promise.race([accounts(this.env).identityKey(), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
+      if (key?.kid && key.kid !== k?.kid) got = await identityOf(token, aud, (k = this.heardKey = { kid: key.kid, key: key.key })); // in memory until a token it lets in
+    }
+    if (got && k !== stored && (got.ok || !isPrivate(this.env))) await this.ctx.storage.put('idkey', k);
+    return got;
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.

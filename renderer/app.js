@@ -324,6 +324,7 @@ function showConnectError(msg) {
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
+  state.privateWait = null; // a private server's retry (handle 'error') is off too
   clearTimeout(state.retryTimer);
   delete sessionStorage.retry;
   $('connect').classList.remove('joining');
@@ -491,10 +492,11 @@ function handle(msg) {
         // a private server (server/accounts.ts isPrivate): signed in, the join's 1 s identity wait may have run out (or held
         // an older token), so once more with a new one and 5 s; then the message, and Host (the desktop's) is the way
         if (msg.code === 'privateServer' && localStorage.account && !state.privateRetried) {
-          const address = state.address;
+          const address = state.address,
+            wait = (state.privateWait = {}); // Cancel, a new Join (stopRetry) or another attempt end the wait
           state.privateRetried = true;
           state.ws = null; // its close neither retries nor says "Could not reach"
-          return identityFor(urlFor(address), 5000, true).then((id) => (id ? connect(address) : handle(msg)));
+          return identityFor(urlFor(address), 5000, true).then((id) => state.privateWait === wait && !state.ws && (id ? connect(address) : handle(msg)));
         }
         state.privateRetried = false;
         unswitch();

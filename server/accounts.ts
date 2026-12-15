@@ -685,7 +685,8 @@ export class Accounts extends DurableObject {
       .catch(() => null);
     const id = typeof who?.id === 'string' && /^\d{1,25}$/.test(who.id) ? who.id : null; // a snowflake
     if (!id) return { error: AGAIN };
-    return { id, name: String(who.username ?? '').slice(0, 32) };
+    // unique: a username under Discord's unique-name system (discriminator "0"); an older "name#1234" one can be shared
+    return { id, name: String(who.username ?? '').slice(0, 32), unique: who.discriminator === '0' };
   }
   // The app picks the result up, once, with the proof the callback gave only to the browser that approved it: web, proof
   // (from the callback's cookie): { waiting } until then (also with no or a wrong proof: the app's may still be on its way); desktop,
@@ -717,7 +718,7 @@ export class Accounts extends DurableObject {
       return { waiting: true, wrong: true };
     }
     if (!right || !!f.web !== (typed === null)) return { waiting: true };
-    const dname = String(r.name ?? '').toLowerCase() || null; // from Discord itself (discordWho): kept at each sign-in, so a rename counts from the next
+    const dname = (r.unique && String(r.name ?? '').toLowerCase()) || null; // from Discord itself (discordWho), unique names only: kept at each sign-in, so a rename counts from the next
     const owner = this.sql('SELECT id, dname FROM accounts WHERE discord = ?', r.id)[0];
     if (f.link) {
       if (owner && owner.id !== f.link) return gone(400, 'That Discord account is already linked to another Ping Floyd account.');
