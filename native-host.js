@@ -27,7 +27,7 @@ const { cached, takeFile, jamInt, jamNum, jamBool } = require('./jam-files');
 // A test copy (--mute-audio, which doesn't reach pf-host) or PF_NATIVE_NULL gets only pf-host's null device (no audio
 // I/O, test tones) and never a real interface: nothing a test runs can play through speakers.
 const NATIVE_TEST = !!process.env.PF_NATIVE_NULL || process.argv.includes('--mute-audio');
-// Linux has no native engine (guitar isn't offered there, as on the web). macOS: Contents/Resources/pf-host, signed
+// Windows and macOS only (CI's e2e-linux runs the desktop app here: no engine, guitar not offered, as on the web). macOS: Contents/Resources/pf-host, signed
 // with the app; a child of the app, so macOS asks for the microphone as Ping Floyd (its Info.plist text).
 const NATIVE_TYPE = { win32: 'ASIO', darwin: 'CoreAudio' }[process.platform];
 // the aux device's type (pf-host opens it input-only beside the interface): Windows audio shared, CoreAudio, the null aux in tests
