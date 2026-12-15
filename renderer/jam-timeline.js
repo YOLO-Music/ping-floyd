@@ -55,6 +55,7 @@ function renderSong() {
 function inMeter() {
   const ms = $('jam-rows').querySelectorAll('.jam-in-meter');
   if (!ms.length || !$('jam-dialog').open) { clearInterval(jam.meter); jam.meter = 0; return; }
+  if (jview().document.hidden) return; // nobody sees it (the tray, minimized)
   for (const m of ms) {
     const db = rtc.part(m.input)?.level().peak ?? -100;
     m.style.setProperty('--lv', Math.min(1, Math.max(0, (db + 60) / 60))); // −60…0 dBFS
@@ -70,6 +71,7 @@ function layout() {
   box.style.setProperty('--bar', `${px(bar())}px`);
   box.style.setProperty('--beat', `${px(beat()) >= 6 ? px(beat()) : px(bar())}px`); // beat lines only where they don't blur
   box.style.setProperty('--view', `${box.clientWidth}px`);
+  box.style.setProperty('--tracks-h', `${box.clientHeight}px`); // the playhead's height (.jam-ph): the view's, it sticks to the top
 }
 const paintView = () => { paintRuler(); paintWaves(); };
 // The ruler: one canvas as wide as the view (sticky over the lanes), redrawn on scroll, zoom and tempo: bar lines, numbers
