@@ -864,7 +864,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
       DISCORD_AUTH: `${dc.url}/oauth2/authorize`,
       DISCORD_API: `${dc.url}/api`,
       DISCORD_REDIRECT: 'http://127.0.0.1/auth/discord',
-      ALLOWED_DISCORD: ' Dev.One ,devtwo,'
+      ALLOWED_DISCORD: ' Dev.One  devtwo,\n'
     },
     experimental: { disableExperimentalWarning: true }
   });
@@ -968,6 +968,15 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     assert.equal(await okOf(three.token, '10.6.0.4'), false);
     assert.equal((await signIn('6000000000000003', 'devthree', '10.6.0.6')).made, false);
     assert.equal(await okOf(three.token, '10.6.0.4'), true);
+
+    // an account from before #613 (Discord linked, no name kept): its identity says relink until a Discord sign-in keeps one
+    const relinkOf = async (token, ip) => (await call('identity', { token, aud }, ip)).relink;
+    assert.equal(await relinkOf(dev.token, '10.6.0.3'), undefined);
+    dc.user = { id: '6000000000000002', username: 'dev.one', discriminator: '1234' }; // no unique name: none kept
+    assert.equal((await (await viaDiscord('10.6.0.7')).finish()).made, false);
+    assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [true, false]);
+    assert.equal((await signIn('6000000000000002', 'dev.one', '10.6.0.8')).made, false);
+    assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [undefined, true]);
 
     // removing an in-app name: no new ok tokens at once; the account still signs in, the rooms refuse it, it can't add
     assert.deepStrictEqual((await call('access', { token: dev.token, remove: 'devthree' }, '10.6.0.3')).added, []);

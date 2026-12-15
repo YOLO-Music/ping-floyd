@@ -321,6 +321,7 @@ function renderRooms() {
 
 function showConnectError(msg) {
   $('connect-error').textContent = msg;
+  $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
@@ -500,7 +501,11 @@ function handle(msg) {
         }
         state.privateRetried = false;
         unswitch();
-        return showConnectError(msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
+        // an account from before #613: Discord linked, its name not kept yet (the identity says relink): a Discord sign-in confirms it
+        const relink = msg.code === 'privateServer' && localStorage.account && storedJson('accountIds', {}, sessionStorage)[new URL(urlFor(state.address)).origin]?.relink;
+        showConnectError(relink ? 'Sign in with Discord again to confirm your access.' : msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
+        $('relink').hidden = !relink;
+        return;
       }
       // removed by an admin: start clean on the join screen, without rejoining
       sessionStorage.removed = msg.msg;
@@ -855,6 +860,7 @@ async function peekRooms() {
       key = localStorage[`peek:${u}`];
     if (!key || !isRoom(address) || address === roomId(state.address)) continue;
     try {
+      // shortcut: the identity rides in the peek URL (an hour, this origin only), so Cloudflare's logs can hold it; a header needs a CORS preflight the peek doesn't answer
       const id = await identityFor(u); // a private server's peeks need an allowed account's, as its joins do
       const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}${id ? `&id=${encodeURIComponent(id)}` : ''}`);
       if (r.status === 403 && (await r.text()) === 'No.') {
