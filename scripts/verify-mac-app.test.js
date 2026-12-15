@@ -23,10 +23,10 @@ esac
     { mode: 0o755 }
   );
   fs.writeFileSync(path.join(dir, 'bin', 'npx'), '#!/bin/sh\necho "RunAsNode is ${FAKE_FUSE:-Disabled}"\n', { mode: 0o755 });
-  const app = (name, scan = '{"done":true}') => {
+  const app = (name, scan = '{"done":true}', code = 0) => {
     const res = path.join(dir, name, 'Contents', 'Resources');
     fs.mkdirSync(res, { recursive: true });
-    if (scan !== null) fs.writeFileSync(path.join(res, 'pf-host'), `#!/bin/sh\n[ "$1" = --scan ] && echo '{"type":"x"}' && echo '${scan}'\n`, { mode: 0o755 });
+    if (scan !== null) fs.writeFileSync(path.join(res, 'pf-host'), `#!/bin/sh\n[ "$1" = --scan ] && echo '{"type":"x"}' && echo '${scan}'\nexit ${code}\n`, { mode: 0o755 });
     return path.join(dir, name);
   };
   const run = (apps, env = {}) =>
@@ -54,6 +54,7 @@ test('verify-mac-app.sh: passes a good app, fails each broken check with the err
     [[good], { FAKE_FUSE: 'Enabled' }, 'RunAsNode fuse on'],
     [[app('nohost.app', null)], {}, 'no pf-host'],
     [[app('noscan.app', '{"type":"error"}')], {}, 'scan never done'],
+    [[app('crash.app', '{"done":true}', 1)], {}, 'pf-host exits non-zero after done (pipefail, as the old step shell)'],
     [[good, app('bad2.app', null)], {}, 'the second app'],
     [[path.join(dir, 'dist', 'mac*', '*.app')], {}, 'no app built (the glob left as is)']
   ];

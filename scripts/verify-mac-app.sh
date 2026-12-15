@@ -5,6 +5,7 @@
 # certificate-signed install), build.electronFuses flipped (RunAsNode off), and pf-host --scan runs the shipped
 # (thinned, stripped) binary itself, the x64 one through Rosetta, within 120 s.
 # Usage: bash scripts/verify-mac-app.sh dist/mac*/*.app
+set -o pipefail # as the steps' own shell (bash -eo pipefail): a pf-host that fails after "done" fails here
 for app in "$@"; do
   codesign --verify --deep --strict --verbose=2 "$app" \
     && codesign -d -r- "$app" \
