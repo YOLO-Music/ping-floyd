@@ -280,7 +280,8 @@ function renderMixer() {
     const n = i + 1;
     const low = !!input.type, lowFull = !low && rtc.inputs.filter((x) => x.type).length >= GUITARS;
     const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
-    const mm = { el: meter, level: rtc.part(input)?.level }, pk = peakButton(mm, `Input ${n}`);
+    const mm = { el: meter, level: rtc.part(input)?.level }, pk = peakButton(mm, `Input ${n}`, input);
+    if (!mm.level) { pk.classList.add('idle'); pk.tabIndex = -1; } // no meter to read (an app, an error): its place held, not a dead tab stop
     if (mm.level) meters.push(mm); // post-fader: Send off still shows
 
     const body = el('div', { className: 'strip-body' }, meter);
@@ -425,7 +426,8 @@ function renderMixer() {
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
   // the louder of the voice track and the guitar track (read off its bus: no second source on a sent track)
   const master = { el: $('master-meter'), clip: toDb(rtc.direct() ? 0.99 : 0.88) };
-  peakButton(master, 'To call', $('master-pk')); // reset by the render, like the strips'
+  peakButton(master, 'To call', MASTER_HOLD, $('master-pk'));
+  $('master-pk').classList.toggle('idle', !rtc.mic); $('master-pk').tabIndex = rtc.mic ? 0 : -1;
   if (rtc.mic) {
     const voice = tap(rtc.mic), g = rtc.gbus?.meter;
     master.level = () => { const a = voice(), b = g && rtc.micOn && rtc.levelOf(g); return b?.peak > a.peak ? b : a; };
@@ -541,19 +543,25 @@ function nextMeters() {
 }
 let clipSaid = 0;
 // the number above a meter: the highest peak (dBFS) since it was made or clicked; its text is written only when it changes
-function peakButton(m, label, pk = el('button', { type: 'button', className: 'peak', title: 'Highest peak since reset, in dBFS. Click to reset.' })) {
-  Object.assign(m, { pk, pkLabel: label, pkMax: -100, pkText: null });
-  pk.onclick = () => { m.pkMax = -100; };
+let peakHolds = new WeakMap(); // the highest peak per input (MASTER_HOLD: To call): kept across renders, only a click or the mixer closing resets it
+const MASTER_HOLD = {};
+function peakButton(m, label, key, pk = el('button', { type: 'button', className: 'peak', title: 'Highest peak since reset, in dBFS. Click to reset.' })) {
+  if (!peakHolds.has(key)) peakHolds.set(key, { max: -100 });
+  Object.assign(m, { pk, hold: peakHolds.get(key), pkText: null });
+  const say = () => pk.setAttribute('aria-label', `${label} peak: ${m.pkText} dB, reset`); // on focus and a click, not at 30 fps
+  pk.onfocus = say;
+  pk.onclick = () => { m.hold.max = -100; m.pkText = null; peakNum(m, -100); say(); };
   peakNum(m, -100);
+  say();
   return pk;
 }
 function peakNum(m, peak) {
-  m.pkMax = Math.max(m.pkMax, peak);
-  const v = Math.round(m.pkMax * 10) / 10, t = dbText(v).replace(' dB', '');
+  if (peak <= m.hold.max && m.pkText) return;
+  m.hold.max = Math.max(m.hold.max, peak);
+  const v = Math.round(m.hold.max * 10) / 10, t = dbText(v).replace(' dB', '');
   if (t === m.pkText) return;
   m.pkText = t;
   m.pk.textContent = t;
-  m.pk.setAttribute('aria-label', `${m.pkLabel} peak: ${t} dB, reset`);
   m.pk.classList.toggle('hot', v >= 0); // full scale or over: red; past -6: amber (the Trim slot's logic)
   m.pk.classList.toggle('warn', v < 0 && v > -6);
 }
@@ -595,8 +603,9 @@ function fitFaders() {
   m.classList.remove('measuring');
   const fh = need <= room ? Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 440 : 200) : Math.max(80, Math.min(120, 120 + room - least));
   m.style.setProperty('--fh', `${Math.floor(fh)}px`);
-  for (const sc of m.querySelectorAll('.fader-scale')) { // the dB numbers: keep each only if 12 px clear of those kept (0 first); the cap travels fh - 14 px over 66 or 78 dB
-    const step = (Math.floor(fh) - 14) / (sc.parentNode.classList.contains('hi') ? 78 : 66), kept = [];
+  const cap = parseFloat(getComputedStyle(m).getPropertyValue('--th')) || 14; // the cap's height (22 on touch)
+  for (const sc of m.querySelectorAll('.fader-scale')) { // the dB numbers: keep each only if 12 px clear of those kept (0 first); the cap travels fh - its height over 66 or 78 dB
+    const step = (Math.floor(fh) - cap) / (sc.parentNode.classList.contains('hi') ? 78 : 66), kept = [];
     for (const s of [...sc.children].sort((a, b) => NUM_PRIO.indexOf(+a.dataset.db) - NUM_PRIO.indexOf(+b.dataset.db))) {
       const ok = kept.every((k) => Math.abs(k - +s.dataset.db) * step >= 12);
       s.classList.toggle('off', !ok);
@@ -611,7 +620,7 @@ addEventListener('resize', fitMixer);
 $('strips').addEventListener('scroll', placeOpen); // the node moves between windows with its listener
 function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; peakHolds = new WeakMap(); ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {

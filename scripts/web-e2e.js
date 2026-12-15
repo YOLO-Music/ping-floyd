@@ -1463,14 +1463,14 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',
       !sets.was && sets.open && sets.expanded === 'true' && sets.focus === 'Input 1 noise suppression' && sets.onScreen && sets.seen && sets.remade && sets.kept && sets.keptFocus === 'Input 1 noise gate' && sets.threshold
         && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed && sets.peak, JSON.stringify(sets));
-    // the DAW numbers (a computer, two inputs): a peak readout fed by the fake mic, a click resets it, the 0 dB number sits on the 0 tick, short faders drop numbers that would touch, every strip's meter lines up
+    // the DAW numbers (a computer, two inputs): a peak readout fed by the fake mic, a render keeps it, a click resets it, the 0 dB number sits on the 0 tick, short faders drop numbers that would touch, every strip's meter lines up
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     const dbn = await B.run(`$('mixer-btn').click(); const wait = (ms) => new Promise((r) => setTimeout(r, ms)); await wait(600);
       await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false })); await wait(600);
       const pk = () => $('strips').querySelector('[aria-label^="Input 1 peak"]'), num = (t) => (t.includes('∞') ? -Infinity : parseFloat(t.replace('−', '-')));
       let seen = false; for (let i = 0; i < 60 && !seen; i++) { seen = num(pk().textContent) > -60; if (!seen) await wait(100); }
-      const r = { seen, text: pk().textContent, label: pk().getAttribute('aria-label'), master: $('master-pk').textContent };
-      const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); pk().click(); r.cleared = m.pkMax === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
+      pk().focus(); const r = { seen, text: pk().textContent, label: pk().getAttribute('aria-label'), master: $('master-pk').textContent };
+      const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.hold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
       const slot = $('strips').querySelector('.fader-slot'), fr = slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
       const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
       Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
@@ -1483,7 +1483,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('mixer numbers: a peak readout shows the fake mic\'s level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick, numbers are decorative, the readout and meter line up across strips',
-      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.cleared && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
+      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
     check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
