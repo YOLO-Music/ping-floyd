@@ -6,6 +6,7 @@ if (sessionStorage.removed) {
   delete sessionStorage.removed;
   sessionStorage.left = 1;
 }
+if (document.documentElement.classList.contains('switching')) roomShell(storedJson('retry', {}, sessionStorage).address); // a room switch (theme.js)
 // Launch straight into the last room (saved, so its password worked) through the retry path: a server that's down is
 // retried, a rejection shows the join screen. Not after you left (Leave, Cancel, removed) until this app/tab closes.
 // only named rooms: a friend's hosted IP is often off, and would sit retrying every launch

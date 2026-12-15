@@ -280,6 +280,7 @@ button.busy:disabled { opacity: var(--disabled); }
 /* opening the last room by itself (launch, reconnect, switch): only the status and Cancel, not the form */
 .connect.joining form > :not(h1, .tagline, #connect-error, #connect-cancel, .update, .version), .connect:not(.joining) #connect-cancel { display: none; }
 .connect.joining #connect-error { color: var(--muted); text-align: center; }
+.switching .connect { display: none; } /* a room switch's reload: boot.js roomShell shows the app, not the card */
 .card .update { margin: 0; text-align: center; }
 .card .update button { font-size: var(--fs-md); }
 /* Your rooms: one row per room, the rail's letter icon, the name, and x to forget it (like Discord's server list) */

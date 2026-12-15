@@ -10,3 +10,5 @@ function applyTheme() {
   if (typeof jam !== 'undefined' && jam.song) paintRuler(); // the jam ruler's canvas reads the theme's colors
 }
 applyTheme();
+// A room switch reloads (app.js switchRoom): the first paint shows no join card, boot.js shows the app instead (#484)
+if (/"switch":true/.test(sessionStorage.retry ?? '')) document.documentElement.classList.add('switching');
