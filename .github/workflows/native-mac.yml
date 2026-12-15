@@ -85,7 +85,7 @@ jobs:
           q="$RUNNER_TEMP/quarantined" && mkdir -p "$q" && ditto ~/Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3 "$q/DragonflyHallReverb.vst3"
           find "$q" -exec xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" {} +
           xattr -l "$q/DragonflyHallReverb.vst3"
-          PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" node --test --test-reporter=spec native-monitor/pf-host.test.js
+          PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native-monitor/pf-host.test.js
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
         run: |

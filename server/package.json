@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node --test --test-force-exit --test-timeout=60000 room.test.js drive.test.js accounts.test.js"
+    "test": "node --test --test-force-exit --test-timeout=60000 room.test.js room-idle.test.js drive.test.js accounts.test.js"
   },
   "devDependencies": {
     "wrangler": "^4.173.1",

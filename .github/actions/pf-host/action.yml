@@ -1,8 +1,8 @@
 # Builds the native guitar engine (pf-host) with npm run native:build: Windows x64 (MSVC, Ninja), macOS universal.
 # The finished binary is cached by its sources, so a release that doesn't touch the engine skips the build (2–6.5 min).
 # Otherwise the CMake build dir (JUCE's checkout, its compiled modules and the incremental LTO state included) is
-# restored (an older one when CMakeLists.txt changed: restore-keys), so a rebuild compiles pf-host.cpp and re-optimizes
-# only what changed in the link. The build dir is saved even when the build or a later step fails (restore and save
+# restored (an older one of the same CMakeLists.txt: restore-keys), so a rebuild compiles pf-host.cpp and re-optimizes
+# only what changed in the link. A changed CMakeLists.txt (JUCE's tag, flags) builds cold: a release never links across it. The build dir is saved even when the build or a later step fails (restore and save
 # are separate steps; plain actions/cache saves only on success). Used by release.yml and native-mac.yml (they share
 # both caches); run it after actions/checkout and npm ci.
 name: pf-host
@@ -37,8 +37,8 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: native-monitor/engine/build/out
-        key: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}
-        restore-keys: pf-host-${{ steps.cc.outputs.id }}- # same compiler, older CMakeLists.txt: JUCE's objects mostly reused
+        key: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}-${{ hashFiles('native-monitor/engine/*') }}
+        restore-keys: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}- # same compiler and CMakeLists.txt, older pf-host.cpp: JUCE's objects reused
     - id: build
       if: steps.bin.outputs.cache-hit != 'true'
       shell: bash

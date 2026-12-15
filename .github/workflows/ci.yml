@@ -39,17 +39,46 @@ jobs:
         run: node scripts/license-check.js package-lock.json server/package-lock.json
       - run: npm audit --omit=dev --audit-level=high
       - run: npm test
+      - name: node --check every tracked .js
+        run: git ls-files '*.js' | xargs -n1 node --check
+
+  # the room server's tests on local workerd (own job: runs beside `test`, not after it)
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8 # a green run takes ~1.5 min: a hang fails fast
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
       - working-directory: server
         run: |
           npm ci
           npm audit --omit=dev --audit-level=high
           npm test
-      - name: MP3 encoder decoded by Chromium (muted Electron under Xvfb)
-        run: |
-          node node_modules/electron/install.js
-          xvfb-run -a node scripts/mp3-check.js
-      - name: node --check every tracked .js
-        run: git ls-files '*.js' | xargs -n1 node --check
+
+  # the MP3 encoder decoded by Chromium (muted Electron under Xvfb); needs Electron's binary, so its own install
+  mp3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - id: electron
+        run: echo "v=$(node -p "require('./package-lock.json').packages['node_modules/electron'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ steps.electron.outputs.v }}
+      - run: npm ci
+      - run: xvfb-run -a node scripts/mp3-check.js
 
   # Pull requests that touch only docs (.md, .claude/) or pf-host's sources (native-monitor/engine/: nothing on a PR
   # builds pf-host, so neither e2e runs them; native-mac.yml runs on such PRs) skip the e2e jobs below. A job
@@ -93,10 +122,11 @@ jobs:
       - run: npm ci && cd server && npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1 # Chrome only
-      - name: Web e2e
+      - name: Web e2e (3 shards at once, each its own wrangler dev and Chrome pair)
         shell: bash # -o pipefail: tee keeps the run's exit code
         env:
           SHOTS: ${{ runner.temp }}/shots
+          E2E_SHARDS: 3
         run: |
           mkdir -p "$SHOTS"
           timeout 600 node scripts/web-e2e.js 2>&1 | tee "$RUNNER_TEMP/web-e2e.log"
