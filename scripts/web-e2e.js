@@ -1481,7 +1481,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         onScreen: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight, seen: q('Input 1 noise suppression').checkVisibility() });
       const first = pop(); q('Input 1 noise gate').focus(); q('Input 1 noise gate').click(); await rtc.rebuilding; await wait(150);
       Object.assign(r, { remade: pop() !== first, kept: pop().matches(':popover-open'), keptFocus: document.activeElement?.getAttribute('aria-label'), threshold: !!q('Input 1 gate threshold')?.checkVisibility(),
-        slotSays: $('strips').querySelectorAll('.set-slot')[2].textContent }); return r`);
+        slotSays: $('strips').querySelectorAll('.set-slot')[2].textContent });
+      // the slider reaches the live gate at once (the e2e reads it right after the input event), and back
+      const s = q('Input 1 gate threshold'), live = () => rtc.part(rtc.inputs[0])?.gate?.parameters.get('threshold').value;
+      s.value = 0; s.dispatchEvent(new Event('input')); r.top = live(); s.value = -50; s.dispatchEvent(new Event('input')); r.low = live(); return r`);
     if (SHOTS) await shot(A, 'web-5e-mixer-settings-phone.png');
     await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -1490,9 +1493,9 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`));
-    check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',
+    check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, its gate slider sets the live gate at once, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',
       !sets.was && sets.open && sets.expanded === 'true' && sets.focus === 'Input 1 noise suppression' && sets.onScreen && sets.seen && sets.remade && sets.kept && sets.keptFocus === 'Input 1 noise gate' && sets.threshold
-        && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed, JSON.stringify(sets));
+        && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.top === 0 && sets.low === -50 && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed, JSON.stringify(sets));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await B.run(`$('mixer-btn').click()`); await sleep(800);
