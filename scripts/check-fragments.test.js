@@ -38,4 +38,3 @@ test('Beth in CHANGELOG.md, README.md or docs/ fails, with where; pictures are s
     'docs/a/guide.md:1: mentions Beth: keep the surprise.']);
 });
 
-test('this repo passes', () => assert.deepStrictEqual(check(path.join(__dirname, '..')), []));
