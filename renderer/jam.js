@@ -19,6 +19,7 @@ const SOUNDS = ['keys', 'bass', 'pad', 'drums']; // rules.js JAM.SOUNDS: pf-host
 const soundName = (s) => (s.kind === 'plugin' ? s.name : s.kind[0].toUpperCase() + s.kind.slice(1));
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
 const JAM_FULL = `The take reached the room's ${JAM_FILE_MAX / 2 ** 20} MB a file: it stopped there (a linked Google Drive allows far more).`;
+const JAM_UNPLUGGED = 'Your interface stopped while you recorded (unplugged?): the take so far is kept.'; // pf-host's closed (jam-play.js gotJamEngine)
 const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
 // an import with a Drive (importFile decodes it whole): WAV/FLAC/AIFF up to 500 MB (~0.7 GB of float32 for a WAV 24,
 // plus its bytes twice), MP3/Ogg (~10× smaller than their audio) up to 100 MB
@@ -727,7 +728,7 @@ function gotTake(ev, rec = jam.rec) {
   );
 }
 async function landTakes(rec, pf) {
-  const full = $('jam-status').textContent === JAM_FULL; // said again once saved (saveTake clears the line)
+  const said = [JAM_FULL, JAM_UNPLUGGED].find((t) => t === $('jam-status').textContent); // said again once saved (saveTake clears the line)
   pf.forEach((t) => jam.queued.add(t.take)); // not offered as pending meanwhile
   endWeb(rec);
   const web = (await rec?.webDone) ?? [];
@@ -741,7 +742,7 @@ async function landTakes(rec, pf) {
     jam.queued.delete(t.take);
     await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: rec?.tracks?.[t.at] });
   }
-  if (full && !$('jam-status').textContent) jamStatus(JAM_FULL);
+  if (said && !$('jam-status').textContent) jamStatus(said);
 }
 
 // ---------- a browser strip's take: renderer/jam-rec.js on its part's tap before the fader (`pre`; a lone direct mic: a clone
