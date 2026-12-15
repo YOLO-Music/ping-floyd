@@ -262,6 +262,8 @@ $('master-meter').parentElement.append(dbScale([0, -6, -12, -24, -36, -60])); //
 // One live region for the mixer (the error lines are re-made on every render, so they can't be their own)
 const announce = (text) => { if ($('mixer-status').textContent !== text) $('mixer-status').textContent = text; };
 
+let shownInputs = null; // the inputs the last render showed (null: the mixer just opened, nothing rises in)
+const addedAt = new WeakMap(); // an input added while the mixer shows: when (its strip's rise-in)
 function renderMixer() {
   if (!$('mixer').open) return;
   if (rtc.protectError) { // its module didn't load: the lamp can't do anything, say why
@@ -307,8 +309,9 @@ function renderMixer() {
       body.append(el('div', { className: 'fader-slot' }, fader, dbScale([faderTop, 6, 0, -6, -12, -24, -36, -60])));
     }
 
-    // its name (a scribble strip: its own, else the source's) and color: a numbered dot with an invisible select over it
-    const name = el('input', { className: 'strip-name', value: input.name ?? '', placeholder: sourceName(input), maxLength: 24, ariaLabel: `Input ${n} name`, title: `${input.name || sourceName(input)}: click to rename` }); // its whole name, when the strip cuts it
+    // its name (a scribble strip: its own, else what it is: the device is the pill under it) and color: a numbered dot with an invisible select over it
+    const kind = input.app ? 'App' : input.vocal ? 'Vocal' : input.type ? 'Instrument' : input.music ? 'Music' : 'Voice';
+    const name = el('input', { className: 'strip-name', value: input.name ?? '', placeholder: kind, maxLength: 24, ariaLabel: `Input ${n} name`, title: `${input.name || kind}: click to rename` }); // its whole name, when the strip cuts it
     name.oninput = () => { input.name = name.value.trim() || undefined; saveInputs(); }; // saved as you type
     const color = el('select', { className: 'strip-color', ariaLabel: `Input ${n} color`, title: 'Color' }, new Option('No color', ''),
       ...Object.keys(STRIP_COLORS).map((c) => new Option(c[0].toUpperCase() + c.slice(1), c, false, c === input.color)));
@@ -329,7 +332,10 @@ function renderMixer() {
       grip.onpointerdown = (e) => dragOrder(e, grip, { items: () => [...$('strips').children].filter((s) => s.input), isIt: (s) => s.input === input, scroller: $('strips'), x: true, drop: (to) => moveInput(input, to) });
       head.prepend(grip);
     }
-    if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
+    strip.style.setProperty('--strip-color', STRIP_COLORS[input.color] ?? Object.values(STRIP_COLORS)[i % 8]); // no color picked: one by its place (shown, not saved)
+    if (shownInputs && !shownInputs.has(input)) addedAt.set(input, performance.now());
+    const age = performance.now() - (addedAt.get(input) ?? -1e9);
+    if (age < 200) { strip.classList.add('new'); strip.style.animationDelay = `${-age}ms`; } // just added: it rises in (--t-3), a render right after carries on from where it was
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (set) trimSettings(input, i, n, set); // its Trim slot first (it says Clipping), the trim and what to do in its popover
     if (!mixing && set) { // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
@@ -419,6 +425,7 @@ function renderMixer() {
   };
   const song = desktop && (rtc.inputs.some((x) => x.type) || (typeof jam === 'object' && !!jam?.song) || !!nativeState.track?.loaded); // else it's an empty column
   $('strips').replaceChildren(...strips, ...(song ? [songStrip()] : []), add, ...(desktop ? [addApp] : []));
+  shownInputs = new Set(rtc.inputs);
   fitFaders();
   // the settings that were open stay open (their controls were re-made): the focus below goes back into them
   const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.querySelector('.strip-pop');
@@ -657,7 +664,7 @@ $('mixer-tab-inputs').parentElement.onkeydown = (e) => {
   mixerTab(MIXER_TABS[(MIXER_TABS.indexOf(mixerView) + d + MIXER_TABS.length) % MIXER_TABS.length], true);
 };
 
-$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); meters = []; peakHolds = new WeakMap(); ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; shownInputs = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); meters = []; peakHolds = new WeakMap(); ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {
