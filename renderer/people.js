@@ -8,10 +8,25 @@ function tagIcon(name, label, className = '') {
   tag.setAttribute('aria-label', label);
   return tag;
 }
+// One account is one person (#560): its devices (one who, a:…) are one row, as the device that's us, else the first to
+// join; in voice, admin or active if any of them is, and its devices on hover. Guests: a row per device, as before.
+function peopleOf(members, me = state.me) {
+  const by = new Map();
+  for (const m of members) {
+    const k = m.who?.startsWith('a:') ? m.who : `#${m.id}`;
+    by.set(k, [...(by.get(k) ?? []), m]);
+  }
+  return [...by.values()].map((ms) => {
+    const m = ms.find((x) => x.id === me) ?? ms[0];
+    const voice = ms.find((x) => x.voice)?.voice ?? m.voice;
+    return { ...m, voice, admin: ms.some((x) => x.admin), presence: ms.some((x) => !x.presence) ? undefined : m.presence, devices: ms.map((x) => x.device).filter(Boolean) };
+  });
+}
 function renderMembers() {
   const focused = document.activeElement?.closest('#members li')?.dataset.id; // the roster redraws: the focus stays on that person
+  const people = peopleOf(state.members);
   $('members').replaceChildren(
-    ...state.members.map((m) => {
+    ...people.map((m) => {
       const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
       if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
       const who = el(
@@ -35,7 +50,8 @@ function renderMembers() {
           ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
         )
       );
-      if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
+      li.title = [m.voice && `In ${voiceTitle(m.voice)}`, m.devices.length && `On ${m.devices.join(', ')}`].filter(Boolean).join(' · ');
+      if (m.devices.length) who.setAttribute('aria-description', li.title); // the devices for screen readers too (hover only otherwise)
       li.className = 'tappable';
       li.dataset.id = m.id;
       return li;
@@ -45,7 +61,7 @@ function renderMembers() {
     $('members')
       .querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)
       ?.focus();
-  $('members-title').textContent = `Online — ${state.members.length}`;
+  $('members-title').textContent = `Online — ${people.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();

@@ -417,7 +417,7 @@ export class Accounts extends DurableObject {
     if (typeof token !== 'string' || !/^[\w-]{40,64}$/.test(token)) return null;
     const hash = await sha(token);
     const d = this.sql(
-      'SELECT d.id AS device, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
+      'SELECT d.id AS device, d.label, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
       hash
     )[0];
     if (!d) return null;
@@ -518,7 +518,7 @@ export class Accounts extends DurableObject {
     const aud = audOf(str(body.aud, 1, 200));
     if (!aud) return { status: 400, error: 'Bad request.' };
     const now = Date.now();
-    return { identity: await signIdentity(await this.idKey(), me.account, aud, now), exp: now + IDENTITY_MS };
+    return { identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label }), exp: now + IDENTITY_MS };
   }
   devices(body: Untrusted, ip, me) {
     // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)

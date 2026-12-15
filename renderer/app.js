@@ -633,6 +633,9 @@ function handle(msg) {
       if (state.inVoice) rtc.syncPeers(sameVoice(msg.members.find((m) => m.id === state.me)) ? [...now] : []);
       return;
     }
+    case 'moved': // our account joined voice on another device (#560): this one leaves voice and stays in the room
+      if (state.inVoice) $('leave-btn').click();
+      return notice('You joined voice on another device, so you left voice here.');
     case 'avatar':
       if (msg.pic) state.pics.set(msg.id, msg.pic);
       else state.pics.delete(msg.id);
