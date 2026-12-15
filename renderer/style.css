@@ -402,7 +402,6 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .update button { width: 100%; background: var(--green); font-weight: 600; }
 /* What's new (app.js noteVersion): a quiet pill over your row after an update, never a popup; its notes in a .dlg (a sheet on phones) */
 .whats-new-pill { display: flex; align-items: center; margin-bottom: 6px; border: 1px solid var(--line-2); border-radius: var(--r-pill); }
-.whats-new-pill[hidden] { display: none; }
 #whats-new-open { flex: 1; min-width: 0; padding: 4px 4px 4px 12px; background: none; color: var(--text-2); font-size: var(--fs-sm); font-weight: normal; text-align: left; border-radius: var(--r-pill); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #whats-new-open:hover { color: var(--text); filter: none; }
 #whats-new-x { width: 26px; height: 26px; border-radius: var(--r-pill); }
