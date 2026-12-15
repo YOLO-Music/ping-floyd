@@ -426,9 +426,9 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
-    case 'emoji': // the room's emoji changed: messages and reactions using them drawn again
+    case 'emoji': // the room's emoji changed: the messages and reactions using one drawn again, in place (the scroll stays)
       state.emoji = msg.emoji;
-      renderMessages();
+      if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
       return renderAdmin();
     case 'board':
       state.board = msg.sounds;
