@@ -206,11 +206,11 @@ async function keyChecks(X) {
     const was = state.muted; localStorage.pttKey = 'F9'; if (!state.muted) $('mute-btn').click(); const r = {};
     key(document, 'keydown'); r.down = !state.muted; key(document, 'keyup'); r.up = state.muted;
     $('mixer-btn').click(); await until(() => mixWin && $('mixer').open);
-    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer').close();
+    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer-btn').click(); r.toggled = !mixWin && !$('mixer').open;
     delete localStorage.pttKey; key(document, 'keydown'); r.off = state.muted; if (state.muted !== was) $('mute-btn').click(); return r`);
   check(
-    "push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer's window; no key, nothing",
-    ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off,
+    "push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer's window; no key, nothing; the mixer button closes its open window",
+    ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off && ptt.toggled,
     JSON.stringify(ptt)
   );
 
