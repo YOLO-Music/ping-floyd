@@ -1934,6 +1934,7 @@ async function runShard(k, n) {
         const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
         if (!src) throw new Error('no screen sources (screen-capture permission?)');
         await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
+        check('a share comes as a Watch card; Watch shows it', await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000));
         const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
         check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
         if (process.platform !== 'linux') { // Linux shares video only

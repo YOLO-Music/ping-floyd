@@ -2119,9 +2119,28 @@ if (mine('late')) { quiet = false;
     await B.run(`$('share-start').click()`); await sleep(3000);
     Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').getAttribute('aria-label') }`));
     check('browser on a computer: Share → browser picker → live', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing', JSON.stringify(share));
+    // Watch (like Discord's Go Live): the phone gets a card, not the share; bob's share sender sends it nothing (stats: bytes
+    // stop) until ann clicks Watch, and again after Stop watching; bob's tile lists who watches
+    const shareBytes = `let n = 0; for (const p of rtc.peers.values()) for (const s of p.shareSenders) if (s.track?.kind === 'video') (await s.getStats()).forEach((r) => { if (r.type === 'outbound-rtp') n += r.bytesSent; }); return n`;
+    const flow = async () => { const a = await B.run(shareBytes); await sleep(1500); return (await B.run(shareBytes)) - a; };
+    const watchers = () => B.run(`return document.querySelector('#stage .watchers')?.textContent`);
+    const watchBtn = `document.querySelector('#stage [aria-label="Watch stream"]').click()`;
+    const w = { card: await waitFor(A, `const t = document.querySelector('#stage .tile.unwatched'); return t && getComputedStyle(t.querySelector('.watch-card')).display !== 'none' && getComputedStyle(t.querySelector('video')).display === 'none' && t.querySelector('.watch-card p').textContent`) };
+    await sleep(500); // ann's {watch: false} reaches bob
+    w.idle = await flow(); w.nobody = await watchers();
+    await A.run(watchBtn);
     let frames = 0;
     for (let i = 0; i < 20 && !frames; i++) { await sleep(500); frames = await A.run(`const v = document.querySelector('#stage video'); return v ? v.getVideoPlaybackQuality().totalVideoFrames : 0`); }
     check('the phone sees the shared screen', frames > 0, `${frames} frames`);
+    w.on = await flow(); w.list = await watchers();
+    await A.run(`[...document.querySelectorAll('#stage .share-sound button')].find((b) => b.textContent === 'Stop watching').click()`);
+    await sleep(500);
+    w.stopped = await flow(); w.after = await watchers(); w.cardBack = await A.run(`return !!document.querySelector('#stage .tile.unwatched') && document.querySelector('#stage video').paused`); // paused: an older sharer's sound stays off
+    await A.run(watchBtn); await sleep(500);
+    w.again = await flow();
+    check('watch: a card until Watch; bob sends nothing to a friend not watching, sends once watched, stops on Stop watching and resumes; his tile lists who watches',
+      w.card === 'bob is sharing their screen' && w.idle < 3000 && w.on > 20000 && w.stopped < 3000 && w.again > 20000 && w.cardBack
+        && w.nobody === ' · Nobody watching' && w.list === ' · Watching: ann' && w.after === ' · Nobody watching', JSON.stringify(w));
     await B.run(`$('share-btn').click()`); await sleep(1000);
     check('stop sharing removes the tile on the phone', await A.run(`return !document.querySelector('#stage video')`));
     // camera: B (a computer) picks a device in the dialog; A (the phone) picks front/back, then flips
