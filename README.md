@@ -5,15 +5,14 @@
 <p align="center"><b>Voice, chat and a jam room for a few musician friends.</b><br>Like Discord, but with a real mixer, low-latency guitar and a shared song timeline.</p>
 
 <p align="center">
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/awgibson/ping-floyd?label=release"></a>
-  <a href="https://github.com/awgibson/ping-floyd/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/awgibson/ping-floyd/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/YOLO-Music/ping-floyd?label=release"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/YOLO-Music/ping-floyd/actions/workflows/ci.yml/badge.svg"></a>
   <a href="#license"><img alt="pf-host: AGPL-3.0" src="https://img.shields.io/badge/pf--host-AGPL--3.0-blue"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-5865F2?style=for-the-badge"></a>
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/badge/Download-Mac-5865F2?style=for-the-badge"></a>
-  <a href="https://github.com/awgibson/ping-floyd/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-5865F2?style=for-the-badge"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-5865F2?style=for-the-badge"></a>
+  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/badge/Download-Mac-5865F2?style=for-the-badge"></a>
   <a href="https://ping.shittydev.com"><img alt="Open in a browser" src="https://img.shields.io/badge/Open-in_a_browser-23A55A?style=for-the-badge"></a>
 </p>
 
@@ -25,15 +24,14 @@ Voice and video go straight between your computers. Everyone types the same **ro
 
 ## Install
 
-Get the file for your computer from the **[latest release](https://github.com/awgibson/ping-floyd/releases/latest)** (under *Assets*). No GitHub account needed.
+Get the file for your computer from the **[latest release](https://github.com/YOLO-Music/ping-floyd/releases/latest)** (under *Assets*). No GitHub account needed.
 
 | Computer | File | Notes |
 |---|---|---|
 | **Windows** | `PingFloyd-<version>-win-x64.exe` | SmartScreen warns once: *More info → Run anyway*. |
 | **Mac, Apple Silicon** (M1 and later) | `PingFloyd-<version>-mac-arm64.dmg` | Drag to Applications, then *Open Anyway* once (below). |
 | **Mac, Intel** | `PingFloyd-<version>-mac-x64.dmg` | Same as above. |
-| **Linux** | `PingFloyd-<version>-linux-x86_64.AppImage` | Make it executable and run it. |
-| **Phone or any browser** | [ping.shittydev.com](https://ping.shittydev.com) | Nothing to install. |
+| **Phone, Linux or any browser** | [ping.shittydev.com](https://ping.shittydev.com) | Nothing to install. |
 
 <details>
 <summary><b>Windows</b> step by step</summary>
@@ -53,18 +51,6 @@ Get the file for your computer from the **[latest release](https://github.com/aw
 4. Allow **Microphone** and **Local Network** when asked (and **Camera** the first time you turn it on). Sharing your screen asks for **Screen & System Audio Recording**; reopen the app after allowing it.
 
 You only do this once: updates install themselves without the warning. From 0.3.0 the Mac app has a stable signature, so updates keep your microphone permission too (the very first 0.3.0 install may ask once more). Keep the app in Applications (not the `.dmg` or Downloads), or it can't update itself.
-
-</details>
-
-<details>
-<summary><b>Linux</b> step by step</summary>
-
-```sh
-chmod +x PingFloyd-*-linux-x86_64.AppImage
-./PingFloyd-*-linux-x86_64.AppImage
-```
-
-If it complains about FUSE, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or start it with `--appimage-extract-and-run`. Linux gets voice, chat and the mixer; the low-latency guitar engine is Windows and Mac only. On Wayland, screen sharing may open your desktop's own picker.
 
 </details>
 

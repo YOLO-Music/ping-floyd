@@ -103,16 +103,16 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
   const fileId = m.text.match(FILE_TAG)?.[1];
-  const card = fileId && fileCard(m, fileId); // a file: its card says the 📎 line (files.js)
-  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')));
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
+  const card = fileId && fileCard(m, fileId, !!sent.length); // a file: its card says the 📎 line (files.js); a picture's is its caption
+  if (fileId) text.replaceChildren(formatText(m.text.replace(FILE_TAG, '')));
   const linked = imagesIn(m.text);
   const images = [...sent, ...linked].slice(0, MAX_PICS);
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
   const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
   if (!onlyLinks && !(m.riff && !m.edited) && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
-  if (card) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
+  if (card && !sent.length) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
   if (m.riff) li.append(riffPlayer(m));
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
@@ -131,6 +131,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
       if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
+      if (pic === sent[0] && card) fig.append(card); // a sent picture is its file: name, size, Download
       wrap.append(fig);
     }
     li.append(wrap);
@@ -497,25 +498,22 @@ function askToNotify() {
   addEventListener('click', () => { localStorage.notifyAsked = 1; Notification.requestPermission()?.catch(() => {}); }, { once: true });
 }
 const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @mentions'], none: ['bell-off', 'Nothing'] };
-// a channel's bell (or a song chat's: its panel has its own)
+// a channel's bell (or a song chat's: its panel has its own); its icon shows the level, a click opens bellMenu
 function paintNotify(btn = $('notify-btn'), c = state.channel) {
   const [icon, what] = isMuted(c) ? ['bell-off', 'Muted'] : BELLS[levelOf(c)];
   setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`); // three levels: the name says which (no aria-pressed)
 }
 paintNotify();
-function cycleBell(c, btn, say = notice) {
-  const next = LEVELS[(LEVELS.indexOf(levelOf(c)) + 1) % LEVELS.length];
-  levels[c] = next;
+function setLevel(c, btn, v) {
+  levels[c] = v;
   localStorage[levelsKey()] = JSON.stringify(levels);
   paintNotify(btn, c);
   paintUnread();
-  if (isMuted(c)) say(`${chatName(c)} is muted: no notifications or sounds, and unread shows only a dot, until the mute ends.`); else say(`${chatName(c)}: ${{ all: 'notifications for every message while Ping Floyd is in the background.', mentions: 'notifications only when someone mentions you.', none: 'no notifications, sounds or badge.' }[next]}`);
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
 }
-$('notify-btn').onclick = () => cycleBell(state.channel, $('notify-btn'));
-$('notify-more').onclick = () => bellMenu(state.channel, $('notify-more'));
-$('jam-chat-more').onclick = () => bellMenu(songChannel(), $('jam-chat-more'));
-// The bell's menu (the same popover menu as the song's): mute this channel or the whole room for a while, and the room's default
+$('notify-btn').onclick = () => bellMenu(state.channel, $('notify-btn'));
+$('jam-chat-bell').onclick = () => bellMenu(songChannel(), $('jam-chat-bell'));
+// The bell's menu (the same popover menu as the song's): this channel's level, mute it or the whole room for a while, the room's default
 const MUTES = [['15 minutes', 15 * 60e3], ['1 hour', 3600e3], ['8 hours', 8 * 3600e3], ['24 hours', 24 * 3600e3], ['Until I turn it back on', 0]];
 function setMute(key, ms) { // ms undefined: unmute
   for (const k of Object.keys(localStorage)) if (k.startsWith('mute:') && !muteOn(localStorage[k])) delete localStorage[k]; // the ended ones
@@ -528,6 +526,7 @@ function bellMenu(c, anchor) {
   const group = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
     : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
   openMenu(anchor, [
+    [`Notify me about ${chatName(c)}`, null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
     ...group(chatName(c), chanKey),
     ...(isSongChat(c) ? [] : [["This room's default", null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => {
       localStorage[rk] = v; paintNotify(); paintUnread(); renderChannels();
@@ -688,7 +687,8 @@ function messageTools(li, m) {
       return chip;
     })));
   }
-  const mine = m.from === state.me; // ids change every join: "mine" is what you sent this visit
+  // the server's list (welcome, jamChat: by our install's key, so any visit) plus what we send; an older server: this visit's
+  const mine = state.mine ? state.mine.has(m.id) : m.from === state.me;
   const tools = el('div', { className: 'msg-tools' });
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
@@ -809,6 +809,14 @@ function startEdit(li, m) {
   box.focus();
 }
 
+// ↑ in an empty message box edits your newest message in this channel, like Discord
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || state.dm || $('chat-input').value || !$('suggest').hidden) return;
+  const m = state.history[state.channel]?.findLast((x) => x.from === state.me && !FILE_TAG.test(x.text));
+  const li = m && $('messages').querySelector(`li[data-id="${m.id}"]`);
+  if (li) { e.preventDefault(); startEdit(li, m); }
+});
+
 $('pins-btn').onclick = () => {
   $('pins-title').textContent = `Pinned in #${state.channel}`;
   $('pins-list').replaceChildren(el('li', { className: 'hint', textContent: 'Loading…' }));
@@ -882,13 +890,14 @@ function paintSongChat() { // the Chat button's count and the message box's word
   $('jam-chat-input').placeholder = `Message ${songOf(c)?.name ?? 'this song'}`;
 }
 const songRationed = new Set(); // song chats whose last open came without history: the room rationed that read (LIMITS.open)
-function gotSongHistory({ channel: c, msgs, rationed }) { // {t:'jamChat'}: opening the song
+function gotSongHistory({ channel: c, msgs, rationed, mine }) { // {t:'jamChat'}: opening the song
   if (!isSongChat(c)) return;
   if (rationed === true) return songRationed.add(c); // what we have stays; the next open fetches it (songOpened)
   if (!Array.isArray(msgs)) return;
   songRationed.delete(c);
   songChats.add(c);
   state.history[c] = msgs;
+  if (Array.isArray(mine)) mine.forEach((id) => state.mine?.add(id));
   if (!(c in seen)) { // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
     seen[c] = firstLive.has(c) ? firstLive.get(c) - 1 : (msgs.at(-1)?.ts ?? 0);
     localStorage[seenKey()] = JSON.stringify(seen);
@@ -939,7 +948,6 @@ function songChatEscape() {
 }
 $('jam-chat-btn').onclick = () => openSongChat();
 $('jam-chat-back').onclick = () => openSongChat(false);
-$('jam-chat-bell').onclick = () => cycleBell(songChannel(), $('jam-chat-bell'), jamStatus);
 $('jam-chat-reply-x').onclick = cancelReply;
 $('jam-chat-form').onsubmit = (e) => {
   e.preventDefault();
@@ -956,7 +964,7 @@ $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')
 longPress($('jam-chat-list'));
 
 // User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
-const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
+const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-mute': 'soundMute', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
 function paintSwitches() {
   for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
