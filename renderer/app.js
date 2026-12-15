@@ -418,6 +418,8 @@ function handle(msg) {
       return sameVoice(state.rawMembers?.find((m) => m.id === msg.from)) && sameVoice(state.members.find((m) => m.id === state.me)) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'preview':
+      return gotPreview(msg);
     case 'dm':
       return gotDm(msg.msg);
     case 'typing':
