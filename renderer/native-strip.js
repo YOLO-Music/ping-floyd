@@ -24,24 +24,8 @@ function guitarSaved(i) {
   if (!desktop || i?.type !== 'guitar') return { ...(typeof i?.key === 'string' && { key: i.key }), ...vocal }; // a guitar made Voice keeps its key
   const n = i.native ?? {};
   return { ...vocal, type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(), ...(Number.isInteger(i.channel) && i.channel >= 0 && i.channel < 64 && { channel: i.channel }), // any input of the interface
-    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }), ...(n.shared === true && { shared: true }) } };
+    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: BUFFERS.includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }), ...(n.shared === true && { shared: true }) } };
 }
-
-// shortcut: moves a plug-in state saved by 0.2.32 or older (IndexedDB 'tones') to main.js once; drop after a few releases
-rtc.legacyState = (input) => new Promise((ok) => {
-  const req = indexedDB.open('tones');
-  req.onupgradeneeded = () => req.transaction.abort(); // no such database: don't make one
-  req.onerror = () => ok(null);
-  req.onsuccess = () => {
-    const db = req.result;
-    try {
-      const get = db.transaction('tones').objectStore('tones').get(`native:${input.key}`);
-      get.onsuccess = () => { db.close(); ok(typeof get.result === 'string' ? get.result : null); };
-      get.onerror = () => { db.close(); ok(null); };
-    } catch { db.close(); ok(null); }
-  };
-});
-rtc.legacyDone = () => indexedDB.deleteDatabase('tones'); // after openNatives moved every strip's
 
 async function listNative() {
   if (!rtc.nativeOk) return;
@@ -90,17 +74,18 @@ function useNative(input) {
   input.native = { buffer: other?.buffer ?? 64, ...input.native, type: d.type, device: d.name };
   pickNative(input, d.name);
 }
-const labelOf = (kind, id) => state.devices.find((d) => d.kind === kind && d.deviceId === id)?.label;
+// A browser strip's device name (its saved one while the device isn't listed)
+const micLabel = (input, devices = state.devices) => devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label;
 // WASAPI exclusive takes the device over (native-pick.js): shared when chosen, or when a browser strip or friends' output
 // needs the device. Never changed during a jam take (a reopen would cut it): wasapiCheck applies it after.
-const sharedNow = (native) => wasapiShared(native, rtc.inputs.filter((x) => !x.type && !x.app).map((x) => labelOf('audioinput', x.id || 'default') ?? x.label),
-  labelOf('audiooutput', state.outputId || 'default'));
+const sharedNow = (native) => wasapiShared(native, rtc.inputs.filter((x) => !x.type && !x.app).map((x) => micLabel(x)),
+  state.devices.find((d) => d.kind === 'audiooutput' && d.deviceId === (state.outputId || 'default'))?.label);
 const jamTaking = () => typeof jam === 'object' && !!jam?.rec; // jam.js
 rtc.wasapiShared = (native) => hintToSend(sharedNow(native), rtc.wasapiSharedSent, jamTaking());
 // A default device, Play friends through or Use shared mode changed what the open WASAPI device should be: reopen it, or
 // after the take (nativeEvent's stats look again while one waits)
 function wasapiCheck() {
-  const first = rtc.inputs.find((x) => x.type === 'guitar' && x.native?.device)?.native;
+  const first = rtc.mainNative(rtc.inputs.filter((x) => x.type === 'guitar')); // the device openNatives opened, not the first by place
   const act = hintAction(first, sharedNow(first), rtc.wasapiSharedSent, jamTaking());
   rtc.hintWaiting = act === 'defer';
   if (act === 'reopen') changeInputs(() => {});
@@ -163,7 +148,7 @@ function nativeRow(input, i, ms) {
   if (!rtc.nativeOk) return row.append(el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' })), row;
   const native = input.native ??= {}, rack = part?.native?.rack;
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
-    ...[64, 128, 256].map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
+    ...BUFFERS.map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   if (firstGuitar(input)) { // the buffer is the interface's: every strip's
     row.append(part?.native?.path === 'WASAPI shared' ? el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })
