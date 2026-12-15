@@ -132,7 +132,7 @@ if (!desktop) {
 const SERVER = desktop ? 'wss://ping.shittydev.com' : location.origin.replace(/^http/, 'ws');
 $('name').value = localStorage.name ?? '';
 $('address').value = localStorage.address ?? '';
-if (!desktop) $('address').placeholder = 'your room name';
+if (!desktop) $('address').placeholder = 'your room name, or an invite link';
 // Sharing a screen from a browser works on computers; phone browsers can't (no getDisplayMedia, or touch only).
 $('share-btn').hidden = !desktop && !(navigator.mediaDevices?.getDisplayMedia && matchMedia('(pointer: fine)').matches);
 
@@ -146,6 +146,7 @@ $('connect-form').onsubmit = (e) => {
 };
 function addressError(address) { // also for the room switcher's Join another room
   if (!address) return 'Enter a room name or the host\'s address, or host a server yourself.';
+  if (address.includes('#join=')) return "That invite link isn't valid: ask for a new one."; // (a good one fills in the room)
   if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return 'Room names use letters, numbers and dashes (up to 40).';
   // an https page may not open ws://, so a friend's hosted server is out of reach here
   if (!desktop && !isRoom(address)) return 'In the browser, join by room name. A server on someone\'s computer needs the desktop app.';
@@ -219,7 +220,32 @@ const ownerKeysOld = () => { try { const a = JSON.parse(localStorage.ownerKeysOl
 const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
-$('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
+$('address').oninput = () => { if (pasted($('address'), $('password'))) return; const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
+
+// Invite links (invite.js). Pasted into a Room box: its room and password (the desktop app's way in). In the web app's
+// address: taken out at once (replaceState: not left in the address bar or history), then joined (boot.js launch).
+const pasted = (box, pw) => { const inv = box.value.includes('#join=') && inviteOf(box.value); if (inv) { box.value = inv.address; pw.value = inv.password; } return inv; };
+function takeInvite() {
+  if (!location.hash.startsWith('#join=')) return null;
+  const inv = inviteOf(location.hash);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (!inv) showConnectError("That invite link isn't valid: ask for a new one.");
+  return inv;
+}
+// kept for this tab until launch takes it: a reload first (account.js's settings sync) would otherwise lose it
+const invite = takeInvite() ?? JSON.parse(sessionStorage.invite ?? 'null');
+if (invite) sessionStorage.invite = JSON.stringify(invite);
+addEventListener('hashchange', () => { // a link opened in a tab that has the app already
+  if (!location.hash.startsWith('#join=')) return;
+  if (!state.joined) return location.reload(); // boot.js's launch takes it
+  const inv = takeInvite();
+  if (inv && inv.address !== roomId(state.address)) switchRoom(inv.address, inv.password);
+});
+const copied = (link, ok, fail) => navigator.clipboard.writeText(link).then(ok, fail);
+$('invite-btn').onclick = () => copied(inviteLink(SERVER.replace(/^ws/, 'http'), roomId(state.address), savedRoom(state.address)?.password ?? $('password').value),
+  () => notice('Invite link copied. It carries the room password: share it only with friends.'), () => notice("Couldn't copy the invite link."));
+$('invite-app').onclick = () => copied(inviteLink(location.origin, roomId($('address').value), $('password').value),
+  () => showConnectError("Copied: paste it into the desktop app's Room box."), () => showConnectError("Couldn't copy the invite."));
 
 function connect(address) {
   state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
@@ -285,6 +311,7 @@ function handle(msg) {
         window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
       window.paintMove?.(); // an open song's Move to Google Drive button
+      window.paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
@@ -293,6 +320,7 @@ function handle(msg) {
       return notice(msg.text);
     case 'channels':
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       for (const c of msg.channels) state.history[c] ??= [];
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       renderChannels();
@@ -318,6 +346,7 @@ function handle(msg) {
       state.me = msg.id;
       rtc.myId = msg.id;
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       state.history = msg.history;
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
@@ -328,8 +357,10 @@ function handle(msg) {
       showConnectError(''); // its "Connecting…" (the card is hidden; a reconnect left it there)
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
+      paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
+      $('invite-btn').hidden = !isRoom(state.address); // an invite opens the room server's rooms: a web page can't reach a host
       renderChannels();
       renderMessages();
       renderRail();
@@ -387,6 +418,7 @@ function handle(msg) {
       if (msg.pic) state.pics.set(msg.id, msg.pic); else state.pics.delete(msg.id);
       renderMembers();
       renderVoice();
+      renderDms(); // DM rows show their picture too
       return;
     case 'profile':
       return gotProfile(msg);
@@ -551,7 +583,7 @@ function leaveRoom() { if (jam.rec) return closeSong(); sessionStorage.left = 1;
 $('leave-room').onclick = () => (jam.rec ? closeSong() : ask(`Leave ${$('room-name').textContent}?${state.inVoice ? " You'll leave the call too." : ''}${unsent()}`, 'Leave', leaveRoom));
 $('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
 $('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
-$('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
+$('room-address').oninput = () => { if (pasted($('room-address'), $('room-password'))) return; const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
 $('room-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('room-address').value.trim();

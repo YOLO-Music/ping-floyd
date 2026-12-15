@@ -112,6 +112,19 @@ function channelChange(channels, msg) {
   return { name, channels: channels.filter((c) => c !== name) };
 }
 
+// Channel topics (admins: { t: 'admin', do: 'topic', name, text }): plain text up to TOPIC_MAX, '' clears. { name, text,
+// topics } as they are now (channel -> text, only channels with one), or { error }. Older apps ignore `topics`.
+const TOPIC_MAX = 200;
+function topicChange(channels, topics, msg) {
+  const name = channelName(msg.name);
+  if (!channels.includes(name)) return { error: `There's no #${name ?? String(msg.name).slice(0, 24)}.` };
+  const { [name]: _, ...rest } = topics ?? {};
+  const text = plain(msg.text, TOPIC_MAX);
+  return { name, text, topics: text ? { ...rest, [name]: text } : rest };
+}
+// the topics of the channels that still exist (a deleted channel's goes)
+const topicsOf = (channels, topics) => Object.fromEntries(Object.entries(topics ?? {}).filter(([c]) => channels.includes(c)));
+
 // A name (join and rename): cleaned like other text (no newlines or right-to-left overrides), up to 32 characters; ''
 // when there's nothing left.
 const nameFrom = (s) => plain(s, 32);
@@ -235,7 +248,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
