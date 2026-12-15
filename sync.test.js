@@ -6,7 +6,7 @@ const path = require('path');
 const { SYNC_KEYS, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue } = require('./renderer/sync.js');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
-  for (const k of ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'msgSoundKind', 'jamAlerts', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundBoard', 'songLevel',
+  for (const k of ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'msgSoundKind', 'jamAlerts', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundMute', 'soundBoard', 'songLevel',
     'notifyRoom:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general',
     'scenes', 'stripPresets', 'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
   for (const k of ['inputs', 'outputId', 'camera', 'speaker', 'zoom', 'jamOffset:Mic', 'jamTake:1', 'midi', 'account', 'accountSync', 'address',

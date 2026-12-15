@@ -2732,19 +2732,20 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
     const w = await x.next('welcome');
     assert.ok(![wa.id, wb.id].includes(w.id) && !w.resumed, JSON.stringify(resume));
     x.ws.close();
+    await rosterWhen((r) => r.length === 2); // its join's roster, then its leave's: b's next roster is a3's
   }
   // a blip the host hasn't noticed: the newer socket gets the id, the older one is closed and speaks for nobody
   const a3 = client();
   await a3.join('alice', 'pw', { resume: { id: wa.id, secret: wa2.resume } });
   assert.equal((await a3.next('welcome')).id, wa.id);
   await closed(a2);
-  await new Promise((r) => setTimeout(r, 100));
-  assert.deepEqual(b.inbox.filter((m) => m.t === 'members').at(-1).members.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
+  assert.deepEqual((await b.next('members')).members.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
   // ids go on past every one given out
   const d = client();
   await d.join('dave', 'pw');
   const { id: dId, resume: dResume } = await d.next('welcome');
   assert.ok(dId > wb.id + 5);
+  assert.deepEqual((await b.next('members')).members.map((m) => m.name), ['alice', 'bob', 'dave'], 'a2\'s close dropped nobody');
   // a rejoin's running click (re-timed to now): the channel's when nobody else is there; else the channel's own (none)
   const at = Date.now() - 2000;
   a3.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 120, beats: 4, at, id: wb.id } });
