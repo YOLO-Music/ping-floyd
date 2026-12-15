@@ -1659,9 +1659,12 @@ test('seamless reconnect: the same id back for its secret (resumed), over a sock
 
 test('channel topics and polls on the room server', async () => {
   const a = client('topics');
-  await a.join('alice', 'pw');
+  const raw = []; // everything the clients get: a poll carries its maker's byKey on the server only
+  { const take = a.ws.onmessage; a.ws.onmessage = (e) => { raw.push(String(e.data)); take(e); }; }
+  await a.send({ t: 'join', name: 'alice', password: 'pw', ownerKey: 'poll-install-key-0123456789' });
   const wa = await a.next('welcome');
   const b = client('topics');
+  { const take = b.ws.onmessage; b.ws.onmessage = (e) => { raw.push(String(e.data)); take(e); }; }
   await b.join('bob', 'pw');
   const wb = await b.next('welcome');
   const like = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; }; // others' notices are broadcast
@@ -1714,6 +1717,7 @@ test('channel topics and polls on the room server', async () => {
   await like(b, /That message is gone/);
   a.send({ t: 'edit', channel: 'general', id: poll.id, text: 'changed' });
   await like(a, /A poll can't be edited/);
+  assert.ok(raw.some((r) => r.includes('"poll"')) && !raw.some((r) => r.includes('byKey')), 'a poll and its votes reach clients without their maker\'s byKey');
   a.send({ t: 'admin', do: 'topic', name: 'general', text: 'kept' });
   await b.next('channels');
   const c = client('topics');

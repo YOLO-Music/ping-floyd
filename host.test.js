@@ -2988,9 +2988,12 @@ test('channel topics (admins, kept with the chat) and polls (validated, one vote
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
   const a = client();
-  await a.join('alice', 'pw');
+  const raw = []; // everything the clients get: a poll carries its maker's byKey on the server only
+  a.ws.on('message', (r) => raw.push(String(r)));
+  await a.join('alice', 'pw', { ownerKey: 'poll-install-key-0123456789' });
   const wa = await a.next('welcome');
   const b = client();
+  b.ws.on('message', (r) => raw.push(String(r)));
   await b.join('bob', 'pw');
   const wb = await b.next('welcome');
   a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // in a test both are the host's own machine
@@ -3045,6 +3048,7 @@ test('channel topics (admins, kept with the chat) and polls (validated, one vote
   await like(b, /That message is gone/);
   a.send({ t: 'edit', channel: 'general', id: poll.id, text: 'changed' });
   await like(a, /A poll can't be edited/);
+  assert.ok(raw.some((r) => r.includes('"poll"')) && !raw.some((r) => r.includes('byKey')), 'a poll and its votes reach clients without their maker\'s byKey');
   a.send({ t: 'admin', do: 'topic', name: 'general', text: 'kept' });
   await b.next('channels');
   a.ws.close();
