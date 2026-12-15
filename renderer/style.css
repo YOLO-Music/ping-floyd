@@ -231,6 +231,8 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .muted-badge, .mic-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
 :is(.muted-badge, .mic-badge) .icon { width: 14px; height: 14px; }
 .mic-badge { color: var(--danger-text); } /* their own Mute or Deafen (voice.js paintMic); muted-badge is "muted for you" */
+.hand-badge { display: inline-flex; align-items: center; gap: 1px; margin-left: 4px; color: var(--led-amber); font-size: var(--fs-xs); font-weight: 700; } /* a raised hand (voice.js paintHand), its place when several */
+.hand-badge .icon { width: 14px; height: 14px; }
 .clip-badge { margin-left: 4px; font-size: 12px; color: var(--danger-text); white-space: nowrap; } /* the roster's clip: they keep the call to clip */
 
 /* The call, like Discord: screen shares big (#stage), and one tile per person in voice (camera, or a colored initial;
@@ -360,7 +362,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 /* on a raised button (the dock, the phone bar, the panel's row), muted must not read as disabled */
 :is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 28%, var(--raised)); color: #fff; }
 :is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--red) 38%, var(--raised)); }
-:is(#share-btn, #camera-btn, #clipbuf-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live (the clip buffer on too), not a warning */
+:is(#share-btn, #camera-btn, #clipbuf-btn, #hand-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live (the clip buffer on, your hand up), not a warning */
 #leave-btn { background: var(--red); color: #fff; }
 #leave-btn:hover { filter: brightness(1.1); }
 #voice-head #leave-btn { background: none; color: var(--danger-text); }
