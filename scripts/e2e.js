@@ -487,7 +487,12 @@ async function nativeChecks(X, Y, xPid, dir) {
     await set('Input 1 monitor outputs', '0,1', () => part.native.rack.outputs.join() === '0,1');
     await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
     r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.powered') };
+    // Record a dry copy: off at first; on with amp None warns that a dry copy can't undo a modeler; an amp clears it (left on)
+    const warn = () => [...$('strips').querySelectorAll('.rack .dry-same')].map((p) => p.textContent).join();
+    r.dry = { off: [q('Input 1 record a dry copy')?.checked, part.native.rack.dry, warn()].join() };
+    q('Input 1 record a dry copy').click(); await until(() => part.native.rack.dry === true && warn(), 10000); r.dry.none = warn();
     await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
+    r.dry.amp = [q('Input 1 record a dry copy').checked, warn()].join();
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent, 10000); await until(() => fx.list || $('fx-error').textContent, 10000);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
@@ -525,6 +530,11 @@ async function nativeChecks(X, Y, xPid, dir) {
     JSON.stringify(rack)
   );
   check("native rack: amp None (hardware amp) leaves out TONE3000's steps", rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
+  check(
+    'native rack: Record a dry copy is off at first; on with amp None it warns (a modeler stays as it sounds), not with the amp',
+    rack.dry.off === 'false,false,' && /^No amp in this rack: .*a dry copy can't change it later/.test(rack.dry.none) && rack.dry.amp === 'true,',
+    JSON.stringify(rack.dry)
+  );
   check(
     'native rack: + opens the effects list (scanned in its own process), grouped by category, the Built-in group first (Reverb, Delay, EQ, Compressor: no VST3 needed)',
     rack.dialog && rack.groups.split(',')[0] === 'Built-in' && rack.builtins === 'Reverb/Ping Floyd,Delay/Ping Floyd,EQ/Ping Floyd,Compressor/Ping Floyd' && rack.name === 'Reverb',
@@ -608,12 +618,14 @@ async function nativeChecks(X, Y, xPid, dir) {
   killPf(xPid);
   const back = await X(`await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('strips').querySelector('.guitar-row .strip-error')?.textContent ?? '',
-      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
+      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), dry: rack.dry, chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
   check('backing track: back after the restart, paused, with its loop and volume', back.track === 'true,true,0.5', back.track);
   const gone = await X(`$('mixer').querySelector('[aria-label="Remove the backing track"]').click(); await until(() => !nativeState.track?.loaded, 3000);
     return { loaded: nativeState.track?.loaded, load: !!$('mixer').querySelector('[aria-label="Load a backing track"]') }`);
   check('backing track: Remove', gone.loaded === false && gone.load, JSON.stringify(gone));
   check('native guitar: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
+  const savedDry = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8')).dry;
+  check('native rack: Record a dry copy is saved with the strip (userData/racks) and on after the restart', back.dry === true && savedDry === true, JSON.stringify({ back: back.dry, savedDry }));
   if (rack.name) {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8'));
     check(
@@ -1341,7 +1353,8 @@ async function jamChecks(A, B, hostDir) {
     const r = { armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent,
       warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), $('jam-arms').children[1].classList.contains('late'), $('jam-arms').children[1].title === $('jam-rec-why').textContent] };
     setMix([]); r.mix = [!!mixFlips()]; // Record goes back to Jam (#478)
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'));
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.take = jam.rec.web?.[0]?.take; r.dry = jam.rec.web?.[0]?.dry; // Record a dry copy off (the default): no dry file (#477)
+    r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'));
     // a 20 ms burst of 1 kHz at 0.5 (a lone sample may be smoothed on the MediaStream hop), timed as placeWeb maps the
     // contexts: stampOf, the app's, which falls back to currentTime when a (muted, fake) output reports no timestamp
     const at = jam.rec.at, buf = new AudioBuffer({ length: 960, sampleRate: 48000 }); buf.getChannelData(0).forEach((_, i, d) => { d[i] = 0.5 * Math.sin(2 * Math.PI * 1000 * i / 48000); });
@@ -1398,6 +1411,11 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ ...web, want })
   );
   check(
+    'jam: a browser strip with Record a dry copy off (the default) records no dry file',
+    !!web.take && web.dry === false && ![path.join('takes', `${web.take}-dry.wav`), path.join('dry', `${web.take}.wav`)].some((f) => fs.existsSync(path.join(hostDir, f))),
+    JSON.stringify({ take: web.take, dry: web.dry })
+  );
+  check(
     "jam: pf-host's idle quit ('stopped') mid browser-only take leaves it recording and it lands whole; a take with a pf-host part (pf-host on as it began, or its clock) still ends, saying the engine stopped",
     web.idleQuit?.[0] === 'recording' &&
       !/engine stopped/.test(web.idleQuit[1]) &&
@@ -1421,6 +1439,68 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ warn: web.warn, unwarn: web.unwarn })
   );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${web.tracks} - 1)`); // the later checks count tracks
+  // a gated strip with Record a dry copy on records a dry take too (#477): its "mic" a quiet hum (−40 dBFS, under the gate's −30 dB: it stays shut)
+  // and 0.2 s of a loud tone that opens it. The dry file (takes/<take>-dry.wav, moved to dry/<take>.wav as the take is kept, #512; the clip names it by dry.key) has the hum; the
+  // take (in the cache once uploaded) is silent before the tone; both are the same length and rate, and mid-tone (the gate
+  // open at unity, the flat EQ's rounding aside) they're the same samples (a frame off would differ by ~0.06): one worklet, the same blocks
+  const gated = await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
+    dest.channelCount = 1; rtc.openInput = async (i) => (i.label === 'Gated' ? dest.stream : real.call(rtc, i));
+    const hum = new OscillatorNode(ctx, { frequency: 440 }); hum.connect(new GainNode(ctx, { gain: 0.01 })).connect(dest); hum.start();
+    rtc.inputs.push({ id: '', label: 'Gated', name: 'Gated', gain: 1, muted: false, send: true, channel: null, gate: true, threshold: -30, recordDry: true }); await rtc.restartMic(); paintTransport();
+    await until(() => $('jam-arms').children.length === 2); jam.arms.clear(); $('jam-arms').children[1].click(); $('jam-arms').children[0].click();
+    seek(bar()); $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000);
+    const w = jam.rec.web?.[0], r = { processed: rtc.processed(rtc.inputs[1]), dry: w?.dry, take: w?.take };
+    const tone = new OscillatorNode(ctx, { frequency: 1000 }); tone.connect(new GainNode(ctx, { gain: 0.5 })).connect(dest); tone.start(ctx.currentTime + 0.3); tone.stop(ctx.currentTime + 0.5);
+    await until(() => nowPos() > jam.rec.at + 0.3 * 48000, 8000);
+    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    const c = jam.song.tracks[n]?.clips[0]; Object.assign(r, { blob: c?.blob, ext: c?.ext, key: c?.dry?.key, status: $('jam-status').textContent });
+    // the switch in each strip's settings, off by default, saved with the input; on with nothing processed (Input 1), a line says the copy sounds the same
+    $('mixer').showModal(); await fillDevices(); const box = (k) => $('mixer').querySelector('[aria-label="Input ' + k + ' record a dry copy"]'), same = (k) => !box(k)?.closest('.pop-body').querySelector('.dry-same').hidden;
+    r.toggle = [box(1)?.checked, same(1), box(2)?.checked, same(2)]; box(1).click(); r.on1 = [same(1), JSON.parse(localStorage.inputs)[0]?.recordDry]; box(1).click(); r.off1 = [same(1), rtc.inputs[0].recordDry]; $('mixer').close();
+    r.tracks = jam.song.tracks.length; hum.stop(); rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
+  const wav = (f) => {
+    if (!fs.existsSync(f)) return null;
+    const b = fs.readFileSync(f),
+      ch = b.readUInt16LE(22);
+    return { ch, rate: b.readUInt32LE(24), n: (b.length - 44) / (3 * ch), x: (i) => b.readIntLE(44 + i * ch * 3, 3) / 8388607 };
+  };
+  const W = wav(path.join(hostDir, 'jam-cache', `${gated.blob}.wav`)),
+    D = gated.take && wav(path.join(hostDir, 'dry', `${gated.take}.wav`));
+  if (D) {
+    const k = Array.from({ length: D.n }, (_, i) => i).find((i) => Math.abs(D.x(i)) > 0.3) ?? -1,
+      span = (a, b) => Array.from({ length: Math.max(0, b - a) }, (_, i) => a + i),
+      peak = (f, a, b) => Math.round(1000 * span(a, b).reduce((p, i) => Math.max(p, Math.abs(f.x(i))), 0)) / 1000;
+    Object.assign(gated, {
+      k,
+      lengths: [W?.n, D.n],
+      rates: [W?.rate, D.rate],
+      hum: [peak(D, k - 4800, k - 480), W && peak(W, 0, k - 480)],
+      same: !!W && k > 0 && span(k + 2400, k + 2880).every((i) => Math.abs(W.x(i) - D.x(i)) < 1e-4)
+    });
+  }
+  check(
+    "jam: a gated browser strip's take keeps a dry file beside it, before the gate: the hum the gate shut out is in it, and it's the take's length and rate, sample for sample where the gate is open",
+    gated.processed &&
+      gated.dry &&
+      gated.key === gated.take &&
+      gated.ext === 'wav' &&
+      gated.status === '' &&
+      gated.lengths?.[0] === gated.lengths[1] &&
+      gated.lengths[1] > 48000 &&
+      gated.rates?.[0] === gated.rates[1] &&
+      gated.k > 4800 &&
+      gated.hum[0] > 0.005 &&
+      gated.hum[0] < 0.02 &&
+      gated.hum[1] === 0 &&
+      gated.same,
+    JSON.stringify(gated)
+  );
+  check(
+    "jam: Record a dry copy is in each strip's settings, off by default, saved with the input; on with neither Strong nor the gate, one line says the copy sounds the same as the take",
+    JSON.stringify(gated.toggle) === '[false,false,true,false]' && JSON.stringify(gated.on1) === '[true,true]' && gated.off1?.[0] === false && gated.off1[1] == null, // undefined comes back null
+    JSON.stringify({ toggle: gated.toggle, on1: gated.on1, off1: gated.off1 })
+  );
+  await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${gated.tracks} - 1)`); // the later checks count tracks
   // a lone fake mic (sent direct: the take records a clone of its track, enabled while the take mutes it in voice) records
   // ~3 s; halfway its gate goes on (threshold −100 dB: always open), so the mix is rebuilt and the take follows the new part
   // (retapRec): both halves of the take have the mic's beeps (RMS over −60 dBFS)
@@ -1442,6 +1522,18 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify(lone)
   );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${lone.tracks} - 1)`); // the later checks count tracks
+  // Bluetooth (#534): a mic labelled as AirPods shows the hint on Record once (saved), never on the next take; each take cancelled while it starts
+  const bt = await A(`const keep = state.devices, said = () => $('jam-status').textContent, r = {}; delete localStorage.jamBtHint;
+    const id = rtc.inputs[0].id || 'default'; // only its listed name changes: the mic itself stays, for the mix record() rebuilds
+    state.devices = [...keep.filter((d) => d.kind !== 'audioinput' || d.deviceId !== id), { kind: 'audioinput', deviceId: id, label: 'AirPods Pro (Bluetooth)' }];
+    const take = async () => { $('jam-rec').click(); const s = said(); if (jam.rec) $('jam-rec').click(); await until(() => !jam.rec, 10000); return s; }; // the hint comes before record()'s first await: Cancel follows at once
+    r.first = await take(); r.link = $('jam-status').querySelector('a')?.href; r.saved = localStorage.jamBtHint; r.second = await take();
+    state.devices = keep; delete localStorage.jamBtHint; jamStatus(''); paintTransport(); return r`);
+  check(
+    'jam: a Bluetooth-looking mic shows the Bluetooth hint on Record once, with the README link',
+    /^Bluetooth adds delay: use wired headphones or Low latency for recording/.test(bt.first) && /#how-to-record$/.test(bt.link ?? '') && bt.saved === '1' && !/Bluetooth/.test(bt.second),
+    JSON.stringify(bt)
+  );
   // Measure (⚙): an input whose other end isn't listed says to set the offset by hand; a made-up cable (its other end a real
   // output, renamed) plays its clicks, and with its input silent (a test copy is muted anyway) says none came back, keeping the offset
   const measure = await A(`const keep = { devices: state.devices, open: rtc.openInput, label: rtc.inputs[0].label, id: rtc.inputs[0].id }, said = () => $('jam-measure-said').textContent;

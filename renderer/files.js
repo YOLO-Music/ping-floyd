@@ -224,7 +224,7 @@ function keepButton(card, m, id, name, status) {
 // done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes.
 // From its sender while they're in the room, else (gone, their copy gone, no connection) from the room's Drive if it was
 // kept there (m.drive).
-async function downloadFile(m, id, b, name, done, status = b) {
+async function downloadFile(m, id, b, name, done, status = b, again = false) {
   const from = m.from;
   const say = (text) => {
     if (status.textContent !== text) status.textContent = text;
@@ -305,7 +305,15 @@ async function downloadFile(m, id, b, name, done, status = b) {
   };
   dc.onclose = () => fail('Connection lost');
   pc.onconnectionstatechange = () => pc.connectionState === 'failed' && fail("Couldn't connect");
-  await pc.setLocalDescription();
+  try {
+    await pc.setLocalDescription();
+  } catch {
+    // Chrome now and then refuses a new connection's own offer ("Fingerprint provided but no identity available"): a fresh one, once
+    if (again) return fail("Couldn't connect");
+    downloads.delete(xfer);
+    pc.close();
+    return downloadFile(m, id, b, name, done, status, true);
+  }
   await gathered(pc);
   rtc.sendSignal(from, { file: { want: id, xfer, description: pc.localDescription, voice: state.inVoice, pings: true, ready: true } });
 }

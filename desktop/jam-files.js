@@ -15,6 +15,9 @@ let native, strand, win, pops, EXPORT_TEST;
 // main keeps the files, downloads and uploaded takes in userData/jam-cache/<blob>.<ext>, takes not uploaded yet in
 // userData/takes/<take>.flac. A deleted song's files leave the cache (forget). shortcut: a deleted take's file stays in
 // the cache until its song goes; prune by the room's songs if it grows.
+// A take's dry copy (#512, mix mode #474: before its rack or noise suppression) waits beside it as
+// takes/<take>-dry.<ext> and moves to userData/dry/<take>.<ext> when the take is kept; it never leaves this computer
+// (the song's clip names it by dry.key, the take id). It goes with a dropped take, and with its song (forget {dry}).
 const JAM_ID = /^[\w-]{1,100}$/; // the room's blob ids, or Google Drive file ids
 const jamPath = (dir, id, ext) => {
   if (!JAM_ID.test(String(id)) || !JAM.EXTS.includes(ext)) throw new Error('No such clip.'); // what pf-host reads (by extension)
@@ -22,6 +25,7 @@ const jamPath = (dir, id, ext) => {
 };
 const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
 const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
+const dryFiles = (take) => ['flac', 'wav'].flatMap((ext) => [takeFile(`${take}-dry`, ext), jamPath('dry', take, ext)]); // pending, kept
 const jamBool = (v) => v === true;
 // a piece flipped to Dry (Mix, #478; jam-pass.js playable's dryTake): its take's dry copy kept on this computer (#512:
 // userData/dry/<take>.<ext>), else its own file
@@ -70,25 +74,47 @@ async function jamFiles(cmd, a, e) {
   if (cmd === 'rec') return recTake(a);
   if (cmd === 'take') return fs.promises.readFile(takeFile(a.take, a.ext)); // its bytes, to upload
   if (cmd === 'keep') {
-    // uploaded: it is that blob now
+    // uploaded: it is that blob now. Its dry copy first: a failed keep is retried, and the take then must still be there
+    for (const ext of ['flac', 'wav']) {
+      const from = takeFile(`${a.take}-dry`, ext),
+        d = jamPath('dry', a.take, ext);
+      if (!fs.existsSync(from)) continue;
+      await fs.promises.mkdir(path.dirname(d), { recursive: true });
+      await renameRetry(from, d);
+    }
     const f = cached({ blob: a.blob, ext: a.ext === 'wav' ? 'wav' : 'flac' });
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
     await renameRetry(takeFile(a.take, a.ext), f);
     return void native.takes.delete(a.take);
   }
   if (cmd === 'drop') {
-    await recs
-      .get(a.take)
-      ?.fh.close()
-      .catch(() => {});
-    recs.delete(a.take);
-    await Promise.all(['flac', 'wav'].map((ext) => fs.promises.rm(takeFile(a.take, ext), { force: true })));
+    for (const key of [a.take, `${a.take}-dry`]) {
+      // a browser take's writers (recTake), its dry copy's too
+      await recs
+        .get(key)
+        ?.fh.close()
+        .catch(() => {});
+      recs.delete(key);
+    }
+    // and its pending dry copy; a kept one (a keep that moved it, then failed) goes only with its song (forget)
+    await Promise.all(['flac', 'wav'].flatMap((ext) => [takeFile(a.take, ext), takeFile(`${a.take}-dry`, ext)]).map((f) => fs.promises.rm(f, { force: true })));
     return void native.takes.delete(a.take);
+  }
+  if (cmd === 'dry') {
+    // which of these take ids (a clip's dry.key) have their dry copy on this computer, pending or kept
+    const keys = Array.isArray(a.keys) ? a.keys.filter((k) => JAM_ID.test(String(k))) : [];
+    return keys.filter((k) => dryFiles(k).some((f) => fs.existsSync(f)));
   }
   if (cmd === 'move') return fs.promises.rename(cached(a), cached({ blob: a.to, ext: a.ext })); // an import: its blob id now
   if (cmd === 'forget') {
-    // a deleted song's files
-    for (const c of Array.isArray(a.clips) ? a.clips : []) await fs.promises.rm(cached(c), { force: true }).catch(() => {});
+    // a deleted song's files ({blob, ext}) and dry copies ({dry: key})
+    for (const c of Array.isArray(a.clips) ? a.clips : []) {
+      let files = [];
+      try {
+        files = c?.dry !== undefined ? dryFiles(c.dry) : [cached(c)];
+      } catch {} // a bad name: nothing of ours
+      for (const f of files) await fs.promises.rm(f, { force: true }).catch(() => {});
+    }
     return;
   }
   if (cmd === 'pending') {
@@ -96,7 +122,7 @@ async function jamFiles(cmd, a, e) {
     const names = await fs.promises.readdir(path.join(app.getPath('userData'), 'takes')).catch(() => []);
     for (const n of names) {
       const take = n.split('.')[0];
-      if (JAM_ID.test(take) && !native.takes.has(take)) strand(take);
+      if (JAM_ID.test(take) && !take.endsWith('-dry') && !native.takes.has(take)) strand(take); // a dry copy waits with its take
     }
     return [...native.takes.values()].filter(Boolean);
   }
@@ -263,29 +289,39 @@ const recs = new Map(); // take -> { fh, ch, size }
 async function recTake(a) {
   if (a.open) {
     const take = crypto.randomUUID(),
-      ch = a.channels === 1 ? 1 : 2,
-      f = takeFile(take, 'wav');
-    await fs.promises.mkdir(path.dirname(f), { recursive: true });
-    const fh = await fs.promises.open(f, 'wx'); // never over a file
-    recs.set(take, { fh, ch, size: 0, pending: new Set() });
+      ch = a.channels === 1 ? 1 : 2;
     native.takes.set(take, null); // recording: not offered as pending
-    await fh.write(exportFile.wavHeader(0, ch, 24, JAM.RATE), 0, 44, 0);
+    for (const [key, f] of [[take, takeFile(take, 'wav')], ...(a.dry ? [[`${take}-dry`, takeFile(`${take}-dry`, 'wav')]] : [])]) {
+      await fs.promises.mkdir(path.dirname(f), { recursive: true });
+      const fh = await fs.promises.open(f, 'wx'); // never over a file
+      recs.set(key, { fh, ch, size: 0, pending: new Set() });
+      await fh.write(exportFile.wavHeader(0, ch, 24, JAM.RATE), 0, 44, 0);
+    }
     return { take };
   }
-  const r = recs.get(String(a.take));
+  const key = `${a.take}${a.dry === true ? '-dry' : ''}`,
+    r = recs.get(key);
   if (!r) throw new Error('That take is over.');
   if (a.end) {
-    recs.delete(String(a.take));
-    await Promise.all(r.pending); // appends still landing
-    const size = Math.floor(Math.max(0, (await r.fh.stat()).size - 44) / (3 * r.ch)) * 3 * r.ch; // what the file holds, whole frames
-    await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048) ?? JAM.RATE), 0, 44, 0);
-    await r.fh.close();
+    // the dry file beside it ends with it, at the same rate (its frames line up with the take's: jam-rec.js)
+    const close = async (key, r) => {
+      recs.delete(key);
+      await Promise.all(r.pending); // appends still landing
+      const size = Math.floor(Math.max(0, (await r.fh.stat()).size - 44) / (3 * r.ch)) * 3 * r.ch; // what the file holds, whole frames
+      await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048) ?? JAM.RATE), 0, 44, 0);
+      await r.fh.close();
+      return size;
+    };
+    const dry = recs.get(`${key}-dry`),
+      size = await close(key, r),
+      drySize = dry && (await close(`${key}-dry`, dry));
     // its passes (the page placed it: renderer/jam-pass.js passesOf), kept for a retry; none: placed where it started
     const passes =
       Array.isArray(a.passes) && a.passes.length <= 1000
         ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10) ?? 0, start: jamInt(p?.start, 0, 1e10) ?? 0, length: jamInt(p?.length, 0, 1e10) ?? 0 }))
         : null;
-    const one = { take: String(a.take), ext: 'wav', size: 44 + size, ...(passes ? { passes } : { crashed: true }) };
+    // dry: its local copy's key (the take id: takes/<take>-dry.wav, #512's), placed by the same passes
+    const one = { take: String(a.take), ext: 'wav', size: 44 + size, ...(passes ? { passes } : { crashed: true }), ...(dry && { dry: { key: String(a.take), ext: 'wav', size: 44 + drySize } }) };
     native.takes.set(one.take, one); // pending until uploaded (keep) or dropped
     return one;
   }
