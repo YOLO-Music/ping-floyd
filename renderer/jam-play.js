@@ -277,6 +277,7 @@ function paintTransport() {
   recMute();
   const on = jamPlaying() || !!jam.rec;
   setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
+  $('jam-mode-mix').disabled = !!jam.rec; // a take plays the song as everyone hears it: no Mix (and no Dry flip) until it ends
   $('jam-click').setAttribute('aria-pressed', jam.click);
   $('jam-snap').setAttribute('aria-pressed', jam.snap);
   $('jam-loop').setAttribute('aria-pressed', jam.loop.on);

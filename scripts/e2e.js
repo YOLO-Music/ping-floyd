@@ -1354,7 +1354,7 @@ async function jamChecks(A, B, hostDir) {
       warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), $('jam-arms').children[1].classList.contains('late'), $('jam-arms').children[1].title === $('jam-rec-why').textContent] };
     setMix([]); r.mix = [!!mixFlips()]; // Record goes back to Jam (#478)
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.take = jam.rec.web?.[0]?.take; r.dry = jam.rec.web?.[0]?.dry; // Record a dry copy off (the default): no dry file (#477)
-    r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'));
+    r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'), $('jam-mode-mix').disabled);
     // a 20 ms burst of 1 kHz at 0.5 (a lone sample may be smoothed on the MediaStream hop), timed as placeWeb maps the
     // contexts: stampOf, the app's, which falls back to currentTime when a (muted, fake) output reports no timestamp
     const at = jam.rec.at, buf = new AudioBuffer({ length: 960, sampleRate: 48000 }); buf.getChannelData(0).forEach((_, i, d) => { d[i] = 0.5 * Math.sin(2 * Math.PI * 1000 * i / 48000); });
@@ -1423,7 +1423,7 @@ async function jamChecks(A, B, hostDir) {
       web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)),
     JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds })
   );
-  check('jam Mix: Record goes back to Jam (a take is recorded against the song as everyone hears it)', web.mix?.join() === 'true,,true', JSON.stringify(web.mix));
+  check('jam Mix: Record goes back to Jam, and Mix waits for the take (a take is recorded against the song as everyone hears it)', web.mix?.join() === 'true,,true,true', JSON.stringify(web.mix));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check(
     "jam: after the browser take, Play plays (the playhead moves, the song has sound); after the song's output fails (its context's error), Play plays on a new one",

@@ -1929,10 +1929,11 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-clip.stale { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(0, 0, 0, .14) 6px 12px); }
 .jam-clip.stale .jam-clip-name { font-style: italic; }
 /* Jam / Mix (#478): the header's view switch (two joined pills), and a take's Dry/Wet flip in Mix (bottom left, always shown) */
-.jam-mode { display: inline-flex; margin-right: 4px; }
-.jam-mode .jam-pill { height: 28px; padding: 0 10px; }
-.jam-mode .jam-pill:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
-.jam-mode .jam-pill:last-child { margin-left: -1px; border-radius: 0 var(--r-md) var(--r-md) 0; }
+.jam-view { display: inline-flex; margin-right: 4px; }
+.jam-view .jam-pill { height: 28px; padding: 0 10px; }
+.jam-view .jam-pill:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+.jam-view .jam-pill:last-child { margin-left: -1px; border-radius: 0 var(--r-md) var(--r-md) 0; }
+.jam-view .jam-pill:disabled { opacity: var(--disabled); cursor: default; }
 .jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
