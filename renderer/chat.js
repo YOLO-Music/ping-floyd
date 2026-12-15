@@ -349,7 +349,7 @@ function codeBlock(code, lang = '') {
 const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
-const mentionsMe = (m) => m.from !== state.me && !m.fwd && mentionOf(['everyone', myName()]).test(m.text);
+const mentionsMe = (m) => m.from !== state.me && pingsOf(m, mentionOf(['everyone', myName()]).test(m.text));
 let mentionCache = { key: null };
 function mentionsIn(s) {
   const names = [...new Set(['everyone', myName(), ...state.members.map((m) => m.name)])].sort((a, b) => b.length - a.length); // longest first
@@ -446,6 +446,7 @@ function badgeImage(count) { // Windows' taskbar overlay: a red circle with the 
 }
 function noteChat(m) { // every chat message that arrives (a song chat's too)
   typing.delete(m.from);
+  if (m.fwd && m.from === state.me) notice(`Forwarded to ${chatName(m.channel)}.`);
   const song = isSongChat(m.channel);
   const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
   if (here) (song ? songChatShown : chatShown)();
@@ -475,7 +476,7 @@ const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) |
 let pingAt = 0;
 function raise(m, { dm = false, level, here, title, tag, open }) {
   if (m.from === state.me) return;
-  const a = alertOf({ level, dm, mention: mentionsMe(m), forwarded: !!m.fwd, away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off',
+  const a = alertOf({ level, dm, mention: mentionsMe(m), away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off',
     toast: localStorage.notifyToast !== 'off', flash: localStorage.notifyFlash !== 'off', muted: isMuted(m.channel) });
   if (a.sound && Date.now() - pingAt > 1000) { // one ping a second at most
     pingAt = Date.now();
@@ -697,7 +698,7 @@ function messageTools(li, m) {
     tool('Reply', '', () => startReply(m), 'reply'),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
     ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
-    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
+    ...(mine && !m.fwd && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
     ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
   // (built once on a touch, though: a touch laptop shows them on :hover)
@@ -850,7 +851,7 @@ function forwardPick(m) {
   const src = { channel: m.channel, id: m.id };
   const to = (label, msg) => {
     const b = el('button', { type: 'button', className: 'pin-item', textContent: label });
-    b.onclick = () => { $('forward-dialog').close(); send({ ...msg, src }); notice(`Forwarded to ${label}.`); };
+    b.onclick = () => { $('forward-dialog').close(); send({ ...msg, src }); }; // the server's echo says it went (noteChat, gotDm)
     return el('li', {}, b);
   };
   $('forward-list').replaceChildren(...state.channels.map((c) => to(`#${c}`, { t: 'forward', channel: c })),

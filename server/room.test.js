@@ -1067,6 +1067,8 @@ test('forward: the server copies a message it can see (author kept), refuses wha
   const f = (await until(b, 'chat', (m) => m.msg.channel === 'random')).msg;
   assert.deepEqual([f.text, f.name, f.fwd, f.riff], ['hello', 'bob', { name: 'alice', channel: 'general', ts: hello.ts }, undefined]);
   assert.equal(wa.history.random.length, 0);
+  b.send({ t: 'edit', channel: 'random', id: f.id, text: 'words in alice\'s name' }); // the label would name her
+  await noticeLike(b, /forwarded message can't be edited/);
 
   a.send({ t: 'chat', channel: 'general', text: 'pic [file:ab-12]' });
   const file = (await until(b, 'chat', (m) => m.msg.text.includes('[file:'))).msg;

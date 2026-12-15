@@ -2002,6 +2002,7 @@ test('forward rules: a copy from the stored source, never from the sender; a rif
   assert.match(forwardEntry(src, bob, bob).error, /yourself/);
   for (const bad of [null, undefined, { ...src, deleted: true }]) assert.match(forwardEntry(bad, bob, 'random').error, /gone/);
   assert.match(forwardEntry({ ...src, text: 'pic [file:ab-12]' }, bob, 'random').error, /Files/);
+  assert.match(messageChange({ ...fr, id: 9 }, { t: 'edit', channel: 'random', id: 9, text: 'words in sam' }, bob).error, /forwarded message can't be edited/, 'an edit would keep the label naming the first author');
   // the room's caps count a shared blob once, under the original's sender, in any order
   const msgs = [{ ...fr, ts: 500, id: 9 }, { ...src, riff, ts: 100 }];
   assert.deepEqual(riffsIn(msgs), [{ blob: 'b1', size: 1000, by: 'alice' }]);
@@ -2059,6 +2060,8 @@ test('forward on the host: a copy with its author, refused sources, a DM, a riff
     assert.deepEqual([f.text, f.name, f.fwd, f.riff], ['hello', 'bob', { name: 'alice', channel: 'general', ts: hello.ts }, undefined], 'the server copies the message; the sender names only where');
     b.send({ t: 'forward', channel: 'general', src: { channel: 'random', id: f.id } });
     assert.equal((await until(b, 'chat', (m) => m.msg.channel === 'general' && m.msg.fwd)).msg.fwd.name, 'alice');
+    b.send({ t: 'edit', channel: 'random', id: f.id, text: 'words in alice\'s name' }); // the label would name her
+    await noticeLike(b, /forwarded message can't be edited/);
 
     const gonedmsg = await say('bye');
     a.send({ t: 'delete', channel: 'general', id: gonedmsg.id });
@@ -2648,8 +2651,10 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(a({ dm: true, level: 'none' }), { notify: true, sound: true, attention: true });
   // focused: no notification or flash; the sound only when that channel isn't the one on screen
   assert.deepEqual(alertOf({ mention: true }), { notify: false, sound: true, attention: false });
-  assert.deepEqual(alertOf({ mention: true, forwarded: true }), { notify: false, sound: false, attention: false }, 'a forward never pings by @mention (the default level is mentions)');
-  assert.deepEqual(alertOf({ mention: true, forwarded: true, level: 'all' }), alertOf({ level: 'all' }), 'only a channel set to All still tells of it, as any message');
+  const { pingsOf } = require('./renderer/alerts');
+  assert.equal(pingsOf({ text: '@bob' }, true), true);
+  assert.equal(pingsOf({ text: '@bob', fwd: { name: 'sam' } }, true), false, 'a forward never pings by @mention again: no highlight, count or alert');
+  assert.equal(pingsOf({ text: 'hi' }, false), false);
   assert.deepEqual(alertOf({ mention: true, here: true }), { notify: false, sound: false, attention: false });
   // Do Not Disturb silences all three; deafened and sound off only the sound
   assert.deepEqual(a({ dm: true, dnd: true }), { notify: false, sound: false, attention: false });

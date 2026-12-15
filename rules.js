@@ -66,6 +66,7 @@ function messageChange(m, msg, me, pins) {
     return { entry: { ...m, reactions } };
   }
   if (msg.t === 'edit') {
+    if (m.fwd) return { error: "A forwarded message can't be edited. Delete it instead." }; // its label says who wrote it
     if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
     return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
