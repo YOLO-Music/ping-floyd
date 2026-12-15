@@ -703,16 +703,19 @@ if (mine('chat')) { quiet = false;
 } // chat
     if (VOICE.some(has)) { quiet = !has('call');
     const join = await A.run(`${ON} document.querySelector('.tabs [data-tab="voice"]').click();
-      return { hint: on($('voice-hint')), title: getComputedStyle(document.querySelector('.chat-head'), '::after').content }`);
+      return { hint: on($('voice-hint')), title: getComputedStyle(document.querySelector('.chat-head'), '::after').content,
+        cards: [...$('voice-cards').children].map((li) => [li.querySelector('.voice-card-name').textContent, on(li.querySelector('.join')) && li.getBoundingClientRect().height >= 56]) }`);
     await shot(A, 'web-2a-voice-tab-before-joining.png');
-    join.open = await A.run(`${ON} $('voice-pick').click(); await wait(400); return isOpen() && on($('voice-channel'))`);
-    check('Voice tab before joining: a hint whose button opens the drawer at the voice channels', join.hint && join.title === '"Voice"' && join.open, JSON.stringify(join));
-    await A.run(`$('voice-channel').click()`); await B.run(`$('voice-channel').click()`);
+    check('Voice tab before joining: a card per voice channel with Join', join.hint && join.title === '"Voice"' && join.cards[0]?.[0] === 'Lounge' && join.cards.every(([, ok]) => ok), JSON.stringify(join));
+    const preview = await A.run(`${ON} $('menu-btn').click(); await wait(400); $('voice-channel').click(); await wait(100); const card = $('voice-cards').querySelector('.picked');
+      return { tab: document.body.dataset.tab, open: isOpen(), inVoice: state.inVoice || state.joiningVoice, picked: card?.querySelector('.voice-card-name').textContent, focus: document.activeElement === card?.querySelector('.join') }`);
+    check('phone: a voice channel tapped in the drawer only previews it (the Voice tab, its card picked, Join focused), no join', preview.tab === 'voice' && !preview.open && !preview.inVoice && preview.picked === 'Lounge' && preview.focus, JSON.stringify(preview));
+    await A.run(`$('voice-cards').querySelector('.picked .join').click()`); await B.run(`$('voice-channel').click()`);
     const t0 = Date.now(); st = '';
     while (Date.now() - t0 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
     check('voice connects', st === 'connected', `${Date.now() - t0} ms`);
     const inCall = await A.run(`return { tab: document.body.dataset.tab, open: document.body.classList.contains('drawer-open'), hint: $('voice-hint').checkVisibility() }`);
-    check('phone: a voice channel picked in the drawer joins it, closes the drawer and shows the Voice tab', inCall.tab === 'voice' && !inCall.open && !inCall.hint, JSON.stringify(inCall));
+    check('phone: Join on the card joins it and the Voice tab shows the call', inCall.tab === 'voice' && !inCall.open && !inCall.hint, JSON.stringify(inCall));
     if (!has('call')) await A.run(TONE); // as the call group leaves it
     quiet = false; }
 if (mine('call')) { quiet = false; 
@@ -1193,7 +1196,7 @@ if (mine('jam1')) { quiet = false;
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li:not(.notice)')].some((li) => /jam/i.test(li.textContent) && !li.querySelector('.jam-link'))`)));
     const dropped = { a: await waitFor(A, 'return !state.inVoice && $(\'messages\').textContent.includes(\'left its jam voice\')'), b: await waitFor(B, 'return !state.inVoice') };
     check('jam voice: deleting the song drops everyone in its jam voice out of voice, saying why', dropped.a && dropped.b, JSON.stringify(dropped));
-    await A.run(`$('voice-channel').click()`); await B.run(`$('voice-channel').click()`);
+    await A.run(`$('voice-channel').click(); if (!state.inVoice) $('voice-cards').querySelector('.picked .join').click()`); await B.run(`$('voice-channel').click()`);
     check('and both are back in Lounge together', (await talking(A, 1)) && (await talking(B, 1)));
 } // jam1
 if (mine('jam2')) { quiet = false; 
@@ -2270,7 +2273,7 @@ if (mine('late')) { quiet = false;
         who: [...document.querySelectorAll('#voice-channels .voice-members li')].filter(on).map((li) => li.textContent).join() }`);
     await shot(A, 'web-9b-drawer-voice-channels.png');
     check('phone drawer: each voice channel listed (like a computer\'s sidebar), with who is in it', tabs.list.length === 2 && tabs.list.every(([, shown]) => shown) && tabs.list[1][0] === 'Jam' && tabs.who === 'Bbobby', JSON.stringify(tabs));
-    await A.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === 'Jam').click()`); await sleep(2000);
+    await A.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === 'Jam').click(); if (!state.inVoice) $('voice-cards').querySelector('.picked .join').click()`); await sleep(2000);
     const apart = { ann: await A.run(`return rtc.peers.size`), bob: await B.run(`return rtc.peers.size`), lounge: await A.run(`return $('voice-channels').textContent`) };
     check('different voice channels don\'t connect; the list shows who is in Lounge', apart.ann === 0 && apart.bob === 0 && /Lounge.*bob.*Jam/s.test(apart.lounge), JSON.stringify(apart));
     await B.run(`[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === 'Jam').click()`);

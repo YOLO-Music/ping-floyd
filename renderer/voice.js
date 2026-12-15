@@ -298,13 +298,14 @@ function leaveJamVoice() {
 const sameVoice = (m) => !!m && !!state.voice && m.voice === state.voice; // in our voice channel (us too)
 const voiceMembers = $('voice-members'); // our channel's rows (renderVoice); moved under our channel's button
 const voiceLis = new Map(); // channel -> { li, btn, names }, kept so a roster change doesn't steal focus
+const voiceCards = new Map(); // channel -> { li, who, join }: the phone's Voice tab out of a call
 // The sidebar list (the Voice tab on phones): each channel, and who's in it. Ours shows the rich rows (delay, muted).
 function renderVoiceChannels() {
   for (const c of voiceLis.keys()) if (!state.voiceChannels.includes(c)) voiceLis.delete(c);
   const lis = state.voiceChannels.map((c, i) => {
     if (!voiceLis.has(c)) {
       const btn = el('button', { type: 'button', className: 'channel voice-channel' }, iconOf('volume-2'), voiceTitle(c)); // its text is the name
-      btn.onclick = () => { showTab('voice'); joinVoice(c); };
+      btn.onclick = () => voiceTap(c);
       voiceLis.set(c, { li: el('li', {}, btn), btn, names: el('ul', { className: 'voice-members' }) });
     }
     const { li, btn, names } = voiceLis.get(c);
@@ -318,11 +319,35 @@ function renderVoiceChannels() {
     return li;
   });
   if (!sameChildren($('voice-channels'), lis)) $('voice-channels').replaceChildren(...lis);
+  // the phone's Voice tab out of a call: a card per channel, up to 3 of who's in it, and Join
+  for (const c of voiceCards.keys()) if (!state.voiceChannels.includes(c)) voiceCards.delete(c);
+  const cards = state.voiceChannels.map((c) => {
+    if (!voiceCards.has(c)) {
+      const join = el('button', { type: 'button', className: 'join', textContent: 'Join', ariaLabel: `Join ${voiceTitle(c)}` });
+      join.onclick = () => joinVoice(c);
+      const who = el('span', { className: 'voice-card-who' });
+      voiceCards.set(c, { li: el('li', { className: 'voice-card' }, iconOf('volume-2'), el('span', { className: 'voice-card-name', textContent: voiceTitle(c) }), who, join), who, join });
+    }
+    const { li, who } = voiceCards.get(c);
+    who.replaceChildren(...state.members.filter((m) => m.voice === c).slice(0, 3)
+      .map((m) => paintAvatar(el('span', { className: 'avatar mini', title: m.name }), m.name, state.pics.get(m.id))));
+    return li;
+  });
+  if (!sameChildren($('voice-cards'), cards)) $('voice-cards').replaceChildren(...cards);
+  $('voice-hint-title').textContent = state.members.some((m) => m.voice) ? 'Friends are talking' : "No one's talking yet";
   const title = state.voice ? voiceTitle(state.voice) : '';
   if ($('call-title').textContent !== title) $('call-title').replaceChildren(...(title ? [iconOf('volume-2'), title] : []));
   const where = state.voice ? `${voiceTitle(state.voice)} / ${$('room-name').textContent}` : '';
   if ($('voice-where').textContent !== where) $('voice-where').textContent = where; // the voice bar's second line
   paintMe();
+}
+// A voice channel tapped in the sidebar or the drawer. A phone out of a call only previews it (its card on the Voice tab,
+// Join focused): a mis-tap in the drawer opened the mic and knocked for everyone.
+function voiceTap(c) {
+  showTab('voice');
+  if (!phoneLayout.matches || state.inVoice) return joinVoice(c);
+  voiceCards.forEach((k, name) => k.li.classList.toggle('picked', name === c));
+  voiceCards.get(c)?.join.focus();
 }
 // The status line under your name: Do Not Disturb (its switch is in User settings), the voice channel you're in
 function paintMe() {
