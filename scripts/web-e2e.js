@@ -2614,7 +2614,7 @@ if (mine('late')) { quiet = false;
       return r`);
     await shot(B, 'web-6-share-dialog-computer.png');
     await B.run(`$('share-start').click()`); await sleep(3000);
-    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').title, pressed: $('share-btn').getAttribute('aria-pressed'), icon: $('share-btn').querySelector('use').getAttribute('href') }`));
+    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').dataset.title, pressed: $('share-btn').getAttribute('aria-pressed'), icon: $('share-btn').querySelector('use').getAttribute('href') }`));
     check('browser on a computer: Share → browser picker → live (its icon still the screen)', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing' && share.pressed === 'true' && share.icon === '#i-screen-share', JSON.stringify(share));
     // Watch (like Discord's Go Live): the phone gets a card, not the share; bob's share sender sends it nothing (stats: bytes
     // stop) until ann clicks Watch, and again after Stop watching; bob's tile lists who watches
@@ -2664,7 +2664,7 @@ if (mine('late')) { quiet = false;
     await shot(B, 'web-7-camera-dialog-computer.png');
     check('computer: Camera opens a dialog with a preview and the device list', camB.dialog && camB.preview && camB.options.length >= 1 && !camB.error && !camB.starting, JSON.stringify(camB));
     await B.run(`$('camera-start').click()`);
-    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').title, dialog: $('camera-dialog').open, own: voiceTiles.get(state.me)?.tile.classList.contains('has-video'), mirror: voiceTiles.get(state.me)?.tile.classList.contains('mirror'), grid: !$('call-grid').hidden, saved: localStorage.camera }`);
+    const sentB = await B.run(`return { on: !!rtc.camera, label: $('camera-btn').dataset.title, dialog: $('camera-dialog').open, own: voiceTiles.get(state.me)?.tile.classList.contains('has-video'), mirror: voiceTiles.get(state.me)?.tile.classList.contains('mirror'), grid: !$('call-grid').hidden, saved: localStorage.camera }`);
     check('computer: Turn on sends the camera, shown (mirrored) in your own tile; the grid appears above the chat', sentB.on && sentB.label === 'Stop camera' && !sentB.dialog && sentB.own && sentB.mirror && sentB.grid, JSON.stringify(sentB));
     const seenOnA = await waitFrames(A, 'bob');
     check('the phone sees bob\'s camera in his tile (a camera, not a screen share)', seenOnA?.frames > 0 && seenOnA.camera && (await A.run(`return !document.querySelector('#stage video')`)), JSON.stringify(seenOnA));
