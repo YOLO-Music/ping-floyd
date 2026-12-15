@@ -730,6 +730,21 @@ if (mine('call')) { quiet = false;
       mine.open && mine.colors === 13 && mine.fits && /Georgia/.test(mine.chatFont) && card.pic === 'data:image/jpeg;base64,' && card.color === 'rgb(45, 212, 191)'
         && /monospace/.test(card.font) && card.row && card.about === 'Bass, mostly.' && card.cardColor === 'rgb(45, 212, 191)' && !/Georgia/.test(card.chatFont),
       JSON.stringify({ ...mine, ...card }));
+    // a status (people.js): ann writes one in User settings; bob sees it under her name and on her card. 10 minutes without
+    // input (faked: her last input long ago) makes her idle for bob (words and a ring); a key press brings her back at once.
+    await A.run(`$('me-settings').click(); $('us-status').value = '  🎸 tracking <b>vocals</b> '; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
+    const annStatus = `[...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
+    const st = { set: await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>'`) };
+    st.own = await A.run(`return $('me-status').textContent`);
+    st.card = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); const t = $('person-status').textContent; $('person-dialog').close(); return t`);
+    await A.run(`lastInput = 0; await statusTick()`);
+    st.idle = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === 'Idle · 🎸 tracking <b>vocals</b>' && li.querySelector('.avatar').dataset.presence === 'idle'`);
+    await A.run(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }))`);
+    st.back = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>' && !li.querySelector('.avatar').dataset.presence`);
+    await A.run(`$('me-settings').click(); $('us-status').value = ''; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
+    st.cleared = await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === ''`);
+    check('a status: set in User settings, shown as text under her name for bob, on her card and in her own row; idle after a faked 10 minutes, back on a key press; cleared',
+      st.set && /^🎸 tracking <b>vocals<\/b>/.test(st.own) && st.card === '🎸 tracking <b>vocals</b>' && st.idle && st.back && st.cleared, JSON.stringify(st));
     // a newer deploy while in a call: a "tap to reload" button, not a reload (the served page says build "dev")
     const stale = await A.run(`document.querySelector('meta[name="build"]').content = 'old1'; await checkBuild();
       const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };

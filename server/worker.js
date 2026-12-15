@@ -8,7 +8,7 @@ import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
-import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, statusOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -152,7 +152,7 @@ export class Room extends DurableObject {
   }
   pushRoster(except, gone) {
     const members = this.members(except);
-    const msg = { t: 'members', ...(gone && { gone }), members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) })) };
+    const msg = { t: 'members', ...(gone && { gone }), members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }), ...m.st })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -196,6 +196,13 @@ export class Room extends DurableObject {
       this.pushRoster();
       // said in the channel too: apps without the badge show notices
       if (msg.on) this.members(ws).filter((m) => m.voice === me.voice).forEach((m) => this.send(m.ws, { t: 'notice', text: clipNotice(me.name) }));
+    } else if (msg.t === 'status') { // people.js: the status line, idle/DND, the DAW that's open (rules.js statusOf)
+      const st = statusOf(msg);
+      if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      ws.serializeAttachment({ ...me, st }); // ≤ 88 characters: the worst-case attachment (room.test.js) holds it
+      this.pushRoster();
     } else if (msg.t === 'avatar') {
       const pic = avatarOf(msg.pic);
       const now = Date.now();

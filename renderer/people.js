@@ -10,8 +10,11 @@ function tagIcon(name, label, className = '') {
 }
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
-    const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+    const av = paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id));
+    if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+    const li = el('li', {}, av, el('span', { className: 'member-who' },
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+      el('span', { className: 'member-status', textContent: statusLine(m) })), // textContent: their own words
       el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
         m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)));
     if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
@@ -219,6 +222,7 @@ function showPerson() {
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
   $('person-name').textContent = m.name;
+  $('person-status').textContent = statusLine(m);
   showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
@@ -418,3 +422,44 @@ fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
+
+// ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
+// page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:
+// main's `daws` runs a child process, so it's asked once a minute, only while the window shows. Sent only on a change.
+const IDLE_MS = 10 * 60000;
+const PRESENCE = { idle: 'Idle', dnd: 'Do Not Disturb' };
+let lastInput = Date.now(), idle = false, daw, sentStatus = '';
+const statusLine = (m) => [PRESENCE[m.presence], m.status, m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
+function sendStatus(again) {
+  if (again) sentStatus = ''; // a welcome: a new socket has none
+  const st = { status: localStorage.statusText, presence: localStorage.dnd === '1' ? 'dnd' : idle ? 'idle' : undefined, activity: daw };
+  if (!state.joined || JSON.stringify(st) === sentStatus) return;
+  sentStatus = JSON.stringify(st);
+  send({ t: 'status', ...st });
+}
+async function statusTick() {
+  const away = Math.min(Date.now() - lastInput, desktop ? (await window.pingFloyd.idleTime()) * 1000 : Infinity);
+  idle = away >= IDLE_MS;
+  if (!desktop || localStorage.activity !== 'on') daw = undefined;
+  else if (!document.hidden) daw = (await window.pingFloyd.daws().catch(() => []))[0];
+  sendStatus();
+}
+setInterval(statusTick, 60000);
+for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
+  addEventListener(e, () => { lastInput = Date.now(); if (idle) { idle = false; sendStatus(); } }, { capture: true, passive: true });
+}
+$('dnd-btn').addEventListener('click', () => sendStatus()); // after chat.js's own handler: it set localStorage.dnd
+$('me-settings').addEventListener('click', () => {
+  $('us-status').value = localStorage.statusText ?? '';
+  setPressed($('us-activity'), localStorage.activity === 'on');
+});
+$('us-status').onchange = () => {
+  const text = $('us-status').value.trim();
+  if (text) localStorage.statusText = text; else delete localStorage.statusText;
+  sendStatus();
+};
+$('us-activity').onclick = () => {
+  if (localStorage.activity === 'on') delete localStorage.activity; else localStorage.activity = 'on';
+  setPressed($('us-activity'), localStorage.activity === 'on');
+  statusTick();
+};

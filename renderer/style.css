@@ -245,6 +245,13 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 #members li { display: flex; align-items: center; gap: 8px; }
 #members .avatar, .member-tags { flex: none; white-space: nowrap; }
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a member's name with their status line under it (people.js statusLine), and a ring for idle or Do Not Disturb */
+.member-who { display: grid; min-width: 0; }
+.member-status, .person-status { font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-status:empty, .person-status:empty { display: none; }
+.person-status { display: block; white-space: normal; overflow-wrap: anywhere; }
+.avatar[data-presence="idle"] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px #f0b232; }
+.avatar[data-presence="dnd"] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--red); }
 .pic-row { display: flex; align-items: center; gap: 10px; }
 .pic-btn { width: 44px; font-size: 18px; }
 .me-pic { width: 26px; }
@@ -334,6 +341,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-row > :is(span, label) { flex: 1; min-width: 0; }
 .us-row small { display: block; color: var(--text-2); font-size: var(--fs-sm); }
 .us-row :is(button, select) { flex: none; }
+.us-row #us-status { flex: 1; min-width: 0; max-width: 50%; padding: 6px 8px; }
 .us-row select { width: auto; max-width: 50%; padding: 6px 8px; } /* Audio quality's options are long: it took the row and squeezed its label to a word a line */
 .us-pick { display: flex; align-items: center; gap: 8px; flex: none; }
 .us-row .version { margin-left: 4px; }

@@ -6,7 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, statusOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -99,7 +99,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
   wss.on('error', () => {}); // the server's errors are re-emitted here; `ready` reports a failed listen
   server.listen(port, host);
-  const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, byKey?, jamLock?, clip? }
+  const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, byKey?, jamLock?, clip?, st? }
   // ids after any in the chat: after a restart, a new member must not own (edit) an older visit's messages
   const stored = Object.values(history).flat();
   let nextId = 1 + Math.max(0, ...stored.map((m) => m.from ?? 0));
@@ -121,7 +121,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const broadcast = (msg) => { const text = JSON.stringify(msg); members.forEach((m) => m.ws.readyState === 1 && m.ws.send(text)); }; // stringified once
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
   const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
-  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) }))
+  const roster = () => [...members].map(([id, m]) => ({ id, name: m.name, voice: m.voice, admin: m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }), ...m.st }))
     .sort((a, b) => a.id - b.id); // join order (a resumed id keeps its place), like the room server
   const pushRoster = () => broadcast({ t: 'members', members: roster() });
 
@@ -131,7 +131,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const notice = (ws, text) => send(ws, { t: 'notice', text });
   const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(), joinTimes = new Map(); // ip -> recent times (LIMITS)
   const timeTimes = new Map(), signalTimes = new Map(); // member id -> recent clock round trips, relayed signals (LIMITS)
-  const stateTimes = new Map(), searchTimes = new Map(), openTimes = new Map(); // ip -> voice and clip (LIMITS.state); searches; member id -> song opens (LIMITS.open)
+  const stateTimes = new Map(), searchTimes = new Map(), openTimes = new Map(); // ip -> voice, clip and status (LIMITS.state); searches; member id -> song opens (LIMITS.open)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
@@ -387,6 +387,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
         me.clip = msg.on;
         pushRoster();
         if (msg.on) members.forEach((m) => { if (m !== me && m.voice === me.voice) notice(m.ws, clipNotice(me.name)); }); // apps without the badge show notices
+      } else if (msg.t === 'status') { // people.js: the status line, idle/DND, the DAW that's open (rules.js statusOf)
+        const st = statusOf(msg);
+        if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
+        if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
+        me.st = st;
+        pushRoster();
       } else if (msg.t === 'time') { // the room clock
         if (typeof msg.c === 'number' && !limited(timeTimes, id, LIMITS.time)) send(ws, { t: 'time', c: msg.c, s: Date.now() });
       } else if (msg.t === 'click' || msg.t === 'play') { // playing together: to the sender's voice channel (the sender too), never stored

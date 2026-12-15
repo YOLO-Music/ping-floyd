@@ -278,9 +278,12 @@ function renderVoiceChannels() {
   if ($('voice-where').textContent !== where) $('voice-where').textContent = where; // the voice bar's second line
   paintMe();
 }
-// The status line under your name: Do Not Disturb (its switch is in User settings), the voice channel you're in
+// The status line under your name: your status line and idle as the room shows them (people.js), Do Not Disturb (its switch
+// is in User settings), the voice channel you're in, the DAW you're in
 function paintMe() {
-  const text = [localStorage.dnd === '1' && 'Do Not Disturb', state.voice && `In ${voiceTitle(state.voice)}`].filter(Boolean).join(' · ');
+  const me = state.members.find((m) => m.id === state.me) ?? {};
+  const text = [me.status, localStorage.dnd === '1' ? 'Do Not Disturb' : PRESENCE[me.presence], state.voice && `In ${voiceTitle(state.voice)}`,
+    me.activity && `In ${me.activity}`].filter(Boolean).join(' · ');
   if ($('me-status').textContent !== text) $('me-status').textContent = text;
 }
 $('dnd-btn').addEventListener('click', paintMe); // after chat.js's own handler: it set localStorage.dnd
