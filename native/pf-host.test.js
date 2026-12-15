@@ -1343,11 +1343,11 @@ test('console: a take with dry on records its dry input beside it (#475): after 
   assert.ok((await h.send('add', { strip: 'n', side: 'pre', index: 0, uid: 'builtin:eq' })).ok);
   assert.strictEqual((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('z.wav'), dry: 1 }] })).ok, false, 'dry is true or false');
 
-  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('x.wav'), dry: true }] })).ok && existsSync(f('x.dry.wav')));
-  assert.ok((await h.send('jam.arm', { file: null })).ok && !existsSync(f('x.wav')) && !existsSync(f('x.dry.wav')), 'disarmed: both empty files go');
-  writeFileSync(f('y.dry.wav'), 'mine');
+  assert.ok((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('x.wav'), dry: true }] })).ok && existsSync(f('x-dry.wav')));
+  assert.ok((await h.send('jam.arm', { file: null })).ok && !existsSync(f('x.wav')) && !existsSync(f('x-dry.wav')), 'disarmed: both empty files go');
+  writeFileSync(f('y-dry.wav'), 'mine');
   assert.strictEqual((await h.send('jam.arm', { takes: [{ strip: 'g', file: f('y.wav'), dry: true }] })).ok, false, 'a file where the dry take goes: refused');
-  assert.ok(readFileSync(f('y.dry.wav'), 'utf8') === 'mine' && !existsSync(f('y.wav')), 'and untouched');
+  assert.ok(readFileSync(f('y-dry.wav'), 'utf8') === 'mine' && !existsSync(f('y.wav')), 'and untouched');
 
   const takes = [
     { strip: 'g', file: f('g.wav'), dry: true },
@@ -1362,15 +1362,15 @@ test('console: a take with dry on records its dry input beside it (#475): after 
   const done = await h.event('take.done');
   assert.strictEqual(done.dry, undefined, 'the dry take only in takes');
   const off = done.takes.pop();
-  assert.ok(off.strip === 'n' && off.dry === undefined && existsSync(f('n.wav')) && !existsSync(f('n.dry.wav')), 'dry off: no dry copy, even with a plug-in');
+  assert.ok(off.strip === 'n' && off.dry === undefined && existsSync(f('n.wav')) && !existsSync(f('n-dry.wav')), 'dry off: no dry copy, even with a plug-in');
   for (const [i, k] of done.takes.entries())
     assert.deepStrictEqual(
       [k.dry.file, k.dry.latencySamples, k.dry.passes],
-      [takes[i].file.replace(/\.(\w+)$/, '.dry.$1'), k.latencySamples, k.passes],
+      [takes[i].file.replace(/\.(\w+)$/, '-dry.$1'), k.latencySamples, k.passes],
       `${k.strip}: beside its take, placed the same (the EQ adds no latency)`
     );
-  assert.ok(existsSync(f('q.dry.flac')) && !existsSync(f('q.dry.flac.wav')) && !existsSync(f('q.dry.part.flac')), 'a FLAC dry take finished at punch-out');
-  const [wet, dry, plain] = [readWav(f('g.wav')), readWav(f('g.dry.wav')), readWav(f('p.wav'))];
+  assert.ok(existsSync(f('q-dry.flac')) && !existsSync(f('q-dry.flac.wav')) && !existsSync(f('q-dry.part.flac')), 'a FLAC dry take finished at punch-out');
+  const [wet, dry, plain] = [readWav(f('g.wav')), readWav(f('g-dry.wav')), readWav(f('p.wav'))];
   assert.deepStrictEqual([dry.length, dry[0].length], [2, wet[0].length], 'stereo, the same length as the take');
   assert.ok(dry[0].length > 24000 && [0, 1].every((c) => dry[c].every((v, i) => v === plain[c][i])), "g's dry take is p's take (no rack), sample for sample: the same input from the same sample");
   const lift = 20 * Math.log10(tone(wet[0]) / tone(dry[0]));

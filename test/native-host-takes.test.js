@@ -89,6 +89,25 @@ test('takeDone: a .flac.wav (pf-host could not convert) becomes <take>.wav; a mu
   assert.deepEqual([...native.takes.keys()].sort(), ['a1', 'a2']);
 });
 
+test('takeDone: a dry copy (Record a dry copy) reaches the page as the browser takes give it, {key, ext, size, passes}; none: no dry; pending never offers it as a take', async () => {
+  native.takes.clear();
+  for (const t of ['d1', 'd2']) native.takes.set(t, null);
+  const passes = [{ in: 0, start: 10, length: 100 }];
+  const m = takeDone({
+    event: 'take.done',
+    takes: [
+      { file: put('d1.flac'), latencySamples: 1, passes, dry: { file: put('d1-dry.flac.wav', 5000), latencySamples: 1, passes } },
+      { file: put('d2.flac'), latencySamples: 1, passes }
+    ]
+  });
+  assert.deepEqual(m.takes[0].dry, { key: 'd1', ext: 'wav', size: 5000, passes });
+  assert.ok(fs.existsSync(path.join(takes, 'd1-dry.wav')), 'a dry .flac.wav becomes <take>-dry.wav');
+  assert.equal('dry' in m.takes[1], false);
+  const offered = (await pending()).map((t) => t.take);
+  assert.ok(offered.includes('d1') && !offered.some((t) => t.endsWith('-dry')), `the dry file is no take of its own: ${offered}`);
+  for (const f of ['d1.flac', 'd2.flac', 'd1-dry.wav']) fs.rmSync(path.join(takes, f));
+});
+
 test('strand: a take cut short is kept as crashed; its half-written FLAC is cleared; a take with no file is forgotten', async () => {
   native.takes.clear();
   put('a1.flac');

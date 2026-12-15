@@ -47,7 +47,7 @@
 //   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac, dry?}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
-//   dry: true also records <name>.dry.<ext> beside it: the strip's input after the trim, before the rack; none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
+//   dry: true also records <name>-dry.<ext> beside it: the strip's input after the trim, before the rack; none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
 //   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the take's samples; bytes: its biggest FLAC so far, of `encoded` samples); events
 //   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}],
 //   takes: [{strip, file, latencySamples, passes, dry: {file, latencySamples, passes}}]} (the first take's fields at the top, but dry): each
@@ -402,7 +402,7 @@ public:
     // A take per strip: its processed stereo (after the rack, before the fader) to file, and beside it (dryPath, if asked) its dry
     // stereo: the input after the trim, before the rack (mix mode re-amps it, #474), from the same sample.
     struct Arm { Strip* strip; File file; bool dry = false, withDry = false; }; // withDry: also record its dry take
-    static File dryPath (const File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".dry" + f.getFileExtension()); }
+    static File dryPath (const File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + "-dry" + f.getFileExtension()); }
     // adjust: signed samples added to the latency compensation (converters the driver doesn't count)
     String arm (std::vector<Arm> list, int adjust)
     {

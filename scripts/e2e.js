@@ -488,7 +488,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
     r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.powered') };
     // Record a dry copy: off at first; on with amp None warns that a dry copy can't undo a modeler; an amp clears it (left on)
-    const warn = () => [...$('strips').querySelectorAll('.rack .cpu-warn')].map((p) => p.textContent).join();
+    const warn = () => [...$('strips').querySelectorAll('.rack .dry-same')].map((p) => p.textContent).join();
     r.dry = { off: [q('Input 1 record a dry copy')?.checked, part.native.rack.dry, warn()].join() };
     q('Input 1 record a dry copy').click(); await until(() => part.native.rack.dry === true && warn(), 10000); r.dry.none = warn();
     await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);

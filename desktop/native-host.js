@@ -790,17 +790,22 @@ async function nativeRun(cmd, args = {}) {
 // fields stay at the top as before.
 function takeDone(m) {
   const { file, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
-  const done = takes.map((t) => {
-    const name = path.basename(String(t.file)),
-      take = name.split('.')[0],
-      ext = name.endsWith('.flac') ? 'flac' : 'wav';
-    if (!native.takes.has(take)) console.warn("jam: a take main.js didn't arm", t.file);
-    wavFallback(t.file, takeFile(take, 'wav'));
+  // a file pf-host finished: its extension (a .flac.wav, which it couldn't convert, becomes <name>.wav) and size
+  const fin = (file, name) => {
+    const ext = String(file).endsWith('.flac') ? 'flac' : 'wav';
+    wavFallback(file, takeFile(name, 'wav'));
     let size = 0;
     try {
-      size = fs.statSync(takeFile(take, ext)).size;
+      size = fs.statSync(takeFile(name, ext)).size;
     } catch {}
-    const one = { dropped: rest.dropped, underruns: rest.underruns, latencySamples: t.latencySamples, passes: t.passes, take, ext, size, key: keyOf(t.strip) };
+    return { ext, size };
+  };
+  const done = takes.map((t) => {
+    const take = path.basename(String(t.file)).split('.')[0];
+    if (!native.takes.has(take)) console.warn("jam: a take main.js didn't arm", t.file);
+    // its dry copy (Record a dry copy on: <take>-dry.<ext>), as the browser's takes give it (#477): key is the take id
+    const dry = t.dry?.file && { key: take, ...fin(t.dry.file, `${take}-dry`), passes: t.dry.passes };
+    const one = { dropped: rest.dropped, underruns: rest.underruns, latencySamples: t.latencySamples, passes: t.passes, take, ...fin(t.file, take), key: keyOf(t.strip), ...(dry && { dry }) };
     native.takes.set(take, one); // pending until uploaded (keep) or dropped
     return one;
   });

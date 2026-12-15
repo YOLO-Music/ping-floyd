@@ -545,7 +545,7 @@ function nativeTop(input, n, set) {
   if (rack.dry && !rack.ampOn)
     dryParts.push(
       el('p', {
-        className: 'cpu-warn',
+        className: 'hint warn dry-same', // the amber line of the browser strips' switch (#597)
         textContent:
           "No amp in this rack: if your sound comes in already processed (a modeler or hardware amp), a dry copy can't change it later. Use it when TONE3000 or another amp plug-in shapes the sound here."
       })

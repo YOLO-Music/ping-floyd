@@ -93,7 +93,7 @@ async function jamFiles(cmd, a, e) {
     const names = await fs.promises.readdir(path.join(app.getPath('userData'), 'takes')).catch(() => []);
     for (const n of names) {
       const take = n.split('.')[0];
-      if (JAM_ID.test(take) && !native.takes.has(take)) strand(take);
+      if (JAM_ID.test(take) && !take.endsWith('-dry') && !native.takes.has(take)) strand(take); // a dry copy waits with its take
     }
     return [...native.takes.values()].filter(Boolean);
   }
