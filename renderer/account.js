@@ -192,6 +192,7 @@ function forgetAccount() {
 // session, the key, then the settings (a first sign-in's merge). true when the page reloads to use them.
 async function signedIn(out, mode, password) {
   if (out.ksalt && password) localStorage.accountKey = await syncKey(password, out.ksalt); // ~0.5 s on a phone, once
+  else localStorage.removeItem('accountKey'); // no password (Discord): never another account's key
   localStorage.accountKsalt = out.ksalt; // Discord too: the key a passphrase makes later is under it
   localStorage.account = out.token;
   sessionStorage.accountUser = out.user;
