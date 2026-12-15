@@ -12,8 +12,12 @@ test('main and preload bundle into out/desktop: only electron and native package
   // a sandboxed preload may require only electron (and a few built-ins), never path: window.pingFloyd would be missing
   assert.deepStrictEqual(requires('preload.js'), ['electron']);
   const main = requires('main.js');
-  for (const m of ['electron-updater', 'ws', 'builder-util-runtime', './host', '../shared/rules']) assert.ok(!main.includes(m), `${m} is bundled`);
-  for (const m of main) assert.ok(require('module').isBuiltin(m) || ['electron', 'loopback-capture', 'bufferutil', 'utf-8-validate'].includes(m), `unexpected require("${m}")`);
+  for (const m of main)
+    assert.ok(
+      // electron-updater, ws and our own files are inside: only these are left
+      require('module').isBuiltin(m) || ['electron', 'loopback-capture', 'bufferutil', 'utf-8-validate'].includes(m),
+      `unexpected require("${m}")`
+    );
   assert.strictEqual(require(path.join(__dirname, '../package.json')).main, 'out/desktop/main.js');
   assert.match(fs.readFileSync(path.join(out, 'licenses.txt'), 'utf8'), /^electron-updater [\d.]+ \(MIT\)$[\s\S]*^ws [\d.]+ \(MIT\)$/m);
 });
