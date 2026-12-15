@@ -21,8 +21,8 @@ function startHost(opts) {
 test.afterEach(() => Promise.all([...running].map((h) => h.close())));
 
 // Opens a client and returns { ws, next(type) } where next resolves with the next message of that type.
-function client() {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
+function client(opts) { // opts: ws's own, e.g. localAddress
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, opts);
   ws.on('error', () => {}); // the host may cut us off on purpose
   const inbox = [];
   const waiters = [];
@@ -2677,4 +2677,43 @@ test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, 
   assert.ok(render(p, loud)[0].every((v, k) => v === loud[k]));
   p.port.onmessage({ data: 'close' }); // its bus dropped: the worklet ends
   assert.strictEqual(p.process([[]], [[new Float32Array(128)]]), false);
+});
+
+test('limited(): counts per key, and a map past LIMIT_KEYS drops its stalest keys (expired first), never the one just counted', () => {
+  const { limited, LIMIT_KEYS } = require('./rules');
+  const l = { n: 2, ms: 60000, error: 'no' };
+  const times = new Map();
+  assert.equal(limited(times, 'a', l), null);
+  assert.equal(limited(times, 'a', l), null);
+  assert.equal(limited(times, 'a', l), 'no');
+  times.clear();
+  for (let i = 0; i < LIMIT_KEYS; i++) times.set(`old${i}`, [Date.now() - 120000]); // expired
+  times.set('live', [Date.now()]);
+  assert.equal(limited(times, 'new', l), null);
+  assert.deepEqual([...times.keys()], ['live', 'new']);
+  for (let i = 0; i < LIMIT_KEYS; i++) limited(times, `k${i}`, l); // all live: cut to 80% once it passes the cap
+  assert.ok(times.size <= LIMIT_KEYS && times.size >= LIMIT_KEYS * 0.8, String(times.size));
+  assert.ok(times.has(`k${LIMIT_KEYS - 1}`));
+});
+
+test('joins from a LAN address: 10 a minute, the 11th refused, a member\'s resume and the host\'s own 127.0.0.1 still let in', { skip: process.platform !== 'linux' && 'needs 127.0.0.2 as a source address (Linux)' }, async () => {
+  const { LIMITS } = require('./rules');
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const lan = { localAddress: '127.0.0.2' }; // not in host.js's LOOPBACK list: counted like a friend on the LAN
+  const keep = client(lan);
+  await keep.join('keep', 'pw');
+  const wk = await keep.next('welcome');
+  for (let i = 1; i < 10; i++) { const c = client(lan); await c.join(`p${i}`, 'pw'); await c.next('welcome'); c.ws.close(); }
+  const over = client(lan);
+  await over.join('p10', 'pw');
+  assert.equal((await over.next('error')).msg, LIMITS.join.error);
+  const back = client(lan); // keep's seamless reconnect: its resume secret isn't counted
+  await back.join('keep', 'pw', { resume: { id: wk.id, secret: wk.resume } });
+  assert.equal((await back.next('welcome')).id, wk.id);
+  const own = client(); // the host's own app, on 127.0.0.1
+  await own.join('host', 'pw');
+  await own.next('welcome');
+  [back, own].forEach((c) => c.ws.close());
+  await host.close();
 });

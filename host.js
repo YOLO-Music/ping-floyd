@@ -101,8 +101,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const resumes = new Map();
   // { id, voice, click }, or null: a new id. A blip the host hasn't noticed yet: that socket leaves quietly (one id, one
   // member), handing over its voice channel, click, clip flag and record lock, so friends never see it out of voice (their apps would hang up)
+  const resumeOk = (r) => ((r = resumeOf(r)) && resumes.has(r.id) && crypto.timingSafeEqual(hash(r.secret), resumes.get(r.id)) ? r : null);
   const resumed = (r) => {
-    if (!(r = resumeOf(r)) || !resumes.has(r.id) || !crypto.timingSafeEqual(hash(r.secret), resumes.get(r.id))) return null;
+    if (!(r = resumeOk(r))) return null;
     const old = members.get(r.id);
     if (old) { members.delete(r.id); old.ws.close(); }
     return { id: r.id, voice: old?.voice ?? false, click: old?.click, play: old?.play, clip: old?.voice && old.clip, jamLock: old?.jamLock };
@@ -120,7 +121,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
-  const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(); // ip -> recent times (LIMITS)
+  const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(), joinTimes = new Map(); // ip -> recent times (LIMITS)
   const timeTimes = new Map(); // member id -> recent clock round trips (LIMITS.time)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
@@ -296,6 +297,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         }
         if (Date.now() < fail.until) {
           send(ws, { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
+          return ws.close();
+        }
+        const joins = !LOOPBACK.includes(ip) && !resumeOk(msg.resume) && limited(joinTimes, ip, LIMITS.join);
+        if (joins) {
+          send(ws, { t: 'error', msg: joins });
           return ws.close();
         }
         if (!crypto.timingSafeEqual(hash(msg.password ?? ''), hash(password))) {

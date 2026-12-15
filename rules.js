@@ -134,12 +134,26 @@ const LIMITS = {
   // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
   // member at once), so this only stops a runaway client
   signal: { n: 1000, ms: 10000, error: 'too many' },
+  // joins per address and room (host.js: not loopback); a member's seamless reconnect (a valid resume) isn't counted.
+  // shortcut: per room, so a script spraying room names isn't bounded; upgrade: a per-address limit in the Worker before
+  // routing (e.g. the Workers Rate Limiting binding, if the free plan has it)
+  join: { n: 10, ms: 60000, error: 'Too many joins from your address. Wait a minute, then try again.' },
+  // room server, per room on top of the per-address ones: GIF, sound and chat searches, each its own count (KLIPY's key
+  // allows ~100 searches an hour in all; a chat search reads rows, which the free plan counts).
+  // shortcut: in memory, so a room that sleeps between searches forgets it; store it in `fails` like accounts' rations
+  // if KLIPY's quota is ever hit
+  roomSearch: { n: 60, ms: 3600000, error: 'This room has searched a lot this hour. Try again later.' },
 };
+// Past this many keys a limited() map drops its stalest (the expired first), so a flood of addresses can't grow it for ever.
+// shortcut: past LIMIT_KEYS live keys the stalest lose their count; fine while a room sees far fewer addresses.
+const LIMIT_KEYS = 5000;
 function limited(times, key, { n, ms, error }) {
   const now = Date.now();
   const recent = (times.get(key) ?? []).filter((t) => now - t < ms);
   if (recent.length >= n) return error;
+  times.delete(key); // re-inserted last: the Map's order is how recently each key counted
   times.set(key, [...recent, now]);
+  if (times.size > LIMIT_KEYS) for (const [k, t] of times) { if (times.size <= LIMIT_KEYS * 0.8 && now - t.at(-1) < ms) break; times.delete(k); }
   return null;
 }
 
@@ -182,7 +196,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
+module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
