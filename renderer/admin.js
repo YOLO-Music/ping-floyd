@@ -287,7 +287,7 @@ $('set-open').onchange = () => {
   const on = $('set-open').checked;
   $('set-open').checked = state.open;
   if (!on) return admin('open', { open: false });
-  ask('Let anyone join without the password? Anyone who finds the room can come in. Your saved password stays, for when you turn this off.', 'Let anyone join', () => admin('open', { open: true }));
+  ask("Let anyone join without the password? Anyone who finds the room can come in. The room's password stays, for when you turn this off.", 'Let anyone join', () => admin('open', { open: true }));
 };
 // a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
 const EMOJI_PIC_MAX = 8192; // rules.js's (shared.test.js)
