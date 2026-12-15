@@ -916,7 +916,8 @@ function unswitch() {
   $('connect').hidden = false;
 }
 // what a reload loses that lives only in this page, said in the question
-const unsent = () => `${riff.rec || riff.take ? ' Your unsent riff will be lost.' : ''}${clip.grab ? ' Your clip will be lost.' : ''}`;
+const unsent = () =>
+  `${riff.rec || riff.take ? ' Your unsent riff will be lost.' : ''}${clip.grab ? ' Your clip will be lost.' : ''}${jam.uploading.size || jam.queued.size ? " Your take is still uploading: it waits on this computer until you're back in this room." : ''}`;
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
 function leaveRoom() {
   if (jam.rec) return closeSong();
