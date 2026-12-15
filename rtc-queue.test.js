@@ -8,8 +8,7 @@ const vm = require('vm');
 
 const load = () => {
   const ctx = vm.createContext({ console, setTimeout, clearTimeout, document: { querySelector: () => null }, window: {}, Float32Array, Map, Set, Promise });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8') + '\nthis.rtc = rtc;', ctx);
-  const rtc = ctx.rtc;
+  const rtc = vm.runInContext(fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8') + '\nrtc', ctx);
   rtc.applyMonitor = () => {}; // Web Audio only
   rtc.holds.add('voice');
   rtc.inputs = [{ id: 'a' }];
@@ -42,7 +41,7 @@ test('rebuild queue: at most one waits, and it reads the inputs when it starts',
   assert.equal(builds.length, 2, 'three calls, one rebuild');
 });
 
-test('rebuild queue: an older build finishing last never goes on air; a failed one does not block the next', async () => {
+test('rebuild queue: builds go on air in order; a failed one does not block the next', async () => {
   const { rtc, builds } = load();
   const first = rtc.restartMic(); await tick();
   const second = rtc.restartMic();
@@ -72,4 +71,16 @@ test('rebuild queue: stopMic (every hold released) during a build makes it drop 
   // and with no hold at all a rebuild does not even build
   assert.equal(await rtc.restartMic(), null);
   assert.equal(builds.length, 1);
+});
+
+test('rebuild queue: a build whose mix was stopped and restarted meanwhile is dropped, not put on air over the new one', async () => {
+  const { rtc, builds } = load();
+  const first = rtc.restartMic(); await tick();
+  builds[0].done(); await first;
+  const run = rtc.restartMic(); await tick(); // build 1 is on its way, built from build 0's mix
+  rtc.release('voice'); rtc.hold('voice'); // stopMic, then a fresh hold: holds is not empty again, but rtc.mic is not the mix it began from
+  builds[1].done();
+  assert.equal(await run, null);
+  assert.ok(builds[1].tracks[0].stopped, 'its track stopped');
+  assert.notEqual(rtc.mic, builds[1].mix.stream);
 });

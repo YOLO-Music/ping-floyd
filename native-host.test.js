@@ -48,6 +48,7 @@ test('takeDone: a .flac.wav (pf-host could not convert) becomes <take>.wav; a mu
 
 test('strand: a take cut short is kept as crashed; its half-written FLAC is cleared; a take with no file is forgotten', async () => {
   native.takes.clear();
+  put('a1.flac'); put('a2.flac'); // the files the test above left, made here so this one stands alone
   put('c1.part.flac'); put('c1.flac.wav', 9000);
   strand('c1');
   assert.deepEqual({ ...native.takes.get('c1') }, { take: 'c1', ext: 'wav', size: 9000, crashed: true });
