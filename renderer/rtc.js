@@ -812,6 +812,7 @@ const rtc = {
 // that's the price. RNNoise adds 992 frames, 20.7 ms (measured: the worklet's 512-frame buffer plus RNNoise's own 10 ms
 // frame), on top of the Web Audio hop the mixer pays too. With both off a lone input stays direct.
 // vendor/noise/ is @sapphi-red/web-noise-suppressor's dist copied as is (devDependency; host.test.js checks the copy).
+// Its version is pinned: a bump updates that copy and vendor/noise/LICENSE together.
 Object.assign(rtc, {
   noiseError: null, // why the worklets couldn't load here; Strong then falls back to Standard and the gate to off
 
