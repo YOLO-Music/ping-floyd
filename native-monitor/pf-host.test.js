@@ -1212,6 +1212,26 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
   await assert.rejects(apart, /no instrument/);
   assert.strictEqual(native.rendering, null, 'done: the next may start');
   assert.ok(native.proc === engine && (await nativeRun('stats')), 'the engine still runs and answers');
+  // stopped at once: rejected as stopped, no files, no strike; killed (a crash): render.error and the instrument struck
+  const fake = { ...args, sound: { kind: 'plugin', cid: 'c0', name: 'Fake' } }, struck = native.suspect;
+  const stopped = nativeRun('jam.render', { ...fake, render: 'stop1' });
+  stopped.catch(() => {});
+  for (let i = 0; i < 100 && !native.rendering?.apart; i++) await sleep(5);
+  await nativeRun('jam.render.stop', { render: 'stop1' });
+  await assert.rejects(stopped, /^Error: stopped$/);
+  const f1 = path.join(dir, 'jam-cache', 'r-stop1.flac');
+  for (const f of [f1, `${f1}.wav`, f1.replace(/\.flac$/, '.part.flac')]) assert.ok(!existsSync(f), `${path.basename(f)} is gone`);
+  assert.strictEqual(native.rendering, null);
+  assert.strictEqual(native.suspect, struck, 'a stop strikes nothing');
+  events.length = 0;
+  const crashed = nativeRun('jam.render', { ...fake, render: 'crash1' });
+  crashed.catch(() => {});
+  for (let i = 0; i < 100 && !native.rendering?.proc; i++) await sleep(5);
+  const child = native.rendering.proc;
+  child.kill();
+  await assert.rejects(crashed, /Fake stopped/);
+  assert.strictEqual(native.suspect, 'u0', 'the instrument struck');
+  assert.ok(events.some((e) => e.event === 'render.error' && e.render === 'crash1'), JSON.stringify(events));
 });
 
 // an installed VST3 instrument; on a Mac without one, Apple's own DLS synth (an AU: the same hosting path)
