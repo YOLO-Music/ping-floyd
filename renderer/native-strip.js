@@ -391,7 +391,9 @@ function routePick(input, n, rack, which) {
 // (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
 // with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
-function nativeTop(input, n, set) {
+// The rack itself (IN, PRE, AMP, POST, ON): in the strip's settings popover, and in the jam room's (a track header's Rack:
+// jam-timeline.js openRack, home its dialog, where the effects dialog then opens). null while pf-host has no rack for it.
+function rackBody(input, n, home) {
   const part = rtc.part(input),
     rack = part?.native?.rack;
   if (!rack) return null;
@@ -445,7 +447,7 @@ function nativeTop(input, n, set) {
     // the menu: what dragging does, for the keyboard too
     /** @type {[string, string, () => void, boolean?][]} */
     const items = [
-      ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
+      ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s, home)],
       ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
       ['Move down', `Move ${s.name} down`, side === 'post' ? move('post', k + 1) : k + 1 < list.length ? move('pre', k + 1) : move('post', 0), side === 'post' && k === list.length - 1],
       [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
@@ -504,7 +506,7 @@ function nativeTop(input, n, set) {
         ariaLabel: `Add an effect ${side === 'pre' ? 'before' : 'after'} the amp`,
         title: side === 'pre' ? 'Before the amp: drive, compressor, wah…' : 'After the amp: chorus, delay, reverb…',
         disabled: rack[side].length >= 6,
-        onclick: () => openFx(input, side),
+        onclick: () => openFx(input, side, null, home),
         ...dropAt(side, rack[side].length)
       },
       '+'
@@ -538,31 +540,33 @@ function nativeTop(input, n, set) {
   // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
   // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
-  // the chain lives in the strip's settings popover, after the trim; on the strip one Rack slot says what's in it (owner:
-  // the mixer was crowded, and a long chain made the strip scroll)
-  set.pop.insertBefore(
+  return el(
+    'div',
+    { className: 'pop-body rack' },
+    el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
     el(
       'div',
-      { className: 'pop-body rack' },
-      el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
+      { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
+      ...inserts('pre'),
       el(
         'div',
-        { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
-        ...inserts('pre'),
-        el(
-          'div',
-          { className: `amp-slot${rack.ampOn ? '' : ' none'}` },
-          el('b', { className: 'ins-label', textContent: 'AMP' }),
-          ampName,
-          el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)
-        ),
-        ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []),
-        ...inserts('post')
+        { className: `amp-slot${rack.ampOn ? '' : ' none'}` },
+        el('b', { className: 'ins-label', textContent: 'AMP' }),
+        ampName,
+        el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)
       ),
-      ...where
+      ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []),
+      ...inserts('post')
     ),
-    set.pop.children[2]
-  ); // its title, the trim, then this
+    ...where
+  );
+}
+function nativeTop(input, n, set) {
+  const rack = rtc.part(input)?.native?.rack;
+  if (!rack) return null;
+  // the chain lives in the strip's settings popover, after the trim; on the strip one Rack slot says what's in it (owner:
+  // the mixer was crowded, and a long chain made the strip scroll)
+  set.pop.insertBefore(rackBody(input, n), set.pop.children[2]); // its title, the trim, then this
   const fx = [...rack.pre, ...rack.post],
     on = fx.filter((s) => !s.bypass).length,
     ampText = rack.ampOn ? 'TONE3000' : 'No amp';
@@ -786,8 +790,9 @@ async function rackDo(input, cmd, args) {
   return !nativeState.note;
 }
 
-function openFx(input, side, replace = null) {
+function openFx(input, side, replace = null, home = null) {
   Object.assign(fx, { input, side, replace });
+  if (home) home.append($('fx-dialog')); // the jam room's rack: a closed mixer shows nothing inside it (back on close)
   $('fx-title').textContent = replace ? `Replace ${replace.name}` : side === 'pre' ? 'Add an effect before the amp' : 'Add an effect after the amp';
   $('fx-search').value = '';
   $('fx-dialog').showModal();
@@ -840,3 +845,4 @@ $('fx-search').onkeydown = (e) => {
   if (e.key === 'Enter') e.preventDefault();
 }; // the dialog form would close
 $('fx-rescan').onclick = () => loadFx(true);
+$('fx-dialog').addEventListener('close', () => $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along)

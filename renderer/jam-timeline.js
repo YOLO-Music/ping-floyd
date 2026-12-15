@@ -1,4 +1,4 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName */
+/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, rackBody */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -50,6 +50,7 @@ function renderSong() {
         jam.solo.has(t.id),
         here && [stripName(here), here.color],
         desktop && armedStrips().length,
+        desktop && !t.sound && [recStrips().map(stripName), !!(here && rtc.part(here)?.native?.rack)], // the Input's choices, the Rack
         !!jam.rec,
         ro,
         rec,
@@ -379,15 +380,15 @@ function trackRow(t, i, ro, rec) {
     })
   );
   const here = desktop && !t.sound && routedHere(t); // the input that records onto this track
+  const route = (i, id) => {
+    jam.armed = routeStrip(jam.armed, i, id);
+    if (id) armStrip(i);
+    renderSong();
+    paintTransport();
+  };
   if (desktop && !t.sound) {
     // an instrument track records no audio. One armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
     const many = armedStrips().length > 1;
-    const route = (i, id) => {
-      jam.armed = routeStrip(jam.armed, i, id);
-      if (id) armStrip(i);
-      renderSong();
-      paintTransport();
-    };
     const r = toggle(
       'r',
       'R',
@@ -479,12 +480,7 @@ function trackRow(t, i, ro, rec) {
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro)
   );
   const sub = el('div', { className: 'jam-sub' }, more);
-  if (here) {
-    // under the volume, in its strip's color (hidden while pan shows)
-    const chip = el('span', { className: 'jam-route', textContent: `← ${stripName(here)}`, title: `${stripName(here)} records onto this track` });
-    if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
-    sub.append(chip);
-  }
+  if (desktop && !t.sound) sub.append(trackInput(t, name, here, held && !here, route));
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
@@ -909,6 +905,68 @@ function editHandles(box, w, t, c) {
       };
     };
   }
+}
+// A track's Input and Rack (desktop; Logic's track inspector, Pro Tools' I/O and inserts), under its volume: the Input
+// lists the mixer's inputs that can record and routes the picked one onto the track (arming it, as the R does); "No input"
+// sends it to a new track again. Mid-take routes stay as the take started (pf-host can't re-arm a running take), so it's
+// off; the Rack (a Low latency input's) works throughout, as pf-host takes rack changes during a take.
+function trackInput(t, name, here, held, route) {
+  const strips = recStrips(),
+    stop = !!jam.rec;
+  const pick = el(
+    'select',
+    { className: 'jam-route', disabled: stop || held || !strips.length },
+    new Option(strips.length ? 'No input' : 'No input: add one in the Mixer', ''),
+    ...strips.map((i, k) => new Option(stripName(i), String(k), false, i === here))
+  );
+  pick.setAttribute('aria-label', `Input of ${name}`);
+  pick.title = stop ? 'Stop the take first' : here ? `${stripName(here)} records onto this track` : 'Pick the input that records onto this track (Record arms it)';
+  if (STRIP_COLORS[here?.color]) pick.style.setProperty('--rc', STRIP_COLORS[here.color]);
+  pick.onchange = () => (pick.value ? route(strips[+pick.value], t.id) : here && route(here, null));
+  const box = el('div', { className: 'jam-io' }, pick);
+  if (here && rtc.part(here)?.native?.rack) {
+    const b = el('button', { type: 'button', className: 'jam-tog jam-rack', textContent: 'Rack', title: `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)` });
+    b.setAttribute('aria-label', `Rack of ${name}`);
+    b.setAttribute('aria-haspopup', 'dialog');
+    b.setAttribute('aria-expanded', 'false');
+    b.onclick = () => (rackPop.matches(':popover-open') && rackPop.anchor === b ? rackPop.hidePopover() : openRack(b, here));
+    box.append(b);
+  }
+  return box;
+}
+// The Rack's popover: the mixer strip's rack (native-strip.js rackBody, its effects dialog opening in the song's dialog),
+// made again by every renderMixer (each rack change and pf-host event goes through it), keeping the keyboard where it was
+const rackPop = el('div', { className: 'strip-pop jam-rack-pop', role: 'dialog' });
+rackPop.popover = 'auto';
+$('jam-dialog').append(rackPop);
+rackPop.ontoggle = (e) => {
+  const open = e.newState === 'open';
+  rackPop.anchor?.setAttribute('aria-expanded', String(open));
+  const d = rackPop.ownerDocument; // Escape: the keyboard back on its Rack
+  if (!open && (!d.activeElement || d.activeElement === d.body)) rackPop.anchor?.focus();
+};
+function openRack(anchor, input) {
+  rackPop.anchor?.setAttribute('aria-expanded', 'false');
+  Object.assign(rackPop, { anchor, input });
+  if (!paintRack(true)) return;
+  if (!rackPop.matches(':popover-open')) rackPop.showPopover();
+  const at = anchor.getBoundingClientRect();
+  rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
+  rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
+  rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
+}
+function paintRack(opening = false) {
+  if (!opening && !rackPop.matches(':popover-open')) return false;
+  const input = rackPop.input,
+    n = rtc.inputs.indexOf(input) + 1,
+    body = n && rackBody(input, n, $('jam-dialog'));
+  if (!body) return (rackPop.hidePopover(), false); // removed, or its interface closed
+  const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
+  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
+  rackPop.setAttribute('aria-label', `Input ${n} rack`);
+  rackPop.replaceChildren(el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${stripName(input)}: rack` }), close), body);
+  if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
+  return true;
 }
 // Gain… and Fades… (the ⋯ menu): sliders that change the region at once and send one edit once they rest (or close)
 const editPop = el('div', { className: 'jam-menu jam-edit', role: 'dialog' });

@@ -1876,7 +1876,6 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-who { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); } /* who made it, after the name */
 .jam-more { justify-self: end; display: grid; align-items: center; opacity: 0; } /* Stereo/mono, on hover */
 .jam-head-cell:is(:hover, :focus-within) .jam-more { opacity: 1; }
-.jam-head-cell:is(:hover, :focus-within) .jam-route { opacity: 0; }
 /* the dial (knob in app.js; the jam's pan): beside the volume, always shown; its value shows while dragged or focused */
 .jam-pan { grid-area: pan; justify-self: end; width: 28px; height: 28px; }
 .knob { position: relative; touch-action: none; cursor: ns-resize; border-radius: 50%; }
@@ -1889,8 +1888,15 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .knob-tip { display: none; position: absolute; z-index: 3; right: 100%; top: 50%; margin-right: 4px; transform: translateY(-50%); padding: 2px 6px; border-radius: var(--r-xs);
   background: var(--raised); box-shadow: 0 0 0 1px var(--line-2); font-size: var(--fs-xs); white-space: nowrap; pointer-events: none; }
 .knob:is(:focus-visible, .drag) .knob-tip { display: block; }
-/* the input that records onto the track (a track's R), under the volume */
-.jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
+/* a track's Input (the strip that records onto it, in its color) and its Rack, under the volume; ST/MO at the right on hover (jam-timeline.js trackInput) */
+.jam-io { justify-self: start; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 40px); }
+.jam-route { min-width: 0; width: auto; max-width: 140px; height: 22px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--r-sm); background: none; text-overflow: ellipsis;
+  font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); cursor: pointer; } /* lifted: legible on the head */
+.jam-route:is(:hover, :focus-visible):not(:disabled) { border-color: var(--line-2); background: var(--well); }
+.jam-route:disabled { opacity: var(--disabled); cursor: default; }
+.jam-route option { color: var(--text); background: var(--bg-3); }
+.jam-tog.jam-rack { flex: none; height: 22px; }
+.jam-rack-pop .rack select { width: auto; padding: 6px 8px; font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); } /* the mixer's (.mixer .strip-pop select) */
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
 .jam-ctl .jam-tog::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }

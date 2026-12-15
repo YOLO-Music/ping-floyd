@@ -1,0 +1,2 @@
+New:
+- In the jam room each audio track has an Input picker under its volume: choose which of your mixer's inputs records onto that track, and Record arms it. A Low latency input also gets a Rack button there, which opens the same rack as the mixer (inserts, amp, plug-in windows) without leaving the song. Both are in the desktop app. During a take the rack still works; the Input waits until you stop.
