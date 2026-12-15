@@ -24,7 +24,7 @@ function openDrawer(open) {
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
 }
-$('menu-btn').onclick = $('voice-pick').onclick = () => openDrawer(true);
+$('menu-btn').onclick = () => openDrawer(true);
 $('scrim').onclick = () => openDrawer(false);
 let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
 document.addEventListener('touchstart', (e) => {

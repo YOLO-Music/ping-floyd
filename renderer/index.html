@@ -301,9 +301,12 @@
         <div id="stage" class="stage" hidden></div>
         <div id="call-grid" class="call-grid" hidden></div>
       </div>
+      <!-- phones, the Voice tab out of a call: a card per voice channel with Join (voice.js renderVoiceChannels) -->
       <div id="voice-hint" class="voice-hint">
-        <p>You're not in a voice channel.</p>
-        <button id="voice-pick" type="button">Pick a voice channel</button>
+        <div class="voice-disc"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></div>
+        <p id="voice-hint-title" class="voice-hint-title">No one's talking yet</p>
+        <p>Join a voice channel to talk.</p>
+        <ul id="voice-cards" class="voice-cards"></ul>
       </div>
       <div class="chat-head">
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
