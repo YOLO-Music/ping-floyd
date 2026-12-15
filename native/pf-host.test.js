@@ -453,6 +453,20 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const t2 = await take({ file: f('take2.wav') }, 48000, 1200);
     assert.deepStrictEqual([one(t2).start, t2.latencySamples], [48000 - 512, 512]);
     assert.ok(takeClicks(t2).length >= 6 && takeClicks(t2).every(onA), `at 256: ${takeClicks(t2)}`);
+
+    // a MacBook's built-in mic and speakers (#534): CoreAudio's device latency, safety offset and stream latency as macOS
+    // reports them (the mic's ~50 ms stream latency at 48 kHz), on top of the buffer JUCE's figure alone would count; the
+    // loopback comes back after that real sum, and the take still lands exactly (Apple's formula: in 2518, out 862)
+    const mac = { in: { device: 13, safety: 36, stream: 2405 }, out: { device: 60, safety: 48, stream: 690 } };
+    const opened = await h.send('open', { type: 'null', buffer: 64, latency: mac });
+    assert.deepStrictEqual([opened.inLatency, opened.outLatency], [13 + 36 + 2405 + 64, 60 + 48 + 690 + 64], 'each side: device + safety + stream + buffer');
+    assert.strictEqual(opened.roundTripMs, (3380 * 1000) / 48000);
+    assert.match((await h.send('open', { type: 'null', latency: { in: { stream: 1.5 } } })).error, /0-12000/, 'whole samples only');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64, latency: mac })).ok);
+    assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
+    const tm = await take({ file: f('take-mac.wav') }, 48000, 1200);
+    assert.deepStrictEqual([one(tm).start, tm.latencySamples], [48000 - 3380, 3380]);
+    assert.ok(takeClicks(tm).length >= 6 && takeClicks(tm).every(onA), `the mac's latencies: ${takeClicks(tm)}`);
     assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
     assert.ok((await h.send('monitor', { on: true, guitar: false })).ok);
 
