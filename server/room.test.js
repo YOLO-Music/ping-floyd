@@ -1311,19 +1311,20 @@ test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, n
 test('jam: the worst-case member attachment stays well under its 2 KB; a join during an upload keeps its rows', { timeout: 30000 }, async () => {
   const v8 = require('node:v8');
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
-  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
-  // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
+  const room = 'jamworst-'.padEnd(40, 'x'); // the longest room name (worker.js: 1-40 characters)
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/${room}${p}`, init);
+  // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, room name and address (an IPv6 /64), the join time (at), the voice channel,
   // a profile, the record lock (a track lock on all 16 tracks), the channel's click and a jam voice's play (playing together; a jam voice's name is longer than a channel's), two older ownerKeys' hashes (byKeys: account.js), the longest status (st: people.js); tickets are in room storage, so 32 lanes add nothing here
-  const name = '𝄞'.repeat(32), voice = `jam:${crypto.randomUUID()}`, ip = '2001:db8:1:2::';
-  const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
+  const name = '𝄞'.repeat(32), voice = `jam:${crypto.randomUUID()}`, ip = 'ffff:ffff:ffff:ffff::/64'; // lockoutKey's longest
+  const att = { ip, room, at: Date.now(), id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
     profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 },
     play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, byKeys: ['e'.repeat(64), 'd'.repeat(64)],
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' } };
-  // workerd refuses past 2048: the 88-character status (~350 bytes of astral characters) took it past the old 1 KB margin; 512 spare
+  // workerd refuses past 2048: ~1420 bytes with the 88-character status (~350 bytes of astral characters); this margin keeps 512 spare
   assert.ok(v8.serialize(att).length < 1536, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
-  const w = client('jamworst', { ip: '2001:db8:1:2:3:4:5:6' });
+  const w = client(room, { ip: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' });
   await w.send({ t: 'join', name: '𝄞'.repeat(40), password: 'pw', ownerKey: 'k'.repeat(64), ownerKeysOld: ['j'.repeat(64), 'i'.repeat(64), 'h'.repeat(64)] });
   await w.next('welcome');
   w.send({ t: 'profile', profile: { color: 'red', font: 'mono', about: 'x'.repeat(190) } });
@@ -1357,7 +1358,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const up = http(`/jam/${ticket}`, { method: 'POST', body, duplex: 'half' });
   push.enqueue(bytes.slice(0, 2 ** 20 + 5));
   await sleep(300);
-  const j = client('jamworst', { ip: '2001:db8:9::1' });
+  const j = client(room, { ip: '2001:db8:9::1' });
   await j.join('joiner', 'pw');
   const wj = await j.next('welcome');
   push.enqueue(bytes.slice(2 ** 20 + 5));

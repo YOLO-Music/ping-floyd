@@ -149,6 +149,7 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   const now = Date.now();
   const set = {
     name: { v: 'Dee', t: now }, profile: { v: JSON.stringify({ color: 'teal', font: 'mono', about: 'hi', evil: '<b>' }), t: now },
+    statusText: { v: '🎸 back at 9', t: now },
     rooms: { v: JSON.stringify([{ address: 'band', password: 'pw', extra: 1 }]), t: now }, 'adminKey:wss://ping.shittydev.com/room/band': { v: 'abc-123-def', t: now },
     'notify:wss://ping.shittydev.com/room/band': { v: '{"general":"all"}', t: now }, dnd: { v: '1', t: now },
     msgSoundKind: { v: 'custom', t: now }, notifyToast: { v: 'off', t: now }, soundJoin: { v: 'off', t: now }, songLevel: { v: 'none', t: now }, 'notifyRoom:wss://ping.shittydev.com/room/band': { v: 'mentions', t: now },
@@ -160,7 +161,7 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   };
   const out = await call('settings', { token, set }, ip);
   assert.equal(out.status, 200);
-  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['adminKey:wss://ping.shittydev.com/room/band', 'dnd', 'msgSoundKind', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general', 'name', 'notify:wss://ping.shittydev.com/room/band', 'notifyRoom:wss://ping.shittydev.com/room/band', 'notifyToast', 'people', 'profile', 'rooms', 'soundJoin', 'songLevel'].sort());
+  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['adminKey:wss://ping.shittydev.com/room/band', 'dnd', 'msgSoundKind', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general', 'name', 'notify:wss://ping.shittydev.com/room/band', 'notifyRoom:wss://ping.shittydev.com/room/band', 'notifyToast', 'people', 'profile', 'rooms', 'soundJoin', 'songLevel', 'statusText'].sort());
   assert.deepStrictEqual(out.skipped.sort(), ['chatFont', 'inputs', 'jamOffset:x', 'msgSound', 'mute:wss://x/room/y', 'notifyBadge', 'notifyRoom:wss://x/room/y', 'pic', 'pttKey', 'songLevel2', 'zoom']);
   assert.deepStrictEqual(JSON.parse(out.settings.profile.v), { color: 'teal', font: 'mono', about: 'hi' }); // only what profileOf keeps
   assert.deepStrictEqual(JSON.parse(out.settings.rooms.v), [{ address: 'band', password: 'pw' }]);
