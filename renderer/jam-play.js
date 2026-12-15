@@ -449,7 +449,10 @@ async function engineSync() {
     }
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
     const have = new Set([...ok].map((c) => c.blob));
-    engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
+    // song and id: a mix track's rack is saved by both (main's jam-<song>-<track>); racks: those tracks' racks (#479)
+    const r = await ncall('jam.load', { song: s.id, tracks: s.tracks.map((t, i) => ({ id: t.id, ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) });
+    jam.racks = r?.racks ?? {};
+    engState(r);
     const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);

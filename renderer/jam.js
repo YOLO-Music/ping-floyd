@@ -37,6 +37,7 @@ const jam = {
   clicks: null,
   chains: new Map(),
   buffers: new Map(), // blob id -> Promise<AudioBuffer>, decoded once
+  racks: {}, // desktop, mix mode (#479): pf-host's last jam.load's mix tracks' racks, by main's key jam-<song>-<track id>
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
   known: new Map(), // song id -> its clips as last seen (a deleted song's files leave the cache)
@@ -314,6 +315,9 @@ $('jam-dialog').addEventListener('close', () => {
   jam.raf = 0; // a frame asked of a closed window never comes
   if (jam.rec) stopRecording(); // closed by someone else (song deleted): the take ends, and its mute with it
   stopPlayback();
+  // its mix tracks' racks (#479) stop running: pf-host's song is unloaded, and loaded again when it opens
+  if (Object.keys(jam.racks).length) eng(() => ncall('jam.load', { tracks: [] }).then(() => (jam.eng = null))).catch(() => {});
+  jam.racks = {};
   rtc.release('jam'); // the interface closes unless voice or the mixer still holds the mix
   if (!together.click && !jam.rec) jam.ctx?.suspend(); // its output stops: Play and the click resume it
   const id = jam.openId;
