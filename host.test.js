@@ -687,7 +687,7 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
   assert.equal(rtc.processed(guitar), false);
 });
 test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
-  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8'), INTERFACE = /focusrite/i;
+  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8'), { INTERFACE } = require('./renderer/native-pick');
   const ctx = { INTERFACE, rtc: null }, rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
   ctx.rtc = rtc; // native-strip.js's firstGuitar, as written there
   const firstGuitar = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/native-strip.js'), 'utf8').match(/^const firstGuitar = (.*);\r?$/m)[1]}`, ctx);
@@ -710,6 +710,18 @@ test('strip order never picks the interface: mainNative keeps the strip that ope
   assert.equal(rtc.mainNative(rtc.inputs), asio.native);
   assert.deepEqual(rtc.inputs.filter(firstGuitar), [asio]);
   assert.equal(firstGuitar({ type: 'guitar' }), false); // no native: never
+});
+test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not the first strip's: a Vocal on the laptop mic added first", () => {
+  const { INTERFACE } = require('./renderer/native-pick');
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, { INTERFACE });
+  const vocal = { key: 'v', type: 'guitar', vocal: true, native: { type: 'WASAPI', device: 'Microphone Array (Realtek)' } };
+  const guitar = { key: 'g', type: 'guitar', native: { type: 'WASAPI', device: 'Analogue 1 + 2 (Focusrite USB Audio)' } };
+  rtc.inputs = [{ id: '' }, vocal, guitar];
+  const asked = [], reopened = [];
+  const ctx = { rtc, sharedNow: (n) => n?.device, jamTaking: () => false, changeInputs: () => reopened.push(1), hintAction: (n) => (asked.push(n), 'reopen') };
+  require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/native-strip.js'), 'utf8').match(/^function wasapiCheck\(\) \{[\s\S]*?^\}/m)[0]}\nwasapiCheck()`, ctx);
+  assert.deepEqual(asked, [guitar.native]);
+  assert.equal(reopened.length, 1);
 });
 test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
   const timers = [];
@@ -2283,7 +2295,7 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
 
 test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
   const { routeStrip } = require('./renderer/jam-pass');
-  const mic = { name: 'Mic' }; // keys are the input objects (jam-play.js armKey); strings stand in for the others here
+  const mic = { name: 'Mic' }; // keys are the input objects (jam.arms, jam.armed); strings stand in for the others here
   let r = routeStrip(new Map(), 'g1', 't1');
   r = routeStrip(r, mic, 't2');
   assert.deepEqual([...r], [['g1', 't1'], [mic, 't2']]);

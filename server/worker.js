@@ -16,7 +16,7 @@ const RESUMES = 500; // resume rows kept (the newest ids): connected members' an
 const JOIN_WAIT_MS = 10000; // a socket that hasn't joined by then may be closed (JOIN_WAIT_MS var: tests)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 
-const REPO = 'awgibson/ping-floyd';
+const REPO = 'YOLO-Music/ping-floyd';
 
 // GIF search (KLIPY, its Tenor-style v2 API). The key is a server secret (KLIPY_API_KEY), so it never ships in the app,
 // and only room members can search: it goes over the room's socket. A test key allows ~100 searches an hour in all,
