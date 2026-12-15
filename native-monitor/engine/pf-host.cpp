@@ -1007,7 +1007,11 @@ public:
         for (auto* s : strips) for (auto* p : s->chain) p->plugin->releaseResources();
     }
 
-    void audioDeviceAboutToStart (AudioIODevice* d) override { prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples()); }
+    void audioDeviceAboutToStart (AudioIODevice* d) override
+    {
+        deviceLatency = d->getInputLatencyInSamples() + d->getOutputLatencyInSamples(); // here, not in open: a driver reset (new buffer) changes it
+        prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
+    }
     void audioDeviceStopped() override { release(); }
     void audioDeviceError (const String& message) override
     {
@@ -2083,7 +2087,6 @@ private:
             BigInteger all; all.setRange (0, 64, true);
             if (auto err = own->open (all, all, 48000.0, size); err.isNotEmpty()) { own = nullptr; return err; }
             if (own->getCurrentSampleRate() != 48000.0) { const auto r = own->getCurrentSampleRate(); own = nullptr; return "the device runs at " + String (r) + " Hz, not 48000"; }
-            engine->setDeviceLatency (own->getInputLatencyInSamples() + own->getOutputLatencyInSamples());
             own->start (engine.get());
         }
         else
@@ -2104,7 +2107,7 @@ private:
             auto* d = devices.getCurrentAudioDevice();
             if (d == nullptr) return "no device open";
             if (d->getCurrentSampleRate() != 48000.0) { const auto r = d->getCurrentSampleRate(); devices.closeAudioDevice(); return "the device runs at " + String (r) + " Hz, not 48000"; }
-            engine->setDeviceLatency (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples());
+            ownIn = setup.inputDeviceName; ownOut = setup.outputDeviceName; // to notice it unplugged (changeListenerCallback)
             devices.addAudioCallback (engine.get());
         }
         startTimer (50);
@@ -2431,7 +2434,10 @@ private:
     {
         // a WASAPI device whose input or output left its type's list (unplugged): the manager doesn't know it
         if (own != nullptr && (! ownType->getDeviceNames (true).contains (ownIn) || ! ownType->getDeviceNames (false).contains (ownOut))) { own = nullptr; return lost(); }
-        if (isTimerRunning() && ! nullOpen && device() == nullptr) lost();
+        // the manager's device: gone, or swapped for the default one (JUCE reopens the built-in mic and speakers when the
+        // interface leaves, with our engine still attached: a laptop mic into its speakers)
+        if (isTimerRunning() && ! nullOpen && own == nullptr)
+            if (const auto s = devices.getAudioDeviceSetup(); device() == nullptr || s.inputDeviceName != ownIn || s.outputDeviceName != ownOut) { closeDevice(); lost(); }
     }
     void lost()
     {
@@ -2444,7 +2450,7 @@ private:
     AudioFormatManager trackFormats;
     AudioDeviceManager devices;
     std::unique_ptr<AudioIODevice> own; // a WASAPI device (open): pf-host's own, not the manager's
-    AudioIODeviceType* ownType = nullptr; // its type (the manager's) and names
+    AudioIODeviceType* ownType = nullptr; // its type (the manager's) and names (also the manager's device's names)
     String ownIn, ownOut;
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Aux> aux; // after the engine: destroyed (stopped) first
