@@ -748,12 +748,12 @@ async function roomAsk(msg, ms = 15000) {
   return out;
 }
 // src: the file main has ({ take, ext } or { blob, ext }), and its bytes when read already
-// An upload ticket, waiting out the room's upload ration (10 tickets a minute per address): up to 6 tries, or (a move to
-// Drive) until cancelled() says stop
+// An upload ticket, waiting out the room's upload ration (10 tickets a minute per address) or uploads still going (yours,
+// or your connection's across rooms: the server's ledger): up to 6 tries, or (a move to Drive) until cancelled() says stop
 async function ticketFor(msg, cancelled) {
   for (let tries = 0; ; tries++) {
     try { return await roomAsk({ do: 'upload', ...msg }); } catch (e) {
-      if (!/Slow down/.test(e.message) || (cancelled ? cancelled() : tries >= 6)) throw e;
+      if (!/Slow down|uploads going/.test(e.message) || (cancelled ? cancelled() : tries >= 6)) throw e;
       jamStatus('Waiting for the room\'s upload limit…');
       await sleep(10000);
     }

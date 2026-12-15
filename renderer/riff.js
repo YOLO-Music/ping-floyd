@@ -123,7 +123,7 @@ const riffPlayer = (m) => audioPlayer({ key: m.riff.blob, name: `riff by ${m.nam
 // An audio file shared in chat (files.js fileCard): its player, put in its card, or null for other files. Ours plays
 // from memory; a friend's downloads from its sender the first time (the card's status line says how it goes)
 function audioFile(m, id, card) {
-  const name = m.text.match(FILE_LINE)?.[1];
+  const name = unBidi(m.text.match(FILE_LINE)?.[1] ?? '');
   if (!name || !AUDIO_FILE.test(name)) return null;
   const status = card.querySelector('.file-status');
   const player = audioPlayer({ key: id, name, load: () => (m.from === state.me ? Promise.resolve(sharedFiles.get(id)

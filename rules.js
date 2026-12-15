@@ -58,7 +58,7 @@ const roomReaction = (e, custom = []) => typeof e === 'string' && /^:[a-z0-9_]{2
 const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
-const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: String(r.name ?? '').slice(0, 32), text: String(r.text ?? '').slice(0, 100) } } : {});
+const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: plain(String(r.name ?? ''), 32), text: String(r.text ?? '').slice(0, 100) } } : {});
 // ---------- polls (renderer/chat.js, /poll): a chat message with poll: { question, options, votes: { name: option index },
 // ends? (ms) }; one vote per member name (like reactions), last vote wins. Older apps show the text (pollText).
 const POLL = { OPTIONS: 10, OPTION_MAX: 80, QUESTION_MAX: 200, VOTERS: 100, MAX_HOURS: 168 };
@@ -169,12 +169,22 @@ const topicsOf = (channels, topics) => Object.fromEntries(Object.entries(topics 
 const nameFrom = (s) => plain(s, 32);
 // { t: 'rename', name } (name already through nameFrom): the error to send back, or null. A rename can't take the name of
 // someone here (case aside): apps save each person's volume by name, and /kick picks a person by name.
-// shortcut: joins don't check this (a reconnect can meet its own not-yet-closed socket); check there if duplicates bite.
 function renameError(me, name, members) {
   if (!name) return 'A name needs at least one character.';
   if (name === me.name) return "That's already your name.";
   if (members.some((m) => m.id !== me.id && m.name.toLowerCase() === name.toLowerCase())) return `Someone here is already called ${name}.`;
   return null;
+}
+// A join's name (through nameFrom, or 'anon') among the members here, checked like a rename: null when free; { error }
+// when someone else has it; { ghost } when it is this install's own older socket (keys: the joiner's byKey and byKeys,
+// so also across a sign-in that replaced the ownerKey; a reload or relaunch before the room saw that socket close), or
+// one from the same address (ip: its lockout key; a sign-out wipes the ownerKey, and a dead socket may linger unseen),
+// which gives way: at worst the one replaced comes back by its resume, two of one name as before names were checked.
+// A seamless reconnect (a valid resume) isn't checked: it is that member, coming back under its own id.
+function joinName(name, members, keys, ip) {
+  const m = members.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  const mine = m && ((ip && m.ip === ip) || [m.byKey, ...(m.byKeys ?? [])].some((k) => k && keys.includes(k)));
+  return !m ? null : mine ? { ghost: m } : { error: `Someone here is already called ${name}.` };
 }
 
 // A direct message ({ t: 'dm', to, text }) to the member `to`: what both of them get, or null. Never stored.
@@ -229,6 +239,8 @@ const LIMITS = {
   avatar: { n: 1, ms: 2000, error: 'too many' },
   profile: { n: 1, ms: 2000, error: 'too many' }, // a member's first is free (its join wrote too), so housemates joining together both show
 };
+// Accounts (server/accounts.js), new accounts a day: n per address, all in all (fails rows, not limited())
+LIMITS.signup = { n: 5, all: 200, ms: 864e5, error: 'Too many new accounts from here today. Try again tomorrow.' };
 // Both servers: a socket message's most (bigger closes the socket), how long a socket may wait before joining, the newest
 // resume secrets kept, wrong passwords before a lockout and its length
 const MESSAGE_MAX = 256 * 1024;
@@ -305,7 +317,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey, joinName };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -451,6 +463,9 @@ const JAM = { FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 *
   DRIVE_ROOM_MAX: 10 * 2 ** 30,
   // upload tickets: one use each, up to TICKETS open per member (back-to-back takes); a Drive upload may take a while
   TICKETS: 4, TICKET_MS: 5 * 60000, DRIVE_TICKET_MS: 24 * 3600000,
+  // per address (its lockout key) across every room, in the room server's account-wide ledger (worker.js reserve): bytes
+  // its open tickets may hold, and bytes its tickets may ask for in a day (not given back), so no one address fills it
+  ADDR_HELD: 100 * 2 ** 20, ADDR_DAY: 2 ** 30,
   // instrument tracks (MIDI): notes a region and a song hold (every edit rewrites and broadcasts the whole song, and every
   // jam message parses all of them: a region's edit stays ~100 KB, under the 256 KB message), ticks a beat, the built-in
   // sounds (pf-host's PfSynth), a bounce's tail and pre-roll (samples)
@@ -1019,7 +1034,7 @@ function mp3Ok(b, partial) {
   }
   return false;
 }
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom });
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a

@@ -324,7 +324,7 @@ test("a message whose fields throw on String() is dropped, before and after join
   const ok = client();
   await ok.join('alice', 'pw');
   assert.equal((await ok.next('welcome')).t, 'welcome');
-  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 } } });
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, text: { toString: 1 } } }); // the quote's text (its name goes through plain(): no throw)
   ok.send({ t: 'chat', channel: 'general', text: 'still here' });
   assert.equal((await ok.next('chat')).msg.text, 'still here');
   ok.ws.close(); bad.ws.close();
@@ -1220,6 +1220,49 @@ test('rename: trimmed, unique (case aside), rate limited; the roster and a notic
   a.ws.close(); b.ws.close();
   await host.close();
 });
+test("join: names are unique (case aside), as for a rename; this install's or this address's lingering socket gives way; a resume is that member back, never refused", async () => {
+  const { joinName } = require('./rules');
+  // another address (the tests all come from loopback): someone else's name is refused; the same address's gives way
+  const there = [{ name: 'Bo', ip: '10.0.0.5' }];
+  assert.equal(joinName('bo', there, [], '10.0.0.5').ghost, there[0]);
+  assert.equal(joinName('bo', there, [], '10.0.0.6').error, 'Someone here is already called bo.');
+  assert.equal(joinName('bo', [{ name: 'Bo', ip: '10.0.0.5', byKey: 'k' }], ['k'], '10.0.0.6').ghost.name, 'Bo'); // the same install
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const key = 'alice-install-key-0123456789ab';
+  const a = client();
+  await a.join('alice', 'pw', { ownerKey: key });
+  const wa = await a.next('welcome');
+  // a blip the host hasn't noticed: the resume gets her id back, not refused as her own duplicate
+  const r = client();
+  await r.join('alice', 'pw', { ownerKey: key, resume: { id: wa.id, secret: wa.resume } });
+  const wr = await r.next('welcome');
+  assert.deepEqual([wr.id, wr.resumed], [wa.id, true]);
+  // the same address (another key, another case): the socket here gives way
+  const b = client();
+  await b.join(' ALICE ', 'pw', { ownerKey: 'other-install-key-0123456789ab' });
+  const wb = await b.next('welcome');
+  assert.deepEqual((await b.next('members')).members.map((m) => [m.id, m.name]), [[wb.id, 'ALICE']]);
+  await new Promise((res) => (r.ws.readyState === 3 ? res() : r.ws.once('close', res)));
+  b.ws.close();
+  await host.close();
+});
+
+test("only the app may connect: a web page's Origin is refused (loopback is the admin); the app's file:// page and none (Node clients) are taken", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const opens = (origin) => new Promise((res) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, origin === undefined ? {} : { origin });
+    ws.on('open', () => { ws.close(); res('open'); });
+    ws.on('unexpected-response', (req, r) => res(r.statusCode));
+  });
+  assert.equal(await opens('https://evil.example'), 401);
+  assert.equal(await opens('http://localhost:3000'), 401);
+  assert.equal(await opens('null'), 401); // a sandboxed frame on any site
+  assert.equal(await opens('file://'), 'open'); // what Electron sends for the app's page (checked in Electron 45)
+  assert.equal(await opens(undefined), 'open');
+  await host.close();
+});
 test('profileOf keeps known name colors and fonts and plain, capped text; drops the rest', () => {
   assert.equal(profileOf('teal'), undefined);
   assert.equal(profileOf(null), undefined);
@@ -2088,8 +2131,8 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     a.send({ t: 'jam', do: 'new', name: 'Old key' });
     const oldSong = (await b.next('jamSong')).song;
     await b.next('jams'); await a.next('jamSong'); await a.next('jams');
-    const a2 = client();
-    await a2.join('alice', 'pw', { ownerKey: 'alice-account-key-0123456789', ownerKeysOld: ['alice-install-key-0123456789'] });
+    const a2 = client(); // her app on another name: names are unique in a room
+    await a2.join('alicia', 'pw', { ownerKey: 'alice-account-key-0123456789', ownerKeysOld: ['alice-install-key-0123456789'] });
     const w2 = await a2.next('welcome');
     const c3 = client();
     await c3.join('carol', 'pw');
