@@ -13,7 +13,7 @@ const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat,
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 
-const REPO = 'awgibson/ping-floyd';
+const REPO = 'YOLO-Music/ping-floyd';
 
 // GIF search (KLIPY, its Tenor-style v2 API). The key is a server secret (KLIPY_API_KEY), so it never ships in the app,
 // and only room members can search: it goes over the room's socket. A test key allows ~100 searches an hour in all,

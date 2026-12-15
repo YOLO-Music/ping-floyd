@@ -2,7 +2,7 @@
 // from GitHub's public API (no token: the repo is public) and the deployed index.html's version meta. GitHub allows 60
 // unauthenticated calls an hour per address, so every answer is kept in sessionStorage, a timed refresh asks only for
 // what is stale and only as much as allowance() leaves (status-lib.js), and nothing is asked while the tab is hidden.
-const REPO = 'awgibson/ping-floyd';
+const REPO = 'YOLO-Music/ping-floyd';
 const API = `https://api.github.com/repos/${REPO}/`;
 const RAW = `https://raw.githubusercontent.com/${REPO}/`; // the fragments' text: not the API, so not its budget
 const EVERY = 2 * 60e3, HOT = 2 * 60e3, COLD = 10 * 60e3; // the timer; how stale running things and the rest may get
