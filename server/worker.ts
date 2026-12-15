@@ -451,7 +451,7 @@ export class Room extends DurableObject {
 
   async webSocketMessage(ws, raw) {
     if (typeof raw !== 'string' || raw.length > MESSAGE_MAX) return ws.close(1009, 'too big');
-    let msg;
+    let msg: Untrusted;
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -469,7 +469,7 @@ export class Room extends DurableObject {
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
-      const voice = voiceOf(msg, await this.voiceChannels(), this.songLive(msg.channel) ? [msg.channel.slice(4)] : []);
+      const voice = voiceOf(msg, await this.voiceChannels(), this.songLive(msg.channel) ? [(msg.channel as string).slice(4)] : []); // songLive: a `jam:<id>` string
       if (voice === undefined) return;
       const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
@@ -662,7 +662,7 @@ export class Room extends DurableObject {
     return m && m.channel === src.channel ? m : null;
   }
   // { t: 'forward', channel, src: { channel, id } } into a channel: the same ration as chat
-  async forward(ws, me, msg, targets) {
+  async forward(ws, me, msg: Untrusted, targets) {
     if (!targets.includes(msg.channel)) return this.send(ws, { t: 'notice', text: 'That channel is gone.' });
     const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
     if (error) return this.send(ws, { t: 'notice', text: error });
@@ -694,7 +694,7 @@ export class Room extends DurableObject {
 
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
   // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
-  async messageChange(ws, me, msg) {
+  async messageChange(ws, me, msg: Untrusted) {
     const error = limited((this.changeTimes ??= new Map()), me.ip, LIMITS.change);
     if (error) return this.send(ws, { t: 'notice', text: error });
     // without picture previews: the list doesn't show them (up to 20 × 100 KB)
@@ -771,7 +771,7 @@ export class Room extends DurableObject {
   async emojiList() {
     return (await this.ctx.storage.get('emoji')) ?? [];
   }
-  async editEmoji(ws, me, msg) {
+  async editEmoji(ws, me, msg: Untrusted) {
     const error = limited((this.emojiTimes ??= new Map()), me.ip, LIMITS.emoji);
     if (error) return this.send(ws, { t: 'notice', text: error });
     const change = emojiChange(await this.emojiList(), msg, me);
@@ -783,7 +783,7 @@ export class Room extends DurableObject {
     return (await this.ctx.storage.get('board')) ?? [];
   }
   // Anyone in the room may add or remove sounds; LIMITS.board per address, since each is a write.
-  async editBoard(ws, me, msg) {
+  async editBoard(ws, me, msg: Untrusted) {
     const error = limited((this.boardTimes ??= new Map()), me.ip, LIMITS.board);
     if (error) return this.send(ws, { t: 'notice', text: error });
     const change = boardChange(await this.boardList(), msg);
@@ -794,7 +794,7 @@ export class Room extends DurableObject {
   // A sound from the board, to everyone in the sender's voice channel (the sender too): one per 2 s per address.
   // Playing together (rules.js togetherOf): to the sender's voice channel only (the sender too: every app starts from the
   // same message), never stored; a click stays in those members' attachments, so a latecomer gets it after a sleep
-  together(ws, me, msg) {
+  together(ws, me, msg: Untrusted) {
     const out = me.voice && togetherOf(msg, Date.now());
     if (!out) return;
     const error = limited((this.togetherTimes ??= new Map()), me.ip, LIMITS.together);
@@ -811,7 +811,7 @@ export class Room extends DurableObject {
     }
   }
 
-  async playSound(ws, me, msg) {
+  async playSound(ws, me, msg: Untrusted) {
     const sound = me.voice && (await this.boardList()).find((s) => s.url === msg.url);
     if (!sound) return;
     const error = limited((this.playTimes ??= new Map()), me.ip, LIMITS.sound);
@@ -821,7 +821,7 @@ export class Room extends DurableObject {
       .forEach((m) => this.send(m.ws, { t: 'sound', from: me.id, ...sound }));
   }
 
-  async join(ws, me, msg) {
+  async join(ws, me, msg: Untrusted) {
     const now = Date.now();
     if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
@@ -991,7 +991,7 @@ export class Room extends DurableObject {
   async driveOn() {
     return !!(await this.ctx.storage.get('drive'))?.enc;
   } // a Google Drive linked: the audio goes there
-  async jam(ws, me, msg) {
+  async jam(ws, me, msg: Untrusted) {
     if (msg.do === 'uploaded') return this.jamUploaded(ws, me, msg);
     const songs = this.jamSongs();
     if (msg.do === 'open') {
@@ -1051,7 +1051,7 @@ export class Room extends DurableObject {
   // A Drive upload finished: the file must be the one announced (a move: the stored take's size), in the room's
   // folder, made for this ticket, and not already in the room (a move: jamMove swaps the clip's blob to it, keeping its place).
   // A refused one goes to the Drive's trash, unless a take uses that file or another ticket made it (someone else's upload).
-  async jamUploaded(ws, me, msg) {
+  async jamUploaded(ws, me, msg: Untrusted) {
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
     const fail = (error) => this.send(ws, { t: 'jamTicket', req, error });
     const ticket = str(msg.ticket).slice(0, 40);
@@ -1329,7 +1329,7 @@ export class Room extends DurableObject {
     return key;
   }
 
-  async admin(ws, me, msg) {
+  async admin(ws, me, msg: Untrusted) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
     const claim = msg.do === 'claim'; // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer

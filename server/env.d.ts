@@ -51,6 +51,8 @@ declare module '*.wasm' {
 }
 
 type Times = Map<string | number, number[]>; // rules.js limited: each key's recent times
+// What a client sent (a room message, an account request's body): each field must be checked before use
+type Untrusted = Record<string, unknown>;
 
 // Stored values and fetched JSON come back loosely typed (any), as in the JavaScript this was: workers-types says unknown.
 interface DurableObjectStorage {

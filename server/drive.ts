@@ -54,7 +54,7 @@ async function failure(res) {
   return `Google Drive failed (${res.status}).`;
 }
 
-export async function driveMessage(room, ws, me, msg) {
+export async function driveMessage(room, ws, me, msg: Untrusted) {
   const reply = (m) => room.send(ws, m);
   if (msg.do === 'status') return reply({ t: 'drive', ...status(await room.ctx.storage.get('drive')) });
   if (msg.do !== 'link' && msg.do !== 'unlink') return;
