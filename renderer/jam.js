@@ -767,7 +767,7 @@ async function startWeb(rec, inputs) {
       n = rtc.inputs.indexOf(input) + 1;
     if (!part?.pre) throw new Error(`${input.name || `Input ${n}`} isn't open${part?.error ? `: ${part.error}` : ''}.`);
     const mono = part.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 || (part.pre.channelCountMode === 'explicit' && part.pre.channelCount === 1);
-    // Record a dry copy on (the strip's setting): a dry take too (#477), the strip after its trim, late by what RNNoise (992 frames: rtc.js) and the
+    // Record a dry copy on (the strip's setting): a dry take too (#477), the strip after its trim (before Noise/Gate and the EQ), late by what RNNoise (992 frames: rtc.js) and the
     // live delay add, so it lines up with the take. shortcut: that lag is the take's start's; Strong changed mid-take
     // moves the dry file by up to 21 ms
     const dry = input.recordDry === true,

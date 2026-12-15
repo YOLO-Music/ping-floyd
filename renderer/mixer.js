@@ -1,6 +1,6 @@
 // The mixer: inputs and output, Add input's presets, the console strips and their meters, its own window (desktop), noise
-// suppression. A classic script sharing app.js's globals (index.html's order: after native-strip.js, whose guitarSaved
-// the saved inputs use at load; load-time code uses only earlier files).
+// suppression. A classic script sharing app.js's globals (index.html's order: after native-strip.js and presets.js, whose
+// guitarSaved and eqOf the saved inputs use at load; load-time code uses only earlier files).
 // ---------- mixer ----------
 // Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input
 // sends a DAW mix; as the output it lets a DAW record friends.
@@ -506,7 +506,7 @@ function renderMixer() {
           ? 'Sent direct, no mixing delay. Add an input to mix.'
           : input.send === false
             ? 'To call is off: only you hear it (Hear).'
-            : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : panOf(input.pan) ? 'its pan' : 'its channel pick'} (a little delay).`;
+            : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : eqOn(input.eq) ? 'its EQ' : panOf(input.pan) ? 'its pan' : 'its channel pick'} (a little delay).`;
       if (!(say === 'Web Audio' && rtc.processed(input))) set.pop.append(el('p', { className: 'hint', textContent: why })); // else the noise note says it
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
@@ -1005,8 +1005,9 @@ function noiseSaved(i) {
     trim: trimOf(i?.trim) || undefined,
     pan: panOf(i?.pan) || undefined,
     agc: i?.agc === false ? false : undefined,
+    eq: eqOf(i?.eq),
     recordDry: i?.recordDry === true || undefined
-  }; // the input trim, pan and Auto level (on unless turned off); Record a dry copy (off unless turned on)
+  }; // the input trim, pan, Auto level (on unless turned off), EQ and Record a dry copy (off unless turned on)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
@@ -1030,11 +1031,21 @@ function micSettings(input, i, n) {
     ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
     : `Standard is ${desktop ? "the app's" : "your browser's"} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
   const ns = pick.selectedOptions[0].textContent.replace(' (RNNoise)', ''),
-    gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' });
+    gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' }),
+    eq = el('small', { textContent: eqOn(input.eq) ? 'On' : 'Off' }),
+    dry = dryToggle(input, n);
   const pop = stripPop(
     input,
     n,
-    el('div', { className: 'pop-body' }, el('label', {}, 'Noise suppression', pick), ...gateControls(input, i, n, gate), ...dryToggle(input, n), el('p', { className: 'hint', textContent: note }))
+    el(
+      'div',
+      { className: 'pop-body', oninput: dry.paint, ondblclick: dry.paint }, // an EQ band moved or reset live: the dry copy's line again
+      el('label', {}, 'Noise suppression', pick),
+      ...gateControls(input, i, n, gate),
+      el('p', { className: 'hint', textContent: note }),
+      ...eqControls(input, i, n, eq),
+      ...dry
+    )
   );
   // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
   // (a laptop mic) has no inputs to pick.
@@ -1051,7 +1062,8 @@ function micSettings(input, i, n) {
         'Noise',
         el('small', { textContent: ns })
       ),
-      setSlot(pop, `Input ${n} noise gate`, { ariaLabel: `Input ${n} gate: ${input.gate ? 'on' : 'off'}`, title: 'Noise gate: click for its settings' }, input.gate, 'Gate', gate)
+      setSlot(pop, `Input ${n} noise gate`, { ariaLabel: `Input ${n} gate: ${input.gate ? 'on' : 'off'}`, title: 'Noise gate: click for its settings' }, input.gate, 'Gate', gate),
+      setSlot(pop, `Input ${n} EQ high-pass`, { ariaLabel: `Input ${n} EQ: ${eqOn(input.eq) ? 'on' : 'off'}`, title: 'EQ: click for its settings' }, eqOn(input.eq), 'EQ', eq)
     ]
   };
 }
@@ -1091,20 +1103,89 @@ function gateControls(input, i, n, shown) {
 }
 
 // Record a dry copy (desktop: jam takes; off unless turned on): a take also keeps the strip's sound before Strong and the
-// gate, on this computer (jam.js startWeb, #477); read when a take starts, so no rebuild. Neither on: a line says the copy
-// sounds the same (the browser's Standard suppression and Auto level come before both files)
+// gate and the EQ, on this computer (jam.js startWeb, #477); read when a take starts, so no rebuild. None of them on: a
+// line says the copy sounds the same (the browser's Standard suppression and Auto level come before both files).
+// The array's paint: the line again (micSettings, as an EQ band moves)
 function dryToggle(input, n) {
-  if (!desktop) return [];
+  if (!desktop) return Object.assign([], { paint: null });
   const on = el('input', { type: 'checkbox', checked: input.recordDry === true, ariaLabel: `Input ${n} record a dry copy` }),
     same = el('p', { className: 'hint warn dry-same', textContent: 'Nothing is processed on this input, so the dry copy will sound the same as the take.' });
-  const paint = () => (same.hidden = !on.checked || rtc.processed(input));
+  const paint = () => (same.hidden = !on.checked || rtc.processed(input) || eqOn(input.eq));
   on.onchange = () => {
     input.recordDry = on.checked || undefined;
     saveInputs();
     paint();
   };
   paint();
-  return [el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression and the gate, on this computer' }, on, ' Record a dry copy (to re-amp later)'), same];
+  return Object.assign(
+    [
+      el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression, the gate and the EQ, on this computer' }, on, ' Record a dry copy (to re-amp later)'),
+      same
+    ],
+    { paint }
+  );
+}
+
+// The built-in EQ (rtc.js eqNodes: a Low latency strip's built-in EQ's bands): a high-pass, then Low, Mid (and its
+// frequency) and High, ±12 dB; live and saved on the input. A band off flat takes a lone mic off Direct once let go, as a
+// trim does; a double-click puts a band back at 0 dB. shown: the strip's EQ value (its LED is the slot's)
+const EQ_HZ = [40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000]; // the mid's third-octave steps
+const hzText = (hz) => (hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`);
+function eqControls(input, i, n, shown) {
+  const now = () => eqOf(input.eq) ?? eqOf({});
+  const letGo = () => {
+    if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
+  };
+  const edit = (patch) => {
+    rtc.setEq(i, { ...now(), ...patch });
+    shown.textContent = eqOn(input.eq) ? 'On' : 'Off';
+    shown.parentElement?.querySelector('.led')?.classList.toggle('on', eqOn(input.eq));
+    saveInputs();
+  };
+  const slider = (label, min, max, step, value, text, set) => {
+    const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ariaLabel: `Input ${n} EQ ${label.toLowerCase()}`, ariaValueText: text(value) }),
+      out = el('output', { value: text(value), ariaHidden: 'true' });
+    fillSlider(r);
+    r.oninput = () => {
+      set(+r.value);
+      fillSlider(r);
+      out.value = r.ariaValueText = text(+r.value);
+    };
+    r.onchange = letGo;
+    return [r, el('label', { className: 'eq-row' }, el('span', { textContent: label }), r, out)];
+  };
+  const band = (key, label) => {
+    const [r, row] = slider(label, -12, 12, 0.5, now()[key], trimText, (db) => edit({ [key]: db }));
+    r.title = 'Double-click: 0 dB';
+    r.ondblclick = () => {
+      r.value = '0';
+      r.oninput();
+      letGo();
+    };
+    return row;
+  };
+  const near = EQ_HZ.reduce((a, hz, k) => (Math.abs(Math.log(hz / now().freq)) < Math.abs(Math.log(EQ_HZ[a] / now().freq)) ? k : a), 0);
+  const hp = el('select', { ariaLabel: `Input ${n} EQ high-pass`, title: 'Cuts rumble and handling noise below it' }, new Option('Off', '0'), new Option('80 Hz', '80'), new Option('120 Hz', '120'));
+  hp.value = String(now().hp);
+  hp.onchange = () => {
+    edit({ hp: +hp.value });
+    letGo();
+  };
+  return [
+    el('label', {}, 'EQ high-pass', hp),
+    band('low', 'Low'),
+    band('mid', 'Mid'),
+    slider(
+      'Mid freq',
+      0,
+      EQ_HZ.length - 1,
+      1,
+      near,
+      (k) => hzText(EQ_HZ[k]),
+      (k) => edit({ freq: EQ_HZ[k] })
+    )[1],
+    band('high', 'High')
+  ];
 }
 
 // Which input of a 2-channel device (rtc.pick): In 1, In 2, or both (stereo)

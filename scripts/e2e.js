@@ -1400,7 +1400,7 @@ async function jamChecks(A, B, hostDir) {
   // a gated strip with Record a dry copy on records a dry take too (#477): its "mic" a quiet hum (−40 dBFS, under the gate's −30 dB: it stays shut)
   // and 0.2 s of a loud tone that opens it. The dry file (takes/<take>.dry.wav, beside it, kept here) has the hum; the
   // take (in the cache once uploaded) is silent before the tone; both are the same length and rate, and mid-tone (the gate
-  // open at unity) they're the same samples: one worklet, the same blocks
+  // open at unity, the flat EQ's rounding aside) they're the same samples (a frame off would differ by ~0.06): one worklet, the same blocks
   const gated = await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
     dest.channelCount = 1; rtc.openInput = async (i) => (i.label === 'Gated' ? dest.stream : real.call(rtc, i));
     const hum = new OscillatorNode(ctx, { frequency: 440 }); hum.connect(new GainNode(ctx, { gain: 0.01 })).connect(dest); hum.start();
@@ -1433,7 +1433,7 @@ async function jamChecks(A, B, hostDir) {
       lengths: [W?.n, D.n],
       rates: [W?.rate, D.rate],
       hum: [peak(D, k - 4800, k - 480), W && peak(W, 0, k - 480)],
-      same: !!W && k > 0 && span(k + 2400, k + 2880).every((i) => W.x(i) === D.x(i))
+      same: !!W && k > 0 && span(k + 2400, k + 2880).every((i) => Math.abs(W.x(i) - D.x(i)) < 1e-4)
     });
   }
   check(
