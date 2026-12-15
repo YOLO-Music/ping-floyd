@@ -397,14 +397,14 @@ if (mine('chat')) { quiet = false;
       box.style.maxHeight = ''; return r`);
     check('chat: scrolled up, a new message shows "1 new message" (its visible text is its name); the pill jumps to the bottom and goes; scrolled up with none new it says Jump to present',
       jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
-    // reduced motion: no animations (the message tools rise in otherwise)
+    // reduced motion: no animations (the message tools fade in otherwise: no rise, a sweep down the chat twitched)
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
     const motion = { normal: await B.run(tools) };
     await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     motion.reduced = await B.run(tools);
     motion.dialog = await B.run(`$('confirm-dialog').showModal(); const n = getComputedStyle($('confirm-dialog')).animationName; $('confirm-dialog').close(); return n`);
     await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-rise' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
+    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-fade' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
@@ -575,8 +575,11 @@ if (mine('chat')) { quiet = false;
       const t = new DataTransfer(); t.setData('text/plain', 'hi'); t.items.add(new File([png], 'cells.png', { type: 'image/png' })); const plain = $('chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, cancelable: true }));
       return { cancelled: ev.defaultPrevented, plain }`);
     await sleep(1000);
-    const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); return { text: li.querySelector('.file-name')?.textContent ?? '', pic: !!li.querySelector('.pic img') }`);
-    check('pasting a picture sends it with a preview; pasted text stays text', pasteIn.cancelled && pasteIn.plain && pastedSeen.text === 'image.png' && pastedSeen.pic, JSON.stringify({ pasteIn, pastedSeen }));
+    const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1);
+      return { text: li.querySelector('.pic figcaption .file-name')?.textContent ?? '', size: li.querySelector('.pic figcaption .file-size')?.textContent, pic: !!li.querySelector('.pic img'),
+        card: !!li.querySelector('.file-card'), get: li.querySelector('.pic .file-get')?.getAttribute('aria-label') ?? null }`);
+    check('pasting a picture sends it with a preview, the picture as the attachment (name and size its caption, Download on it, no file card); pasted text stays text',
+      pasteIn.cancelled && pasteIn.plain && pastedSeen.text === 'image.png' && /B$/.test(pastedSeen.size) && pastedSeen.pic && !pastedSeen.card && pastedSeen.get === 'Download image.png', JSON.stringify({ pasteIn, pastedSeen }));
     // a picture dragged in from another app: the outline while it is over the window, then dropped it sends like the paperclip
     const dropIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'dragged.png', { type: 'image/png' }));
@@ -1991,7 +1994,11 @@ if (mine('late')) { quiet = false;
       nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
     const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
       const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general'));
-      const pick = (t) => { $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
+      const pick = (t) => { $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
+      $('notify-btn').click(); const items = () => [...document.querySelectorAll('.jam-menu [role="menuitemradio"]')].slice(0, 3).map((b) => b.textContent + ':' + b.getAttribute('aria-checked')).join();
+      const bell = { popup: $('notify-btn').getAttribute('aria-haspopup'), pressed: $('notify-btn').hasAttribute('aria-pressed'), chevron: !!document.getElementById('notify-more'), before: items() };
+      document.querySelector('.jam-menu').hidePopover(); pick('Nothing'); bell.level = levels.general; bell.label = $('notify-btn').getAttribute('aria-label'); $('notify-btn').click(); bell.after = items(); document.querySelector('.jam-menu').hidePopover();
+      delete levels.general; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify();
       __toasts.length = 0; unread.clear(); noteChat(msg('@everyone one'));
       const open = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, bell: $('notify-btn').getAttribute('aria-label') };
       unread.clear(); pick('15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
@@ -2004,7 +2011,10 @@ if (mine('late')) { quiet = false;
       unread.clear(); pick('Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
       const rk = 'notifyRoom:' + urlFor(state.address); localStorage[rk] = 'none'; const roomNone = levelOf('general'); levels.general = 'all'; const own = levelOf('general');
       delete levels.general; delete localStorage[rk]; const plain = levelOf('general'); // the channel's own level, then the room's default, then the old global one
-      return { open, muted, ended, forever, roomNone, own, plain }`);
+      return { bell, open, muted, ended, forever, roomNone, own, plain }`);
+    check('the bell opens its menu (no chevron beside it): the channel\'s three levels as radio items, the one picked checked and shown on the bell',
+      nmute.bell.popup === 'menu' && !nmute.bell.pressed && !nmute.bell.chevron && nmute.bell.before === 'All messages:false,Only @mentions:true,Nothing:false'
+        && nmute.bell.level === 'none' && /: Nothing$/.test(nmute.bell.label) && nmute.bell.after === 'All messages:false,Only @mentions:false,Nothing:true', JSON.stringify(nmute.bell));
     check('mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
       nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
         && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
@@ -2213,7 +2223,7 @@ if (mine('late')) { quiet = false;
       JSON.stringify({ draft, slow }));
     const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
       state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
-      $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
+      $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
       r.after = localStorage[roomMuteKey() + ':general'] ?? null; r.stillMuted = isMuted('general'); return r`);
     check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
@@ -2317,6 +2327,23 @@ if (mine('signin')) { quiet = false;
     await hintBack(A, '');
     const hintGone = await A.run(`return { flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }`);
     check('sign-in hint: Not now hides it for good (after a reload too)', hintGone.flag === '1' && !hintGone.shown, JSON.stringify(hintGone));
+    // your own message after a reload (a new member id): still yours to edit (the welcome's mine, by the install's ownerKey)
+    const typo = await A.run(`$('chat-input').value = 'tpyo before reload'; $('chat-form').requestSubmit();
+      const find = () => state.history[state.channel]?.find((m) => m.text === 'tpyo before reload');
+      for (let i = 0; i < 30 && !find(); i++) await new Promise((r) => setTimeout(r, 100));
+      return { me: state.me, id: find()?.id, channel: state.channel }`);
+    await hintBack(A, '');
+    const fixed = await A.run(`const c = ${JSON.stringify(typo.channel)}, id = ${Number(typo.id)}, now = () => state.history[c]?.find((m) => m.id === id);
+      if (state.channel !== c) openChannel(c);
+      await new Promise((r) => setTimeout(r, 300));
+      const li = document.querySelector('#messages li[data-id="' + id + '"]'); li?.dispatchEvent(new PointerEvent('pointerenter'));
+      const edit = li?.querySelector('.msg-tools [aria-label="Edit"]'), r = { me: state.me, mine: !!state.mine?.has(id), edit: !!edit };
+      edit?.click(); const box = li?.querySelector('.edit-box');
+      if (box) { box.value = 'typo fixed after reload'; box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); }
+      for (let i = 0; i < 30 && now()?.text !== 'typo fixed after reload'; i++) await new Promise((res) => setTimeout(res, 100));
+      return { ...r, text: now()?.text, edited: !!now()?.edited }`);
+    check('after a reload (a new member id) your own earlier message still offers Edit, and the edit goes through',
+      typo.id && fixed.me !== typo.me && fixed.mine && fixed.edit && fixed.text === 'typo fixed after reload' && fixed.edited, JSON.stringify({ typo, fixed }));
     const hintGo = await B.run(`$('signin-hint-go').click(); const r = { open: $('account-dialog').open, flag: localStorage.signinHinted, shown: !$('signin-hint').hidden }; $('account-dialog').close(); return r`);
     check('sign-in hint: Sign in opens the account dialog and ends the hint', hintGo.open && hintGo.flag === '1' && !hintGo.shown, JSON.stringify(hintGo));
     // a fresh profile (no name when the page loaded): the join screen's link is enough
