@@ -208,6 +208,21 @@ test('an oversized message before login is dropped without taking the host down'
   await host.close();
 });
 
+test("a message whose fields throw on String() is dropped, before and after joining, and the host goes on", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const bad = client();
+  await bad.join('mallory', { toString: 1 }); // String() of it throws: an uncaught throw took the app down
+  const ok = client();
+  await ok.join('alice', 'pw');
+  assert.equal((await ok.next('welcome')).t, 'welcome');
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 } } });
+  ok.send({ t: 'chat', channel: 'general', text: 'still here' });
+  assert.equal((await ok.next('chat')).msg.text, 'still here');
+  ok.ws.close(); bad.ws.close();
+  await host.close();
+});
+
 test('hosting needs a password, and a new one replaces the old', async () => {
   assert.throws(() => startHost({ host: '127.0.0.1', port: PORT, password: '', dataFile }), /room password/);
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'old', dataFile });
@@ -437,6 +452,86 @@ test('message ids, reactions, replies, edits, deletes and pins; kept across a re
   c.send({ t: 'edit', channel: 'general', id: 1, text: 'mine now?' }); // an earlier visit's message
   assert.match((await c.next('notice')).text, /only edit your own/);
   c.ws.close();
+  await host.close();
+});
+
+test('own messages by install key: the same ownerKey edits and deletes after a reconnect and a host restart; the key hash never reaches clients', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  const K1 = 'alice-install-key-0123456789', hash = require('crypto').createHash('sha256').update(K1).digest('hex');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const raw = []; // everything any client gets
+  const join = async (name, more) => {
+    const c = client();
+    c.ws.on('message', (r) => raw.push(String(r)));
+    await c.join(name, 'pw', more);
+    return [c, await c.next('welcome')];
+  };
+  const [h] = await join('host'); // stays an admin: it takes everyone else's (all on this machine)
+  const friend = async (name, more) => {
+    const [c, w] = await join(name, more);
+    h.send({ t: 'admin', do: 'unadmin', id: w.id });
+    await noticeLike(c, /no longer an admin/);
+    return [c, w];
+  };
+  const [a] = await friend('alice', { ownerKey: K1 });
+  a.send({ t: 'chat', channel: 'general', text: 'typo', byKey: 'f'.repeat(64) }); // a byKey of its own is ignored
+  const one = (await a.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'general', text: 'two' });
+  const two = (await a.next('chat')).msg;
+  h.send({ t: 'jam', do: 'new', name: 'Song' }); // the host's (no ownerKey): a jam item carries its maker's byKey
+  const song = (await a.next('jamSong')).song.id;
+  a.send({ t: 'chat', channel: `jam:${song}`, text: 'in the song' });
+  const three = (await a.next('chat')).msg;
+  const [o] = await friend('olda'); // no ownerKey (an older app): its message is its visit's only, as before
+  o.send({ t: 'chat', channel: 'general', text: 'old style' });
+  const old = (await o.next('chat')).msg;
+  o.send({ t: 'edit', channel: 'general', id: old.id, text: 'old style!' });
+  assert.equal((await o.next('update')).msg.text, 'old style!');
+  a.ws.close(); o.ws.close(); h.ws.close();
+  await host.close();
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8')).general.find((m) => m.id === one.id).byKey, hash, 'kept on the host');
+
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const [h2] = await join('host');
+  const friend2 = async (name, more) => {
+    const [c, w] = await join(name, more);
+    h2.send({ t: 'admin', do: 'unadmin', id: w.id });
+    await noticeLike(c, /no longer an admin/);
+    return [c, w];
+  };
+  const [a2, w2] = await friend2('alice', { ownerKey: K1 });
+  assert.ok(w2.id !== one.from, 'a new id');
+  assert.deepEqual(w2.mine, [one.id, two.id]);
+  const [m, wm] = await friend2('mallory', { ownerKey: 'mallory-install-key-0123456' });
+  assert.deepEqual(wm.mine, []);
+  m.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack', from: w2.id, byKey: hash }); // forged fields are ignored
+  assert.match((await m.next('notice')).text, /only edit your own/);
+  m.send({ t: 'delete', channel: 'general', id: one.id });
+  assert.match((await m.next('notice')).text, /only delete your own/);
+  const [f] = await friend2('forger', { ownerKey: hash }); // the hash as a key: hashed again, not hers
+  f.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack' });
+  assert.match((await f.next('notice')).text, /only edit your own/);
+  const [o2, wo] = await friend2('olda'); // the older app's message: a new visit can't, as before
+  assert.deepEqual(wo.mine, []);
+  o2.send({ t: 'edit', channel: 'general', id: old.id, text: 'again' });
+  assert.match((await o2.next('notice')).text, /only edit your own/);
+
+  a2.send({ t: 'edit', channel: 'general', id: one.id, text: 'fixed' });
+  assert.deepEqual([(await a2.next('update')).msg].map((x) => [x.text, x.edited]), [['fixed', true]]);
+  a2.send({ t: 'pin', channel: 'general', id: one.id, pinned: true });
+  await a2.next('update');
+  a2.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await a2.next('pins')).msgs.map((x) => x.text), ['fixed']);
+  a2.send({ t: 'jam', do: 'open', song });
+  assert.deepEqual((await a2.next('jamChat')).mine, [three.id]);
+  m.send({ t: 'jam', do: 'open', song });
+  assert.deepEqual((await m.next('jamChat')).mine, []);
+  a2.send({ t: 'delete', channel: 'general', id: two.id });
+  assert.equal((await a2.next('update')).msg.deleted, true);
+  assert.ok(raw.length > 20 && raw.every((r) => !r.includes(hash)), 'no client ever gets the hash');
+  for (const c of [a2, m, f, o2, h2]) c.ws.close();
   await host.close();
 });
 
