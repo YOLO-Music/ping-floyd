@@ -28,6 +28,51 @@ const SHOTS = process.env.SHOTS;
 // B, the computer, has a mouse: headless Chrome has no pointing device ((pointer: none), so Share hid itself; CDP's
 // setEmulatedMedia ignores pointer and hover), so its Chrome gets Blink's own settings: pointer fine (4), hover (2)
 const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2';
+// Shards (as scripts/e2e.js): the checks are GROUPS of steps, in this order, each with its cost (seconds alone). npm run e2e:web
+// runs E2E_SHARDS (default 4) shards at once, each its own node process with its own wrangler dev (port, state folder),
+// Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
+// PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
+// group starts from (joined; in the call) with its checks muted (`quiet`): another shard owns them.
+const GROUPS = { chat: 37, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
+const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
+const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
+  for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
+if (!process.env.E2E_SHARD) {
+  const n = Math.min(Math.max(Math.round(Number(process.env.E2E_SHARDS)) || 4, 1), 6);
+  if (n > 1) return (() => {
+    const t0 = Date.now(), kids = [], seen = new Map(); // the page-errors check is each shard's own: one line for all
+    for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { kids.forEach((p) => p.kill(sig)); process.exit(1); });
+    Promise.all(Array.from({ length: n }, (_, i) => new Promise((done) => {
+      const p = spawn(process.execPath, [__filename], { env: { ...process.env, E2E_SHARD: `${i + 1}/${n}`, PF_PORT_OFFSET: String((Number(process.env.PF_PORT_OFFSET) || 0) + i * 10) }, stdio: ['ignore', 'pipe', 'inherit'] });
+      kids.push(p);
+      const r = { fails: 0, checks: 0 };
+      let buf = '';
+      p.stdout.on('data', (d) => {
+        buf += d;
+        for (let j; (j = buf.indexOf('\n')) >= 0; buf = buf.slice(j + 1)) {
+          const line = buf.slice(0, j).replace(/\r$/, '');
+          if (!line || /^(all checks passed|\d+ check\(s\) failed)$/.test(line)) continue; // the shard's own summary
+          if (line.startsWith('PASS  no page errors') || line.startsWith('FAIL  no page errors')) { seen.set(i, line); continue; }
+          if (/^(PASS|FAIL)/.test(line)) r.checks++;
+          if (line.startsWith('FAIL')) r.fails++;
+          console.log(line);
+        }
+      });
+      p.on('exit', (code) => { if ((code !== 0 || !r.checks) && !r.fails && !seen.get(i)?.startsWith('FAIL')) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code})`); r.fails++; } done({ ...r, s: Math.round((Date.now() - t0) / 1000) }); });
+    }))).then((rs) => {
+      const bad = [...seen.values()].filter((l) => l.startsWith('FAIL')), fails = rs.reduce((x, r) => x + r.fails, 0) + bad.length;
+      console.log(bad[0] ?? 'PASS  no page errors  ');
+      console.log(`\n${rs.map((r, i) => `shard ${i + 1}/${n}: ${r.checks} checks, ${r.s} s`).join('; ')}`);
+      console.log(fails ? `\n${fails} check(s) failed` : '\nall checks passed');
+      process.exit(fails ? 1 : 0);
+    });
+  })();
+}
+const [shardK, shardN] = (process.env.E2E_SHARD ?? '1/1').split('/').map(Number);
+const MINE = new Set(Object.entries(shardOf(shardN)).filter(([, k]) => k === shardK - 1).map(([g]) => g));
+const has = (g) => MINE.has(g);
+let grp = '', grpT = 0;
+const mine = (g) => { if (grp) console.log(`info  group ${grp} ${Math.round((Date.now() - grpT) / 1000)} s`); grp = has(g) ? g : ''; grpT = Date.now(); return has(g); }; // the group's own time, for GROUPS
 // a fake Discord for Sign in with Discord (scripts/fake-discord.js): its authorize page approves at once
 const dcReady = require('./fake-discord.js')(P(8796));
 let dc;
@@ -56,7 +101,8 @@ const instants = require('http').createServer((req, res) => {
 }).listen(P(8797), '127.0.0.1');
 // a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
 const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
-const check = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
+let quiet = false; // a shard replays the steps before a group it runs (the call, a joined room) without counting their checks: another shard owns them
+const check = (name, ok, info = '') => { if (quiet) return; results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
 // polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
 const waitFor = async (t, expr, ms = 10000) => { for (const end = Date.now() + ms; ; await sleep(100)) { const v = await t.run(expr).catch(() => null); if (v || Date.now() > end) return v; } };
 
@@ -106,7 +152,7 @@ async function tab(port) {
   throw new Error(`chrome on ${port} did not start`);
 }
 const shot = async (t, name) => {
-  if (!SHOTS) return;
+  if (!SHOTS || quiet) return; // a muted replay saves nothing
   await sleep(250); // past the appear animations (200 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
@@ -193,17 +239,26 @@ const stopWrangler = (w) => {
 const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fetch(SITE)).ok) return true; } catch {} await sleep(500); } return false; };
 
 (async () => {
-  let wrangler = startWrangler();
+  let wrangler = startWrangler(), st = '';
   dc = await dcReady;
   const procs = [];
   try {
-    await siteUp();
+    if (!(await siteUp())) throw new Error('wrangler dev did not come up');
     for (const port of [P(9511), P(9512)]) {
       procs.push(spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'pf-chrome-'))}`,
         '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
         '--no-first-run', '--no-default-browser-check', ...(port === P(9512) ? [MOUSE] : []), 'about:blank'], { stdio: 'ignore' }));
     }
     const [A, B] = [await tab(P(9511)), await tab(P(9512))];
+    quiet = !has('chat'); // joining and its first checks belong to chat's shard
+    const WAIT = `const wait = (ms) => new Promise((r) => setTimeout(r, ms));`;
+    const ON = `${WAIT} const on = (e) => { const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1; };
+      const isOpen = () => document.body.classList.contains('drawer-open');`;
+    const W = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
+    const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
+      const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.height > 0 && r.right > 0 && r.top >= 0 && r.bottom <= innerHeight + 1; };
+      return { title: getComputedStyle(document.querySelector('.chat-head'), '::after').content,
+        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#notify-btn', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
     for (const t of [A, B]) {
       // A: an iPhone 15-sized screen. B: a browser on a computer (can share a screen).
       if (t === A) {
@@ -213,7 +268,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       if (t === A) await t.cdp('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
       await t.cdp('Page.navigate', { url: SITE });
     }
-    await sleep(2000);
+    for (const t of [A, B]) await waitFor(t, `return document.readyState === 'complete' && !!$('connect-form')`);
     for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
     await shot(A, 'web-1-connect-phone.png');
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
@@ -237,6 +292,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await waitFor(B, `return $('messages').textContent.includes('hello from a phone')`);
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
+    quiet = false;
+if (mine('chat')) { quiet = false; 
     // the Beth easter egg: a live "beths gay" throws the other tab a party (banner, confetti, a rainbow on the message), gone after 3 s
     await A.run(`$('chat-input').value = 'beths gay'; $('chat-form').requestSubmit();`);
     const party = await waitFor(B, `const b = document.querySelector('.beth-banner'); return b && { banner: b.textContent, bits: document.querySelectorAll('.beth-party i').length, rainbow: !!document.querySelector('#messages li.beth') }`);
@@ -329,9 +386,6 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       tab.click(); r.cleared = !tab.classList.contains('unread') && !menuDot() && document.title === 'webtest · Ping Floyd'; return r`);
     check('phone: a dot on the Chat tab and on ☰ while away, cleared on return; a spoiler hides until tapped', !dot && dotted.dot && dotted.menu && dotted.title === '(1) webtest · Ping Floyd' && dotted.hidden && dotted.shown && dotted.cleared, JSON.stringify(dotted));
     // phones, like Discord's app: ☰ opens a drawer with the rooms rail and the channel list (as on a computer), inside the screen
-    const WAIT = `const wait = (ms) => new Promise((r) => setTimeout(r, ms));`;
-    const ON = `${WAIT} const on = (e) => { const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1; };
-      const isOpen = () => document.body.classList.contains('drawer-open');`;
     const drawer = await A.run(`${ON} document.querySelector('.tabs [data-tab="people"]').click();
       const r = { closed: !on($('drawer')) && !on($('rail')), menu: on($('menu-btn')) }; $('menu-btn').click(); await wait(400);
       r.open = isOpen() && ['rail', 'rail-add', 'drawer', 'room-name', 'channels', 'voice-channel'].filter((id) => !on($(id))).join() || 'all on screen';
@@ -591,17 +645,22 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('tapping a picture opens it full size with its link, tapping again closes', viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed, JSON.stringify(viewer));
     await shot(A, 'web-2c-gif-in-chat-phone.png');
 
+} // chat
+    if (VOICE.some(has)) { quiet = !has('call');
     const join = await A.run(`${ON} document.querySelector('.tabs [data-tab="voice"]').click();
       return { hint: on($('voice-hint')), title: getComputedStyle(document.querySelector('.chat-head'), '::after').content }`);
     await shot(A, 'web-2a-voice-tab-before-joining.png');
     join.open = await A.run(`${ON} $('voice-pick').click(); await wait(400); return isOpen() && on($('voice-channel'))`);
     check('Voice tab before joining: a hint whose button opens the drawer at the voice channels', join.hint && join.title === '"Voice"' && join.open, JSON.stringify(join));
     await A.run(`$('voice-channel').click()`); await B.run(`$('voice-channel').click()`);
-    const t0 = Date.now(); let st = '';
+    const t0 = Date.now(); st = '';
     while (Date.now() - t0 < 15000 && st !== 'connected') { st = await A.run(`return [...rtc.peers.values()].map((p) => p.pc.connectionState).join()`); await sleep(200); }
     check('voice connects', st === 'connected', `${Date.now() - t0} ms`);
     const inCall = await A.run(`return { tab: document.body.dataset.tab, open: document.body.classList.contains('drawer-open'), hint: $('voice-hint').checkVisibility() }`);
     check('phone: a voice channel picked in the drawer joins it, closes the drawer and shows the Voice tab', inCall.tab === 'voice' && !inCall.open && !inCall.hint, JSON.stringify(inCall));
+    if (!has('call')) await A.run(TONE); // as the call group leaves it
+    quiet = false; }
+if (mine('call')) { quiet = false; 
     // a profile picture: A picks a (wide, red) picture; it's cropped to 128 px and B sees it in the list and on A's tile
     await A.run(`const c = Object.assign(document.createElement('canvas'), { width: 300, height: 200 }); const g = c.getContext('2d');
       g.fillStyle = '#e33'; g.fillRect(0, 0, 300, 200); const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
@@ -645,7 +704,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('web-update').hidden = true; document.querySelector('meta[name="build"]').content = 'dev'; return r`);
     check('web app: a new deploy during a call shows "tap to reload" (no reload mid-call)', stale.shown && stale.inCall && stale.box > 0 && stale.box <= 390, JSON.stringify(stale));
     await A.run(TONE);
-    await sleep(3000);
+    await waitFor(B, `let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e > 0.1`, 8000); // polled; the check below still reads the energy
     const energy = await B.run(`let e = 0; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e += r.totalAudioEnergy; }); return e`);
     check('voice audio arrives', energy > 0.1, `energy ${energy.toFixed(2)}`);
     await A.run(LR_TONE);
@@ -665,7 +724,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await sleep(1500);
     const eGap = await B.run(BIN);
     wrangler = startWrangler();
-    await siteUp();
+    if (!(await siteUp())) throw new Error('wrangler dev did not come back up');
     const backBoth = `return !state.reconnecting && state.rawMembers?.filter((m) => m.voice).length === 2 && state.ghosts?.size === 0`;
     await waitFor(A, backBoth, 60000); await waitFor(B, backBoth, 60000);
     const back = {};
@@ -728,6 +787,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       delete ws.send; const r = { on: clip.on, rings, ms: Date.now() - t0, status: $('clip-status').textContent }; $('clip-pop').hidePopover(); return r`);
     check('clip buffer: a room that doesn\'t show it to friends gets no rings, and it turns itself off after ~5 s, saying why',
       !unshown.on && unshown.rings === 0 && unshown.ms > 4000 && /can't show the clip buffer/.test(unshown.status), JSON.stringify(unshown));
+} // call
+if (mine('phone')) { quiet = false; 
     // A is the "iPhone" (user agent only: desktop Chrome can't play a WebRTC stream through Web Audio alone, so the
     // sound itself is checked on B's normal path and must be heard on a real iPhone)
     const ios = await A.run(`const remote = () => [...state.media.values()].find((x) => x.peerId !== state.me);
@@ -778,12 +839,14 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       heard.sounds.join() === 'https://www.myinstants.com/media/sounds/bruh.mp3' && !heard.chat, JSON.stringify(heard));
     const edit = await B.run(`$('sound-btn').click(); const r = { tab: $('sound-tab-board').getAttribute('aria-selected') }; $('sound-edit').click();
       const x = document.querySelector('#sound-board .sound-remove'); r.shown = getComputedStyle(x).display !== 'none'; r.label = $('sound-edit').textContent; x.click(); return r`);
-    await sleep(700);
+    await waitFor(A, `return !state.board.length`, 4000); await sleep(100); // the removal reaches A (was one 700 ms wait; flaked once under shard load)
     const after = await A.run(`const r = { board: state.board.length, buttons: document.querySelectorAll('#sound-board .sound-play').length,
       add: $('sound-results').querySelector('[aria-label="Add BRUH to the board"]').textContent }; $('sound-dialog').close(); return r`);
     await B.run(`$('sound-dialog').close()`);
     check('soundboard: anyone can remove a sound with Edit (bob removes ann\'s)', edit.tab === 'true' && edit.shown && edit.label === 'Done' && after.board === 0 && after.buttons === 0 && after.add === '+ Add', JSON.stringify({ edit, after }));
     check('soundboard: MyInstants was asked once per search', instantsCalls.join() === '/en/index/us/,/en/search/?name=bruh', instantsCalls.join());
+} // phone
+if (mine('jam1')) { quiet = false; 
     // jam room, web side: view and listen only. A song with an imported track is made through the protocol (the web app
     // has no record/import controls; the desktop e2e records); the phone opens it, sees the waveform and plays it.
     const jamMade = await B.run(`send({ t: 'jam', do: 'new', name: 'Web jam', bpm: 100 });
@@ -1038,6 +1101,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('jam voice: deleting the song drops everyone in its jam voice out of voice, saying why', dropped.a && dropped.b, JSON.stringify(dropped));
     await A.run(`$('voice-channel').click()`); await B.run(`$('voice-channel').click()`);
     check('and both are back in Lounge together', (await talking(A, 1)) && (await talking(B, 1)));
+} // jam1
+if (mine('jam2')) { quiet = false; 
     // the timeline at a computer's size with a made-up song (no audio: made-up waveform peaks): track colors (own and by
     // name), regions (one faded in and out, one at −6 dB), a loop take's passes, a muted track, the cycle, a selection; then zoom, the brace, selection, lazy waveforms
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -1311,7 +1376,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         if (c?.blob && !c.stale) break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      await new Promise((r) => setTimeout(r, 300));
+      for (let i = 0; i < 30 && /Waiting/.test(document.querySelector('#jam-rows .jam-clip-name')?.textContent ?? ''); i++) await new Promise((r) => setTimeout(r, 100)); // the header's redraw lags the song under shard load (was one 300 ms wait)
       return { waited, after: document.querySelector('#jam-rows .jam-clip-name')?.textContent, playable: playable(jam.song)[0]?.length }`)]);
     await B.run(`send({ t: 'jam', do: 'delsong', song: ${JSON.stringify(bounceSong)} })`);
     await sleep(500);
@@ -1330,11 +1395,9 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && tl.follow && tl.tap && tl.sel === '1,2|2' && tl.cleared && tl.fill && /Nothing recorded yet/.test(tl.empty), JSON.stringify(tl));
     const wake = await A.run(`return { api: 'wakeLock' in navigator, held: !!wakeLock && !wakeLock.released }`);
     console.log('info  wake lock', JSON.stringify(wake), '(headless Chrome may refuse it; a phone is the real test)');
+} // jam2
+if (mine('tabs')) { quiet = false; 
     // phone tabs: each shows its own parts, all inside the 844 px screen; the call controls stay on every tab
-    const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
-      const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.height > 0 && r.right > 0 && r.top >= 0 && r.bottom <= innerHeight + 1; };
-      return { title: getComputedStyle(document.querySelector('.chat-head'), '::after').content,
-        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#notify-btn', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
     const chat = await A.run(TAB('chat'));
     await shot(A, 'web-2-chat-tab.png');
     check('Chat tab: ☰ and the channel on top, messages, message box and call controls; no channel list (in the drawer), no call', chat['.tabs'] && chat['#menu-btn'] && chat['#channel-title'] && chat['#notify-btn'] && !chat['#channels'] && chat['#messages'] && chat['#chat-form'] && chat['#voice-bar'] && !chat['#call-grid'] && !chat['.members'], JSON.stringify(chat));
@@ -1373,10 +1436,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
       grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob' && !grid.card && !grid.instrument
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1 && grid.onScreen && grid.profile && grid.back, JSON.stringify(grid));
+} // tabs
+if (mine('guitar')) { quiet = false; 
     // a friend's guitar on its own track (desktop: pf-host's PCM on rtc.gbus; here B fakes one: a tone on a bus of its own,
     // labelled 'guitar' before it's offered): A (the iPhone path, Web Audio) plays it apart from B's voice, with its own
     // volume and mute, and Mute friends' instruments; an unlabelled second audio track (what an older app sees) plays as a voice
-    const W = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
     const IN = `const e = {}; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e[r.trackIdentifier] = r.totalAudioEnergy; });`;
     const sent = await B.run(`await rtc.audio().resume(); const g = rtc.makeBus(), o = window.fakeOsc = new OscillatorNode(rtc.actx, { frequency: 220 }); o.connect(g.gain); o.start();
       rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.nat = { stop() {} }; rtc.trackSend = true; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p)); // rtc.nat: pf-host's PCM, faked, with the Song into the call (the track sends only while it carries something: rtc.guitarOn)
@@ -1515,6 +1579,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await B.run(`$('ears-pop').close()`);
     check('the quick popover on a computer: anchored by the tile, on screen, no dimmed page', earsPc.open && earsPc.anchored && earsPc.onScreen && earsPc.near && earsPc.voice && earsPc.backdrop === 'rgba(0, 0, 0, 0)', JSON.stringify(earsPc));
     check('an unlabelled second audio track (an older app\'s view of a guitar track) plays as a voice', old.el === 'AUDIO' && !old.guitar && !old.tile && old.ring && old.volume === 1 && !old.muted, JSON.stringify(old));
+} // guitar
+if (mine('mixer')) { quiet = false;
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|') + ($('strips').querySelector('.lamp.low') ? '|low latency' : '')`);
@@ -1819,6 +1885,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       }
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }
+} // mixer
+if (mine('late')) { quiet = false;
+    if (!has('tabs')) { await A.run(TAB('chat')); await A.run(TAB('voice')); } // the tabs group reads what is unread (the DM check below clears only its own)
+    if (!has('tabs')) await A.run(`setPerson('bob', { volume: 1 })`); // what the tabs group leaves: ann's saved volume for bob, which rename moves
+
     // a computer in a call, like Discord desktop: one set of call controls (ids kept), moved. The call view: a dock at the bottom
     // of the call, the tiles above it, the sidebar's voice panel only its status. The chat view: the panel's status with Mixer and
     // Leave, Share and the rest under it, Mute and Deafen by your name; no dock.
@@ -2076,12 +2147,14 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); const q = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return { q, room: state.address, open: $('room-dialog').open, enterJoins: $('room-form').querySelector('button:not([type="button"])')?.value === 'join' }`);
     check('computer: a rail of your rooms (this one current); joining another during a call asks first; Enter means Join', railB.rail && railB.rooms === 'webtest*' && /leave the call in webtest/.test(asked.q) && asked.room === 'webtest' && asked.open && asked.enterJoins,
       JSON.stringify({ railB, asked }));
-    await B.run(`setTimeout(() => { $('room-form').requestSubmit(); $('confirm-yes').click(); })`); await sleep(3000);
+    await B.run(`setTimeout(() => { $('room-form').requestSubmit(); $('confirm-yes').click(); })`);
+    await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest2'`); await sleep(300); // the reload and the join, polled (the rail draws on the welcome)
     const movedB = await where(B);
     check('Join another room: lands joined in it, out of the call, both rooms in the rail (labelled W and W2)', movedB.joined && movedB.room === 'webtest2' && !movedB.voice && movedB.rooms === 'webtest,webtest2*' && movedB.labels === 'W,W2', JSON.stringify(movedB));
     const left = await A.run(`return { last: $('messages').lastChild.textContent, disabled: $('chat-input').disabled }`);
     check('DM: when bobby leaves (for another room), the conversation says so and its message box is off', left.last === 'bobby left.' && left.disabled, JSON.stringify(left));
-    await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`); await sleep(3000);
+    await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`);
+    await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest'`); await sleep(300); // the reload and the join, polled (the rail draws on the welcome)
     const backB = await where(B);
     check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
     // mid-take (a stand-in jam.rec: the web app can't record), a switch or Leave asks to stop the take first and doesn't
@@ -2106,7 +2179,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       r.after = localStorage[roomMuteKey() + ':general'] ?? null; r.stillMuted = isMuted('general'); return r`);
     check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
-      setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`); await sleep(3000);
+      setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
+    await waitFor(B, `return document.readyState === 'complete' && !!$('connect-error').textContent`); // the reload, polled
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
     check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
     // phones: the same rail, in the drawer
@@ -2114,7 +2188,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const b = document.querySelector('#rail-rooms [aria-current="true"]');
       return { hiddenClosed, current: b?.getAttribute('aria-label'), onScreen: on($('rail')) && !!b && on(b), add: on($('rail-add')), overflow: document.documentElement.scrollWidth }`);
     check('phone: your rooms and "+" in the drawer\'s rail', rowA.hiddenClosed && rowA.current === 'webtest' && rowA.onScreen && rowA.add && rowA.overflow <= 390, JSON.stringify(rowA));
-    await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`); await sleep(3000);
+    await A.run(`setTimeout(() => { $('rail-add').click(); $('room-address').value = 'webtest2'; $('room-password').value = 'pw2'; $('room-form').requestSubmit(); })`);
+    await waitFor(A, `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest2'`); await sleep(300); // the reload and the join, polled (the rail draws on the welcome)
     const movedA = await where(A);
     check('phone: Join another room lands joined in it', movedA.joined && movedA.room === 'webtest2' && movedA.rooms === 'webtest,webtest2*', JSON.stringify(movedA));
     // launch (a reload): the last saved room opens by itself, the join form never showing; a rejection shows the form
@@ -2182,6 +2257,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       recent.shown && recent.rows === 'W:webtest,MN3:movie-night-3,B2:band2' && recent.forget === '#i-x Forget webtest,#i-x Forget movie-night-3,#i-x Forget band2'
       && recent.fields === 'name,address,password' && recent.phone.overflow <= 390 && recent.phone.row >= 44
       && recent.forgot.rooms === 'webtest,movie-night-3' && recent.forgot.password === '' && recent.forgot.rows === 2, JSON.stringify(recent));
+} // late
+if (mine('signin')) { quiet = false;
+    if (!has('late')) { await A.run(`saveRoom('webtest2', 'pw2')`); await B.run(`saveRoom('movie-night-3', '')`); } // the rooms the late group leaves saved
+
     // the one-time sign-in hint (account.js signinHint): a returning guest (a name saved before the page loaded) gets a
     // corner card after the launch's auto-join, focus left alone; Not now ends it for good; a fresh profile never sees it
     const hintBack = async (T, pre) => { await T.run(`${pre}; location.reload()`); await sleep(1500); return waitFor(T, `return document.readyState === 'complete' && !$('app').hidden && state.me && true`, 20000); };
@@ -2190,6 +2269,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, aboveTabs: !tabs?.height || r.bottom <= tabs.top + 1, tall: Math.min(...[...h.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height)) }`);
     for (const [T, size] of [[B, 'computer'], [A, 'phone']]) {
       await hintBack(T, `delete localStorage.signinHinted; delete sessionStorage.left`); // B left its room above (no auto-join this session)
+      await waitFor(T, `return !$('signin-hint').hidden`, 5000); // the card comes just after the join (flaked read at once, on a busy machine and before sharding)
       const h = await hintOf(T);
       check(`sign-in hint (${size}): a returning guest gets the card after joining, labelled, not modal, focus left alone, on screen${size === 'phone' ? ' above the tabs, 44 px buttons' : ''}`,
         h.shown && h.label && !h.focus && !h.modal && h.inside && (size === 'computer' || (h.aboveTabs && h.tall >= 44)), JSON.stringify(h));
@@ -2395,11 +2475,16 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await B.run(`$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`);
     await waitFor(B, `return document.readyState === 'complete' && localStorage['${aWeb}'] && true`, 20000);
     check('… the passphrase brings the admin key from the first device', await B.run(`return localStorage['${aWeb}']`) === aKeys[aWeb], aWeb);
+} // signin
+if (mine('status')) { quiet = false; 
     await statusChecks(A);
+    } mine('end');
+    quiet = false;
     const errs = [...A.errors, ...B.errors];
     check('no page errors', !errs.length, errs.join(' / '));
   } catch (e) {
-    check('run', false, e.message);
+    quiet = false; check('run', false, e.message); // a replay that threw is no muted pass
+    if (process.env.E2E_DEBUG) console.log(e.stack);
   } finally {
     procs.forEach((p) => p.kill());
     klipy.close();
