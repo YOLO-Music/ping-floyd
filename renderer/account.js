@@ -88,7 +88,9 @@ async function pushSettings(keepalive = false) {
   } catch { acct.wait = Date.now() + 30000; // offline: try again in 30 s
   } finally { acct.pushing = false; }
 }
-function startSync() { acct.scanTimer ??= setInterval(scanSettings, 2000); }
+// every 2 s while the page shows, every 30 s while it's hidden (the tray: few changes); hiding or showing scans at once
+function startSync() { clearInterval(acct.scanTimer); acct.scanTimer = setInterval(scanSettings, document.hidden ? 30000 : 2000); }
+document.addEventListener('visibilitychange', () => { if (acct.scanTimer) { scanSettings(); startSync(); } });
 addEventListener('pagehide', () => { if (localStorage.account) { scanSettings(); pushSettings(true); } }); // a change made just before closing
 
 // The account's settings into localStorage: a newer value wins (a removal removes). first: this device's first sign-in,
