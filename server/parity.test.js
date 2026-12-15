@@ -93,7 +93,7 @@ async function adminAndMember(server) {
 const cases = {
   'join: the first join with a password; a wrong or blank password is refused and closed; the welcome': async (s, D) => {
     const a = await member(s, 'alice');
-    const keys = ['t', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', ...(D.adminKeys ? ['key'] : [])];
+    const keys = ['t', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', 'mine', 'topics', 'emoji', ...(D.adminKeys ? ['key'] : [])];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
     assert.deepEqual([a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
       [['general', 'random'], ['lounge'], { general: [], random: [] }, {}, {}, [], []]);
@@ -168,7 +168,7 @@ const cases = {
     assert.deepEqual((await update()).reactions, { '👍': ['bob'] });
     b.send({ t: 'react', channel: 'general', id: one.id, emoji: '👍' }); // again: taken back
     assert.deepEqual((await update()).reactions, {});
-    b.send({ t: 'react', channel: 'general', id: one.id, emoji: '💩' });
+    b.send({ t: 'react', channel: 'general', id: one.id, emoji: 'nope' }); // not an emoji
     assert.equal((await b.next('notice')).text, 'Unknown reaction.');
     b.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack' });
     assert.match((await b.next('notice')).text, /only edit your own/);
@@ -389,8 +389,8 @@ const cases = {
     assert.deepEqual([seen.song.id, seen.from, seen.created], [song.id, a.id, true]); // everyone: \`from\` says whose app opens it
     assert.deepEqual((await b.next('jams')).jams.map((j) => [j.id, j.name]), [[song.id, 'Riff']]);
     b.send({ t: 'jam', do: 'open', song: song.id });
-    assert.deepEqual(await b.next('jamChat'), { t: 'jamChat', channel: `jam:${song.id}`, msgs: [] });
-    assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song });
+    assert.deepEqual(await b.next('jamChat'), { t: 'jamChat', channel: `jam:${song.id}`, msgs: [], mine: [] });
+    assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { ...song, mine: [] } }); // mine: per member (bob made nothing)
     b.send({ t: 'jam', do: 'open', song: 'nope' });
     assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { id: 'nope', deleted: true } });
     b.send({ t: 'voice', joined: true, channel: `jam:${song.id}` });
