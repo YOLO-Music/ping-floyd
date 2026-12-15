@@ -2765,6 +2765,22 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   assert.ok(pass(1, 0).until * 48000 > 144000);
 });
 
+test('jam: a pf-host take stops at the room\'s file cap from its FLAC size so far (engState), not with a linked Drive or an older pf-host', () => {
+  const { JAM } = require('./rules');
+  const said = [], ctx = { RATE: 48000, JAM_FILE_MAX: JAM.FILE_MAX, JAM_FULL: 'full', performance, jamStatus: (x) => said.push(x), stopRecording: () => said.push('stop'),
+    paintTransport() {}, paintHead() {}, jamPlaying: () => true, state: {}, jam: { rec: { state: 'recording', takes: [{}] } } };
+  const engState = require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-play.js'), 'utf8').match(/\nfunction engState\([\s\S]*?\n\}/)[0] + '\nengState', ctx);
+  const ev = (bytes, encoded = 48000 * 200) => ({ playing: true, recording: true, recorded: 48000 * 200, encoded, bytes });
+  engState(ev(JAM.FILE_MAX - 400000)); // 200 s of take at 50 MB less 400 KB: room for the last second at its worst
+  engState(ev(undefined)); // an older pf-host: no bytes
+  ctx.state.drive = { linked: true };
+  engState(ev(JAM.FILE_MAX));
+  assert.deepEqual(said, []);
+  ctx.state.drive = null;
+  engState(ev(JAM.FILE_MAX - 400000, 48000 * 199)); // a second not encoded yet: it might not fit
+  assert.deepEqual(said, ['full', 'stop']);
+});
+
 test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf), on pf-host\'s clock when it plays (pfOffset, fileRate)', () => {
   const { passesOf, pfOffset, fileRate, takePlace } = require('./renderer/jam-pass');
   // no loop: the file starts `latency` before the record point; the count-in before it (head) stays in the file, unplayed

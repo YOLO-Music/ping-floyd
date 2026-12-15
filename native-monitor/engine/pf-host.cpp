@@ -48,7 +48,7 @@
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
 //   none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
-//   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the last take's samples); events
+//   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the take's samples; bytes: its biggest FLAC so far, of `encoded` samples); events
 //   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}],
 //   takes: [{strip, file, latencySamples, passes}]} (the first take's fields at the top): each
 //   take as clips (one, or one per loop pass), placed by the round trip and its strip's plug-ins. The metronome's click is on the monitor outputs only.
@@ -421,6 +421,7 @@ public:
             t.strip = a.strip;
             t.w = writer (a.file, 2);
             if (t.w == nullptr) { takes.pop_back(); disarm(); return "can't write " + a.file.getFullPathName() + " (.wav: 32-bit float, .flac: 24-bit)"; }
+            if (a.file.hasFileExtension ("flac")) { t.count = std::make_unique<FlacCount>(); t.w->setDataReceiver (t.count.get()); }
             t.file = a.file;
         }
         armAdjust = adjust;
@@ -518,7 +519,10 @@ public:
     JamTrack* track (int i) { return i >= 0 && i < (int) tracks.size() ? tracks[(size_t) i].get() : nullptr; }
     var info()
     {
-        return object ({ { "pos", playhead.load() }, { "playing", playing.load() }, { "recording", recording.load() }, { "recorded", recorded.load() }, { "armed", isArmed() },
+        int64 bytes = 0, encoded = recorded; // the biggest FLAC take so far, and the samples every one has encoded
+        for (auto& t : takes) if (t.count != nullptr) { bytes = jmax (bytes, t.count->bytes.load()); encoded = jmin (encoded, t.count->samples.load()); }
+        return object ({ { "pos", playhead.load() }, { "playing", playing.load() }, { "recording", recording.load() }, { "recorded", recorded.load() },
+                         { "bytes", bytes }, { "encoded", encoded }, { "armed", isArmed() },
                          { "tracks", numTracks() }, { "underruns", underruns.load() }, { "counting", countLeft > 0 },
                          { "loop", loopEnd > loopStart ? object ({ { "start", loopStart }, { "end", loopEnd } }) : var() },
                          { "tempo", object ({ { "bpm", bpm.load() }, { "beats", beats.load() }, { "click", click.load() },
@@ -631,15 +635,18 @@ public: // the take files, also render's
     // A take always records to a WAV, whose header is rewritten every second, so a crash keeps all but the last second
     // (FLAC can't be flushed): a .flac take records to <name>.flac.wav and is converted after punch-out.
     static File recPath (const File& f) { return f.hasFileExtension ("flac") ? f.getSiblingFile (f.getFileName() + ".wav") : f; }
+    static AudioFormatWriterOptions options (bool flac, int channels) // .wav: 32-bit float, .flac: 24-bit
+    {
+        return AudioFormatWriterOptions{}.withSampleRate (48000).withNumChannels (channels).withBitsPerSample (flac ? 24 : 32)
+            .withSampleFormat (flac ? AudioFormatWriterOptions::SampleFormat::integral : AudioFormatWriterOptions::SampleFormat::floatingPoint);
+    }
     static std::unique_ptr<AudioFormatWriter> fileWriter (const File& f, int channels) // a new file (.wav: 32-bit float, .flac: 24-bit)
     {
         const bool flac = f.hasFileExtension ("flac");
         if (! (flac || f.hasFileExtension ("wav")) || f.exists()) return {};
         std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (f);
         if (static_cast<FileOutputStream&> (*os).failedToOpen()) return {};
-        const auto opts = AudioFormatWriterOptions{}.withSampleRate (48000).withNumChannels (channels).withBitsPerSample (flac ? 24 : 32)
-                              .withSampleFormat (flac ? AudioFormatWriterOptions::SampleFormat::integral : AudioFormatWriterOptions::SampleFormat::floatingPoint);
-        auto w = flac ? FlacAudioFormat().createWriterFor (os, opts) : WavAudioFormat().createWriterFor (os, opts);
+        auto w = flac ? FlacAudioFormat().createWriterFor (os, options (true, channels)) : WavAudioFormat().createWriterFor (os, options (false, channels));
         if (w == nullptr) f.deleteFile(); // ours: just made
         return w;
     }
@@ -747,9 +754,34 @@ private:
     std::atomic<int64> recorded { 0 }; // the take's samples so far (jam.state, the page's file cap)
     int armAdjust = 0;
     TimeSliceThread writerThread { "pf-take" }; // before the writers: they flush into it as they go
+    // A FLAC take's size so far, for the page's file cap: each block its WAV gets (on the writer thread, never the audio
+    // thread) also encoded as finish() will, into a stream that only counts. bytes: up to `samples` (less FLAC's last block).
+    struct FlacCount : AudioFormatWriter::ThreadedWriter::IncomingDataReceiver
+    {
+        struct Counter : OutputStream
+        {
+            std::atomic<int64>& n;
+            int64 pos = 0;
+            explicit Counter (std::atomic<int64>& c) : n (c) {}
+            bool write (const void*, size_t size) override { pos += (int64) size; if (pos > n) n = pos; return true; }
+            int64 getPosition() override { return pos; }
+            bool setPosition (int64 p) override { pos = p; return true; } // the header, rewritten at the end
+            void flush() override {}
+        };
+        std::atomic<int64> bytes { 0 }, samples { 0 };
+        std::unique_ptr<AudioFormatWriter> w;
+        FlacCount() { std::unique_ptr<OutputStream> os = std::make_unique<Counter> (bytes); w = FlacAudioFormat().createWriterFor (os, options (true, 2)); }
+        void reset (int, double, int64) override {}
+        void addBlock (int64 start, const AudioBuffer<float>& b, int offset, int n) override
+        {
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, offset, n);
+            samples = start + n;
+        }
+    };
     struct Take
     {
         Strip* strip = nullptr; // App refuses to remove an armed strip
+        std::unique_ptr<FlacCount> count; // before w, so it outlives w's last flush
         std::unique_ptr<AudioFormatWriter::ThreadedWriter> w;
         File file;
         int64 latency = 0;

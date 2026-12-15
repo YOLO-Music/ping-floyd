@@ -11,7 +11,7 @@ if (PART && !['protocol', 'aux', 'console'].includes(PART)) throw new Error(`PF_
 const test = (name, ...rest) => (!PART || PART === partOf(name) ? nodeTest(name, ...rest) : undefined);
 const assert = require('node:assert');
 const { spawn, execFileSync } = require('child_process');
-const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('fs');
+const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync, statSync } = require('fs');
 const os = require('os');
 // The null devices run on thread clocks: on macOS CI's VM, or any machine under load (the owner's Mac at load ≈ 9 with an
 // e2e beside it), they wake late and the null main clock drops what it falls behind, so the aux tests' timing bounds loosen
@@ -931,9 +931,16 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.ok(armed.ok && armed.armed, armed.error);
   assert.strictEqual((await h.send('strips', { list: [{ id: 'a', inputs: [2] }, { id: 'b', inputs: [2, 3] }] })).ok, false, 'an armed strip stays');
   assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
-  await sleep(1500);
+  await sleep(700);
+  const mid = await h.send('jam.state');
+  await sleep(800);
+  const end = await h.send('jam.state'); // the page stops a take at the room's file cap from these (jam-play.js engState)
   assert.ok((await h.send('jam.stop')).ok);
   const done = await h.event('take.done');
+  const size = statSync(f('tc.flac')).size, bound = end.bytes + (end.recorded - end.encoded + 4096 + 48000) * 6; // the page's
+  t.diagnostic(`tc.flac: ${size} bytes; mid-take ${mid.bytes} (${mid.encoded} of ${mid.recorded} samples), at the stop ${end.bytes} (${end.encoded} of ${end.recorded})`);
+  assert.ok(mid.bytes > 0 && end.bytes > mid.bytes && end.encoded > mid.encoded, 'the FLAC count grows as the take records');
+  assert.ok(end.bytes <= size && size <= bound, `the final FLAC (${size}) between the count (${end.bytes}) and the page's bound (${bound})`);
   t.diagnostic(JSON.stringify(done.takes.map((x) => [x.strip, x.passes])));
   assert.strictEqual(done.dropped, 0);
   assert.deepStrictEqual(done.takes.map((x) => x.strip), ['a', 'b', 'c']);
