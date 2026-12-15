@@ -575,7 +575,7 @@ async function record() {
   const nat = strips.filter((i) => i.type === 'guitar'),
     web = strips.filter((i) => i.type !== 'guitar');
   /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
-  const rec = (jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips });
+  const rec = (jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips, host: engineOn() }); // host: pf-host stopping ends it, even before it arms (gotJamEngine)
   paintTransport();
   const giveUp = (text, locked = true) => {
     // Cancel, a failure, or no lock
@@ -625,6 +625,7 @@ async function record() {
   try {
     if (engineOn()) {
       await eng(async () => {
+        if (rec.cancel) return; // pf-host stopped meanwhile: not started again for nothing
         if (punch && engPlaying()) engState(await ncall('jam.stop')); // playing: from the pre-roll, as from a stop
         // for the browser takes: pf-host's playhead as seen here (engState), from the last one seen
         rec.clock = engPlaying() && jam.eng ? [{ t: jam.eng.at, pos: jam.eng.pos }] : [];

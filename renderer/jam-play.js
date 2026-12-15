@@ -504,14 +504,15 @@ function gotJamEngine(ev) {
   if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || (ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message))) {
     jam.eng = null; // loaded again on the next play
-    // only a take with a pf-host part (its strips' takes, or its clock): a browser-only take carries on (pf-host's idle quit, #465)
-    if ((jam.rec?.takes?.length || jam.rec?.clock) && ev.event !== 'restarted') {
+    // only a take with a pf-host part (pf-host was on as it began, or is its clock): a browser-only take carries on (pf-host's idle quit, #465)
+    if ((jam.rec?.host || jam.rec?.clock) && ev.event !== 'restarted') {
       // the take so far is kept (main: pending), offered to upload
       const rec = jam.rec;
+      rec.cancel = true; // one still arming: record() gives up at its next step (#471)
       jam.rec = null;
       unlock();
       takeEnded();
-      jamStatus('The low latency engine stopped while you recorded: the take so far is kept on this computer.');
+      jamStatus(rec.started ? 'The low latency engine stopped while you recorded: the take so far is kept on this computer.' : "The low latency engine stopped: recording didn't start.");
       if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
     }
