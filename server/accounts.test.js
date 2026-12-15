@@ -806,8 +806,9 @@ test('signed identities (#541): one for a room origin, checked offline; a wrong 
   const pub = { kid: k.kid, key: k.key };
   const aud = 'wss://ping.example';
   const t = await signIdentity(k, 'acct-1', aud);
-  assert.deepEqual(await identityOf(t, aud, pub), { sub: 'acct-1' });
-  assert.deepEqual(await identityOf(await signIdentity(k, 'acct-1', aud, Date.now(), { dev: 'd1', dl: 'Mac app' }), aud, pub), { sub: 'acct-1', dev: 'd1', dl: 'Mac app' }); // the device (#560): an id and a short plain label, kept in the member's small attachment
+  assert.deepEqual(await identityOf(t, aud, pub), { sub: 'acct-1', ok: false });
+  assert.deepEqual(await identityOf(await signIdentity(k, 'acct-1', aud, Date.now(), { dev: 'd1', dl: 'Mac app' }), aud, pub), { sub: 'acct-1', ok: false, dev: 'd1', dl: 'Mac app' }); // the device (#560): an id and a short plain label, kept in the member's small attachment
+  assert.deepEqual(await identityOf(await signIdentity(k, 'acct-1', aud, Date.now(), { ok: true }), aud, pub), { sub: 'acct-1', ok: true }); // a private server's allowed account
   assert.equal(await identityOf(t, 'ws://10.0.0.5:7777', pub), null); // a friend's host can't pass it on
   assert.equal(await identityOf(t, aud, pub, Date.now() + 3600001), null); // expired after an hour
   const [body, sig] = t.split('.');
@@ -831,9 +832,175 @@ test('signed identities (#541): one for a room origin, checked offline; a wrong 
   assert.match(res.headers.get('Cache-Control'), /public/);
   const key = await res.json();
   assert.deepEqual(Object.keys(key).sort(), ['key', 'kid']); // never the private key
-  const { sub, dev, dl } = await identityOf(got.identity, aud, key);
+  const { sub, dev, dl, ok } = await identityOf(got.identity, aud, key);
+  assert.equal(ok, false); // an open server: no list, nobody needs it
   assert.match(sub, /^[\da-f-]{36}$/);
   assert.match(dev, /^[\w-]{12}$/);
   assert.equal(dl, 'A device'); // the label the sign-in gave (none here)
   assert.equal((await identityOf((await call('identity', { token, aud }, ip)).identity, aud, key)).sub, sub); // the same account, the same key
+});
+
+test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make accounts, join, create and peek; others are refused with nothing stored; in-app names; renames count at the next sign-in; a hosted room needs none of it', async () => {
+  const os = require('os'),
+    path = require('path'),
+    net = require('net');
+  const { DatabaseSync } = require('node:sqlite');
+  const { client } = require('./test-client');
+  const { startHost } = require('../desktop/host');
+  const { identityOf } = await import('./identity.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-private-'));
+  const open = worker;
+  // made-up names, any case and spacing: compared lowercase
+  worker = await unstable_dev('worker.ts', {
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persist: true,
+    persistTo: dir,
+    logLevel: 'error',
+    vars: {
+      ACCOUNTS_TEST: '1',
+      DISCORD_CLIENT_ID: 'dcid',
+      DISCORD_CLIENT_SECRET: 'dsecret',
+      DISCORD_AUTH: `${dc.url}/oauth2/authorize`,
+      DISCORD_API: `${dc.url}/api`,
+      DISCORD_REDIRECT: 'http://127.0.0.1/auth/discord',
+      ALLOWED_DISCORD: ' Dev.One ,devtwo,'
+    },
+    experimental: { disableExperimentalWarning: true }
+  });
+  const aud = 'ws://ping.shittydev.com'; // the rooms' origin under wrangler dev (room.test.js's who test)
+  // every row of every room's SQLite file (chat, kv, alarm...), as text
+  const roomRows = () => {
+    const at = path.join(dir, 'v3/do/ping-floyd-Room');
+    if (!fs.existsSync(at)) return new Set();
+    const all = fs
+      .readdirSync(at)
+      .filter((f) => /^[0-9a-f]{64}\.sqlite$/.test(f))
+      .flatMap((f) => {
+        const db = new DatabaseSync(path.join(at, f), { readOnly: true });
+        const rows = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_\\_miniflare%' ESCAPE '\\'") // the local runtime's own
+          .all()
+          .flatMap(({ name }) => {
+            const q = db.prepare(`SELECT * FROM "${name}"`);
+            q.setReadBigInts(true);
+            return q.all().map((r) => f + name + JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
+          });
+        db.close();
+        return rows;
+      });
+    return new Set(all);
+  };
+  const sockets = [];
+  const join = async (room, identity, ip) => {
+    const c = client(room, { port: worker.port, ip });
+    sockets.push(c);
+    await c.send({ t: 'join', name: `n${sockets.length}`, password: 'pw', ...(identity && { identity }) });
+    return { ...(await Promise.race([c.next('welcome'), c.next('error')])), c };
+  };
+  const signIn = async (id, username, ip) => {
+    dc.user = { id, username };
+    return (await viaDiscord(ip)).finish();
+  };
+  const idOf = async (token, ip) => (await call('identity', { token, aud }, ip)).identity;
+  try {
+    const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
+    const okOf = async (token, ip) => (await identityOf(await idOf(token, ip), aud, key))?.ok;
+    // sign-up: a password one is refused; a Discord one by a name not on the list too, and makes no account
+    const pw = await call('signup', { user: 'stranger', password: 'correct horse' }, '10.6.0.1');
+    assert.deepStrictEqual([pw.status, pw.code], [403, 'privateServer']);
+    const outsider = await signIn('6000000000000001', 'Outsider', '10.6.0.2');
+    assert.deepStrictEqual([outsider.status, outsider.token], [403, undefined]);
+    assert.match(outsider.error, /private/);
+    assert.equal((await call('peek', { user: 'outsider' }, '10.6.0.2')).discord, undefined);
+    // an older Discord name ("dev.one#4321": not unique) never counts as the built-in one
+    dc.user = { id: '6000000000000009', username: 'dev.one', discriminator: '4321' };
+    assert.equal((await (await viaDiscord('10.6.0.9')).finish()).status, 403);
+    // a built-in name (another case): an account, and its identities say ok
+    const dev = await signIn('6000000000000002', 'DEV.one', '10.6.0.3');
+    assert.deepStrictEqual([dev.status, dev.made], [200, true]);
+    assert.equal((await call('peek', { user: 'dev.one' }, '10.6.0.3')).dname, 'dev.one');
+    assert.equal(await okOf(dev.token, '10.6.0.3'), true);
+
+    // rooms: signed out, junk, or no identity: refused at once with privateServer, for a new room (a create) and nothing stored
+    for (const [identity, ip] of [
+      [undefined, '10.6.1.1'],
+      ['junk.token', '10.6.1.2']
+    ]) {
+      const e = await join('dev-room', identity, ip);
+      assert.deepStrictEqual([e.t, e.code, e.msg], ['error', 'privateServer', 'This server is private. Host your own room with Host in the desktop app.']);
+    }
+    assert.deepStrictEqual([...roomRows()], [], 'a refused create stores nothing');
+    // the allowed account creates (it gets the admin key) and joins
+    const made = await join('dev-room', await idOf(dev.token, '10.6.0.3'), '10.6.1.3');
+    assert.equal(made.t, 'welcome');
+    assert.ok(made.key, 'its maker');
+
+    // Server access: an allowed person sees both lists, adds a name; built-in names stay
+    const devices = await call('devices', { token: dev.token }, '10.6.0.3');
+    assert.deepStrictEqual(devices.access, { builtIn: ['dev.one', 'devtwo'], added: [] });
+    const added = await call('access', { token: dev.token, add: ' DevThree ' }, '10.6.0.3');
+    assert.deepStrictEqual(
+      added.added.map(({ name, by }) => [name, by]),
+      [['devthree', 'dev.one']]
+    );
+    assert.equal((await call('access', { token: dev.token, add: 'no spaces allowed' }, '10.6.0.3')).status, 400);
+    assert.equal((await call('access', { token: dev.token, add: 5 }, '10.6.0.3')).status, 400);
+    const builtIn = await call('access', { token: dev.token, remove: 'DevTwo' }, '10.6.0.3');
+    assert.deepStrictEqual([builtIn.status, builtIn.error], [400, "Built-in names can't be removed in the app."]);
+    // that Discord user can now make an account and join
+    const three = await signIn('6000000000000003', 'devthree', '10.6.0.4');
+    assert.deepStrictEqual([three.status, three.made], [200, true]);
+    assert.equal((await join('dev-room', await idOf(three.token, '10.6.0.4'), '10.6.1.4')).t, 'welcome');
+    // a refused join to the existing room writes nothing either
+    let before = roomRows();
+    assert.equal((await join('dev-room', undefined, '10.6.1.5')).code, 'privateServer');
+    assert.deepStrictEqual(roomRows(), before);
+    // peeks: an allowed identity only
+    const peekKey = (await made.c.next('peek')).peek;
+    const peek = (id) => fetch(`http://127.0.0.1:${worker.port}/room/dev-room/peek?key=${peekKey}${id ? `&id=${id}` : ''}`);
+    const nope = await peek();
+    assert.deepStrictEqual([nope.status, await nope.text()], [403, 'Private.']);
+    assert.equal((await peek(await idOf(dev.token, '10.6.0.3'))).status, 200);
+
+    // a rename on Discord counts at that person's next Discord sign-in
+    assert.equal((await signIn('6000000000000003', 'Renamed3', '10.6.0.5')).made, false);
+    assert.equal(await okOf(three.token, '10.6.0.4'), false);
+    assert.equal((await signIn('6000000000000003', 'devthree', '10.6.0.6')).made, false);
+    assert.equal(await okOf(three.token, '10.6.0.4'), true);
+
+    // removing an in-app name: no new ok tokens at once; the account still signs in, the rooms refuse it, it can't add
+    assert.deepStrictEqual((await call('access', { token: dev.token, remove: 'devthree' }, '10.6.0.3')).added, []);
+    const old = await idOf(three.token, '10.6.0.4');
+    assert.equal((await identityOf(old, aud, key)).ok, false);
+    assert.equal((await join('dev-room', old, '10.6.1.6')).code, 'privateServer');
+    assert.equal((await call('refresh', { token: three.token }, '10.6.0.4')).status, 200);
+    assert.equal((await call('devices', { token: three.token }, '10.6.0.4')).access, undefined);
+    assert.equal((await call('access', { token: three.token, add: 'devthree' }, '10.6.0.4')).status, 403);
+    before = roomRows();
+    assert.equal((await peek(old)).status, 403);
+    assert.deepStrictEqual(roomRows(), before);
+
+    // a hosted room (desktop/host.js) never asks: anyone joins as before
+    const port = await new Promise((res) => {
+      const s = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = s.address().port;
+        s.close(() => res(p));
+      });
+    });
+    const h = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(dir, 'chat.json') });
+    await h.ready;
+    try {
+      const ws = new (require('ws'))(`ws://127.0.0.1:${port}`);
+      ws.once('open', () => ws.send(JSON.stringify({ t: 'join', name: 'guest', password: 'pw' })));
+      assert.ok(await new Promise((r) => ws.on('message', (d) => JSON.parse(d).t === 'welcome' && r(true))));
+      ws.close();
+    } finally {
+      h.close();
+    }
+  } finally {
+    for (const c of sockets) c.ws.close();
+    await worker.stop();
+    worker = open;
+  }
 });

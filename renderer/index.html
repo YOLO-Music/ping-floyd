@@ -768,6 +768,15 @@
         <p id="acct-phrase-error" class="error" role="alert"></p>
         <div class="dialog-buttons"><button id="acct-phrase-go" type="submit">Sync them</button></div>
       </form>
+      <form id="acct-access" class="set-section" hidden aria-labelledby="acct-access-title">
+        <h3 id="acct-access-title">Server access</h3>
+        <p class="field-hint">This server is private: these Discord usernames may use its rooms.</p>
+        <ul id="acct-access-list" class="acct-devices"></ul>
+        <label for="acct-access-name">Add Discord username</label>
+        <input id="acct-access-name" maxlength="32" autocomplete="off" spellcheck="false" required>
+        <p id="acct-access-error" class="error" role="alert"></p>
+        <div class="dialog-buttons"><button type="submit">Add</button></div>
+      </form>
       <section class="set-section" aria-labelledby="acct-devices-title">
         <h3 id="acct-devices-title">Devices</h3>
         <ul id="acct-devices" class="acct-devices"></ul>

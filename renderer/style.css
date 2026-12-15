@@ -2127,9 +2127,10 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 .channel[aria-current="true"] { background: var(--hover); }
 /* ---------- ui components (renderer/ui.js, #641; the rules: .claude/notes/architecture.md, UI components). Tokens only, so
    the light theme needs nothing of its own. One spacing scale (4/8/12/16/24), one type scale (--fs-*) ---------- */
-/* toggle: a checkbox styled as a switch; off on --secondary (4.5:1 or more in both themes), on the accent */
+/* toggle: a checkbox styled as a switch; off on --secondary with a --muted ring (4.9:1), on the accent */
 input.ui-switch { appearance: none; position: relative; flex: none; width: 34px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: var(--r-pill); background: var(--secondary); cursor: pointer; transition: background-color var(--t-1) var(--ease); }
 input.ui-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: translate var(--t-2) var(--ease); }
+input.ui-switch:not(:checked) { box-shadow: inset 0 0 0 1px var(--muted); }
 input.ui-switch:checked { background: var(--accent); }
 input.ui-switch:checked::before { translate: 14px 0; }
 input.ui-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -2140,7 +2141,7 @@ input.ui-switch:disabled { opacity: var(--disabled); cursor: default; }
 .ui-seg-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .ui-seg-opt span { padding: 4px 10px; border-radius: var(--r-xs); font-size: var(--fs-sm); font-weight: 600; line-height: 18px; color: var(--text-2); white-space: nowrap; transition: background-color var(--t-1) var(--ease), color var(--t-1) var(--ease); }
 .ui-seg-opt:hover span { color: var(--text); }
-.ui-seg-opt:has(input:checked) span { background: var(--raised); color: var(--text); box-shadow: var(--elev-1); }
+.ui-seg-opt:has(input:checked) span { background: var(--accent); color: #fff; box-shadow: var(--elev-1); } /* 4.6:1; the accent 3:1 or more on the well */
 .ui-seg-opt:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: var(--r-xs); }
 /* picker: the choice's icon in a tinted tile, its name over a second line, the up-down chevrons */
 button.ui-picker { display: flex; align-items: center; gap: var(--s-2); width: 100%; min-width: 0; min-height: 36px; padding: 4px 8px 4px 6px; border-radius: var(--r-md); background: var(--raised); color: var(--text); box-shadow: var(--elev-1); text-align: left; font-weight: 400; }
@@ -2171,7 +2172,7 @@ input.ui-search { flex: 1; min-width: 0; padding: 0; border: 0; background: none
 .ui-list { display: grid; outline: none; }
 .ui-group-h { padding: 8px 8px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
 .ui-opt { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 8px; border-radius: var(--r-sm); cursor: pointer; }
-.ui-opt.active { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.ui-opt.active { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 0 0 0 2px var(--focus); } /* where the keys are: a ring, not only a tint */
 .ui-opt[aria-selected="true"] .ui-txt b { color: var(--text); }
 .ui-opt[aria-disabled="true"] { opacity: var(--disabled); cursor: default; }
 .ui-check { flex: none; display: grid; margin-left: auto; color: var(--accent-text); visibility: hidden; }
@@ -2203,7 +2204,8 @@ button.ui-info:is(:hover, [aria-expanded="true"]) { color: var(--text); backgrou
 .ui-chip.red { --lc: var(--led-red); --lt: var(--led-red-text); }
 .ui-chip.low { --lc: var(--led-low); --lt: var(--led-low-text); }
 button.ui-chip { cursor: pointer; }
-button.ui-chip[aria-pressed="false"] { background: none; border: 1px dashed var(--line-2); color: var(--muted); }
+button.ui-chip[aria-pressed="false"] { background: none; border: 1px dashed var(--muted); color: var(--muted); }
+button.ui-chip[aria-pressed="true"] { border-color: var(--lc); } /* on: a solid ring in its color */
 button.ui-chip:hover { filter: none; border-color: var(--lc); }
 button.ui-chip:disabled { opacity: var(--disabled); cursor: default; }
 /* slider with its value in a pill */
@@ -2216,8 +2218,19 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .ui-more .icon { width: 18px; height: 18px; }
 .ui-menu { min-width: 180px; }
 .ui-menu button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); background: none; color: var(--text); font-size: var(--fs-md); text-align: left; white-space: nowrap; }
-.ui-menu button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: #fff; filter: none; outline: none; }
+.ui-menu button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: #fff; filter: none; }
+.ui-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .ui-menu button:disabled { opacity: var(--disabled); cursor: default; }
+/* a white thumb on white: a ring (one rule each: a browser drops a list with a pseudo-element it lacks) */
+[data-theme="light"] .slider::-webkit-slider-thumb { box-shadow: 0 0 0 1px var(--secondary), var(--e-1); }
+[data-theme="light"] .slider::-moz-range-thumb { box-shadow: 0 0 0 1px var(--secondary), var(--e-1); }
+/* Windows high contrast: the states that are only colours get a system colour */
+@media (forced-colors: active) {
+  input.ui-switch { border: 1px solid CanvasText; }
+  input.ui-switch::before { background: CanvasText; }
+  input.ui-switch:checked { background: Highlight; }
+  :is(.ui-opt.active, .ui-seg-opt:has(input:checked) span, .ui-menu button:focus-visible) { outline: 2px solid Highlight; }
+}
 @media (pointer: coarse) {
   button.ui-picker, .ui-opt, .ui-menu button { min-height: 44px; }
   button.ui-info, button.ui-more { width: 40px; height: 40px; }
