@@ -792,6 +792,7 @@ function gotSearch(msg) {
 // touch screens have a ⋯ button instead.
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
 let replyTo = null; // { id, name, text, channel }
+let popped = ''; // `${id} ${emoji}`: the reaction you just clicked, which pops as its message comes back (never someone else's)
 
 // /poll [2h|3d] Question | option | option (2-10 options; the server checks it all). Votes are keyed by name, like reactions.
 function sendPoll(arg) {
@@ -822,6 +823,9 @@ function messageTools(li, m) {
   if (!m.id) return;
   li.dataset.id = m.id;
   const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
+  const react = (emoji) => { popped = `${m.id} ${emoji}`; change('react', { emoji }); };
+  const pop = popped.startsWith(`${m.id} `) ? popped : ''; // this redraw is your click's echo
+  if (pop) popped = '';
   // an emoji's text, or a Lucide icon (its label is the tooltip and what screen readers say)
   const tool = (label, text, onclick, icon) => {
     const b = el('button', { type: 'button', textContent: text, title: label, onclick });
@@ -850,8 +854,9 @@ function messageTools(li, m) {
   const reacted = Object.entries(m.reactions ?? {});
   if (reacted.length) {
     li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
-      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => change('react', { emoji }));
-      chip.className = 'reaction';
+      const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => react(emoji));
+      chip.className = pop === `${m.id} ${emoji}` ? 'reaction pop' : 'reaction';
+      chip.onanimationend = () => chip.classList.remove('pop'); // once: not again when the chat is shown again
       chip.replaceChildren(emojiNode(emoji), ` ${names.length}`); // a room emoji's picture
       chip.title = names.join(', ');
       chip.setAttribute('aria-pressed', names.includes(me));
@@ -863,8 +868,8 @@ function messageTools(li, m) {
   const tools = el('div', { className: 'msg-tools' });
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
-    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
-    tool('Add reaction', '', () => openEmoji((emoji) => change('react', { emoji })), 'smile-plus'),
+    ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
+    tool('Add reaction', '', () => openEmoji((emoji) => react(emoji)), 'smile-plus'),
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
     ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),

@@ -221,12 +221,13 @@ function renderBoard() {
   $('sound-board').replaceChildren(...state.board.map((s) => {
     const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
     play.dataset.url = s.url;
-    play.style.setProperty('--c', colorOf(s.name));
     play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
     const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
     remove.setAttribute('aria-label', remove.title);
     remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
-    return el('div', { className: 'sound' }, play, remove);
+    const tile = el('div', { className: 'sound' }, play, remove);
+    tile.style.setProperty('--c', colorOf(s.name)); // the tile's and its playing ring's color
+    return tile;
   }));
   if (!state.board.length) {
     soundEditing = false;
