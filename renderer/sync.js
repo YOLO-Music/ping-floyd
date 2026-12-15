@@ -47,6 +47,17 @@ async function syncKey(password, ksalt) {
   const salt = new TextEncoder().encode(`ping-floyd sync key v1:${ksalt}`); // its own context: never the sign-in's hash
   return syncB64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: SYNC_ITERATIONS }, base, 256)));
 }
+// The ownerKey (who made what) a room is sent (#418): our room server's rooms (server: its wss origin) get it as it is;
+// any other host (a friend's app, host.js) one derived for that host's origin, which can't pass as you anywhere else.
+// The parsed origin: an exact compare (no userinfo, look-alike or port tricks) and one key however the address is typed.
+// shortcut: two hosts at one address (192.168.1.5 on two home networks) get the same key; a host keypair proving itself
+// with a signed challenge if that matters (an id the host sends is its own choice, so it can't help)
+async function roomOwnerKey(key, url, server) {
+  const { origin } = new URL(url);
+  if (origin === server) return key;
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return syncB64(new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(`ping-floyd owner key v1:${origin}`))));
+}
 const aesKey = (key, use) => crypto.subtle.importKey('raw', syncBytes(key), 'AES-GCM', false, [use]);
 async function sealValue(key, name, plain) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -61,4 +72,4 @@ async function openValue(key, name, v) {
   } catch { return null; }
 }
 
-if (typeof module !== 'undefined') module.exports = { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue };
+if (typeof module !== 'undefined') module.exports = { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey };
