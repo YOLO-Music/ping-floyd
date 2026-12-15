@@ -1,12 +1,5 @@
-// Who a password guess comes from, for the lockout: the address, or for IPv6 its /64 network. One home or phone line
-// gets a whole /64 (2^64 addresses), so locking out single IPv6 addresses would allow endless guesses.
-export function lockoutKey(ip) {
-  if (!ip.includes(':')) return ip;
-  const [head, tail] = ip.split('::');
-  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
-  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
-  return `${groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':')}::/64`;
-}
+// lockoutKey: one copy in rules.js, which host.js uses too (IPv6 /64 for global addresses, IPv4 and ::ffff: IPv4 per address)
+export { lockoutKey } from '../rules.js';
 
 // Both servers' fails tables (lockouts, rations) keep `until`: a lockout's or window's end, else when the row was last
 // touched. Now and then (1 in 50; SWEEP_ODDS var: tests) rows past it by FAILS_KEEP_MS go, so a flood of addresses can't

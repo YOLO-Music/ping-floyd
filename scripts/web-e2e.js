@@ -169,7 +169,7 @@ async function tab(port) {
 }
 const shot = async (t, name) => {
   if (!SHOTS || quiet) return; // a muted replay saves nothing
-  await sleep(250); // past the appear animations (200 ms at most)
+  await sleep(250); // past the appear animations (240 ms at most)
   fs.writeFileSync(path.join(SHOTS, name), Buffer.from((await t.cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
 };
 
@@ -415,12 +415,17 @@ if (mine('chat')) { quiet = false;
       jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back, JSON.stringify(jump));
     // reduced motion: no animations (the message tools fade in otherwise: no rise, a sweep down the chat twitched)
     const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
-    const motion = { normal: await B.run(tools) };
+    // a dialog rises in over 240 ms and stays laid out while it fades out (140 ms), then is gone
+    const dialogMotion = `const d = $('confirm-dialog'); d.showModal(); const r = { in: getComputedStyle(d).transitionDuration }; d.close();
+      r.leaving = d.checkVisibility() && getComputedStyle(d).pointerEvents === 'none'; await new Promise((ok) => setTimeout(ok, 300)); r.gone = !d.checkVisibility(); return r`;
+    const motion = { normal: await B.run(tools), dialogIn: await B.run(dialogMotion) };
     await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     motion.reduced = await B.run(tools);
-    motion.dialog = await B.run(`$('confirm-dialog').showModal(); const n = getComputedStyle($('confirm-dialog')).animationName; $('confirm-dialog').close(); return n`);
+    motion.dialog = await B.run(dialogMotion);
     await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-    check('reduced motion turns the animations off (message tools, dialogs)', motion.normal === 'pf-fade' && motion.reduced === 'none' && motion.dialog === 'none', JSON.stringify(motion));
+    check('motion: a dialog comes in and goes out; reduced motion turns the animations and transitions off (message tools, dialogs)',
+      motion.normal === 'pf-fade' && motion.dialogIn.in === '0.24s' && motion.dialogIn.leaving && motion.dialogIn.gone
+      && motion.reduced === 'none' && motion.dialog.in === '0s' && !motion.dialog.leaving, JSON.stringify(motion));
     // the phone: the Chat tab shows a dot for a message that came while on another tab, gone when back
     const dot = await A.run(`document.querySelector('.tabs [data-tab="people"]').click(); return document.querySelector('.tabs [data-tab="chat"]').classList.contains('unread')`);
     await B.run(`$('chat-input').value = '||secret|| for @ann'; $('chat-form').requestSubmit();`);
@@ -633,6 +638,26 @@ if (mine('chat')) { quiet = false;
     const ownVid = await B.run(`const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`);
     check('a video file plays in its card: yours at once, a friend\'s Play downloads it into a Blob and shows its first frame (Download stays); over 200 MB only Download',
       !vid.before && vid.label === 'Play strum.mp4' && vid.blob && vid.w === 64 && vid.ready >= 2 && vid.gone && vid.get && ownVid.blob && ownVid.w === 64 && vid.cap.join() === 'true,false,false', JSON.stringify({ vid, ownVid }));
+    // the room's Drive (no Google here: the room's answers stubbed): with one linked, your card offers Keep, which POSTs the
+    // file to the room; a kept file whose sender has left downloads from the room's Drive
+    const keepB = await B.run(`const m = state.history[state.channel].find((x) => x.text.startsWith('📎 demo take.wav')); const was = state.drive; const get = window.fetch; let asked;
+      const none = !fileCard(m, m.text.match(FILE_TAG)[1]).querySelector('.file-keep');
+      state.drive = { linked: true }; window.fetch = async (url, init) => { asked = { url, size: init.body.size, type: init.body.type }; return new Response('{}'); };
+      const card = fileCard(m, m.text.match(FILE_TAG)[1]); const b = card.querySelector('.file-keep'); b?.click(); await new Promise((r) => setTimeout(r, 100));
+      window.fetch = get; state.drive = was;
+      return { none, label: b?.getAttribute('aria-label'), url: asked?.url.replace(/^.*\\/room\\/[^/]+/, '').replace(/key=.*/, 'key='), size: asked?.size, type: asked?.type, id: m.id, status: card.querySelector('.file-status').textContent }`);
+    const fromDrive = await A.run(`const fb = fetchBlob; let asked; fetchBlob = async (c, asBlob) => { asked = asBlob && c.blob; return new Blob([new Uint8Array([1, 2, 3])]); };
+      const card = fileCard({ id: 999999, from: 424242, name: 'gone', text: '📎 old.pdf (3 B)\\n[file:0123456789abcdef]', drive: 'drive-file-1234' }, '0123456789abcdef');
+      window.saved = null; card.querySelector('.file-get').click(); await new Promise((r) => setTimeout(r, 100));
+      const r = { asked, kept: card.querySelector('.file-status').textContent, saved: window.saved?.name, size: window.blob?.size };
+      const there = state.members.find((x) => x.id !== state.me).id; asked = null; window.saved = null; /* its sender is here but their copy is gone (a reload): the Drive's */
+      const c2 = fileCard({ id: 999997, from: there, name: 'bob', text: '📎 old2.pdf (3 B)\\n[file:fedcba9876543210]', drive: 'drive-file-5678' }, 'fedcba9876543210');
+      c2.querySelector('.file-get').click(); for (let i = 0; i < 50 && !window.saved; i++) await new Promise((res) => setTimeout(res, 100)); fetchBlob = fb;
+      return { ...r, fallback: asked, saved2: window.saved?.name }`);
+    check('the room\'s Drive: Keep shows on your file only with a Drive linked and POSTs it (no Content-Type) to the room; a kept file downloads from the Drive once its sender has left, or when their copy is gone',
+      keepB.none && keepB.label === 'Keep demo take.wav in the room\'s Drive' && keepB.url === `/jam/file/${keepB.id}?key=` && keepB.size === FILE_BYTES && keepB.type === '' && /^Keeping/.test(keepB.status)
+      && fromDrive.asked === 'drive-file-1234' && fromDrive.kept === 'Downloaded' && fromDrive.saved === 'old.pdf' && fromDrive.size === 3
+      && fromDrive.fallback === 'drive-file-5678' && fromDrive.saved2 === 'old2.pdf', JSON.stringify({ keepB, fromDrive }));
     // pasting a picture into the message box sends it like the paperclip; pasting text stays text
     const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -690,7 +715,7 @@ if (mine('chat')) { quiet = false;
     // the recorder (desktop only: here with main's MP3 encoder stubbed) on the page's engine: 2 s of the fake mic (one
     // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
     const recd = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
-      window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; return new Uint8Array(5000).fill(0xff); } };
+      window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; const mp3 = new Uint8Array(5000).fill(0xff); mp3.set([0xff, 0xfb, 0x90, 0x64]); return mp3; } }; // a frame header: the room checks it (audioOk)
       const box = $('messages'); box.scrollTop = box.scrollHeight; await wait(100); startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
       await until(() => riff.take?.bytes); const t = riff.take;
       return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff'), pinned: box.scrollHeight - box.scrollTop - box.clientHeight < 2 }`);
@@ -2502,7 +2527,7 @@ if (mine('late')) { quiet = false;
     check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
-    await waitFor(B, `return document.readyState === 'complete' && !!$('connect-error').textContent`); // the reload, polled
+    await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
     check('a switch with a wrong saved password lands on the join screen with the error and that room', !failed.app && failed.error === 'Wrong password' && failed.address === 'webtest2' && !failed.retry, JSON.stringify(failed));
     // phones: the same rail, in the drawer
