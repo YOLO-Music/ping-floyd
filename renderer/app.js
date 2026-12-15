@@ -470,6 +470,7 @@ function handle(msg) {
       state.emoji = msg.emoji;
       if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
       return renderAdmin();
+    case 'events': return gotEvents(msg.events);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();
