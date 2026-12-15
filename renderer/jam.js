@@ -148,7 +148,7 @@ async function findDry() {
         .map((x) => x.dry.key)
     )
   ];
-  const here = keys.length ? await jamFile('dry', { keys }).catch(() => []) : []; // main's 'dry' (#512); none before it
+  const here = keys.length ? await jamFile('dry', { keys }).catch(() => []) : []; // main's 'dry' (#512)
   if (String(here) === String([...jam.dryHere])) return;
   jam.dryHere = new Set(here);
   renderSong();

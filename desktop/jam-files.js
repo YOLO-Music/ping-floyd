@@ -27,9 +27,8 @@ const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
 const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
 const dryFiles = (take) => ['flac', 'wav'].flatMap((ext) => [takeFile(`${take}-dry`, ext), jamPath('dry', take, ext)]); // pending, kept
 const jamBool = (v) => v === true;
-// a piece flipped to Dry (Mix, #478; jam-pass.js playable's dryTake): its take's dry copy kept on this computer (#512:
-// userData/dry/<take>.<ext>), else its own file
-const dryOr = (c) => (c?.dryTake !== undefined && ['flac', 'wav'].map((ext) => jamPath('dry', c.dryTake, ext)).find((f) => fs.existsSync(f))) || cached(c);
+// a piece flipped to Dry (Mix, #478; jam-pass.js playable's dryTake): its take's dry copy on this computer, else its own file
+const dryOr = (c) => (c?.dryTake !== undefined && dryFiles(c.dryTake).find((f) => fs.existsSync(f))) || cached(c);
 // The disk side, with or without pf-host (the desktop app without it still caches downloads)
 // Windows: a file just written can be held for a while (pf-host's converter closing it, an antivirus scan or the indexer):
 // EPERM/EBUSY/EACCES on rename. Retry ~5 s, backing off; then copy it and delete the original (its own retries; a file

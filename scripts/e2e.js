@@ -1286,21 +1286,21 @@ async function jamChecks(A, B, hostDir) {
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
   check('jam: bob sees the song with a dot (gone once open), its track and waveform', seen.dot && !seen.dotAfter && seen.rows === 1, JSON.stringify(seen));
-  // Jam / Mix (#478): alice's own view. Mix with no dry takes says so; a dry take kept on her computer (#512's userData/dry/,
+  // Jam / Mix (#478): alice's own view. Mix with no dry takes says so; a dry take kept on her computer (userData/dry/,
   // the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the take 4 s); bob still hears
   // the take; Jam puts everything back
   const dryWav = await A(`const w = wav16(Int16Array.from({ length: 24000 }, (_, i) => Math.sin(i / 7) * 9000), 48000); return btoa(String.fromCharCode(...new Uint8Array(w.buffer)))`);
   fs.mkdirSync(path.join(hostDir, 'dry'), { recursive: true });
   fs.writeFileSync(path.join(hostDir, 'dry', 'e2e-dry.wav'), Buffer.from(dryWav, 'base64'));
-  const mixed = await A(`const c = jam.song.tracks[0].clips[0], on = (id) => $(id).getAttribute('aria-pressed'), find = findDry, r = {};
+  const mixed = await A(`const c = jam.song.tracks[0].clips[0], on = (id) => $(id).getAttribute('aria-pressed'), r = {};
     r.jam = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden];
     $('jam-mode-mix').click(); r.mix = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden, $('jam-mix-note').textContent, !!document.querySelector('#jam-rows .jam-dry')];
-    findDry = async () => {}; c.dry = { key: 'e2e-dry' }; jam.dryHere = new Set(['e2e-dry']); jam.rows.clear(); renderSong();
-    const flip = () => document.querySelector('#jam-rows .jam-dry'); r.wet = [flip()?.textContent, flip()?.getAttribute('aria-pressed'), $('jam-mix-note').hidden];
+    c.dry = { key: 'e2e-dry' }; jam.rows.clear(); renderSong(); // findDry asks main ('dry'), which finds the file
+    const flip = () => document.querySelector('#jam-rows .jam-dry'); await until(flip); r.wet = [flip()?.textContent, flip()?.getAttribute('aria-pressed'), $('jam-mix-note').hidden];
     flip().click(); await until(() => flip()?.getAttribute('aria-pressed') === 'true'); r.dry = flip().textContent;
     const piece = heard(jam.song)[0][0]; r.plays = [piece.dryTake, (await bufferOf(piece)).length, (await bufferOf(c)).length];
     $('jam-mode-jam').click(); r.back = [on('jam-mode-jam'), !!flip(), heard(jam.song)[0][0].dryTake ?? null, mixFlips()];
-    findDry = find; delete c.dry; jam.dryHere.clear(); jam.rows.clear(); renderSong(); return r`);
+    delete c.dry; jam.dryHere.clear(); jam.rows.clear(); renderSong(); return r`);
   const bobMix = await B(`return [$('jam-mode-mix').getAttribute('aria-pressed'), !!document.querySelector('#jam-rows .jam-dry'), heard(jam.song)[0][0].dryTake ?? null]`);
   check(
     'jam Mix: the Jam / Mix switch is your own (bob stays in Jam); Mix with no dry takes says "No dry takes yet"; a take with its dry take here flips Wet/Dry and Dry plays that file; Jam puts it back',
