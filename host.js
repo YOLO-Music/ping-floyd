@@ -14,6 +14,9 @@ const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: to
 const IDLE_MS = 75000, JOIN_MS = 10000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+// a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
+// could take down the app's main process with one message
+const guard = (f) => (...a) => { try { f(...a); } catch (err) { console.error('host: message dropped', err); } };
 const requirePassword = (p) => {
   // the relay listens on every network the host is on, not only Tailscale, so a blank password is an open room
   if (!p) throw new Error('Set a room password to host.');
@@ -309,7 +312,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     let id = null;
     ws.opened = ws.seen = Date.now();
     ws.on('error', () => ws.terminate()); // e.g. a message over maxPayload; unhandled, it would crash the host
-    ws.on('message', (raw, binary) => {
+    ws.on('message', guard((raw, binary) => {
       ws.seen = Date.now();
       if (!binary && raw.length === 4 && String(raw) === 'ping') return ws.send('pong'); // the app's keepalive (the room server auto-answers it)
       let msg;
@@ -470,7 +473,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         pushRoster();
         broadcast({ t: 'notice', text: `${old} is now ${name}.` });
       }
-    });
+    }));
     ws.on('close', () => {
       if (id !== null && members.get(id)?.ws === ws && members.delete(id)) { forget(id); pushRoster(); } // not a newer socket's that resumed the id
     });
