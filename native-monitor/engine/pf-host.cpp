@@ -182,7 +182,7 @@ struct Aux final : AudioIODeviceCallback
 {
     static constexpr int RING = 1 << 15;
     static constexpr double MAX_DEV = 0.001;
-    std::unique_ptr<AudioIODevice> device; // none: the null test device, fed by `clock`
+    std::unique_ptr<AudioIODevice> device; // none: the null test device, written by the engine's callback (pumpNullAux)
     String name;
     StringArray names; // its channels
     int channels = 2, block = 64, inLatency = 64; // block, inLatency, the FIFO: in its own samples
@@ -205,12 +205,14 @@ struct Aux final : AudioIODeviceCallback
     std::atomic<float> fillNow { 0 }, ratioNow { 1 }, steerNow { 1 }; // steerNow: the PI's slow part alone (the clocks' learned ratio)
     std::atomic<int64> framesIn { 0 }, framesOut { 0 }; // aux frames read, engine frames made of them: the long-term ratio
     std::atomic<int> nudge { 0 }; // pf-host.test.js only (auxNudge): a fill step, > 0 the engine pauses reading that many frames, < 0 drops them
-    std::thread clock;
-    std::atomic<bool> running { true };
+    // the null test device: no thread of its own. The engine's callback writes its blocks on the engine's own frame count,
+    // so a stalled or bursting test machine (macOS CI) can't step its clock against the engine's (a fill step: a jump)
+    AudioBuffer<float> simIns;
+    int64 simEngine = 0, simDone = 0; // the engine's frames since it opened, its own frames written
 
-    ~Aux() override { if (device) device->stop(); running = false; if (clock.joinable()) clock.join(); }
-    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin (to marginMax: 20 ms; the null
-    // aux 8192, as CI VMs wake its clock late). Owner: no drifts. Each margin change moves the vocal against the guitar, so
+    ~Aux() override { if (device) device->stop(); }
+    // the FIFO's fill it holds: two of its blocks of jitter, the engine's block, and a margin (to marginMax: 20 ms).
+    // Owner: no drifts. Each margin change moves the vocal against the guitar, so
     // it settles once: it doubles at each underrun in the first 10 s after open, then is frozen (calls and takes alike)
     // but for a device really struggling (3 underruns within 10 s: doubles again). It never shrinks; a reopen resets it.
     // The ratio steer (not the margin) keeps the two clocks from drifting apart.
@@ -256,22 +258,24 @@ struct Aux final : AudioIODeviceCallback
             out.clear (0, n);
             if (ready < tgt) return;
             fifo.finishedRead (ready - tgt); // start exactly at the target: a ratio held at its limit couldn't bring an excess down
-            primed = true; avg = tgt; pos = 0; // integ kept: the clocks' learned offset outlives an underrun (re-learning it would drift)
+            primed = true; avg = slow = tgt; pos = 0; // integ kept: the clocks' learned offset outlives an underrun (re-learning it would drift)
             return;
         }
         if (const int k = nudge.exchange (0); k > 0) pause = k;
         else if (k < 0) { fifo.finishedRead (jmin (-k, ready)); ready = fifo.getNumReady(); }
         if (pause > 0) { pause -= n; out.clear (0, n); return; }
-        if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
+        if (ready > tgt + 2 * block + (int) ((n + 480) * base) + margin) { fifo.finishedRead (ready - tgt); ready = tgt; avg = slow = tgt; ++overruns; } // the engine stopped a while (a reopen): catch up now, the 0.1% drift steer would take minutes
         avg += (ready - avg) * jmin (1.0, n / 4800.0); // ~100 ms: the blocks' jitter averaged out
-        const double e = avg - tgt;
+        slow += (ready - slow) * jmin (1.0, n / 48000.0); // ~1 s: when the fill is really back (the hold's release)
+        const double e = avg - tgt, es = slow - tgt;
         // PI: settles at the target, not beside it. Anti-windup (owner: no drifts): off target (a stall, a burst, a lost
         // buffer) only the fast part steers the fill home, at most 0.1% a side; the slow part (the clocks' learned offset)
         // waits from 64 frames off (about where the fast part saturates: (0.1% ± the offset) / 2e-5 is 25-75) until the fill
-        // crosses back over the target (or sits within 16 frames for 2 s), else it winds up
+        // crosses back over the target (or sits within 16 frames for 2 s; both on a 1 s average, so a block's sawtooth
+        // can't release it early), else it winds up
         // on the slow way back and overshoots (macOS CI: pinned at its limit, the fill gliding). At most 0.02% a second.
-        if (std::abs (e) > 64) { held = e > 0 ? 1 : -1; nearFor = 0; }
-        else if (held != 0 && (held * e <= 0 || (std::abs (e) <= 16 && (nearFor += n) > 2 * 48000))) held = 0;
+        if (std::abs (e) > 64) { held = e > 0 ? 1 : -1; nearFor = 0; slow = avg; }
+        else if (held != 0 && (held * es <= 0 || (std::abs (es) <= 16 && (nearFor += n) > 2 * 48000))) held = 0;
         if (held == 0) integ = jlimit (-MAX_DEV, MAX_DEV, integ + jlimit (-2e-4 * n / 48000.0, 2e-4 * n / 48000.0, 1e-10 * e * n));
         ratio = base * (1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e)); // its rate's, steered: the steer locks the long-term rate
         const int need = (int) (pos + (n - 1) * ratio) + 3;
@@ -310,7 +314,7 @@ struct Aux final : AudioIODeviceCallback
 
 private:
     bool primed = false;
-    double pos = 0, avg = 0, integ = 0, ratio = 1; // the engine's audio thread only
+    double pos = 0, avg = 0, slow = 0, integ = 0, ratio = 1; // the engine's audio thread only
     static constexpr int64 SETTLE = 10 * 48000; // the first 10 s after open; also the window for "struggling"
     int64 age = 0, burstAt = 0, nearFor = 0; // samples the engine has asked for since open; the current window's start; the fill near its target while held
     int held = 0, pause = 0; // the steer's slow part held (the side the fill left on: 1 above, -1 below); auxNudge's pause left
@@ -859,6 +863,7 @@ public:
         callBus.clear (0, n);
         voiceBus.clear (0, n);
         monBus.clear (0, n);
+        if (aux != nullptr && aux->device == nullptr) pumpNullAux (*aux, n);
         if (aux != nullptr) aux->read (auxBuf, n, jam.isRecording()); // a take's placement holds: no margin change mid-take, ever
         constexpr int mi = AUX_BASE;
         const auto input = [&] (int i) -> const float* // a main input, or an aux channel after them
@@ -1023,7 +1028,7 @@ public:
             double phase = 0;
             const auto start = Time::getMillisecondCounterHiRes();
             int64 done = 0;
-            airStart = start; airBlock = b; airDone = 0;
+            airBlock = b; airDone = 0;
             while (clockRunning)
             {
                 const auto due = (int64) ((Time::getMillisecondCounterHiRes() - start) * r / 1000.0);
@@ -1050,16 +1055,15 @@ public:
     }
     void stopClock() { clockRunning = false; if (clock.joinable()) clock.join(); airDone = -1; }
 
-    // The null device's output 1 as a mic in the room hears it at wall time ms (Time::getMillisecondCounterHiRes): what
-    // a callback played, one block (its output latency) later. For the null aux device's clock thread: waits (a few ms)
-    // for the main clock to get there.
-    float heard (double ms, const std::atomic<bool>& running)
+    // The null device's output 1 as a mic in the room hears it at its frame j: what a callback played, one block (its output
+    // latency) later. On the engine's thread (pumpNullAux): never waits; not played yet, or gone, is silence.
+    float heardAt (double j)
     {
-        const double j = (ms - airStart) * 48.0 - airBlock;
-        if (airDone < 0 || j < 0) return 0;
-        for (int w = 0; airDone <= (int64) j + 1; ++w) if (w > 50 || ! running || airDone < 0) return 0; else Thread::sleep (1);
+        j -= airBlock;
+        const auto done = airDone.load();
+        if (done < 0 || j < 0 || (int64) j + 1 >= done) return 0;
         const auto k = (int64) j;
-        if (k + AIR <= airDone) return 0;
+        if (k + AIR <= done) return 0;
         const float f = (float) (j - (double) k);
         return air[(size_t) (k & (AIR - 1))] * (1.0f - f) + air[(size_t) ((k + 1) & (AIR - 1))] * f;
     }
@@ -1117,12 +1121,31 @@ private:
     AbstractFifo fifo { RING };
     std::vector<float> ring = std::vector<float> (4 * RING);
     Aux* aux = nullptr; // swapped under the lock
+    // The null aux device: its own clock 0.05% fast (the drift correction at work, inside its 0.1% reach so an excess fill
+    // drains), counted on the engine's frames; input latency one block; its second input hears the null device's out 1
+    // (a mic in the room; silence beside a real interface). Its blocks are written here, just before the engine reads it.
+    void pumpNullAux (Aux& a, int n)
+    {
+        const int b = a.block;
+        const double r = a.rate * 1.0005, at = (double) (airDone.load() - a.simEngine); // the null device's frame at its open
+        a.simEngine += n;
+        for (; a.simDone + b <= (int64) ((double) a.simEngine * r / 48000.0); a.simDone += b)
+        {
+            for (int i = 0; i < b; ++i)
+            {
+                const double t = (double) (a.simDone + i) / r;
+                a.simIns.setSample (0, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * a.tone * t));
+                a.simIns.setSample (1, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * 440.0 * t) + heardAt (at + (t - b / r) * 48000.0));
+            }
+            a.write (a.simIns.getArrayOfReadPointers(), 2, b);
+        }
+    }
+
     AudioBuffer<float> auxBuf { 2, 64 };
     // what the null device's output 1 played, for the null aux device's mic (heard): by main sample index
     static constexpr int AIR = 1 << 15;
     std::vector<float> air = std::vector<float> (AIR);
     std::atomic<int64> airDone { -1 };
-    std::atomic<double> airStart { 0 };
     std::atomic<int> airBlock { 64 };
     std::atomic<int> dropped { 0 };
 
@@ -1853,7 +1876,6 @@ private:
         if (type == "null")
         {
             a->block = a->inLatency = 256; // like a built-in mic's buffer
-            a->marginMax = 8192; // a test device on a thread clock: CI VMs wake it late, in bursts
             if (msg.hasProperty ("rate")) // a mic at another rate (tests: 44100)
             {
                 a->rate = (double) msg["rate"];
@@ -1862,6 +1884,7 @@ private:
             }
             if (msg.hasProperty ("tone")) a->tone = jlimit (20.0, a->rate / 2 - 100, (double) msg["tone"]); // tests: aliasing
             a->names = { "330 Hz", "440 Hz + Out 1" };
+            a->simIns.setSize (2, a->block);
         }
         else
         {
@@ -1894,32 +1917,6 @@ private:
         a->ring.clear();
         engine->setAux (a.get());
         if (a->device) a->device->start (a.get());
-        else
-            a->clock = std::thread ([a = a.get(), e = engine.get()]
-            {
-                // the null aux device: its own clock 0.05% fast (the drift correction at work, inside its 0.1% reach so an
-                // excess fill drains), input latency one block
-                const int b = a->block;
-                AudioBuffer<float> ins (2, b);
-                const double r = a->rate * 1.0005, start = Time::getMillisecondCounterHiRes();
-                int64 done = 0;
-                while (a->running)
-                {
-                    const auto due = (int64) ((Time::getMillisecondCounterHiRes() - start) * r / 1000.0);
-                    for (int k = 0; done + b <= due && k < 100; ++k, done += b)
-                    {
-                        for (int i = 0; i < b; ++i)
-                        {
-                            const double s = (double) (done + i) / r;
-                            ins.setSample (0, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * a->tone * s));
-                            ins.setSample (1, i, 0.05f * (float) std::sin (MathConstants<double>::twoPi * 440.0 * s) + e->heard (start + (s - b / r) * 1000.0, a->running));
-                        }
-                        a->write (ins.getArrayOfReadPointers(), 2, b);
-                    }
-                    if (done + b <= due) done = due;
-                    Thread::sleep (1);
-                }
-            });
         aux = std::move (a);
         auxBlocks = -1;
         return {};
