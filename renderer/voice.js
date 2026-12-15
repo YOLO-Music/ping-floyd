@@ -11,22 +11,22 @@ const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls 
 
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
-  const muted = mutedBadge();
+  const muted = mutedBadge(), mic = micBadge();
   const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
   const clip = clipBadge('●');
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), clip, muted, latency);
+  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), mic, clip, muted, latency);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
-  return { li, av, latency, muted, clip };
+  return { li, av, latency, muted, clip, mic };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
   const av = paintAvatar(el('div', { className: 'avatar' }), m.name, state.pics.get(m.id));
   const video = el('video', { autoplay: true, playsInline: true, muted: true }); // cameras have no sound
   const latency = el('span', { className: 'latency' });
-  const muted = mutedBadge();
+  const muted = mutedBadge(), mic = micBadge();
   const clip = clipBadge('● clip buffer on');
   const tile = el('figure', { className: 'ptile' }, av, video,
-    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), clip, muted, latency));
+    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), mic, clip, muted, latency));
   let flip = null;
   if (me) {
     flip = setIcon(el('button', { type: 'button', className: 'flip' }), 'switch-camera', phoneCameras ? 'Flip camera' : 'Next camera');
@@ -40,7 +40,15 @@ function voiceTile(m) {
     tile.onclick = () => openEars(m.id, tile);
     tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEars(m.id, tile); } };
   }
-  return { tile, av, video, latency, muted, flip, clip };
+  return { tile, av, video, latency, muted, flip, clip, mic };
+}
+// their own Mute or Deafen (the roster's; yours from your buttons, at once), apart from the muted-for-you badge
+const micBadge = () => el('span', { className: 'mic-badge', role: 'img', hidden: true });
+function paintMic(badge, mic) {
+  if (badge.dataset.mic === mic) return; // renderVoice runs several times a second while people talk
+  badge.dataset.mic = mic;
+  badge.hidden = !mic;
+  if (mic) setIcon(badge, mic === 'deaf' ? 'headphone-off' : 'mic-off', mic === 'deaf' ? 'Deafened' : 'Muted');
 }
 // The roster's clip: they keep the last minutes of the call to clip (clip.js), so nobody is recorded without knowing
 const clipBadge = (text) => el('span', { className: 'clip-badge', textContent: text, title: 'Clip buffer on: they keep the last few minutes of the call and can save them', hidden: true });
@@ -73,6 +81,8 @@ function renderVoice() {
     t.tile.classList.toggle('speaking', speaking);
     row.muted.hidden = t.muted.hidden = !mutedForMe;
     row.clip.hidden = t.clip.hidden = !m.clip;
+    const mic = m.id === state.me ? { muted: state.muted, deafened: state.deafened } : m;
+    for (const b of [row.mic, t.mic]) paintMic(b, mic.deafened ? 'deaf' : mic.muted ? 'muted' : '');
     const cam = cams.get(m.id) ?? null;
     if (t.video.srcObject !== cam) t.video.srcObject = cam;
     t.tile.classList.toggle('has-video', !!cam);
@@ -196,6 +206,7 @@ async function joinVoice(channel) {
   document.body.classList.add('in-voice');
   $('voice-bar').hidden = false;
   send({ t: 'voice', joined: true, channel });
+  sendMic(); // after the join: the room takes it only in voice
   voiceChanged(); // the Song plays for Just me again (an Into the call picked out of voice never leaks into the call); redraws its pickers
   jamVoiceTaken(channel);
   window.recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)

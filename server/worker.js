@@ -8,7 +8,7 @@ import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
-import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, micOf, sameMic } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -152,7 +152,7 @@ export class Room extends DurableObject {
   }
   pushRoster(except, gone) {
     const members = this.members(except);
-    const msg = { t: 'members', ...(gone && { gone }), members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) })) };
+    const msg = { t: 'members', ...(gone && { gone }), members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }), ...(m.voice && m.mic) })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
@@ -181,12 +181,19 @@ export class Room extends DurableObject {
       const there = voice ? this.members(ws).filter((m) => m.voice === voice) : [];
       const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), me.id) : null);
       const play = isJamVoice(voice) && (there.find((m) => m.play)?.play ?? (me.voice === voice && me.play)); // alone after a reconnect: its own
-      const { click: _, clip, play: _p, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
-      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }) });
+      const { click: _, clip, play: _p, mic, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too); Mute and Deafen too
+      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }), ...(voice && mic && { mic }) });
       this.send(ws, click ?? { t: 'click' });
       if (play) this.send(ws, play);
       this.pushRoster();
       if (voice && !me.voice && me.room) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
+    } else if (msg.t === 'mic') { // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
+      const mic = micOf(msg);
+      if (!me.voice || !mic || sameMic(me.mic, mic)) return;
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      ws.serializeAttachment({ ...me, mic });
+      this.pushRoster();
     } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
       if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
       const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state); // each turn-on tells the channel
@@ -420,7 +427,7 @@ export class Room extends DurableObject {
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const olds = ownerKeysOf(msg.ownerKeysOld); // this install's keys from before an account's replaced it (account.js): still its own
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
-    const self = { ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.play && { play: back.play }), ...(back?.voice && back.clip && { clip: true }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }), ...(olds.length && { byKeys: await Promise.all(olds.map(sha)) }) };
+    const self = { ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.play && { play: back.play }), ...(back?.voice && back.clip && { clip: true }), ...(back?.voice && back.mic && { mic: back.mic }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }), ...(olds.length && { byKeys: await Promise.all(olds.map(sha)) }) };
     ws.serializeAttachment(self);
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
@@ -455,7 +462,7 @@ export class Room extends DurableObject {
       m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
       try { m.ws.close(1000, 'resumed'); } catch {}
     }
-    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, jamLock: was.jamLock };
+    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, mic: was.mic, jamLock: was.jamLock };
   }
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
@@ -568,7 +575,7 @@ export class Room extends DurableObject {
     // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
     const gone = removed && all.filter((m) => m.voice === `jam:${removed}`);
     if (gone?.length) {
-      for (const { ws: mws, click, play, clip, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
+      for (const { ws: mws, click, play, clip, mic, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
       this.pushRoster();
     }
     // Drive files go to its trash (30 days to restore) after this message (driveTrash)
