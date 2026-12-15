@@ -284,9 +284,9 @@
             <div class="us-row"><span>Keyboard shortcuts<small>Hotkeys, push-to-talk and a MIDI pedal; also Ctrl/⌘ + /</small></span>
               <button id="keys-open" type="button" class="btn-secondary" title="Keyboard shortcuts (and MIDI pedal)" aria-label="Open keyboard shortcuts" aria-haspopup="dialog">Open</button></div>
           </section>
-          <section class="set-section desktop-only" aria-labelledby="us-audio-title">
+          <section class="set-section" aria-labelledby="us-audio-title">
             <h3 id="us-audio-title">Voice and audio</h3>
-            <div class="us-row"><span>Mixer<small>Your inputs, what friends hear from you (To call), where you hear them (Output), and friends' instruments</small></span>
+            <div class="us-row desktop-only"><span>Mixer<small>Your inputs, what friends hear from you (To call), where you hear them (Output), and friends' instruments</small></span>
               <button id="us-mixer" type="button" class="btn-secondary" aria-label="Open the mixer">Open</button></div>
             <div class="us-row"><label for="us-quality">Audio quality<small>What you send friends. Max by default; High or Data saver for a weak or mobile upload</small><small id="us-quality-hint" class="mixer-hint" hidden></small></label>
               <select id="us-quality"></select></div>
@@ -399,23 +399,30 @@
   </dialog>
 
   <dialog id="mixer" class="mixer" aria-labelledby="mixer-title">
-    <header class="mixer-head"> <!-- the web app's dialog; the mixer's own window has a native title bar instead -->
+    <header class="mixer-head"> <!-- the web app's title and ×; the mixer's own window has a native title bar, so only its views and Scenes -->
       <h2 id="mixer-title">Mixer</h2>
+      <!-- one view at a time (mixer.js mixerTab, the last one kept in localStorage.mixerTab): the console, or what you hear -->
+      <div class="mixer-tabs" role="tablist" aria-label="Mixer views">
+        <button id="mixer-tab-inputs" type="button" role="tab" aria-controls="mixer-inputs" aria-selected="true">Inputs</button>
+        <button id="mixer-tab-friends" type="button" role="tab" aria-controls="mixer-friends" aria-selected="false" tabindex="-1">Friends</button>
+      </div>
+      <button id="scenes-open" type="button" class="mixer-scenes" aria-haspopup="dialog" title="Scenes: save your whole mix (every input, its settings and effects) and load it back; strip presets too">Scenes</button>
       <button id="mixer-close" class="mixer-close" aria-label="Close mixer">×</button>
     </header>
-    <div class="console">
+    <div id="mixer-inputs" class="console" role="tabpanel" aria-labelledby="mixer-tab-inputs">
       <div id="strips" class="strips"></div>
-      <!-- the two ends, laid out like strips: To call (what friends get from you) and My ears (what you hear) -->
+      <!-- the end of the console, laid out like a strip: To call (what friends get from you) -->
       <section class="strip master" aria-label="To call: what friends get from you">
-        <div class="tape fixed" title="What friends get from you">To call</div>
-        <div class="master-notes"> <!-- the mix's well: what's no one input's (mixer.js renderMixer) -->
-          <p class="hint">To call on: friends hear that input. Off: only you do (Hear).</p>
+        <div class="tape fixed" title="What friends get from you: each input's To call on is in it">To call</div>
+        <div class="master-notes"> <!-- only what needs saying (mixer.js renderMixer, voice.js showUpload) -->
+          <p class="hint">To call on: friends hear that input. Off: only you do (Hear).</p> <!-- touch screens only: no tooltips there -->
           <p id="mixer-hint" class="mixer-hint" hidden></p>
-          <select id="audio-quality" class="tape" aria-label="Audio quality" title="Audio quality: how much you send friends, set by what you send (speech, or music and instruments). Only the rate changes."></select>
-          <p id="quality-hint" class="mixer-hint" hidden></p>
+          <p id="quality-hint" class="mixer-hint" hidden title="Audio quality is in User settings, under Voice and audio"></p>
         </div>
-        <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
-        <button id="master-pk" type="button" class="peak" title="Highest peak since reset, in dBFS. Click to reset.">−∞</button>
+        <div class="readouts">
+          <button id="master-pk" type="button" class="peak" title="Highest peak since reset, in dBFS. Click to reset.">−∞</button>
+          <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
+        </div>
         <div class="strip-body">
           <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
           <div class="meter gr" id="master-gr" aria-hidden="true" title="Protect: how much it turns loud peaks down"><i></i></div>
@@ -426,18 +433,19 @@
           </label>
           <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
           <button id="protect" type="button" class="lamp" aria-pressed="true" title="Protect from clipping: turns loud peaks down before friends hear them, with no added delay. It can't fix a signal that clipped in your interface.">Protect</button>
-          <button id="scenes-open" type="button" class="lamp" aria-haspopup="dialog" title="Scenes: save your whole mix (every input, its settings and effects) and load it back; strip presets too">Scenes</button>
         </div>
       </section>
-      <!-- each friend in your call with Voice and Instrument (voice.js renderEars), the output, Friends' instruments, Deafen -->
-      <section class="strip master ears" aria-label="My ears: what you hear">
-        <div class="tape fixed" title="What you hear: only on your side">My ears</div>
-        <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
-        <div id="ears-list" class="master-notes ears-list"></div>
-        <div class="lamps">
+    </div>
+    <!-- what you hear: the output, Friends' instruments, Deafen, and each friend in your call with Voice and Instrument (voice.js renderEars) -->
+    <div id="mixer-friends" class="friends" role="tabpanel" aria-labelledby="mixer-tab-friends" hidden>
+      <section class="ears" aria-label="My ears: what you hear">
+        <div class="ears-bar">
+          <label class="ears-out"><span>Output</span>
+            <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select></label>
           <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" aria-label="Mute instr.: friends' instruments" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Mute instr.</button>
           <button id="ears-deafen" type="button" class="lamp mute" aria-pressed="false" title="Deafen: you hear nobody and friends don't hear you (the call's Deafen)">Deafen</button>
         </div>
+        <div id="ears-list" class="ears-list"></div>
       </section>
     </div>
     <p id="mixer-status" class="sr-only" role="status"></p> <!-- errors and warnings, said once (mixer.js announce) -->

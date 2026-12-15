@@ -903,13 +903,21 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-base); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
 .mixer-close { flex: none; width: 32px; height: 32px; padding: 0; border-radius: var(--r-md); background: none; color: var(--muted); font-size: var(--fs-xl); line-height: 1; }
 .mixer-close:hover { background: var(--line-2); color: var(--text); filter: none; }
+/* its two views (mixer.js mixerTab): Inputs, Friends; Scenes beside them */
+.mixer-tabs { flex: 1; display: flex; gap: 4px; min-width: 0; }
+.mixer-tabs [role="tab"] { height: 32px; padding: 0 12px; border-radius: var(--r-md); background: none; color: var(--muted); font-size: var(--fs-ui); font-weight: 600; }
+.mixer-tabs [role="tab"]:hover { background: var(--line-2); color: var(--text); filter: none; }
+.mixer-tabs [role="tab"][aria-selected="true"] { background: var(--raised); color: var(--text); box-shadow: inset 0 -2px var(--accent); }
+.mixer-head h2 { flex: none; }
+.mixer-scenes { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: none; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }
+.mixer-scenes:hover { background: rgba(255, 255, 255, .04); color: var(--text); filter: none; }
 
 .console { display: flex; align-items: stretch; }
 .strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto; padding: 16px; border-right: 1px solid var(--line-2); }
 
 /* a strip: a card, its color a bar on top; top to bottom: name, source, Low latency, (the rack), dB, meter + fader, lamps */
 .strip {
-  position: relative; flex: 0 0 144px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 10px 10px; border-radius: var(--r-md);
+  position: relative; flex: 1 0 192px; max-width: 256px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 10px 10px; border-radius: var(--r-md);
   background: var(--surface); border: 1px solid var(--line); box-shadow: inset 0 3px var(--strip-color, transparent);
 }
 .strip:is(:hover, :focus-within) { border-color: var(--line-2); }
@@ -947,8 +955,9 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 
 /* meter beside the fader, both --fh tall; the readout sits above, so everything under the faders matches and they line up */
 .strip-body { display: flex; justify-content: center; gap: 12px; height: var(--fh); margin-top: auto; }
-.db { margin-top: auto; align-self: center; min-width: 60px; padding: 2px 8px; border-radius: var(--r-pill); background: var(--well); color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: center; }
-.db + .strip-body { margin-top: 0; }
+.db { min-width: 60px; padding: 2px 8px; border-radius: var(--r-pill); background: var(--well); color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: center; }
+.readouts { display: flex; justify-content: center; align-items: center; gap: 4px; margin-top: auto; } /* the peak over the meter, the dB over the fader: one row */
+.readouts + .strip-body { margin-top: 0; }
 /* the pan dial (mixer.js panDial, app.js's knob) at the top of the fader zone, beside the fader, on every strip: no height
    of its own, so fitFaders and the lamps are as before; its value under it, so the knob's own tip stays hidden */
 .pan-zone { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 30px; }
@@ -957,11 +966,10 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .pan-zone .strip-pan.knob .knob-tip { display: none; }
 .pan-value { color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .strip-error { margin: 0; font-size: var(--fs-xs); line-height: var(--lh); color: var(--danger-text); }
-.peak { align-self: center; margin-top: auto; width: 52px; height: 16px; padding: 0; border: 0; border-radius: var(--r-xs); background: none; color: var(--muted); font-size: var(--fs-xs); line-height: 16px; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; } /* the highest peak above the meter */
+.peak { width: 52px; height: 16px; padding: 0; border: 0; border-radius: var(--r-xs); background: none; color: var(--muted); font-size: var(--fs-xs); line-height: 16px; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; } /* the highest peak above the meter */
 .peak:hover { background: var(--well); }
 .peak.warn { color: var(--led-amber-text); }
 .peak.hot { color: var(--danger-text); }
-.db + .peak, .pan-zone + .peak, .peak + .strip-body { margin-top: 0; }
 .peak.idle { visibility: hidden; }
 .db.direct { margin-bottom: 0; cursor: help; } /* a lone input's state (its title says it) where the fader's readout would be */
 
@@ -979,7 +987,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .meter.clip::before { background: var(--led-red); }
 
 /* fader: a slim well with 6 dB ticks (from max down to -60) and 0 dB brighter, a flat cap with a centre line */
-.fader-slot { position: relative; display: flex; justify-content: center; --max: 6; --span: 66; --step: calc((var(--fh) - var(--th)) / var(--span)); } /* --step: px per dB along the cap's travel */
+.fader-slot { position: relative; display: flex; justify-content: center; margin-right: 12px; --max: 6; --span: 66; --step: calc((var(--fh) - var(--th)) / var(--span)); } /* --step: px per dB along the cap's travel */
 .fader-slot.hi { --max: 18; --span: 78; } /* every fader goes to +18 while a guitar is in the mix */
 /* the dB numbers beside the ticks (aria-hidden; fitFaders adds .off to those that would touch) */
 .fader-scale span { position: absolute; left: calc(50% + 17px); top: calc(var(--th) / 2 + var(--step) * (var(--max) - var(--db))); transform: translateY(-50%); font-size: var(--fs-xs); line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
@@ -1046,7 +1054,7 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 .strip-presets .scene-save { margin: 8px 0; }
 
 .strip.add {
-  flex: 0 0 88px; align-items: center; justify-content: center; gap: 4px; padding: 0; background: none; border: 1px dashed var(--line-2); box-shadow: none;
+  flex: 0 0 72px; align-items: center; justify-content: center; gap: 4px; padding: 0; background: none; border: 1px dashed var(--line-2); box-shadow: none;
   color: var(--muted); font-size: var(--fs-sm); font-weight: 600;
 }
 .strip.add span { font-size: var(--fs-2xl); font-weight: 400; line-height: 1; }
@@ -1055,20 +1063,25 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 /* the master: pinned right of the lane behind its divider; its title on top, Stereo and Mute stacked as tall as the lamps */
 .console > .master { flex: 0 0 144px; margin: 16px 16px calc(16px + var(--sb, 0px)); } /* --sb: the lane's scrollbar, so its bottom lines up (mixer.js fitFaders) */
 .master .lamp { flex: none; }
-.master .lamps { grid-template-columns: 1fr; } /* Stereo, then Mute (My ears: Instr. off, then Deafen): as tall as a strip's lamps */
+.master .lamps > :last-child { grid-column: 1 / -1; } /* Stereo and Mute, then Protect: as tall as a strip's lamps */
 .mixer .lamp#mixer-guitars-off[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); } /* a lamp here, not the old red button */
 /* the master's notes take the zone the strips' processing has; only a warning when there is one */
-.master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 4px; border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--line); }
+.master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; padding: 4px 0; }
 .mixer-hint { margin: 0; padding-left: 8px; border-left: 2px solid var(--led-amber); color: var(--led-amber-text); font-size: var(--fs-xs); font-weight: 600; line-height: var(--lh); }
 .mixer-hint[hidden] { display: none; }
-.master-notes > :is(#audio-quality, #quality-hint, #mixer-hint) { order: -1; } /* the echo warning stays in view in a short window */
-.master > .master-notes:not(.ears-list) { scrollbar-width: none; } /* the picker always shows; the note under it may run a line short, no bar for that */
-.master-notes > .hint { margin: 0 2px; font-size: var(--fs-xs); line-height: var(--lh); } /* what Send does, where phones see it too */
+.master-notes > .hint { margin: 0 2px; font-size: var(--fs-xs); line-height: var(--lh); } /* what Send does, for touch screens (no tooltips) */
+@media (hover: hover) { .master-notes > .hint { display: none; } }
 .db.ghost { visibility: hidden; } /* holds the dB pill's place (the CSP drops inline styles) */
-/* My ears (voice.js renderEars): pinned beside To call; its well a compact strip per friend in your call, their color a bar on
-   top like an input strip's: Voice and Instrument, each a slider over a hairline of their live level and a mute lamp */
-.console > .master.ears { flex-basis: 184px; margin-left: 0; }
-.ears-list { gap: 8px; }
+/* the Friends view (voice.js renderEars): the output, Mute instr. and Deafen on one row, then a compact strip per friend in your
+   call, side by side, their color a bar on top like an input strip's: Voice and Instrument, each a slider over a hairline of
+   their live level and a mute lamp */
+.mixer > .friends { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px; }
+.ears { display: grid; gap: 16px; }
+.ears-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ears-out { flex: 1 1 240px; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 420px; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }
+.ears-bar .lamp { flex: 0 0 auto; padding: 0 12px; }
+.ears-out .tape { flex: 1; min-width: 0; height: 28px; }
+.ears-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); align-items: start; gap: 12px; }
 .ears-list > .hint { margin: 2px; font-size: var(--fs-xs); line-height: var(--lh); }
 .ear-strip { display: grid; gap: 8px; min-width: 0; padding: 10px 8px 8px; border-radius: var(--r-md); background: var(--panel); box-shadow: inset 0 3px var(--strip-color, transparent), inset 0 0 0 1px var(--line); }
 .ear-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1112,15 +1125,14 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 .set-slot span { flex: none; white-space: nowrap; } /* the name stays whole; the value gives way */
 .set-slot small { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--text-2); font-size: var(--fs-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
 /* the processing zone: every strip has one, taking the height left (so the faders line up), scrolling inside when short */
-.strips .strip-top { flex: 1 1 auto; min-height: 64px; overflow: hidden auto; grid-auto-rows: max-content; } /* its parts never squeeze: it scrolls */
-.strip-top:not(:has(.inserts)) { gap: 4px; padding: 4px; } /* a mic's Noise and Gate */
-/* a mic's or app's well is mostly room for the zones to line up: an outline, not a dark block */
-.strips .strip-top:not(:has(.inserts)) { background: none; box-shadow: inset 0 0 0 1px var(--line); }
-.strip-top > .hint { margin: 2px 4px; line-height: var(--lh); } /* an app's tip */
+.strips .strip-top { flex: 1 1 auto; grid-auto-rows: max-content; } /* a few slots, never a scroll: its settings open in the popover */
+/* the well is mostly room for the zones to line up: an outline, not a dark block */
+.strips .strip-top { background: none; box-shadow: inset 0 0 0 1px var(--line); }
+.strip-top > .hint { margin: 2px 4px; line-height: 1.4; } /* an app's tip */
 .low-row:empty { height: 28px; } /* an app strip's: its place kept */
 /* what needs doing, on the strip: a red bar and up to 5 lines (a device error whole); the popover has all of it */
 .strip-alert { width: 100%; padding: 2px 0 2px 8px; border: 0; border-left: 2px solid var(--red); border-radius: 0; background: none; color: var(--danger-text); font-size: var(--fs-xs); font-weight: 600; line-height: var(--lh); text-align: left; overflow-wrap: anywhere; }
-button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; } /* clamped only where a click opens the whole (a mic's or app's error shows in full) */
+button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } /* two lines: a click opens the whole (a mic's or app's error shows in full) */
 .strip-alert:hover { color: #ffa3a6; filter: none; }
 .strip-pop { position: fixed; inset: auto; box-sizing: border-box; width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); margin: 0; padding: 12px; overflow: auto;
   border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); color: var(--text); font-size: var(--fs-md); box-shadow: var(--e-3); }
@@ -1169,12 +1181,14 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .muted-line { margin: 0; display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); font-weight: 600; color: var(--danger-text); }
 
 /* the guitar's channel strip (native-strip.js nativeTop), like a DAW strip: IN, PRE inserts, AMP, POST inserts, track, HEAR, in a well */
-.strip:is(.native, .song) { flex-basis: 200px; }
-.strip-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; padding: 6px; border-radius: var(--r-md); background: var(--well); }
+.strip-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; padding: 4px; border-radius: var(--r-md); background: var(--well); }
+.ins-label { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .strip-in { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 4px; }
 .mixer .strip-top select { width: 100%; height: 26px; padding: 0 6px; font-size: var(--fs-sm); background-color: var(--raised); }
 /* the chain: slots on a 1 px signal line (it scrolls with them) */
-.inserts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; max-height: 330px; overflow: hidden auto; background: linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat local; }
+.inserts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat; }
+.rack { padding: 8px; border-radius: 8px; background: var(--well); }
+.rack .inserts > :is(.ins-label, .powered) { background: var(--well); }
 .inserts > .ins-label { justify-self: center; padding: 0 6px; background: var(--well); }
 .slot { display: flex; align-items: center; min-width: 0; height: 28px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); cursor: grab; }
 .slot:hover { border-color: var(--line-2); }
@@ -1236,20 +1250,17 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   :where(body:not(.mixer-window)) .mixer-head { padding: calc(6px + env(safe-area-inset-top)) 6px 6px 12px; }
   :where(body:not(.mixer-window)) .strips { padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); scroll-snap-type: x mandatory; scroll-padding-inline: 12px; } /* its scrollbar under the strips */
   :where(body:not(.mixer-window)) .strips > .strip { scroll-snap-align: start; }
-  :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native, .song) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
+  :where(body:not(.mixer-window)) .strips > .strip:not(.add) { flex: 0 0 224px; } /* the next strip peeks in: there's more to scroll to */
+  :where(body:not(.mixer-window)) .strips .strip-head { flex-wrap: wrap; }
+  :where(body:not(.mixer-window)) .strips .strip-name { order: 1; flex: 1 0 100%; font-weight: 500; } /* its own line: a whole device name at 16 px */
+  :where(body:not(.mixer-window)) .strips .strip-remove { margin-left: auto; }
   :where(body:not(.mixer-window)) .strips > .strip.add { flex-basis: 32px; font-size: 0; } /* only its +: whole beside one strip, not "Add i" sliced by To call */
-  :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(16px + env(safe-area-inset-bottom) + var(--sb, 0px)); } /* the lane's bottom: lamps line up */
+  :where(body:not(.mixer-window)) .console > .master { flex-basis: 96px; margin: 12px 12px calc(16px + env(safe-area-inset-bottom) + var(--sb, 0px)); } /* the lane's bottom: lamps line up */
   :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.strip-pop, .strip-top) select) { font-size: 16px; }
-  /* My ears: a band under the strips and To call (no room for a third column), its friends side by side */
-  :where(body:not(.mixer-window)) .console { display: grid; grid-template: "lane master" minmax(0, 1fr) "ears ears" auto / minmax(0, 1fr) auto; }
-  :where(body:not(.mixer-window)) .console > .master:not(.ears) { width: 148px; margin-bottom: calc(12px + var(--sb, 0px)); }
-  :where(body:not(.mixer-window)) .console > .master.ears {
-    grid-area: ears; display: grid; grid-template: "t o" auto "l l" minmax(0, 1fr) "k k" auto / auto minmax(0, 1fr); max-height: 42dvh; margin: 0;
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line-2); border-radius: 0; box-shadow: none; }
-  :where(body:not(.mixer-window)) .ears > .tape.fixed { grid-area: t; padding-right: 8px; }
-  :where(body:not(.mixer-window)) .ears > #output-device { grid-area: o; }
-  :where(body:not(.mixer-window)) .ears-list { grid-area: l; grid-auto-flow: column; grid-auto-columns: minmax(176px, 1fr); overflow: auto hidden; }
-  :where(body:not(.mixer-window)) .ears > .lamps { grid-area: k; grid-template-columns: 1fr 1fr; }
+  :where(body:not(.mixer-window)) .master .lamps { grid-template-columns: minmax(0, 1fr); } /* Stereo, Mute, Protect: one a row in its 96 px */
+  :where(body:not(.mixer-window)) .mixer > .friends { padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
+  :where(body:not(.mixer-window)) .mixer-head { gap: 8px; }
+  :where(body:not(.mixer-window)) .mixer-tabs [role="tab"] { padding: 0 8px; }
   .ears-pop { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); } /* a sheet from the bottom */
   @keyframes pf-sheet { from { transform: translateY(100%); } }
   dialog.ears-pop[open] { animation: pf-sheet var(--t-3) var(--ease); } /* it slides up, with a grabber */
@@ -1897,19 +1908,15 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
    above skip body.mixer-window: a narrow mixer window isn't a phone. ---------- */
 body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
 .mixer-window .mixer { position: static; width: auto; height: 100vh; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
-.mixer-window .mixer-head { display: none; } /* the window's own title bar has the title and × */
-/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 640×440 outer) three strips fit */
-.mixer-window .strips { flex: 0 1 auto; padding-block: 8px; } /* the strips first (Add input in view); My ears grows into what's left, not half of it */
+.mixer-window :is(#mixer-title, .mixer-close) { display: none; } /* the window's own title bar has the title and ×: only its views and Scenes */
+/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 640×560 outer) a whole strip with its fader at 80 px or more */
+.mixer-window .strips { padding-block: 8px; }
 .mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
-.mixer-window .console > .master.ears { flex: 1 0 184px; } /* My ears uses the window's room: its friends side by side; never narrower than one */
-.mixer-window .ears-list { grid-template-columns: repeat(auto-fill, minmax(min(168px, 100%), 1fr)); } /* one friend fits My ears at its narrowest */
 /* fitFaders measures each strip at its own height, with the dialog as tall as it may be */
 .mixer.measuring { height: 100vh; }
 .mixer.measuring .strips { align-items: flex-start; }
-.mixer.measuring .strips .strip-top { flex: none; }
-.mixer-window .strips .strip-top { min-height: 48px; }
-/* squeezed, an alert still costs its 4 px padding and an 8 px gap: its well gives those up, so its dial, fader and lamps stay level */
-.mixer-window .strips .strip:has(> .strip-alert:not([hidden])) .strip-top { min-height: 36px; }
+.mixer.measuring .console > .master { align-self: flex-start; }
+.mixer.measuring :is(.strips .strip-top, .master-notes) { flex: none; }
 
 /* playing together (together.js): the voice bar's Click for everyone popover, above its button */
 .together-pop { position-area: top span-right; margin: 0 0 6px; }

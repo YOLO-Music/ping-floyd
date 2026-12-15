@@ -6,7 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { driveUpload } = require('./drive-upload');
 const exportFile = require('./export-file');
-const { JAM, RIFF, audioOk } = require('./rules');
+const { JAM, RIFF, jamInt, audioOk } = require('./rules');
 // main.js's (setup): native-host.js's state and strand (no circular require), the app's window (a getter) and its pop-outs
 let native, strand, win, pops, EXPORT_TEST;
 
@@ -22,8 +22,6 @@ const jamPath = (dir, id, ext) => {
 };
 const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
 const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
-const jamInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
-const jamNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const jamBool = (v) => v === true;
 // The disk side, with or without pf-host (the desktop app without it still caches downloads)
 // Windows: a file just written can be held for a while (pf-host's converter closing it, an antivirus scan or the indexer):
@@ -239,10 +237,10 @@ async function recTake(a) {
     recs.delete(String(a.take));
     await Promise.all(r.pending); // appends still landing
     const size = Math.floor(Math.max(0, (await r.fh.stat()).size - 44) / (3 * r.ch)) * 3 * r.ch; // what the file holds, whole frames
-    await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048, JAM.RATE)), 0, 44, 0);
+    await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048) ?? JAM.RATE), 0, 44, 0);
     await r.fh.close();
     // its passes (the page placed it: renderer/jam-pass.js passesOf), kept for a retry; none: placed where it started
-    const passes = Array.isArray(a.passes) && a.passes.length <= 1000 ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10, 0), start: jamInt(p?.start, 0, 1e10, 0), length: jamInt(p?.length, 0, 1e10, 0) })) : null;
+    const passes = Array.isArray(a.passes) && a.passes.length <= 1000 ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10) ?? 0, start: jamInt(p?.start, 0, 1e10) ?? 0, length: jamInt(p?.length, 0, 1e10) ?? 0 })) : null;
     const one = { take: String(a.take), ext: 'wav', size: 44 + size, ...(passes ? { passes } : { crashed: true }) };
     native.takes.set(one.take, one); // pending until uploaded (keep) or dropped
     return one;
@@ -268,4 +266,4 @@ function setup({ NATIVE_TEST, ...deps }) {
   ipcMain.handle('jam-file', (e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e).catch((err) => { throw exportFile.fileError(err); })); // the page never sees a path
 }
 
-module.exports = { setup, cached, takeFile, jamInt, jamNum, jamBool, recsGone, clearDrags, pruneDragged };
+module.exports = { setup, cached, takeFile, jamBool, recsGone, clearDrags, pruneDragged };

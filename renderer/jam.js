@@ -342,11 +342,11 @@ Promise.all([ownerKey(), ...ownerKeysOld()].map(hex)).then((keys) => {
 });
 
 // ---------- audio files: from the local disk cache (desktop) or the room server, decoded once
-async function fetchBlob(c) {
+async function fetchBlob(c, asBlob) { // asBlob: a Blob (one copy in memory), else the bytes
   jam.fetches++;
   const res = await fetch(`${httpBase()}/jam/blob/${encodeURIComponent(c.blob)}?key=${encodeURIComponent(jam.key ?? '')}`);
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `download failed (${res.status})`);
-  return new Uint8Array(await res.arrayBuffer());
+  return asBlob ? res.blob() : new Uint8Array(await res.arrayBuffer());
 }
 // desktop: the clip's file in the disk cache (pf-host plays it from there), downloaded once
 function cacheOf(c) {

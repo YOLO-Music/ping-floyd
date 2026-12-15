@@ -354,6 +354,61 @@ test('5 wrong passwords lock that address out for a minute, even with the right 
   await host.close();
 });
 
+// Joins from a made-up remote address: host.js reads req.socket.remoteAddress, which Node takes from _getpeername. A
+// server-side socket (it has .server) gets `peer` while it is set; the client's own sockets are left alone.
+const net = require('net');
+let peer = null;
+const realPeer = net.Socket.prototype._getpeername;
+net.Socket.prototype._getpeername = function () { const p = realPeer.call(this); return this.server && peer ? { ...p, address: peer } : p; };
+async function from(address, name, password) { // a client whose socket the host sees as `address`; resolves when it's in or refused
+  peer = address;
+  const c = client();
+  await c.join(name, password);
+  peer = null; // read at 'connection', which comes before the client's open
+  return c;
+}
+const answer = (c) => Promise.race([c.next('welcome'), c.next('error')]);
+
+test('lockout addresses (rules.js lockoutKey): a global IPv6 /64 is one; ::ffff: IPv4 and other IPv6 are per address', () => {
+  const { lockoutKey } = require('./rules');
+  assert.equal(lockoutKey('2001:db8:1:2::a'), lockoutKey('2001:db8:1:2:ffff::b'));
+  assert.notEqual(lockoutKey('2001:db8:1:2::a'), lockoutKey('2001:db8:1:3::a'));
+  assert.equal(lockoutKey('::ffff:1.2.3.4'), '1.2.3.4');
+  assert.notEqual(lockoutKey('::ffff:1.2.3.4'), lockoutKey('::ffff:1.2.3.5'));
+  assert.notEqual(lockoutKey('fd7a:115c:a1e0::1'), lockoutKey('fd7a:115c:a1e0::2'));
+  assert.equal(lockoutKey('::ffff:127.0.0.1'), '127.0.0.1'); // still the host's own app (LOOPBACK)
+  assert.equal(lockoutKey(undefined), 'undefined'); // a socket already gone: never a throw in the relay
+});
+
+test('the hosted lockout covers an IPv6 /64, not every IPv4 or Tailscale address', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'right', dataFile });
+  await host.ready;
+  const lockOut = async (address) => { for (let i = 0; i < 5; i++) assert.equal((await answer(await from(address, 'guess', `wrong${i}`))).msg, 'Wrong password'); };
+  await lockOut('2001:db8:1:2::a');
+  assert.match((await answer(await from('2001:db8:1:2::b', 'next door', 'right'))).msg, /Too many wrong passwords/, 'the same /64 is locked out');
+  await lockOut('::ffff:1.2.3.4');
+  assert.equal((await answer(await from('::ffff:1.2.3.5', 'friend', 'right'))).t, 'welcome', 'another IPv4 address is not');
+  await lockOut('fd7a:115c:a1e0::1');
+  assert.equal((await answer(await from('fd7a:115c:a1e0::2', 'tailnet friend', 'right'))).t, 'welcome', 'another Tailscale address is not');
+  assert.equal((await answer(await from('2001:db8:1:3::a', 'next /64', 'right'))).t, 'welcome', 'nor another /64');
+  await host.close();
+});
+
+test('a hosted ban covers the banned member\'s IPv6 /64', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const admin = client(); // the host's own app: loopback, admin
+  await admin.join('host', 'pw');
+  await admin.next('welcome');
+  const bad = await from('2001:db8:5:6::1', 'mallory', 'pw');
+  const { id } = await bad.next('welcome');
+  admin.send({ t: 'admin', do: 'ban', id });
+  assert.match((await bad.next('error')).msg, /removed you/);
+  assert.equal((await answer(await from('2001:db8:5:6::99', 'mallory2', 'pw'))).msg, 'You are banned from this room.');
+  assert.equal((await answer(await from('2001:db8:5:7::1', 'someone else', 'pw'))).t, 'welcome');
+  await host.close();
+});
+
 test('an unreadable history file is kept aside, not overwritten', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   fs.writeFileSync(file, '{"general":[{"text":"half-writ'); // what a crash mid-write used to leave

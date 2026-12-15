@@ -110,7 +110,8 @@ function messageChange(m, msg, me, pins, custom) {
   }
   if (msg.t === 'delete') {
     if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
-    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [] }; // a riff's audio goes with it
+    // a riff's audio goes with it, and a file kept in the room's Drive to its trash (the room server)
+    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [], ...(m.drive && { trash: m.drive }) };
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
   if (!m.pinned && pins() >= MAX_PINS) return { error: `A channel can have ${MAX_PINS} pinned messages. Unpin one first.` };
@@ -218,7 +219,35 @@ const LIMITS = {
   // shortcut: in memory, so a room that sleeps between searches forgets it; store it in `fails` like accounts' rations
   // if KLIPY's quota is ever hit
   roomSearch: { n: 60, ms: 3600000, error: 'This room has searched a lot this hour. Try again later.' },
+  // per address: GIF and sound searches (room server; each may be a KLIPY or MyInstants call), soundboard edits (room
+  // server: each a write), board sounds played; profile pictures and profiles (each a write on the room server, a
+  // broadcast of up to 40 KB on both), dropped without a word
+  gifs: { n: 10, ms: 60000, error: 'Slow down a little: too many GIF searches this minute.' },
+  sounds: { n: 10, ms: 60000, error: 'Slow down a little: too many sound searches this minute.' },
+  board: { n: 5, ms: 10000, error: 'Slow down: too many soundboard changes at once.' },
+  sound: { n: 1, ms: 2000, error: 'Wait a moment between sounds.' },
+  avatar: { n: 1, ms: 2000, error: 'too many' },
+  profile: { n: 1, ms: 2000, error: 'too many' }, // a member's first is free (its join wrote too), so housemates joining together both show
 };
+// Both servers: a socket message's most (bigger closes the socket), how long a socket may wait before joining, the newest
+// resume secrets kept, wrong passwords before a lockout and its length
+const MESSAGE_MAX = 256 * 1024;
+const JOIN_WAIT_MS = 10000;
+const RESUMES = 500;
+const LOCKOUT = { tries: 5, ms: 60000 };
+// Who a request comes from, for lockouts, bans and every per-address limit: the address, or for a global IPv6 address
+// (2000::/3) its /64 network. One home or phone line gets a whole /64 (2^64 addresses), so locking out single IPv6
+// addresses would allow endless guesses. Node reports IPv4 on a dual-stack socket as ::ffff:1.2.3.4: that is the IPv4
+// address (else every IPv4 friend would share one /64). Other IPv6 (Tailscale's fd7a:115c:a1e0::/48 ULA, link-local,
+// loopback) is per address: one network there is many people, each with an address of their own.
+function lockoutKey(ip) {
+  ip = String(ip).toLowerCase().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+  if (!ip.includes(':') || (parseInt(ip, 16) & 0xe000) !== 0x2000) return ip; // NaN (a leading ::) & … is 0: not global
+  const [head, tail] = ip.split('::');
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return `${groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':')}::/64`;
+}
 // Past this many keys a limited() map drops its stalest (the expired first), so a flood of addresses can't grow it for ever.
 // shortcut: past LIMIT_KEYS live keys the stalest lose their count; fine while a room sees far fewer addresses.
 const LIMIT_KEYS = 5000;
@@ -276,7 +305,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -357,12 +386,14 @@ Object.assign(module.exports, { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange }
 // "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
 // The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.
 const TYPING_GAP = 2000;
+LIMITS.typing = { n: 1, ms: TYPING_GAP, error: 'too many' }; // per member, dropped without a word
 const isTyping = (msg, channels) => msg.t === 'typing' && channels.includes(msg.channel);
 
 // Message search ({ t: 'search', q }): the query to look for, or null (too short). Answered with
 // { t: 'search', q, results: [searchHit, ...] } (newest first, at most SEARCH_MAX) or { t: 'search', q, error }.
 const SEARCH_MAX = 50;
 const SEARCH_PER_MINUTE = 10; // per address, on the room server: each search reads rows
+LIMITS.search = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // chat search
 const searchQuery = (q) => { const s = String(q ?? '').trim().slice(0, 100); return s.length >= 2 ? s : null; };
 // Filters (renderer/alerts.js `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
 // timestamps, exclusive). searchSpec validates a whole message: { q, from?, in?, has?, before?, after? } or null; q may be ''
@@ -974,7 +1005,7 @@ function mp3Ok(b, partial) {
   }
   return false;
 }
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, audioOk });
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
@@ -982,6 +1013,8 @@ Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown,
 // which older apps show. Its audio is freed when the message goes: a delete (messageChange's freed), the history trim,
 // its channel deleted (each only when no other message, a forward, still lists the blob); the join's orphan cleanup keeps every riff's blob.
 const RIFF = { SECONDS: 60, FILE_MAX: 2 * 2 ** 20, PEAKS: 100 }; // 60 s of MP3 at 192 kbps is ~1.4 MB
+// A file shared in chat kept in the room's Google Drive (worker.js keepFile): at most a request Cloudflare's free plan takes
+const FILE_KEEP_MAX = 100e6;
 // what the app sends: { length, peaks }, kept to 0.1 s and 0.01, peaks clamped to 0-1 (not a number: 0), at most
 // PEAKS of them; undefined when length isn't over 0 or peaks isn't a list (a length over 60 s is cut to 60)
 function riffOf(r) {
@@ -1016,7 +1049,7 @@ function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = 
   return { entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: riffText(up.length), ts: now,
     riff: { blob, ext: up.ext, size: up.size, length: up.length, peaks: up.peaks } } };
 }
-Object.assign(module.exports, { RIFF, riffOf, riffText, riffsIn, riffChange, riffAdd });
+Object.assign(module.exports, { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd });
 // ---------- playing together in a voice channel (renderer/together.js): the room clock, a click for everyone, a jam song
 // played for everyone. { t: 'time', c } is answered { t: 'time', c, s: the server's Date.now() } (c is the app's own
 // clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and
