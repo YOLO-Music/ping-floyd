@@ -38,6 +38,17 @@ const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', p
 // CI's native jobs set PF_NATIVE_REQUIRED=1: there a missing pf-host is a failure, not a skip
 if (process.env.PF_NATIVE_REQUIRED === '1' && !existsSync(EXE)) throw new Error(`pf-host not built: ${EXE}`);
 const NATIVE = { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' };
+// a process's CPU time so far, in ms (centiseconds on macOS): what a render costs, not how long a loaded machine kept it waiting (#459)
+const cpuMs = (pid) =>
+  process.platform === 'win32'
+    ? +execFileSync('powershell', ['-NoProfile', '-Command', `[int](Get-Process -Id ${pid}).TotalProcessorTime.TotalMilliseconds`])
+    : Math.round(
+        1000 *
+          execFileSync('ps', ['-o', 'time=', '-p', String(pid)])
+            .toString()
+            .split(':')
+            .reduce((a, x) => a * 60 + +x, 0)
+      ); // [h:]m:ss.cc
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // runs check (its asserts) until it passes, at most ms, then throws its last failure: what the engine does is waited for,
 // not a fixed time (a loaded machine's late clocks and PCM backlog, #452), so a wrong level or a real stall still fails
@@ -84,7 +95,9 @@ function start(...args) {
       const n = ++id;
       waiting.set(n, resolve);
       p.stdin.write(JSON.stringify({ id: n, cmd, ...args }) + '\n');
-      setTimeout(() => reject(new Error(`no reply to ${cmd}`)), 15000);
+      // the deadline catches a hung pf-host, not a slow one: a plug-in's load (add with a file, load) runs third-party code
+      // that took over 15 s on a loaded machine (#459), so it gets 60
+      setTimeout(() => reject(new Error(`no reply to ${cmd}`)), (cmd === 'add' && args.file) || cmd === 'load' ? 60000 : 15000);
     });
   const event = async (name) => {
     for (const t = Date.now(); Date.now() - t < 10000;) {
@@ -1698,16 +1711,21 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   for (const [kind, key] of sounds) {
     const name = `${kind}-${key}`,
       file = path.join(dir, `${name}.wav`);
-    const t0 = Date.now();
+    const c0 = cpuMs(h.p.pid),
+      t0 = Date.now();
     const d = await rendered(h, { ...base, render: name, file, sound: { kind }, notes: [k, 24000, key, 100] });
-    const ms = Date.now() - t0;
+    const ms = Date.now() - t0,
+      cpu = cpuMs(h.p.pid) - c0;
     const [L, R] = readWav(file);
     assert.strictEqual(d.file, file);
     assert.ok(d.tail >= 0 && d.tail <= 480000 && d.end === pre + length + d.tail && L.length === d.end, `${name}: ${JSON.stringify(d)}, ${L.length} frames`);
     const first = L.findIndex((x, i) => x !== 0 || R[i] !== 0);
     assert.ok(first >= pre + k && first <= pre + k + 2, `${name}: first sound at ${first}, sent at ${pre + k}`); // nothing early
     assert.ok(d.peak > 0.05 && d.peak < 1, `${name}: peak ${d.peak}`);
-    assert.ok(ms < d.end / 48 / 10, `${name}: rendered ${d.end / 48000} s in ${ms} ms (over 10x real time)`);
+    // the render's work, as pf-host's CPU time (its one render thread, no device open): idle, about its wall time; under
+    // load the wall time also counts the wait for a core (1.93 s in 237 ms with every core shared, #459)
+    t.diagnostic(`${name}: ${cpu} ms CPU, ${ms} ms wall`);
+    assert.ok(cpu < d.end / 48 / 10, `${name}: rendered ${d.end / 48000} s with ${cpu} ms of CPU (over 10x real time)`);
   }
   // a closed hat is over within the region: no tail; a pad still sounding at the region's end: its tail cut at `tail`
   const hat = await rendered(h, { ...base, render: 'hat', file: path.join(dir, 'hat.wav'), sound: { kind: 'drums' }, notes: [k, 10, 42, 100] });
@@ -2029,35 +2047,44 @@ test(
     assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400 }] }] })).ok);
     assert.ok((await h.send('monitor', { on: true })).ok, 'the track on out 1, no strip monitored');
     await sleep(500);
-    assert.ok(
-      (
-        await h.send('jam.arm', {
-          takes: [
-            { strip: 'guitar', file: f('g.wav') },
-            { strip: 'vocal', file: f('v.wav') }
-          ]
-        })
-      ).ok
-    );
-    assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
-    await h.rec(1500);
-    assert.ok((await h.send('jam.stop')).ok);
-    const done = await h.event('take.done');
-    assert.strictEqual(done.dropped, 0);
-    const [gt, vt] = done.takes;
-    t.diagnostic(`guitar ${gt.latencySamples} ${JSON.stringify(gt.passes)}, vocal ${vt.latencySamples} ${JSON.stringify(vt.passes)}`);
-    const gh = takeClicks(gt);
-    assert.ok(gh.length >= 8 && gh.every(onA), `the guitar's clicks exactly on the timeline's: ${gh}`);
-    const vh = (() => {
-      const c = one(vt);
-      return clicks(readWav(vt.file)[0], 0.15).map((k) => c.start + k - c.in);
-    })();
-    const err = vh.map((p) => p - (2400 + 4800 * Math.round((p - 2400) / 4800)));
-    t.diagnostic(`vocal placement error (samples): ${err}`);
     // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
-    // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency
-    const tol = loose(t) ? 288 : 96;
-    assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
+    // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency.
+    // With every core shared, one burst can still put a click 643 samples off (#459): a busy machine gets 3 takes for the
+    // vocal's placement, each with the same tolerance; the guitar's is exact in every one, and an idle machine gets one take.
+    const slack = loose(t),
+      tol = slack ? 288 : 96;
+    for (let i = 1, tries = slack ? 3 : 1; ; i++) {
+      assert.ok(
+        (
+          await h.send('jam.arm', {
+            takes: [
+              { strip: 'guitar', file: f(`g${i}.wav`) },
+              { strip: 'vocal', file: f(`v${i}.wav`) }
+            ]
+          })
+        ).ok
+      );
+      assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
+      await h.rec(1500);
+      assert.ok((await h.send('jam.stop')).ok);
+      const done = await h.event('take.done');
+      assert.strictEqual(done.dropped, 0);
+      const [gt, vt] = done.takes;
+      t.diagnostic(`take ${i}: guitar ${gt.latencySamples} ${JSON.stringify(gt.passes)}, vocal ${vt.latencySamples} ${JSON.stringify(vt.passes)}`);
+      const gh = takeClicks(gt);
+      assert.ok(gh.length >= 8 && gh.every(onA), `the guitar's clicks exactly on the timeline's: ${gh}`);
+      const vh = (() => {
+        const c = one(vt);
+        return clicks(readWav(vt.file)[0], 0.15).map((k) => c.start + k - c.in);
+      })();
+      const err = vh.map((p) => p - (2400 + 4800 * Math.round((p - 2400) / 4800)));
+      t.diagnostic(`take ${i}: vocal placement error (samples): ${err}`);
+      const ok = vh.length >= 8 && err.every((e) => Math.abs(e) <= tol);
+      if (ok || i === tries) {
+        assert.ok(ok, `the vocal's within ${tol / 48} ms of the guitar's (take ${i} of ${tries}): ${err}`);
+        break;
+      }
+    }
 
     // aux off and close while the vocal uses it: it goes silent, nothing breaks
     const off = await h.send('aux', { off: true });
