@@ -2003,6 +2003,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await keyB('Enter', 'Enter', 13); await sleep(300);
     const memberCard = await B.run(`const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); $('members-title').removeAttribute('tabindex'); return r`);
     check('keyboard: Tab reaches a member in the Online list, Enter opens their card', tabbed.includes('ann') && memberCard.open && memberCard.name === 'ann', JSON.stringify({ tabbed, ...memberCard }));
+    // and the mouse anywhere on the row: its right edge (past the tags) opens the card too
+    const edge = await B.run(`const li = [...$('members').children].find((x) => x.querySelector('.member-name').textContent === 'ann'), r = li.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 }`);
+    for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: edge.x, y: edge.y, button: 'left', clickCount: 1 });
+    await sleep(300);
+    const edgeCard = await B.run(`const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); return r`);
+    check('mouse: a click at a member row\'s right edge (past its tags) opens their card', edgeCard.open && edgeCard.name === 'ann', JSON.stringify({ edge, ...edgeCard }));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;

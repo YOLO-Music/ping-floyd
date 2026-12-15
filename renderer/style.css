@@ -232,6 +232,11 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 /* a member's or a voice row's button (avatar and name): the row's look, reachable by keyboard */
 .row-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0; background: none; color: inherit; text-align: left; }
 .row-btn:hover { filter: none; }
+/* stretched over the whole row (its padding, tags and badges), so a click anywhere on it works as before; the ring is the row's */
+li:has(> .row-btn) { position: relative; }
+.row-btn::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-1); }
+.row-btn:focus-visible { outline: none; }
+.row-btn:focus-visible::after { outline: 2px solid var(--focus); }
 #members .avatar, .member-tags { flex: none; white-space: nowrap; }
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pic-row { display: flex; align-items: center; gap: 10px; }
