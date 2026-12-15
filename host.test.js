@@ -2756,6 +2756,9 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   const pr = { start: 96000, end: 192000 };
   assert.deepEqual([punchEnds(pr, null), punchEnds(pr, { start: 0, end: 192000 }), punchEnds(pr, { start: 150000, end: 300000 }),
     punchEnds(pr, { start: 0, end: 96000 }), punchEnds(pr, { start: 192000, end: 288000 })], [true, false, false, true, true]);
+  // the loop wraps only from before its end; a take by where it starts: a punch past the loop plays on through its pre-roll (#404)
+  const { loopUntil } = require('./renderer/jam-pass'), l1 = { start: 0, end: 96000 };
+  assert.deepEqual([loopUntil(l1, 0), loopUntil(l1, 96000), loopUntil(false, 0), loopUntil(l1, 48000, 0), loopUntil(l1, 48000, 144000)], [96000, Infinity, Infinity, 96000, Infinity]);
 });
 
 test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf), on pf-host\'s clock when it plays (pfOffset, fileRate)', () => {
