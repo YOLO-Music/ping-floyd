@@ -130,8 +130,21 @@ const SOUND_SEARCHES_PER_MINUTE = 10; // per address
 // Rooms that have had people in voice, kept by one extra Durable Object (not a room: room names have no "!").
 const registry = (env) => env.ROOMS.get(env.ROOMS.idFromName('registry!'));
 
+// Another room's newest message times for a member's rail dot (#275; Room.peek): a GET with the key its welcome gave,
+// answered from Cloudflare's cache for a minute (the key is in the URL: one entry per room and key in each Cloudflare data
+// center). That stops bursts (focus events, several tabs); friends in other cities, polling every 5 min, mostly miss it, so
+// count about one Durable Object request per poll (30 people x 3 other rooms x 12 an hour x 10 h ~ 11k a day of 100k).
+async function peek(req, env, room, ctx) {
+  if (req.method !== 'GET') return new Response(null, { status: 405 });
+  const hit = await caches.default.match(req);
+  if (hit) return hit;
+  const res = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+  if (res.ok) ctx.waitUntil(caches.default.put(req, res.clone()));
+  return res;
+}
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const { pathname, hostname } = new URL(req.url);
     // workers.dev is only the deploy's door to /busy (Cloudflare's bot check 403s GitHub's runners on our domain)
     if (hostname.endsWith('.workers.dev') && pathname !== '/busy') return new Response('Not here.', { status: 404 });
@@ -146,8 +159,9 @@ export default {
     // file of the public repo's latest release; GitHub redirects on to the asset, or 404s a file the release lacks.
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
     if (file) return Response.redirect(`https://github.com/${REPO}/releases/latest/download/${file}`, 302);
-    const [, room, jam] = pathname.match(/^\/room\/([a-z0-9-]{1,40})(\/jam\/.*)?$/) ?? []; // jam: audio up/downloads (Room.jamHttp)
+    const [, room, jam] = pathname.match(/^\/room\/([a-z0-9-]{1,40})(\/jam\/.*|\/peek)?$/) ?? []; // jam: audio up/downloads (Room.jamHttp)
     if (!room) return new Response('Ping Floyd room server. Rooms are at /room/<name>.', { status: 404 });
+    if (jam === '/peek') return peek(req, env, room, ctx);
     if (!jam && req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
   },
@@ -199,6 +213,7 @@ export class Room extends DurableObject {
   fetch(req) {
     const jam = new URL(req.url).pathname.match(/^\/room\/[a-z0-9-]+(\/jam\/.*)$/)?.[1]; // checked by the Worker
     if (jam) return this.jamHttp(req, jam);
+    if (/^\/room\/[a-z0-9-]+\/peek$/.test(new URL(req.url).pathname)) return this.peek(req);
     // Strangers: an address's sockets that haven't joined within JOIN_WAIT_MS are closed as its next one comes in (no
     // timer: a pending one keeps the room from hibernating; the alarm closes any left), and at most WAITING_MAX wait.
     // Members' sockets don't count, so a household's seamless reconnects are never refused.
@@ -216,6 +231,22 @@ export class Room extends DurableObject {
     const room = new URL(req.url).pathname.slice(6); // /room/<name>, checked by the Worker
     server.serializeAttachment({ ip, room, at: now });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // GET /room/<name>/peek?key=<welcome.peek>: { latest: { channel: the newest message's ts } } for a member's rail dot (the
+  // Worker's peek caches it). The key is a hash of the room's password hash, which never leaves the room: a password change
+  // ends every key, and a guess can't be checked offline. Anything else is a bare 403, whether the room exists or not.
+  // Reads ~1 row per channel, writes nothing.
+  async peek(req) {
+    const cors = { 'Access-Control-Allow-Origin': '*' }; // the desktop app's page is a file
+    const stored = await this.ctx.storage.get('password'), key = new URL(req.url).searchParams.get('key');
+    if (!stored || !key || key !== await sha(`peek:${stored}`)) return new Response('No.', { status: 403, headers: cors });
+    const latest = {};
+    for (const c of await this.channels()) {
+      const ts = this.sql("SELECT json_extract(msg, '$.ts') AS ts FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT 1", c)[0]?.ts;
+      if (ts) latest[c] = ts;
+    }
+    return Response.json({ latest }, { headers: { ...cors, 'Cache-Control': 'max-age=60' } });
   }
 
   sql(query, ...args) { return this.ctx.storage.sql.exec(query, ...args).toArray(); }
@@ -522,6 +553,7 @@ export class Room extends DurableObject {
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, topics: topicsOf(channels, await this.topics()), voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
     this.pushRoster();
+    this.send(ws, { t: 'peek', peek: await sha(`peek:${stored}`) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.
@@ -802,7 +834,9 @@ export class Room extends DurableObject {
       case 'password': {
         const password = String(msg.password ?? '');
         if (!password) return tell('The new password is empty.');
-        await this.ctx.storage.put('password', await sha(`${this.ctx.id}:${password}`));
+        const hash = await sha(`${this.ctx.id}:${password}`);
+        await this.ctx.storage.put('password', hash);
+        all({ t: 'peek', peek: await sha(`peek:${hash}`) }); // the old key ends: everyone here gets the new one
         return tell('Password changed. People here stay; new joins need the new one.');
       }
       case 'newvoice': case 'deletevoice': {

@@ -43,6 +43,17 @@ function client(opts) { // opts: ws's own, e.g. localAddress
 // the next notice matching re (others are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
 
+test('other rooms\' rail dot: a channel newer than seen there, not one set to Nothing; none for a room new to this device or junk', () => {
+  const { roomUnread } = require('./renderer/alerts');
+  const lv = (c) => (c === 'quiet' ? 'none' : 'mentions');
+  assert.equal(roomUnread({ general: 200 }, { general: 100 }, lv), true);
+  assert.equal(roomUnread({ general: 100, random: 50 }, { general: 100, random: 50 }, lv), false);
+  assert.equal(roomUnread({ general: 100, new: 5 }, { general: 100 }, lv), true); // a channel made since: all of it is new
+  assert.equal(roomUnread({ quiet: 900 }, { quiet: 1 }, lv), false); // Nothing
+  assert.equal(roomUnread({ general: 200 }, null, lv), false); // never opened here: nothing is new
+  for (const junk of [null, undefined, 'x', 5, { general: 'x' }, { general: null }]) assert.equal(roomUnread(junk, { general: 1 }, lv), false, JSON.stringify(junk));
+});
+
 test('invite links: the room and password from the fragment, only a room name, the password ≤ 200; a link round-trips', () => {
   const { inviteOf, inviteLink } = require('./renderer/invite');
   assert.deepEqual(inviteOf('#join=Band&pw=s3cret'), { address: 'band', password: 's3cret' });
