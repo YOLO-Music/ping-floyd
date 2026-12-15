@@ -465,12 +465,12 @@ async function vocalChecks(X, heard) {
     await set('Input 2 device', 'Null aux (test tones)', () => rack()?.aux === 'Null aux (test tones)'); await rtc.rebuilding;
     Object.assign(r, { aux: rack()?.aux, names: rack()?.inputNames.join('|'), ins: rack()?.inputs.join(), error: rtc.part(input)?.error ?? '' });
     rtc.setGain(1, fromDb(18)); renderMixer(); await wait(1500); // the null aux's tones are quiet (−26 dBFS)
-    for (let k = 0; k < 30; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.ratio - 1.0005) < 3e-4) break; } // the steer settling
+    for (let k = 0; k < 75; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.steer - 1.0005) < 3e-4) break; } // the steer's slow part settling (not one ratio reading: its fast part swings with the fill)
     return r`);
   check('vocal strip: Add input\'s Vocal is Low latency with amp None, saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface',
     v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.options.includes('Other input: Null aux (test tones)'), JSON.stringify(v));
   check('vocal strip: an Other input opens pf-host\'s aux device beside the interface (its own channels from 0), drift-corrected with (almost) no underruns',
-    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.ratio - 1.0005) < 3e-4, JSON.stringify(v));
+    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.steer - 1.0005) < 3e-4, JSON.stringify(v));
   const h1 = await heard();
   const SEND1 = `${WAIT} $('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`;
   await X(SEND1); const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);
@@ -1686,9 +1686,14 @@ async function runShard(k, n) {
       // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
       const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
       await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
-      for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
-      await sleep(300);
-      const menu = (await A(`$('chat-input').value = ''; return window.pingFloyd.alertTest()`)).menu ?? [];
+      // polled: macOS CI's VM answered later than 300 ms
+      let menu = [];
+      for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(process.platform === 'linux' && menu.length); k++) {
+        for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
+        await sleep(500);
+        menu = (await A(`return window.pingFloyd.alertTest()`)).menu ?? [];
+      }
+      await A(`$('chat-input').value = ''`);
       check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
         ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
 
@@ -1738,8 +1743,10 @@ async function runShard(k, n) {
       // the version and Zoom live in User settings (the gear)
       await A(`setZoom(1.5)`);
       await sleep(300);
-      const meRow = await A(`const n = $('me-name').getBoundingClientRect(), g = $('me-settings').getBoundingClientRect();
-        return { line: Math.abs(n.top + n.height / 2 - (g.top + g.height / 2)) < 12, name: Math.round(n.width), zoom: !!$('zoom').closest('#user-settings'), version: !!document.querySelector('#user-settings .version')?.textContent }`);
+      // a window under 1050 px (macOS CI's 1024 × 768 screen) is the phone layout at 150%: your row is on the People tab there
+      const meRow = await A(`const phone = phoneLayout.matches; if (phone) showTab('people');
+        const n = $('me-name').getBoundingClientRect(), g = $('me-settings').getBoundingClientRect(); if (phone) showTab('chat');
+        return { line: Math.abs(n.top + n.height / 2 - (g.top + g.height / 2)) < 12, name: Math.round(n.width), zoom: !!$('zoom').closest('#user-settings'), version: !!document.querySelector('#user-settings .version')?.textContent, ...(phone && { phone: innerWidth }) }`);
       check('the footer at 150%: your name and the gear on one line, the name still readable; Zoom and the version in User settings', meRow.line && meRow.name >= 80 && meRow.zoom && meRow.version, JSON.stringify(meRow));
       await A(`setZoom(1)`);
 
@@ -1816,8 +1823,10 @@ async function runShard(k, n) {
 
     } },
     { name: 'voice', cost: 14, need: '', run: async () => {
-      A(`$('voice-channel').click()`);
-      B(`$('voice-channel').click()`); // both at once: the case that used to hang
+      // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
+      // that ends the run (macOS CI once found no #voice-channel here)
+      const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
+      for (const [X, who] of [[A, 'alice'], [B, 'bob']]) X(VOICE).then((d) => d && check(`${who} finds the voice channel to join`, false, d), (e) => check(`${who} joins voice`, false, e.message));
       const t0 = Date.now();
       while ((await A(STATE)) !== 'connected' && Date.now() - t0 < 15000) await sleep(100);
       const ms = Date.now() - t0;
